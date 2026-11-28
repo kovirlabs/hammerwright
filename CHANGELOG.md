@@ -187,6 +187,16 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- Start (listen first): a connection the early server accepted at the
+  moment the full server took over, or a browser's kept-alive connection
+  from the start, was closed without an answer. They are now answered by
+  the full server and end with it. Seen as rare empty answers in the test
+  suite right after an `engine serve` started.
+- Security: `engine dev`'s tools (`/_engine/dev/` with captured mail and
+  request logs, the `500` detail, `404` suggestions, the overlay) answer
+  only requests whose `Host` is `localhost`, a loopback address or the
+  site's own host (no DNS rebinding); listening beyond loopback they also
+  need a per-run token printed in the terminal. Docs: "The dev server".
 - A page rendered per request whose template function (`list_items`,
   `search()`, `media()`, forms, the shop) found the database unavailable
   answered `500` instead of its published copy or `503` when the database

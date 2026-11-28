@@ -4475,3 +4475,36 @@ next task.)
   test client can drive the router with the layer to assert query counts
   (`dev::repeated` is public); seeds and fixtures can use `Mailer`
   capture to assert mail without Mailpit.
+
+### The start's handover dropped connections (2026-11-28)
+Two full `scripts/test-postgres.sh` runs each had one test fail with an
+empty HTTP answer just after an `engine serve` started (once in `app`,
+once in `realtime`, right after a start with a 2 s idle exit); alone they
+passed, CI was green.
+- **Cause: an engine bug in listen first, not the tests.** The early
+  server (`serve::Starting::early`) ran `axum::serve` with a graceful
+  shutdown on `Phase::Ready`. Graceful shutdown does two things: stop
+  accepting, and tell every connection it holds to shut down, which hyper
+  does at once for a connection with no request in progress. Both servers
+  accept on the same socket around the handover, and axum only notices
+  the signal a task hop later (and `select!` picks a ready accept at
+  random), so a connection the early server accepted in that moment, its
+  request not read yet, was closed with no answer; so was a browser's
+  kept-alive connection from the start (a form post on it would fail, a
+  `GET` the browser retries). The tests' `serve` helper waits for
+  `/_engine/health` (answered just after `Ready`) and the next request
+  comes microseconds later, so on a loaded machine it sometimes landed in
+  that window.
+- **Reproduced:** a stress loop (200 starts, four clients opening
+  connections across the handover, CPU burners on every core) got 6 empty
+  answers in 862 connections before the fix, 0 after; a unit test with a
+  kept-alive connection from the start fails before the fix
+  deterministically.
+- **Fix:** the early server's listener (`UntilReady`) stops accepting at
+  `Ready` and drops its copy of the socket, but its connections are not
+  shut down then: they go on being answered by the full router (as held
+  requests already were) and end with the full server, through a
+  `closing` signal sent when it begins to stop (shutdown or idle exit), so
+  the idle exit is not held up by them. No retry, no sleep. Tests:
+  `connections_taken_while_starting_are_answered_after_the_start`,
+  `idle_exit_is_not_held_up_by_an_early_connection` (engine-core).
