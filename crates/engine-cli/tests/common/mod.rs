@@ -193,9 +193,14 @@ impl Browser {
     ) -> Resp {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        // `Host` may be given in `extra` (requests under another name).
+        let host = if extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+            String::new()
+        } else {
+            format!("Host: localhost:{}\r\n", self.port)
+        };
         let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\nUser-Agent: wrought-test\r\n",
-            self.port
+            "{method} {path} HTTP/1.1\r\n{host}Connection: close\r\nUser-Agent: wrought-test\r\n"
         );
         if !self.jar.is_empty() {
             let c: Vec<String> = self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect();

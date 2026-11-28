@@ -4442,6 +4442,34 @@ next task.)
   link, HTML served with `CSP: sandbox`) and templates preview. Then the
   same site under `engine serve` answers as before. axe (WCAG 2.2 AA,
   three views) over the dev pages: 0 violations.
+- **Who sees the tools (security review, 2026-11-28).** An automated
+  review flagged `/_engine/dev/mail/{id}` and `/_engine/dev/requests/{id}`:
+  captured mail holds reset and sign-in links, request pages queries and
+  headers, so a page on another site using DNS rebinding (its own name
+  pointed at `127.0.0.1`) could read them, and so could the network when
+  `engine dev --host 0.0.0.0`. Fixed with one gate (`DevTools::gate`) used
+  by the pages (a layer on their router, whatever wraps it) and by the
+  outer layer for everything it adds: (a) the `Host` (or the HTTP/2
+  authority) must be `localhost`, a loopback address literal, any port, or
+  the host of `ENGINE_PUBLIC_URL` / `[site] base_url`; otherwise the
+  production answer (`404` for the pages, the response untouched
+  otherwise). (b) When the listen address is not loopback, a 256-bit
+  random token made per run (`getrandom`, hex) is needed too, compared
+  with `subtle` in constant time; the terminal prints the tools' address
+  with `?token=`, which answers `303` to the same path with an `HttpOnly`,
+  `SameSite=Strict`, `Path=/` cookie (so links work and the token leaves
+  the address bar). Exposed, any address literal is accepted as `Host`
+  (rebinding needs a DNS name; the token covers the network), else only
+  loopback ones. The rich `500` needed (a) too, and gets (b) with it: its
+  chain can carry SQL, file paths and values, and the request section the
+  headers; the 404 suggestions, live-refusal explanation and overlay are
+  behind the same gate for simplicity (one rule: either a request may see
+  the tools or it gets `engine serve`'s answer). Recording and the
+  terminal's lines are unchanged (the terminal is the developer's). Unit
+  tests drive the router and the layer with `tower::oneshot`: allowed and
+  refused hosts (rebinding names, an address beyond loopback, none),
+  token absent/wrong/right, the redirect's cookie flags, the cookie under
+  another name, and the `500` and `404` detail per case.
 - **Not designed out (next task):** `engine console` can open a
   `RequestLog` scope around each statement to show the same timing; a
   test client can drive the router with the layer to assert query counts

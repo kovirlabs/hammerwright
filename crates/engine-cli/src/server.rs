@@ -328,7 +328,10 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     #[cfg(feature = "mail")]
     if let (Some(d), Some(p)) = (&dev, &jobs_parts) {
         d.tools.capture_mail(&p.mailer);
-        println!("Mail is captured, not sent: http://{addr}/_engine/dev/mail/");
+        println!(
+            "Mail is captured, not sent: {}",
+            d.tools.url(&format!("http://{addr}"), "/_engine/dev/mail/")
+        );
     }
     #[cfg(feature = "mail")]
     let mailer: Option<engine_mail::Mailer> = jobs_parts

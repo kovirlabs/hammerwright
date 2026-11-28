@@ -23,9 +23,22 @@
 //!
 //! `engine serve` never installs any of it: the layer is `ServeConfig::outer`,
 //! which only `engine dev` sets, and the routes are merged only there.
+//!
+//! **Who may see it** ([`DevTools::gate`]): captured mail holds sign-in and
+//! reset links, request pages hold queries and headers, error pages hold
+//! the error chain and template source. So the pages under `/_engine/dev/`
+//! and everything the layer adds (error detail, 404 suggestions, refusal
+//! explanations, the overlay) are given only to requests whose `Host` is
+//! `localhost`, a loopback address or the site's own host (no DNS
+//! rebinding: a page on another name cannot read them); any other request
+//! gets the production answer (`404` for the dev pages). When `engine dev`
+//! listens beyond loopback, a random per-run token is also needed: the
+//! terminal prints the tools' address with `?token=`, which sets a cookie
+//! and redirects, so the links between pages work.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,7 +47,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use engine_core::dev::{ErrorDetail, QueryRecord, RequestLog};
 
@@ -48,10 +61,14 @@ const KEEP: usize = 100;
 /// HTML bodies larger than this are passed through untouched.
 const MAX_BODY: usize = 16 << 20;
 
+/// The cookie that carries the per-run token (listening beyond loopback).
+const TOKEN_COOKIE: &str = "engine_dev_token";
+
 /// What the tools know. Cheap to share (`Arc`).
 pub struct DevTools {
     site: PathBuf,
     n_plus_one: usize,
+    access: Access,
     requests: Mutex<VecDeque<Arc<Recorded>>>,
     next: AtomicU64,
     #[cfg(feature = "mail")]
@@ -72,11 +89,68 @@ struct Recorded {
     error: Option<Arc<anyhow::Error>>,
 }
 
+/// Who may see the tools (see the module documentation).
+struct Access {
+    /// The site's own host names (lower case, no port): `ENGINE_PUBLIC_URL`
+    /// and `[site] base_url`.
+    hosts: Vec<String>,
+    /// Whether the server listens beyond loopback: then any address
+    /// literal is a fine `Host` (a DNS name is what rebinding needs), and
+    /// the token is required.
+    exposed: bool,
+    /// The per-run token, when `exposed`.
+    token: Option<String>,
+}
+
+/// What [`DevTools::gate`] decided for a request.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// The tools are shown.
+    Open,
+    /// The production answer (a `404` for the dev pages).
+    Closed,
+    /// The right `?token=`: set the cookie and go to this path.
+    Enter(String),
+}
+
 impl DevTools {
-    pub fn new(site: &Path, n_plus_one: usize) -> Arc<DevTools> {
+    /// The tools for a server listening on `addr`; `hosts` are the site's
+    /// public addresses (URLs or host names), whose host names are also
+    /// accepted in `Host`.
+    pub fn new(
+        site: &Path,
+        n_plus_one: usize,
+        addr: SocketAddr,
+        hosts: &[String],
+    ) -> Arc<DevTools> {
+        let exposed = !addr.ip().is_loopback();
+        let token = exposed.then(|| {
+            let mut b = [0u8; 32];
+            getrandom::getrandom(&mut b).expect("the operating system's random source");
+            b.iter().fold(String::with_capacity(64), |mut s, x| {
+                let _ = write!(s, "{x:02x}");
+                s
+            })
+        });
+        let hosts = hosts
+            .iter()
+            .filter_map(|h| {
+                let h = h.trim();
+                let h = h.split_once("://").map_or(h, |(_, rest)| rest);
+                let authority = h.split(['/', '?', '#']).next().unwrap_or("");
+                let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+                let name = host_name(authority);
+                (!name.is_empty()).then_some(name)
+            })
+            .collect();
         Arc::new(DevTools {
             site: site.to_path_buf(),
             n_plus_one: n_plus_one.max(2),
+            access: Access {
+                hosts,
+                exposed,
+                token,
+            },
             requests: Mutex::new(VecDeque::new()),
             next: AtomicU64::new(0),
             #[cfg(feature = "mail")]
@@ -84,6 +158,56 @@ impl DevTools {
             #[cfg(feature = "realtime")]
             live_public: Mutex::new(None),
         })
+    }
+
+    /// The address to print for a dev page (`path` under the server's
+    /// `base`, e.g. `http://127.0.0.1:4400`): with the token when one is
+    /// needed.
+    pub fn url(&self, base: &str, path: &str) -> String {
+        match &self.access.token {
+            Some(t) => format!("{base}{path}?token={t}"),
+            None => format!("{base}{path}"),
+        }
+    }
+
+    /// Whether this request may see the tools.
+    pub(crate) fn gate(&self, headers: &HeaderMap, uri: &Uri) -> Gate {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| uri.authority().map(|a| a.as_str().to_string()))
+            .unwrap_or_default();
+        if !self.host_allowed(&host) {
+            return Gate::Closed;
+        }
+        let Some(token) = &self.access.token else {
+            return Gate::Open;
+        };
+        if cookie(headers, TOKEN_COOKIE).is_some_and(|c| same(&c, token)) {
+            return Gate::Open;
+        }
+        let given = uri.query().and_then(|q| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix("token="))
+                .map(str::to_string)
+        });
+        if given.is_some_and(|g| same(&g, token)) {
+            return Gate::Enter(uri.path().to_string());
+        }
+        Gate::Closed
+    }
+
+    fn host_allowed(&self, host: &str) -> bool {
+        let name = host_name(host);
+        if name == "localhost" || self.access.hosts.contains(&name) {
+            return true;
+        }
+        let ip = name.trim_start_matches('[').trim_end_matches(']');
+        match ip.parse::<IpAddr>() {
+            Ok(ip) => ip.is_loopback() || self.access.exposed,
+            Err(_) => false,
+        }
     }
 
     /// Capture this mailer's messages (instead of sending them) and preview
@@ -127,7 +251,9 @@ impl DevTools {
                 "/_engine/dev/mail/templates/{name}/html",
                 get(template_html),
             );
-        r.with_state(self.clone())
+        // Every page behind the gate, whatever layer wraps the router.
+        r.layer(axum::middleware::from_fn_with_state(self.clone(), guard))
+            .with_state(self.clone())
     }
 
     fn keep(&self, r: Recorded) -> Arc<Recorded> {
@@ -146,6 +272,68 @@ impl DevTools {
     }
 }
 
+/// A host name from a `Host` value: lower case, without the port; an IPv6
+/// address keeps its brackets.
+fn host_name(host: &str) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    if let Some(rest) = h.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((ip, _)) => format!("[{ip}]"),
+            None => String::new(),
+        };
+    }
+    match h.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name.to_string(),
+        _ => h,
+    }
+}
+
+/// The value of cookie `name`.
+fn cookie(h: &HeaderMap, name: &str) -> Option<String> {
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| {
+            let (k, v) = c.trim().split_once('=')?;
+            (k == name).then(|| v.to_string())
+        })
+}
+
+/// Compare two secrets without leaking where they differ.
+fn same(a: &str, b: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// The pages' gate: a `404` (what `engine serve` answers there) unless
+/// [`DevTools::gate`] opens.
+async fn guard(
+    State(t): State<Arc<DevTools>>,
+    req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    match t.gate(req.headers(), req.uri()) {
+        Gate::Open => next.run(req).await,
+        Gate::Closed => StatusCode::NOT_FOUND.into_response(),
+        Gate::Enter(path) => {
+            let token = t.access.token.as_deref().unwrap_or_default();
+            let mut r = StatusCode::SEE_OTHER.into_response();
+            if let Ok(v) = HeaderValue::from_str(&path) {
+                r.headers_mut().insert(header::LOCATION, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&format!(
+                "{TOKEN_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
+            )) {
+                r.headers_mut().insert(header::SET_COOKIE, v);
+            }
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }
+    }
+}
+
 // ----- the layer ---------------------------------------------------------------
 
 async fn layer(
@@ -154,9 +342,14 @@ async fn layer(
     next: axum::middleware::Next,
 ) -> Response {
     let path = req.uri().path().to_string();
+    // The pages have their own gate (`guard`).
     if path.starts_with("/_engine/dev") || path == "/_engine/reload" {
         return next.run(req).await;
     }
+    // Everything this layer adds (error detail, suggestions, the overlay)
+    // only for a request that may see the tools; others get the response
+    // `engine serve` would give.
+    let shown = t.gate(req.headers(), req.uri()) == Gate::Open;
     let method = req.method().clone();
     let uri = req.uri().to_string();
     let query = req.uri().query().map(str::to_string);
@@ -186,6 +379,9 @@ async fn layer(
         error,
     });
     print_request(&t, &rec);
+    if !shown {
+        return resp;
+    }
 
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         return if wants_html {
@@ -1063,5 +1259,188 @@ mod tests {
             esc("<a href=\"x\">&'"),
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
         );
+    }
+
+    // ----- the access gate -------------------------------------------------------
+
+    use tower::ServiceExt;
+
+    fn tools(listen: &str) -> Arc<DevTools> {
+        DevTools::new(
+            Path::new("/nonexistent-site"),
+            5,
+            listen.parse().unwrap(),
+            &["https://www.example.org:8443/base/".to_string()],
+        )
+    }
+
+    async fn get(app: &Router, uri: &str, host: &str, cookie: Option<&str>) -> Response {
+        let mut b = axum::http::Request::builder()
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::ACCEPT, "text/html");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        app.clone()
+            .oneshot(b.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn body(r: Response) -> String {
+        String::from_utf8(
+            axum::body::to_bytes(r.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn host_names() {
+        assert_eq!(host_name("LocalHost:4400"), "localhost");
+        assert_eq!(host_name("[::1]:4400"), "[::1]");
+        assert_eq!(host_name("[::1]"), "[::1]");
+        assert_eq!(host_name("127.0.0.1"), "127.0.0.1");
+        assert_eq!(host_name("example.org:x"), "example.org:x");
+        let t = tools("127.0.0.1:4400");
+        assert_eq!(t.access.hosts, vec!["www.example.org".to_string()]);
+        assert!(t.access.token.is_none());
+        let t = tools("0.0.0.0:4400");
+        assert_eq!(t.access.token.as_ref().map(String::len), Some(64));
+        assert_ne!(t.access.token, tools("0.0.0.0:4400").access.token);
+    }
+
+    #[tokio::test]
+    async fn dev_pages_answer_only_local_and_own_host_names() {
+        let t = tools("127.0.0.1:4400");
+        let app = t.router();
+        for host in [
+            "localhost:4400",
+            "127.0.0.1:4400",
+            "127.0.0.2",
+            "[::1]:4400",
+            "www.example.org",
+            "WWW.EXAMPLE.ORG:8443",
+        ] {
+            let r = get(&app, "/_engine/dev/", host, None).await;
+            assert_eq!(r.status(), StatusCode::OK, "{host}");
+        }
+        // DNS rebinding: an attacker's name pointing at 127.0.0.1; and an
+        // address beyond loopback, which a loopback server never needs.
+        for host in [
+            "attacker.example:4400",
+            "localhost.attacker.example",
+            "192.168.1.5:4400",
+            "",
+        ] {
+            let r = get(&app, "/_engine/dev/", host, None).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{host}");
+            let r = get(&app, "/_engine/dev/requests/1", host, None).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{host}");
+            assert!(body(r).await.is_empty(), "{host}");
+        }
+        // A token means nothing on loopback (none is made).
+        let r = get(&app, "/_engine/dev/?token=x", "localhost", None).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn beyond_loopback_the_pages_need_the_token() {
+        let t = tools("0.0.0.0:4400");
+        let token = t.access.token.clone().unwrap();
+        let app = t.router();
+        let r = get(&app, "/_engine/dev/", "localhost:4400", None).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let wrong = format!("{}x", &token[..63]);
+        let r = get(
+            &app,
+            &format!("/_engine/dev/?token={wrong}"),
+            "localhost",
+            None,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = get(
+            &app,
+            &format!("/_engine/dev/?token={token}"),
+            "192.168.1.5:4400",
+            None,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert_eq!(r.headers()[header::LOCATION], "/_engine/dev/");
+        let set = r.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            set.starts_with(&format!("{TOKEN_COOKIE}={token};"))
+                && set.contains("HttpOnly")
+                && set.contains("SameSite=Strict"),
+            "{set}"
+        );
+        let jar = format!("theme=dark; {TOKEN_COOKIE}={token}");
+        for host in [
+            "192.168.1.5:4400",
+            "[fe80::1]:4400",
+            "localhost",
+            "www.example.org",
+        ] {
+            let r = get(&app, "/_engine/dev/", host, Some(&jar)).await;
+            assert_eq!(r.status(), StatusCode::OK, "{host}");
+        }
+        // The cookie does not open the pages under another name.
+        let r = get(&app, "/_engine/dev/", "attacker.example", Some(&jar)).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = get(
+            &app,
+            "/_engine/dev/",
+            "localhost",
+            Some(&format!("{TOKEN_COOKIE}=x")),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert!(
+            t.url("http://0.0.0.0:4400", "/_engine/dev/")
+                .ends_with(&token)
+        );
+    }
+
+    #[tokio::test]
+    async fn error_detail_only_for_who_may_see_the_tools() {
+        async fn fails() -> Response {
+            let mut r =
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error\n").into_response();
+            r.extensions_mut()
+                .insert(ErrorDetail(Arc::new(anyhow::anyhow!(
+                    "secret detail from the database"
+                ))));
+            r
+        }
+        for (listen, host, cookie, shown) in [
+            ("127.0.0.1:4400", "localhost:4400", None, true),
+            ("127.0.0.1:4400", "attacker.example:4400", None, false),
+            ("0.0.0.0:4400", "localhost:4400", None, false),
+            ("0.0.0.0:4400", "localhost:4400", Some(true), true),
+        ] {
+            let t = tools(listen);
+            let app = (t.layer())(Router::new().route("/x", axum::routing::get(fails)));
+            let jar = cookie.map(|_| format!("{TOKEN_COOKIE}={}", t.access.token.clone().unwrap()));
+            let r = get(&app, "/x", host, jar.as_deref()).await;
+            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let b = body(r).await;
+            assert_eq!(b.contains("secret detail"), shown, "{listen} {host}: {b}");
+            if !shown {
+                assert_eq!(b, "Internal Server Error\n");
+            }
+            // 404 suggestions likewise.
+            let r = get(&app, "/nothing/", host, jar.as_deref()).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                body(r).await.contains("nothing at"),
+                shown,
+                "{listen} {host}"
+            );
+        }
     }
 }

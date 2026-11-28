@@ -42,8 +42,17 @@ pub fn run(site: &Path, addr: SocketAddr, o: DevOptions) -> Result<()> {
     // setting of the site's turns them on (DECISIONS.md, "Dev server
     // tools").
     engine_core::dev::enable_for_engine_dev();
-    let tools = crate::devtools::DevTools::new(&site, n_plus_one);
     let (cfg, _) = builder::load_config(&site)?;
+    // The site's own host names are accepted in `Host` besides localhost
+    // and loopback addresses (DECISIONS.md, "Dev server tools").
+    let hosts: Vec<String> = std::env::var("ENGINE_PUBLIC_URL")
+        .ok()
+        .into_iter()
+        .chain([cfg.site.base_url.clone()])
+        .filter(|h| !h.is_empty())
+        .collect();
+    let tools = crate::devtools::DevTools::new(&site, n_plus_one, addr, &hosts);
+    let base = format!("http://{addr}");
     let opts = BuildOptions {
         output: None,
         drafts,
@@ -97,7 +106,10 @@ pub fn run(site: &Path, addr: SocketAddr, o: DevOptions) -> Result<()> {
             Err(e) => eprintln!("build failed: {e:#}"),
         }
         std::fs::create_dir_all(&output)?;
-        println!("Dev tools at http://{addr}/_engine/dev/ (queries, errors, mail)");
+        println!(
+            "Dev tools at {} (queries, errors, mail)",
+            tools.url(&base, "/_engine/dev/")
+        );
         let (version, _) = watch::channel(0u64);
         crate::server::serve(
             &site,
@@ -166,8 +178,9 @@ pub fn run(site: &Path, addr: SocketAddr, o: DevOptions) -> Result<()> {
     });
 
     println!(
-        "Dev server at http://{addr}/ (watching {}; Ctrl+C to stop)",
-        site.display()
+        "Dev server at {base}/ (watching {}; Ctrl+C to stop); tools at {}",
+        site.display(),
+        tools.url(&base, "/_engine/dev/")
     );
     crate::runtime()?.block_on(serve::serve(
         ServeConfig {

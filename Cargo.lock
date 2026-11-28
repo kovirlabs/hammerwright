@@ -787,14 +787,17 @@ dependencies = [
  "engine-realtime",
  "engine-s3",
  "engine-search",
+ "getrandom 0.2.17",
  "include_dir",
  "minijinja",
  "notify",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "tokio",
  "toml",
+ "tower",
 ]
 
 [[package]]

@@ -18,9 +18,39 @@ The tools exist only under `engine dev`. They are switched on by the
 command, never by a setting: nothing in `site.toml`, the environment or the
 site's code can switch them on for `engine serve`, which answers exactly
 as it always has (a bare `500`, the error in the log; see
-[deployment](/docs/deployment/)). `engine dev` listens on `127.0.0.1` by
-default; its pages show queries and errors, so do not expose it with
-`--host 0.0.0.0` on a network you do not trust.
+[deployment](/docs/deployment/)).
+
+## Who can see the tools
+
+Captured mail holds sign-in and password-reset links, a request's page its
+queries and headers, an error page the error and the template's source.
+So the tools answer only a browser on this machine or on the site's own
+address:
+
+- **The `Host` must be local or the site's.** The pages under
+  `/_engine/dev/`, the error detail of a `500`, the routes suggested on a
+  `404`, the explanation of a refused live region and the overlay are given
+  only to requests whose `Host` is `localhost`, a loopback address
+  (`127.0.0.1`, `[::1]`), any port, or the host of `ENGINE_PUBLIC_URL` or
+  `[site] base_url`. Anything else gets what `engine serve` answers (a
+  `404` for the dev pages, a bare `500`). This is what stops *DNS
+  rebinding*: a page on another site that points its own name at
+  `127.0.0.1` cannot read the tools.
+- **Beyond loopback, a token too.** `engine dev` listens on `127.0.0.1` by
+  default. With `--host 0.0.0.0` (or any address that is not loopback) the
+  tools also need a random token made for this run, and an address
+  (`http://192.168.1.5:4400/`) is accepted as `Host`. The terminal prints
+  the tools' address with it:
+
+  ```text
+  Dev tools at http://0.0.0.0:4400/_engine/dev/?token=3f9c... (queries, errors, mail)
+  ```
+
+  Opening that address sets a cookie (`HttpOnly`, `SameSite=Strict`) and
+  drops the token from the address bar, so links between the pages and
+  the error pages of the site work in that browser. A new run makes a new
+  token. The site itself is still served to anyone who can reach the
+  address; only expose `engine dev` on a network you trust.
 
 ## Every request's queries
 

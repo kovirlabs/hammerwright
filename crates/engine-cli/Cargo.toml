@@ -94,6 +94,11 @@ engine-realtime = { workspace = true, optional = true }
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
+# `engine dev`'s per-run token for its tools when it listens beyond
+# loopback (random, compared in constant time). Already in the tree
+# (engine-core's `request`, engine-auth).
+getrandom = "0.2"
+subtle = "2"
 include_dir.workspace = true
 minijinja.workspace = true
 notify.workspace = true
@@ -104,5 +109,7 @@ toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Driving routers without a socket in unit tests (dev tools' access gate).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # The bucket end-to-end test (tests/s3.rs) reads the bucket with it.
 engine-s3.workspace = true

@@ -247,6 +247,35 @@ fn scenario(db: &str) {
             list.contains("/_engine/dev/mail/templates/form_receipt"),
             "{list}"
         );
+
+        // Under another name (DNS rebinding: an attacker's name pointed at
+        // 127.0.0.1), nothing of the tools: the pages are a 404 and an
+        // error is `engine serve`'s bare 500. The site's own host
+        // (ENGINE_PUBLIC_URL) and loopback addresses are fine.
+        let evil = [("Accept", "text/html"), ("Host", "rebind.attacker.test")];
+        for p in [
+            "/_engine/dev/",
+            "/_engine/dev/mail/",
+            "/_engine/dev/requests/1",
+        ] {
+            let r = b.request("GET", p, None, &evil);
+            assert_eq!(r.status, 404, "{p}: {}", r.body);
+            assert!(!r.body.contains("engine dev"), "{p}: {}", r.body);
+        }
+        let r = b.request("GET", "/broken/", None, &evil);
+        assert_eq!(r.status, 500);
+        assert_eq!(r.body, "This page could not be rendered.\n");
+        let r = b.request("GET", "/many/", None, &evil);
+        assert!(!r.body.contains("Hammerwright dev tools"), "{}", r.body);
+        let own = format!("127.0.0.1:{port}");
+        let r = b.request("GET", "/_engine/dev/", None, &[("Host", own.as_str())]);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(
+            server.log().contains("Dev tools at http://127.0.0.1:"),
+            "no token on loopback: {}",
+            server.log()
+        );
+        assert!(!server.log().contains("?token="), "{}", server.log());
     }
 
     // `engine serve`: the same site answers exactly as before, without any
