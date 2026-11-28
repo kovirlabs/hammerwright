@@ -15,6 +15,7 @@ engine generate type event starts:date! format:select:talk|workshop summary:mark
 engine generate route /about/team/ --title "Our team"
 engine generate form rsvp email:email! guests:number
 engine generate mailer reminder when:string
+engine generate seed demo       # seed/demo.toml: an example item per content type
 engine generate app              # make the site its own Rust crate
 engine generate handler hello    # these three need an app crate
 engine generate handler signup --method post --path /signups/
@@ -57,6 +58,7 @@ required, and `arg` is what the type needs:
 | `generate type <name> [fields]` | `types/<name>.toml`; `templates/<name>.html` (an item) and `templates/<plural>.html` (the list, with `list_items`); two `publish` routes in `site.toml`, `/<plural>/` and `/<plural>/{slug}/`; the migration (`migrations/postgres/NNNN_types_<name>.sql`, exactly as `engine types sync` writes it) |
 | `generate route <path>` | a `[[routes]]` entry and its template (`--template` names an existing one to use instead; `--mode`, `--title`) |
 | `generate form <name> [fields]` | `forms/<name>.toml` (with spam limits), `templates/<name>.html` with the form component, a `request` route at `/<name>/` |
+| `generate seed <name> [--type t]... [--sql]` | `seed/<name>.toml` with one example item of each content type (or the `--type` ones), every field filled in or commented; `--sql` writes `seed/<name>.sql` instead. Run by `engine db seed` ([seeds](/docs/console/#seeds-development-data)) |
 | `generate mailer <name> [fields]` | `templates/mail/<name>.txt` and `.html`; in an app crate also `src/mailers/<name>.rs`: a `send` function and a data struct, with a test that renders the templates |
 | `generate app` | `Cargo.toml`, `src/lib.rs` (the `App` with the registrations), `src/main.rs`, `tests/app.rs`, `/target/` in `.gitignore` |
 | `generate handler <name>` | `src/handlers/<name>.rs` registered with `App::route`, `tests/handler_<name>.rs`; for `GET` (the default) a template it renders, for `--method post\|put\|patch\|delete` a JSON handler with the same-origin check |

@@ -756,3 +756,108 @@ pub async fn check(db: &Db, sql: &str) -> Result<(), sqlx::Error> {
         .await
         .map(|_| ())
 }
+
+// ----- the console -------------------------------------------------------------
+
+/// What one statement of console input gave: its columns and rows (values
+/// as PostgreSQL prints them, `None` for `NULL`), or the rows it changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// Empty for a statement that returns no rows.
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub rows_affected: u64,
+}
+
+/// Run `engine console` input on a held connection, as `psql` does: the
+/// simple query protocol (several statements allowed; every value in
+/// PostgreSQL's text form, whatever its type), one [`Outcome`] per
+/// statement. The connection keeps its session (`SET`, temporary tables,
+/// an open transaction) between calls.
+///
+/// `read_only`: the input must be one statement (it is prepared first,
+/// which PostgreSQL refuses for several), and it runs in a `READ ONLY`
+/// transaction that is rolled back, so it cannot change data or end that
+/// transaction early.
+pub async fn console(
+    conn: &mut Conn,
+    sql: &str,
+    read_only: bool,
+) -> Result<Vec<Outcome>, sqlx::Error> {
+    use sqlx::{Executor as _, Row as _, SqlSafeStr as _, ValueRef as _};
+    if conn.conn.is_none() {
+        conn.conn = Some(pg_checkout(&conn.pool, &conn.health).await?);
+    }
+    let c = &mut **conn.conn.as_mut().expect("just filled");
+    let text = sql.trim().trim_end_matches(';').trim();
+    if read_only {
+        c.prepare(sql_text(text).into_sql_str()).await?;
+        sqlx::raw_sql(sql_text("BEGIN READ ONLY"))
+            .execute(&mut *c)
+            .await?;
+    }
+    let mut out = Vec::new();
+    let mut cur = Outcome {
+        columns: Vec::new(),
+        rows: Vec::new(),
+        rows_affected: 0,
+    };
+    let result = {
+        let stream = sqlx::raw_sql(sql_text(text)).fetch_many(&mut *c);
+        let mut stream = std::pin::pin!(stream);
+        loop {
+            let next =
+                std::future::poll_fn(|cx| futures_core::Stream::poll_next(stream.as_mut(), cx))
+                    .await;
+            match next {
+                None => break Ok(()),
+                Some(Err(e)) => break Err(e),
+                Some(Ok(sqlx::Either::Left(done))) => {
+                    cur.rows_affected = done.rows_affected();
+                    out.push(std::mem::replace(
+                        &mut cur,
+                        Outcome {
+                            columns: Vec::new(),
+                            rows: Vec::new(),
+                            rows_affected: 0,
+                        },
+                    ));
+                }
+                Some(Ok(sqlx::Either::Right(row))) => {
+                    if cur.columns.is_empty() {
+                        cur.columns = row
+                            .columns()
+                            .iter()
+                            .map(|c| sqlx::Column::name(c).to_string())
+                            .collect();
+                    }
+                    let mut values = Vec::with_capacity(row.len());
+                    for i in 0..row.len() {
+                        let v = row.try_get_raw(i)?;
+                        values.push(if v.is_null() {
+                            None
+                        } else {
+                            Some(
+                                v.as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|_| "(not text)".into()),
+                            )
+                        });
+                    }
+                    cur.rows.push(values);
+                }
+            }
+        }
+    };
+    if read_only {
+        let _ = sqlx::raw_sql(sql_text("ROLLBACK")).execute(&mut *c).await;
+    }
+    if result
+        .as_ref()
+        .is_err_and(|e| crate::health::disconnect(e).is_some())
+        && let Some(mut c) = conn.conn.take()
+    {
+        c.close_on_drop();
+    }
+    result.map(|()| out)
+}

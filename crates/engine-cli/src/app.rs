@@ -160,6 +160,20 @@ impl App {
         self
     }
 
+    /// Put the registrations in place without running the command line:
+    /// for a test of a site crate that uses the engine as a library
+    /// ([`crate::fixtures::FixtureDb`] needs the crate's migrations, a test
+    /// client its handlers). The first install of a process wins; later
+    /// ones are ignored (a test binary installs the same `app()` in every
+    /// test). Refused registrations are an error.
+    pub fn install(self) -> Result<()> {
+        if !self.errors.is_empty() {
+            anyhow::bail!("{}", self.errors.join("; "));
+        }
+        let _ = REGISTRY.set(self.reg);
+        Ok(())
+    }
+
     /// Run the command line: the engine's commands plus the site's. Any
     /// registration that was refused (a reserved path, a duplicate name...)
     /// is reported here and nothing runs.
@@ -282,6 +296,35 @@ mod server_side {
         dyn Fn(Context, Arc<engine_publish::PublishReport>) -> BoxFuture<Result<()>> + Send + Sync,
     >;
 
+    /// A seed function of the site (`App::seed`).
+    pub(crate) type SeedFn = Arc<dyn Fn(SeedContext) -> SeedFuture + Send + Sync>;
+    pub(crate) type SeedFuture = std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+
+    /// What a seed function gets.
+    pub struct SeedContext {
+        db: Db,
+        site: std::path::PathBuf,
+    }
+
+    impl SeedContext {
+        pub(crate) fn new(db: Db, site: &Path) -> SeedContext {
+            SeedContext {
+                db,
+                site: site.to_path_buf(),
+            }
+        }
+
+        /// The site's database (migrations applied).
+        pub fn db(&self) -> &Db {
+            &self.db
+        }
+
+        /// The site folder.
+        pub fn site(&self) -> &Path {
+            &self.site
+        }
+    }
+
     /// A hook after an accepted form post.
     #[cfg(feature = "forms")]
     pub(crate) type FormHook =
@@ -353,6 +396,8 @@ mod server_side {
         pub(crate) routes: Vec<AppRoute>,
         pub(crate) queries: Arc<BTreeMap<String, NamedQuery>>,
         pub(crate) migrations: Vec<Migration>,
+        /// `engine db seed`'s functions, in registration order.
+        pub(crate) seeds: Vec<(String, SeedFn)>,
         #[cfg(feature = "jobs")]
         pub(crate) jobs: Vec<(String, JobFn)>,
         #[cfg(feature = "publish")]
@@ -442,12 +487,36 @@ mod server_side {
                 name.to_string(),
                 NamedQuery {
                     name: name.to_string(),
+                    body: body.to_string(),
                     // One JSON object per row, in the query's order (a
                     // plain projection of the subquery keeps its order).
                     sql: format!("SELECT to_jsonb(q) FROM ({body}) AS q"),
                     tags: parsed,
                 },
             );
+            self
+        }
+
+        /// A seed function for `engine db seed`, run after the site's
+        /// `seed/*.toml` and `seed/*.sql`, in registration order. Like the
+        /// files, it must be safe to run again (`INSERT ... ON CONFLICT DO
+        /// NOTHING`): seeds run whenever a developer wants data.
+        pub fn seed<F, Fut>(mut self, name: &str, f: F) -> Self
+        where
+            F: Fn(SeedContext) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<()>> + Send + 'static,
+        {
+            if name.is_empty() {
+                self.errors.push("seed: give it a name".into());
+            } else if self.reg.server.seeds.iter().any(|(n, _)| n == name) {
+                self.errors
+                    .push(format!("seed `{name}` is registered twice"));
+            }
+            let f = Arc::new(f);
+            self.reg.server.seeds.push((
+                name.to_string(),
+                Arc::new(move |cx| -> SeedFuture { Box::pin(f(cx)) }),
+            ));
             self
         }
 
@@ -1013,6 +1082,8 @@ mod server_side {
     #[derive(Debug, Clone)]
     pub(crate) struct NamedQuery {
         name: String,
+        /// As registered (for the console's `\queries`).
+        body: String,
         /// Wrapped: one `jsonb` per row.
         sql: String,
         tags: Vec<CacheTag>,
@@ -1031,6 +1102,46 @@ mod server_side {
                 .await
                 .with_context(|| format!("query `{}`", self.name))
         }
+    }
+
+    /// The named queries as (name, SQL), for the console.
+    pub(crate) fn query_names() -> Vec<(String, String)> {
+        super::registry()
+            .server
+            .queries
+            .values()
+            .map(|q| (q.name.clone(), q.body.clone()))
+            .collect()
+    }
+
+    /// Run a named query (the console's `\query`); `read_only` in a
+    /// `READ ONLY` transaction that is rolled back.
+    pub(crate) async fn run_named(
+        db: &Db,
+        name: &str,
+        args: Vec<Arg>,
+        read_only: bool,
+    ) -> Result<Vec<serde_json::Value>> {
+        let q = super::registry().server.queries.get(name).with_context(|| {
+            format!("no query named `{name}` (\\queries lists them; an app crate registers them with App::query)")
+        })?;
+        if !read_only {
+            return q.run(db, args).await;
+        }
+        let mut tx = db.begin().await?;
+        engine_db::query("SET TRANSACTION READ ONLY")
+            .execute(&mut tx)
+            .await?;
+        let mut sq = engine_db::sql::query(q.sql.as_str()).named(format!("App::query(\"{name}\")"));
+        for a in args {
+            sq = sq.bind(a);
+        }
+        let rows = sq
+            .scalars::<serde_json::Value>(&mut tx)
+            .await
+            .with_context(|| format!("query `{name}`"))?;
+        drop(tx);
+        Ok(rows)
     }
 
     /// A template value as a bound argument.

@@ -4508,3 +4508,74 @@ passed, CI was green.
   the idle exit is not held up by them. No retry, no sleep. Tests:
   `connections_taken_while_starting_are_answered_after_the_start`,
   `idle_exit_is_not_held_up_by_an_early_connection` (engine-core).
+
+### Console, seeds and fixtures (2026-11-28)
+Roadmap v0.8, "Developer experience": "`engine console` (query and content
+shell) ... seeds, fixtures". The test client and factories are the next
+task.
+- **`engine console` is SQL plus `\` commands, psql's shape.** SQL runs
+  when a line ends with `;` (no SQL lexer: a dollar-quoted body with `;`
+  at a line end would run early; the console is for queries, not for
+  writing functions). It runs through `engine_db::sql::console` on one
+  connection held for the session, with the **simple query protocol**:
+  several statements per input, and every value arrives in PostgreSQL's
+  own text form whatever its type, so the console needs no decoder per
+  type (the extended protocol would give binary values and need one).
+  Zero-row results show no header (the simple protocol's row description
+  is not exposed by sqlx without rows): "(0 rows)".
+- **Content commands reuse `engine content`'s clap definitions and code**
+  (`cms::content_with`, split out of `content_cmd`), so the console and the
+  command line take the same arguments and run the same store calls as the
+  admin: validation, optimistic locking, revisions, the change-log trigger
+  (publish, live regions and `on_publish` hooks then fire in the serving
+  process, as for any save). `publish`/`unpublish` were added to `engine
+  content` for both.
+- **Timing reuses `engine dev`'s query log.** `engine_core::dev` gained
+  `enable_for_console` (doc-hidden, called only by `engine console`, which
+  serves nothing) and `on_thread(log, f)`; each content command or named
+  query runs with a `RequestLog` on the thread, and the console prints its
+  queries with their times. SQL inputs are timed as a whole.
+- **`--read-only`:** each SQL input is first *prepared* (PostgreSQL
+  refuses to prepare several statements, so `COMMIT; DELETE ...` cannot
+  smuggle a second one), then run between `BEGIN READ ONLY` and
+  `ROLLBACK`. Content commands that write are refused before the store is
+  called; named queries run in a `READ ONLY` transaction. Documented: a
+  read-only role is the guarantee beyond the console.
+- **No line editor.** rustyline and reedline pull in terminal and Unix
+  crates (nix, fd-lock, unicode tables) for every binary; the console reads
+  plain standard input, appends inputs to `.engine/console_history`
+  (`\history`) and the docs name `rlwrap`. Non-interactive (stdin not a
+  terminal, or `-c`): no prompt, the first error exits 1.
+- **Seeds keep the `seed/` folder** that `engine content seed` and the
+  examples already use (the roadmap's wording said `seeds/`; two folders
+  for one thing would confuse). `engine db seed` runs `seed/*.toml`
+  (content, existing slug skipped), then `seed/*.sql` in name order (each in
+  a transaction), then `App::seed` functions in registration order. SQL and
+  functions are run every time and must be written to be re-runnable
+  (`ON CONFLICT DO NOTHING`), like Rails' `seeds.rb`; tracking applied seed
+  files in a table would make "edit the seed, run it again" not work and
+  needs a migration. Content first: SQL can refer to content by slug, never
+  the other way round.
+- **Fixtures share the format, not the contract.** `fixtures/<name>/`
+  holds the same `.toml` and `.sql` files; loading applies every migration,
+  then the content with `Existing::Fail` (a fixture is the whole data set:
+  an existing item means the database was not fresh), then the SQL. On a
+  fresh database ids and data are the same every time (the test loads the
+  same fixture twice and compares). `engine db fixtures load` refuses a
+  database that already holds content (`--force`). In Rust,
+  `engine_cli::fixtures::FixtureDb::create(site, name)` builds on
+  `engine_db::testing::TestDb` (skipped without
+  `ENGINE_TEST_DATABASE_URL`, panics on a bad fixture: it is for tests) and
+  gives `db()` and `url()`, which is what the next task's test client
+  needs to drive the app's router or its binary.
+- **`App::install()`** puts an app crate's registrations (migrations,
+  queries, seeds, handlers) in the process-wide registry without the
+  command line, first install wins; `FixtureDb` needs the crate's
+  migrations, and a test client its handlers.
+- **`engine generate seed`** writes one example item per content type in
+  dependency order (relations, blocks, media and tokens as comments), or an
+  SQL template with `--sql`.
+- **Not designed out:** factories can be functions over `SeedContext`/the
+  store, registered like seeds; fixtures may later take app functions
+  (`App::fixture`) if a data set needs Rust; the test client can take a
+  `FixtureDb` and `app::router`.

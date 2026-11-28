@@ -276,6 +276,28 @@ fn scenario(db: &str) -> (Server, tempfile::TempDir) {
     assert!(out.contains("1 signup(s)"), "{out}");
     assert!(out.contains("ann@example.org"), "{out}");
 
+    // The seed function, twice (it is safe to run again), and the console
+    // with the crate's named queries.
+    for _ in 0..2 {
+        let out = run(db, &["db", "seed", "--site", s]);
+        assert!(out.contains("ran seed function `signups`"), "{out}");
+    }
+    let out = run(
+        db,
+        &[
+            "console",
+            "--site",
+            s,
+            "--read-only",
+            "-c",
+            "\\query signup_count",
+            "-c",
+            "\\queries",
+        ],
+    );
+    assert!(out.contains(" n\n---\n 2\n(1 row"), "{out}");
+    assert!(out.contains("recent_signups: SELECT id, email"), "{out}");
+
     // Engine routes are untouched.
     assert_eq!(http(port, "GET", "/account/login/", None).0, 200);
     (server, tmp)

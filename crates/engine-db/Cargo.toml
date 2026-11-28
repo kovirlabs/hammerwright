@@ -13,6 +13,9 @@ anyhow.workspace = true
 serde.workspace = true
 sha2.workspace = true
 chrono = { workspace = true }
+# Reading `engine console`'s results statement by statement (sqlx's
+# stream; already in the tree through sqlx).
+futures-core = "0.3"
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["chrono", "postgres", "tls-rustls-ring-webpki"] }
 thiserror.workspace = true

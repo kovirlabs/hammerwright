@@ -9,6 +9,31 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- `engine console`: a shell on the site's PostgreSQL. SQL (ended by `;`)
+  on one held session, printed as tables with row counts and time;
+  `\content` runs the `engine content` commands through the admin's store
+  and lists the queries each ran (the dev query log); `\query` / `\queries`
+  run an app crate's named queries; `\types`, `\tables`, `\timing`,
+  `\history`. `-c` (repeatable) and standard input for scripts (the first
+  error exits 1); `--read-only` runs each input as one statement in a
+  rolled-back `READ ONLY` transaction and refuses content changes. Plain
+  standard input, no line-editor dependency. Docs: "Console, seeds and
+  fixtures".
+- `engine db seed`: `seed/*.toml` (content, existing items skipped),
+  `seed/*.sql` (each in a transaction) and an app crate's
+  `App::seed(name, f)` functions, safe to run again.
+- Fixtures: `fixtures/<name>/` with the same `.toml` and `.sql` files,
+  loaded into a fresh database (every migration applied; an existing item is
+  an error) by `engine db fixtures load [name]` (`list`) and, in Rust tests,
+  `engine_cli::fixtures::FixtureDb::create(site, name)` on a throwaway
+  database; `engine_cli::fixtures::{load, seed}` for a database you have.
+  `App::install()` puts an app crate's registrations in place for such
+  tests without running the command line.
+- `engine generate seed <name> [--type t] [--sql]`.
+- `engine content publish|unpublish <type> [key]`.
+- `engine_db::sql::console` (simple-protocol statements with text values),
+  `engine_content::seed::seed_from` with `Existing::{Skip, Fail}`,
+  `engine_core::dev::on_thread`.
 - Dev server tools (`engine dev`): a site with a database is now served by
   the same server as `engine serve` (request pages, accounts, forms, the
   admin, job workers, live regions, an app crate's handlers) with rebuilds

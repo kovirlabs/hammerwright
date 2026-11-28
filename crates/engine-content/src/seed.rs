@@ -39,11 +39,20 @@ pub struct SeedReport {
     pub skipped: Vec<(String, String)>,
 }
 
-pub async fn seed_dir(store: &Store, site: &Path, author: Option<&str>) -> Result<SeedReport> {
-    let dir = site.join("seed");
+/// What to do with an entry whose item already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    /// Leave it (seeds: run again and again).
+    Skip,
+    /// Fail (fixtures: the data set is loaded whole into a fresh database).
+    Fail,
+}
+
+/// `dir/*.toml`, in name order.
+fn toml_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
     if dir.is_dir() {
-        for e in std::fs::read_dir(&dir)? {
+        for e in std::fs::read_dir(dir)? {
             let p = e?.path();
             if p.extension().is_some_and(|x| x == "toml") {
                 files.push(p);
@@ -51,9 +60,27 @@ pub async fn seed_dir(store: &Store, site: &Path, author: Option<&str>) -> Resul
         }
     }
     files.sort();
-    if files.is_empty() {
+    Ok(files)
+}
+
+/// `engine content seed`: `seed/*.toml`, existing items skipped; an error
+/// when there is none.
+pub async fn seed_dir(store: &Store, site: &Path, author: Option<&str>) -> Result<SeedReport> {
+    let dir = site.join("seed");
+    if toml_files(&dir)?.is_empty() {
         bail!("no seed files: add seed/*.toml to {}", site.display());
     }
+    seed_from(store, &dir, author, Existing::Skip).await
+}
+
+/// The content of `dir/*.toml` (none: nothing to do).
+pub async fn seed_from(
+    store: &Store,
+    dir: &Path,
+    author: Option<&str>,
+    existing: Existing,
+) -> Result<SeedReport> {
+    let files = toml_files(dir)?;
     let mut entries: BTreeMap<String, Vec<(String, toml::Table)>> = BTreeMap::new();
     for f in &files {
         let text = std::fs::read_to_string(f)?;
@@ -134,6 +161,12 @@ pub async fn seed_dir(store: &Store, site: &Path, author: Option<&str>) -> Resul
                 }
             };
             if let Some(s) = probe {
+                if existing == Existing::Fail {
+                    bail!(
+                        "{what}: {type_name} `{s}` already exists (a fixture is loaded into a \
+                         fresh database)"
+                    );
+                }
                 report.skipped.push((type_name.clone(), s));
                 continue;
             }

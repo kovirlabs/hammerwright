@@ -11,6 +11,7 @@
 //!   `signup` (used by the handler too);
 //! * a job, `signup.welcome`, on the engine's PostgreSQL queue;
 //! * a hook after each publish batch, logging the pages it wrote;
+//! * a seed function for `db seed` (one signup to work with);
 //! * a command, `signups`, printing the latest signups;
 //! * the site's own tables, as a migration embedded in the binary.
 
@@ -51,6 +52,16 @@ fn app() -> App {
             &["c:signups"],
         )
         .job("signup.welcome", welcome)
+        // Development data for `db seed`; safe to run again.
+        .seed("signups", |cx| async move {
+            engine_db::query(
+                "INSERT INTO app_signups (email) VALUES ($1) ON CONFLICT (email) DO NOTHING",
+            )
+            .bind("seed@example.org")
+            .execute(cx.db())
+            .await?;
+            Ok(())
+        })
         .on_publish(|cx: Context, report| async move {
             for path in &report.rendered {
                 engine_db::query("INSERT INTO app_publish_log (path, reason) VALUES ($1, $2)")

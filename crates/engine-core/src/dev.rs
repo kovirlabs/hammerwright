@@ -5,7 +5,9 @@
 //! **Off unless `engine dev` turns it on.** [`enable`] is called by the
 //! `engine dev` command and nothing else: there is no configuration key or
 //! environment variable for it, so a site cannot ship it switched on and
-//! `engine serve` never has it (DECISIONS.md, "Dev server tools"). While it
+//! `engine serve` never has it (DECISIONS.md, "Dev server tools").
+//! `engine console`, which serves nothing, turns on the same query log for
+//! its own commands ([`enable_for_console`]). While it
 //! is off, everything here is one relaxed atomic load: [`enabled`] is
 //! `false`, [`current`] is `None` without touching a task-local, a query
 //! records nothing, and [`attach_error`] keeps nothing.
@@ -28,7 +30,14 @@ pub fn enable_for_engine_dev() {
     ENABLED.store(true, Ordering::Release);
 }
 
-/// Whether this process is `engine dev`.
+/// Turn the query log on for `engine console` (which serves nothing: it
+/// times the queries of its own commands). Only that command calls this.
+#[doc(hidden)]
+pub fn enable_for_console() {
+    ENABLED.store(true, Ordering::Release);
+}
+
+/// Whether this process is `engine dev` (or `engine console`).
 #[inline]
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
@@ -124,6 +133,21 @@ pub fn current() -> Option<Arc<RequestLog>> {
     TASK.try_with(Arc::clone)
         .ok()
         .or_else(|| THREAD.with(|t| t.borrow().clone()))
+}
+
+/// Run `f` with `log` as this thread's log: the queries it runs on this
+/// thread (directly or through `block_on`) are recorded there.
+pub fn on_thread<R>(log: Arc<RequestLog>, f: impl FnOnce() -> R) -> R {
+    let prev = THREAD.with(|t| t.replace(Some(log)));
+    struct Restore(Option<Arc<RequestLog>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            THREAD.with(|t| *t.borrow_mut() = prev);
+        }
+    }
+    let _r = Restore(prev);
+    f()
 }
 
 /// `f` with the current request's log carried along, for work that runs on

@@ -45,10 +45,31 @@ mod components;
     feature = "media",
     feature = "realtime"
 ))]
+mod console;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
 mod db;
 mod dev;
 mod devtools;
 mod doctor;
+/// Seeds and fixtures: data a site declares, loaded into its database
+/// (`engine db seed`, `engine db fixtures load`, [`fixtures::FixtureDb`]
+/// in tests).
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+pub mod fixtures;
 #[cfg(feature = "forms")]
 mod formhooks;
 mod generate;
@@ -157,6 +178,8 @@ use extras;
 /// Commands that need features this build may lack, with the feature.
 const FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("migrate", "db"),
+    ("console", "db"),
+    ("db", "db"),
     ("user", "auth"),
     ("types", "content"),
     ("content", "content"),
@@ -332,6 +355,42 @@ enum Cmd {
         /// List migrations and whether they are applied; change nothing.
         #[arg(long)]
         status: bool,
+    },
+    /// A SQL and content shell on the site's database: SQL with tables and
+    /// timing, `\content` commands through the admin's store, an app
+    /// crate's named queries. `-c` or standard input for scripts.
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    Console {
+        #[command(flatten)]
+        site: SiteArg,
+        /// Run this input and exit (repeatable); otherwise read standard
+        /// input (interactive on a terminal).
+        #[arg(short = 'c', long = "command", value_name = "INPUT")]
+        commands: Vec<String>,
+        /// Refuse changes: each SQL input is one statement in a read-only
+        /// transaction, content changes are refused.
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Development and test data: `seed`, `fixtures load|list`.
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    Db {
+        #[command(subcommand)]
+        cmd: fixtures::DbCmd,
     },
     /// Content types: generate migrations from types/*.toml, list types.
     #[cfg(feature = "content")]
@@ -633,6 +692,36 @@ fn run(cli: Cli) -> Result<ExitCode> {
             feature = "realtime"
         ))]
         Cmd::Migrate { site, status } => db::migrate_cmd(&site.site, status)?,
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Console {
+            site,
+            commands,
+            read_only,
+        } => {
+            return console::run(
+                &site.site,
+                console::ConsoleOptions {
+                    commands,
+                    read_only,
+                },
+            );
+        }
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Db { cmd } => fixtures::db_cmd(cmd)?,
         #[cfg(feature = "content")]
         Cmd::Types { cmd } => return cms::types_cmd(cmd),
         #[cfg(feature = "content")]

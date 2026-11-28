@@ -199,6 +199,10 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine types list` | show types, fields, blocks and vocabularies |
 | `engine migrate [--status]` | apply pending engine and site migrations |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
+| `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
+| `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
+| `engine db seed` | run `seed/*.toml`, `seed/*.sql` and the app crate's seed functions (safe to run again) |
+| `engine db fixtures load [name] [--force]` / `list` | migrate and load `fixtures/<name>/` into a fresh database |
 | `engine content list <type> [--all] [--order o] [--limit n]` | list items |
 | `engine content show <type> [<id or slug>]` | print one item as JSON |
 | `engine content create <type> --set f=v... [--slug s] [--publish]` | create an item |
