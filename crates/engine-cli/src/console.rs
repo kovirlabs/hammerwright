@@ -15,7 +15,8 @@
 //!   queries run read-only too.
 //!
 //! Interactive on a terminal (a prompt, history in
-//! `.engine/console_history`); otherwise each `-c` input or the lines of
+//! `.engine/console_history`, 0600, git-ignored; inputs starting with a
+//! space or mentioning a password, secret or token are not kept); otherwise each `-c` input or the lines of
 //! standard input run in order and the first error stops it with status 1.
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -26,6 +27,36 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use engine_core::dev::{QueryRecord, RequestLog};
 use engine_db::sql::Outcome;
+
+/// The history file, `.engine/console_history`: the folder is created
+/// owner-only (0700) with a `.gitignore` of `*` so it is never committed,
+/// and the file is created 0600 (it can hold SQL with data in it).
+fn history_path(site: &Path) -> Option<PathBuf> {
+    let dir = site.join(".engine");
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir).ok()?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        let _ = std::fs::write(&ignore, "*\n");
+    }
+    Some(dir.join("console_history"))
+}
+
+/// Whether an input goes into the history: not when it starts with a
+/// space (as with `HISTCONTROL=ignorespace`) or mentions a password,
+/// secret or token.
+fn keep_in_history(input: &str) -> bool {
+    if input.starts_with(' ') {
+        return false;
+    }
+    let l = input.to_ascii_lowercase();
+    !["password", "passwd", "secret", "token"]
+        .iter()
+        .any(|w| l.contains(w))
+}
 
 /// Options of `engine console`.
 pub struct ConsoleOptions {
@@ -85,11 +116,7 @@ pub fn run(site: &Path, o: ConsoleOptions) -> Result<ExitCode> {
     let stdin = std::io::stdin();
     let interactive = stdin.is_terminal();
     if interactive {
-        let path = site.join(".engine/console_history");
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        sh.history = Some(path);
+        sh.history = history_path(site);
         println!(
             "engine console on {} ({}). \\? for help, \\q to quit.",
             site.display(),
@@ -186,11 +213,14 @@ impl Shell {
 
     fn remember(&self, input: &str) {
         let Some(p) = &self.history else { return };
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(p)
-        {
+        if !keep_in_history(input) {
+            return;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        if let Ok(mut f) = opts.open(p) {
             let _ = writeln!(f, "{}", input.replace('\n', " "));
         }
     }
@@ -518,6 +548,31 @@ fn json_table(rows: &[serde_json::Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_skips_secrets_and_is_private() {
+        assert!(keep_in_history("SELECT 1"));
+        assert!(!keep_in_history(" SELECT 1"));
+        assert!(!keep_in_history("ALTER ROLE x PASSWORD 'y'"));
+        assert!(!keep_in_history("UPDATE t SET api_token = 'z'"));
+        let dir = std::env::temp_dir().join(format!("engine-console-{}", std::process::id()));
+        let p = history_path(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".engine/.gitignore")).unwrap(),
+            "*\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(dir.join(".engine"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(m & 0o777, 0o700);
+        }
+        let _ = p;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn words_and_quotes() {

@@ -4544,7 +4544,10 @@ task.
 - **No line editor.** rustyline and reedline pull in terminal and Unix
   crates (nix, fd-lock, unicode tables) for every binary; the console reads
   plain standard input, appends inputs to `.engine/console_history`
-  (`\history`) and the docs name `rlwrap`. Non-interactive (stdin not a
+  (`\history`) and the docs name `rlwrap`. History can hold data typed
+  into SQL (security review, 2026-11-28): the file is 0600 in a 0700
+  `.engine/` that carries its own `.gitignore` of `*`, and inputs starting
+  with a space or naming a password, secret or token are not kept. Non-interactive (stdin not a
   terminal, or `-c`): no prompt, the first error exits 1.
 - **Seeds keep the `seed/` folder** that `engine content seed` and the
   examples already use (the roadmap's wording said `seeds/`; two folders

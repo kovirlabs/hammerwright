@@ -53,7 +53,10 @@ What you can type:
   `engine` has no app queries.
 - `\types` (the content types), `\tables` (the database's tables),
   `\timing on|off`, `\history` (earlier inputs, kept in
-  `.engine/console_history`), `\?` and `\q`.
+  `.engine/console_history`), `\?` and `\q`. The history file is
+  readable by you only (0600), and `.engine/` ignores itself in git. An
+  input that starts with a space, or mentions a password, secret or
+  token, is not kept.
 
 **`--read-only`** for a look at a production database: each SQL input must
 be one statement, which runs in a `READ ONLY` transaction that is then
