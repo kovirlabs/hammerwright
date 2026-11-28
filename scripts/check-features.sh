@@ -56,7 +56,16 @@ for f in \
   "cms,forms" \
   "cms,realtime" \
   "app" \
-  "app,payments"; do
+  "app,payments" \
+  "testing" \
+  "jobs,testing" \
+  "jobs,mail,testing" \
+  "forms,testing" \
+  "auth,testing" \
+  "realtime,testing" \
+  "content,testing" \
+  "publish,testing" \
+  "app,testing"; do
   echo "== features: ${f:-<default>}"
   if [ -z "$f" ]; then
     RUSTFLAGS="-D warnings" cargo "$CMD" -q -p engine-cli

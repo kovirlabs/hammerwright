@@ -1,7 +1,7 @@
 # A site as its own Rust crate (the App crate API, docs "App crates"): the
 # site folder is the crate's folder (site.toml, templates/, types/,
 # migrations/ next to Cargo.toml), and src/main.rs builds the site's own
-# `engine` binary with one HTTP handler, one named query, one job, one hook
+# `engine` binary (src/lib.rs registers, src/main.rs runs) with one HTTP handler, one named query, one job, one hook
 # and one command registered on the engine.
 #
 #   cargo run -p custom-app -- migrate
@@ -30,6 +30,8 @@ axum = { workspace = true, features = ["json"] }
 serde = { workspace = true }
 
 [dev-dependencies]
+# The test client and factories (tests/test_client.rs); tests only.
+engine-cli = { path = "../../crates/engine-cli", features = ["app", "testing"] }
 engine-db.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

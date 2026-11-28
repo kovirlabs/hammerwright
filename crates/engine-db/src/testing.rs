@@ -126,6 +126,41 @@ impl TestDb {
     }
 }
 
+impl TestDb {
+    /// [`TestDb::cleanup`] from a `Drop` (no `.await` there): the pool is
+    /// let go and the database dropped `WITH (FORCE)` over one short
+    /// connection of its own, on a thread with its own runtime, so it works
+    /// whatever runtime (if any) the caller is on. Waits until it is done.
+    pub fn cleanup_blocking(self) {
+        let TestDb {
+            db,
+            admin_url,
+            name,
+            _permit,
+            ..
+        } = self;
+        drop(db);
+        let _ = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            rt.block_on(async {
+                let admin = Db::connect(&small(admin_url, 1)).await.ok()?;
+                let _ = exec(
+                    &admin,
+                    &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                )
+                .await;
+                admin.close().await;
+                Some(())
+            })
+        })
+        .join();
+        drop(_permit);
+    }
+}
+
 /// Run SQL (tests that set up data by hand).
 pub async fn exec_sql(db: &Db, sql: &str) -> Result<()> {
     exec(db, sql).await

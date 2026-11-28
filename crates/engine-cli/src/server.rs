@@ -81,8 +81,6 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         return Ok(false);
     }
     let (cfg, _) = builder::load_config(&site)?;
-    #[cfg(feature = "content")]
-    let has_content = engine_content::site::uses_content(&site, &cfg);
     let ServeOptions { workers, dev } = opts;
     let command = if dev.is_some() {
         "engine dev"
@@ -196,8 +194,482 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 cfg.site.base_url.clone()
             }
         });
+    #[cfg(feature = "realtime")]
+    let live_keeps_awake = engine_core::host::live_keeps_awake()?;
+    let config = ServeConfig {
+        root: output.clone(),
+        idle_exit,
+        // `engine dev` only: live reload and the developer tools' layer.
+        live_reload: dev.as_ref().map(|d| d.version.subscribe()),
+        outer: dev.as_ref().map(|d| d.tools.layer()),
+        ..Default::default()
+    };
+    let w = wire(Wire {
+        site: &site,
+        cfg: &cfg,
+        db: conn.db.clone(),
+        rt: conn.rt.handle(),
+        output: output.clone(),
+        public_url: public_url.clone(),
+        addr: addr.to_string(),
+        quiet: false,
+        drafts,
+        workers,
+        dev: dev.as_ref(),
+        config,
+        #[cfg(feature = "mail")]
+        capture: None,
+        #[cfg(any(feature = "auth", feature = "forms"))]
+        anon,
+        #[cfg(any(feature = "auth", feature = "forms"))]
+        behind_proxy,
+        #[cfg(feature = "auth")]
+        auth_cfg,
+        #[cfg(feature = "forms")]
+        spool: spool.clone(),
+        #[cfg(feature = "forms")]
+        offline_forms: offline_forms.as_ref(),
+    })?;
+    #[allow(unused_mut)]
+    let mut config = w.config;
+    let (own, ext, current, app_cx) = (w.own, w.ext, w.current, w.app_cx);
+    #[cfg(feature = "publish")]
+    let publisher = w.publisher;
+    #[cfg(feature = "search")]
+    let search = w.search;
+    #[cfg(feature = "jobs")]
+    let jobs_parts = w.jobs_parts;
+    #[cfg(feature = "realtime")]
+    let live = w.live;
+    #[cfg(feature = "forms")]
+    let form_spool = w.form_spool;
+    // Each stream is an open file: take the hard limit, as servers do.
+    #[cfg(feature = "realtime")]
+    if let Some(n) = engine_core::resources::raise_open_files() {
+        let want = live.stats().limit as u64 + 256;
+        if n < want {
+            eprintln!(
+                "note: the open-file limit ({n}) is below the live-region subscriber limit plus \
+                 room for requests ({want}): raise it (LimitNOFILE=) or set [limits] \
+                 live_subscribers"
+            );
+        }
+    }
+
+    // Pick up template and Markdown edits.
+    #[cfg(feature = "publish")]
+    let reload_publisher = publisher.clone();
+    let reload_own = own.clone();
+    let reload_ext = ext.clone();
+    let reload_site = site.clone();
+    // `engine dev`: after a reload, the browser reloads (and TagCheck runs).
+    let after = dev.as_ref().map(|d| {
+        (
+            d.version.clone(),
+            d.build.clone(),
+            d.checker.clone(),
+            output.clone(),
+        )
+    });
+    let _watcher = watch_sources(&site, &output, command, move || {
+        let fresh = match Renderer::load(&reload_site, drafts, reload_ext.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!(
+                    "templates changed, but the site does not load: {e:#} (still serving the previous version)"
+                );
+                return;
+            }
+        };
+        for w in fresh.warnings() {
+            eprintln!("warning: {w}");
+        }
+        let done = |ok: bool| {
+            if let (true, Some((version, _, checker, out))) = (ok, &after) {
+                version.send_modify(|v| *v += 1);
+                if let Some(c) = checker {
+                    match crate::check::dev_summary(c, out) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => eprintln!("TagCheck failed: {e:#}"),
+                    }
+                }
+            }
+        };
+        #[cfg(feature = "publish")]
+        if let Some(p) = &reload_publisher {
+            match p.reload(fresh) {
+                Ok(r) => {
+                    println!("{}", r.summary());
+                    done(true);
+                }
+                Err(e) => eprintln!("re-rendering after a template change failed: {e:#}"),
+            }
+            return;
+        }
+        *reload_own.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
+        println!("Templates reloaded.");
+        // `engine dev` without a publisher: the build's pages are written
+        // again too (`engine serve` leaves them to `engine build`).
+        if let Some((_, opts, ..)) = &after {
+            match builder::build_site_with(&reload_site, opts, reload_ext.clone()) {
+                Ok(r) => {
+                    crate::print_report(&r, false);
+                    done(true);
+                }
+                Err(e) => eprintln!("build failed: {e:#}"),
+            }
+        }
+    })?;
+
+    // Not idle while a job runs, or while the form spool holds posts that
+    // could be written now (the database is up); posts waiting for a down
+    // database do not keep it awake: the next start replays them.
+    {
+        #[cfg(feature = "forms")]
+        let health = conn.db.health().clone();
+        #[cfg(feature = "forms")]
+        let form_spool = form_spool.clone();
+        #[cfg(feature = "realtime")]
+        let live = live_keeps_awake.then(|| live.clone());
+        config.busy = Some(Arc::new(move || {
+            #[cfg(feature = "jobs")]
+            if engine_jobs::running() > 0 {
+                return true;
+            }
+            #[cfg(feature = "realtime")]
+            if live.as_ref().is_some_and(|l| l.subscribers() > 0) {
+                return true;
+            }
+            #[cfg(feature = "forms")]
+            if form_spool.as_ref().is_some_and(|s| !s.is_empty()) && !health.is_down() {
+                return true;
+            }
+            false
+        }));
+    }
+    // The sleeping database's watchdog (the hosting admin's setting).
+    #[allow(unused_mut)]
+    let mut sleeper: Option<Arc<engine_db::sleep::Sleeper>> = None;
+    if let (Some(s), Some((wake, sleep))) = (&db_sleep, sleep_hooks) {
+        #[cfg(feature = "forms")]
+        let spool = form_spool.clone();
+        #[cfg(feature = "realtime")]
+        let live = live_keeps_awake.then(|| live.clone());
+        #[cfg(feature = "jobs")]
+        let jobs_db = conn.db.clone();
+        // Only jobs this process's workers run keep it awake or wake it.
+        #[cfg(feature = "jobs")]
+        let kinds: Arc<Vec<String>> = Arc::new(
+            jobs_parts
+                .as_ref()
+                .filter(|_| workers)
+                .map(|p| p.handlers.kinds())
+                .unwrap_or_default(),
+        );
+        let next_due: engine_db::sleep::NextDue =
+            Arc::new(move || -> engine_db::sleep::DueFuture {
+                #[cfg(feature = "jobs")]
+                {
+                    let (db, kinds) = (jobs_db.clone(), kinds.clone());
+                    Box::pin(async move { engine_jobs::next_due(&db, &kinds).await })
+                }
+                #[cfg(not(feature = "jobs"))]
+                Box::pin(async { Ok(None) })
+            });
+        let sl = engine_db::sleep::Sleeper {
+            idle: s.idle,
+            wake,
+            sleep,
+            wake_timeout: s.wake_timeout,
+            busy: Arc::new(move || {
+                #[cfg(feature = "jobs")]
+                if engine_jobs::running() > 0 {
+                    return true;
+                }
+                #[cfg(feature = "forms")]
+                if spool.as_ref().is_some_and(|s| !s.is_empty()) {
+                    return true;
+                }
+                #[cfg(feature = "realtime")]
+                if live.as_ref().is_some_and(|l| l.subscribers() > 0) {
+                    return true;
+                }
+                false
+            }),
+            next_due,
+            state_file: sleep_state.clone(),
+        };
+        engine_db::sleep::enable(&conn.db, &sl);
+        println!(
+            "Database sleep: after {} s unused (the hosting admin's setting)",
+            s.idle.as_secs()
+        );
+        sleeper = Some(Arc::new(sl));
+    }
+    println!(
+        "Serving {} at http://{}/ (Ctrl+C to stop)",
+        output.display(),
+        starting.local_addr().unwrap_or(addr)
+    );
+    let run_workers = workers;
+    #[cfg(not(feature = "jobs"))]
+    let _ = run_workers;
+    let db = conn.db.clone();
+    let evict_current = current.clone();
+    #[cfg(feature = "publish")]
+    let hooks_cx = app_cx.clone();
+    let _ = &app_cx;
+    #[cfg(feature = "realtime")]
+    if live_keeps_awake {
+        println!("Live regions: open streams keep the site awake (the hosting admin's setting)");
+    }
+    conn.rt.block_on(async move {
+        let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        // A new database (or one restored without its index) gets its
+        // search index built once; later the change feed keeps it current.
+        // Checked beside serving, not before it (a cold start answers
+        // sooner; an index that is already built costs one lookup).
+        #[cfg(feature = "search")]
+        if let Some(s) = &search {
+            // On PostgreSQL the index is an unlogged table, which a crash or
+            // failover of the database server empties while this server
+            // keeps running: look once a minute (one indexed lookup) and
+            // refill it.
+            let s = s.clone();
+            let db_health = db.health().clone();
+            tokio::spawn(async move {
+                match s.ensure_built().await {
+                    Ok(Some(n)) => println!("Search index: {n} document(s)."),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("search: building the index failed: {e:#}"),
+                }
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                tick.tick().await;
+                loop {
+                    tick.tick().await;
+                    if db_health.is_down() {
+                        continue;
+                    }
+                    match engine_db::sleep::quietly(s.ensure_built()).await {
+                        Ok(Some(n)) => {
+                            println!("Search index was empty; rebuilt: {n} document(s).")
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!("search: checking the index: {e:#}"),
+                    }
+                }
+            });
+        }
+        #[cfg(feature = "publish")]
+        let listener = if let Some(p) = publisher {
+            // The site crate's publish hooks (App::on_publish).
+            let _ = crate::app::spawn_publish_hooks(&p, &hooks_cx);
+            let _ = spawn_reports(
+                &p,
+                evict_current.clone(),
+                #[cfg(feature = "search")]
+                search.clone(),
+                #[cfg(feature = "realtime")]
+                live.clone(),
+                db.clone(),
+            );
+            let mut stop = stop_tx.subscribe();
+            Some(tokio::spawn(engine_publish::listener::listen(
+                db.clone(),
+                p,
+                async move {
+                    let _ = stop.recv().await;
+                },
+            )))
+        } else {
+            None
+        };
+        let _ = &evict_current;
+        #[cfg(feature = "jobs")]
+        let workers = if let (true, Some(parts)) = (run_workers, jobs_parts) {
+            let crate::jobs::Parts {
+                handlers,
+                config: jobs_cfg,
+                ..
+            } = parts;
+            let mut stop = stop_tx.subscribe();
+            let wo = engine_jobs::WorkerOptions::from_config(&jobs_cfg)?;
+            let mut wo = wo;
+            wo.schedules.extend(crate::jobs::engine_schedules());
+            println!(
+                "Job workers: {} ({} kinds)",
+                wo.concurrency,
+                handlers.kinds().len()
+            );
+            Some(tokio::spawn(engine_jobs::run(
+                db.clone(),
+                handlers,
+                wo,
+                async move {
+                    let _ = stop.recv().await;
+                },
+            )))
+        } else {
+            None
+        };
+        let _ = &db;
+        // The one listening connection for the other processes' events
+        // (open only while someone here subscribes).
+        #[cfg(feature = "realtime")]
+        {
+            let mut stop = stop_tx.subscribe();
+            tokio::spawn(engine_realtime::listen(
+                db.clone(),
+                live.clone(),
+                async move {
+                    let _ = stop.recv().await;
+                },
+            ));
+        }
+        if let Some(sl) = &sleeper {
+            let mut stop = stop_tx.subscribe();
+            tokio::spawn(engine_db::sleep::watch(
+                db.clone(),
+                sl.clone(),
+                async move {
+                    let _ = stop.recv().await;
+                },
+            ));
+        }
+        let served = starting.serve(config).await;
+        let _ = stop_tx.send(());
+        #[cfg(feature = "jobs")]
+        if let Some(w) = workers {
+            match w.await {
+                Ok(Err(e)) => eprintln!("job workers stopped: {e:#}"),
+                Err(e) => eprintln!("job workers stopped: {e}"),
+                Ok(Ok(())) => {}
+            }
+        }
+        #[cfg(feature = "publish")]
+        if let Some(listener) = listener {
+            match listener.await {
+                Ok(Err(e)) => eprintln!("publish listener stopped: {e:#}"),
+                Err(e) => eprintln!("publish listener stopped: {e}"),
+                Ok(Ok(())) => {}
+            }
+        }
+        // An idle exit with sleeping on: the engine is the database's only
+        // user, so it sleeps now too (checked as usual first).
+        if let Some(sl) = &sleeper
+            && engine_core::host::idle_exited()
+        {
+            match engine_db::sleep::sleep_now(&db, sl).await {
+                Ok(true) | Ok(false) => {}
+                Err(e) => eprintln!("database: {e:#}"),
+            }
+        }
+        served
+    })?;
+    Ok(true)
+}
+
+/// What [`wire`] builds a site's server from: `serve` passes what it read
+/// and connected before listening, the test client (`testing`) the same
+/// for a fresh database.
+pub(crate) struct Wire<'a> {
+    /// Canonical.
+    pub site: &'a Path,
+    pub cfg: &'a engine_core::config::SiteConfig,
+    pub db: engine_db::Db,
+    pub rt: &'a tokio::runtime::Handle,
+    pub output: PathBuf,
+    pub public_url: String,
+    /// Where it listens, for the messages printed.
+    pub addr: String,
+    /// Print nothing about what was wired (the test client).
+    pub quiet: bool,
+    pub drafts: bool,
+    pub workers: bool,
+    pub dev: Option<&'a DevServe>,
+    /// The server's settings so far (root, idle exit, `engine dev`'s
+    /// layer); the routes are added.
+    pub config: ServeConfig,
+    /// Keep outgoing mail here instead of sending it (the test client).
+    #[cfg(feature = "mail")]
+    pub capture: Option<engine_mail::Capture>,
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    pub anon: engine_core::web::AnonCsrf,
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    pub behind_proxy: bool,
+    #[cfg(feature = "auth")]
+    pub auth_cfg: engine_auth::AuthConfig,
+    #[cfg(feature = "forms")]
+    pub spool: Arc<engine_forms::spool::Spool>,
+    /// The forms that took posts while the engine started.
+    #[cfg(feature = "forms")]
+    pub offline_forms: Option<&'a engine_forms::Forms>,
+}
+
+/// A site's server, wired: the router's parts and what the background
+/// tasks need.
+pub(crate) struct Wired {
+    pub config: ServeConfig,
+    /// Tasks it started (the form spool's replay), for the test client to
+    /// stop; `serve` lets them run until the process ends.
+    #[allow(dead_code)]
+    pub background: Vec<tokio::task::JoinHandle<()>>,
+    pub own: Arc<RwLock<Arc<Renderer>>>,
+    pub ext: Option<Arc<dyn SiteExtension>>,
+    pub current: CurrentRenderer,
+    pub app_cx: crate::app::Context,
+    #[cfg(feature = "publish")]
+    pub publisher: Option<Arc<engine_publish::Publisher>>,
+    #[cfg(feature = "search")]
+    pub search: Option<engine_search::SearchIndex>,
+    #[cfg(feature = "jobs")]
+    pub jobs_parts: Option<crate::jobs::Parts>,
+    #[cfg(feature = "realtime")]
+    pub live: engine_realtime::Hub,
+    /// The form spool, when the site has forms.
+    #[cfg(feature = "forms")]
+    pub form_spool: Option<Arc<engine_forms::spool::Spool>>,
+}
+
+/// Every compiled feature's routes, render hooks and parts for a site whose
+/// database is reachable and migrated: what `serve` answers with once it
+/// started, and what the test client drives in-process. Blocks on `rt` for
+/// its queries (call it off the runtime's own threads).
+pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
+    let site: PathBuf = w.site.to_path_buf();
+    let cfg = w.cfg;
+    let db = w.db.clone();
+    let rt = w.rt;
     #[allow(unused_variables)]
-    let extras = crate::wiring::extras(&site, &cfg, Some(&conn.db), conn.rt.handle())?;
+    let output = w.output.clone();
+    #[allow(unused_variables)]
+    let public_url = w.public_url.clone();
+    #[allow(unused_variables)]
+    let addr = w.addr.clone();
+    let drafts = w.drafts;
+    #[allow(unused_variables)]
+    let workers = w.workers;
+    let dev = w.dev;
+    // The test client wires a server per test: no start-up messages.
+    let quiet = w.quiet;
+    macro_rules! say {
+        ($($t:tt)*) => {
+            if !quiet {
+                println!($($t)*)
+            }
+        };
+    }
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    #[allow(unused_variables)]
+    let (anon, behind_proxy) = (w.anon, w.behind_proxy);
+    #[cfg(feature = "forms")]
+    let (spool, offline_forms) = (w.spool.clone(), w.offline_forms);
+    #[cfg(feature = "content")]
+    let has_content = engine_content::site::uses_content(&site, cfg);
+    #[allow(unused_mut)]
+    let mut background: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    #[allow(unused_variables)]
+    let extras = crate::wiring::extras(&site, &cfg, Some(&db), rt)?;
 
     // Content: the template extension, the store, the publisher.
     #[allow(unused_mut)]
@@ -216,22 +688,18 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     #[cfg(feature = "content")]
     if has_content {
         let migrations = crate::db::migrations_for(&site)?;
-        let mut app = conn.rt.block_on(engine_content::ContentApp::open(
+        let mut app = rt.block_on(engine_content::ContentApp::open(
             &site,
-            conn.db.clone(),
-            conn.rt.handle().clone(),
+            db.clone(),
+            rt.clone(),
             &migrations,
         ))?;
         app.extra = extras.list.clone();
-        app.extra.extend(crate::wiring::content_extras(
-            &cfg,
-            &conn.db,
-            conn.rt.handle(),
-            &app.content,
-        )?);
+        app.extra
+            .extend(crate::wiring::content_extras(&cfg, &db, rt, &app.content)?);
         #[cfg(feature = "search")]
         {
-            search = Some(crate::wiring::search_index(&cfg, &conn.db, &app.content)?);
+            search = Some(crate::wiring::search_index(&cfg, &db, &app.content)?);
         }
         ext = Some(app.extension());
         #[cfg(feature = "realtime")]
@@ -249,7 +717,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         #[cfg(feature = "publish")]
         {
             let cms = engine_publish::CmsSite::from_app(app);
-            let p = Arc::new(crate::cms::publisher(&cms, &site, &cfg, conn.rt.handle())?);
+            let p = Arc::new(crate::cms::publisher(&cms, &site, &cfg, rt)?);
             // Assets under the names this renderer links (static/ may have
             // changed since the last build).
             p.write_assets()
@@ -281,14 +749,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     };
 
     #[allow(unused_mut)]
-    let mut config = ServeConfig {
-        root: output.clone(),
-        idle_exit,
-        // `engine dev` only: live reload and the developer tools' layer.
-        live_reload: dev.as_ref().map(|d| d.version.subscribe()),
-        outer: dev.as_ref().map(|d| d.tools.layer()),
-        ..Default::default()
-    };
+    let mut config = w.config;
     #[cfg(feature = "forms")]
     #[allow(unused_mut)]
     let mut idle_spool: Option<Arc<engine_forms::spool::Spool>> = None;
@@ -323,15 +784,20 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
 
     // Jobs and mail.
     #[cfg(feature = "jobs")]
-    let jobs_parts = Some(crate::jobs::parts(&site, &cfg, &conn.db, &public_url)?);
+    let jobs_parts = Some(crate::jobs::parts(&site, &cfg, &db, &public_url)?);
     // `engine dev`: mail is kept and shown, never sent.
     #[cfg(feature = "mail")]
     if let (Some(d), Some(p)) = (&dev, &jobs_parts) {
         d.tools.capture_mail(&p.mailer);
-        println!(
+        say!(
             "Mail is captured, not sent: {}",
             d.tools.url(&format!("http://{addr}"), "/_engine/dev/mail/")
         );
+    }
+    // The test client: mail is kept, never sent.
+    #[cfg(feature = "mail")]
+    if let (Some(c), Some(p)) = (w.capture.clone(), &jobs_parts) {
+        p.mailer.capture_into(c);
     }
     #[cfg(feature = "mail")]
     let mailer: Option<engine_mail::Mailer> = jobs_parts
@@ -339,7 +805,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         .map(|p| p.mailer.clone())
         .filter(|m| m.configured());
     #[cfg(feature = "mail")]
-    if jobs_parts.is_some() && mailer.is_none() {
+    if jobs_parts.is_some() && mailer.is_none() && !quiet {
         eprintln!(
             "note: no SMTP server configured (set {} and [mail] from); account messages go to \
              this log, and queued mail waits",
@@ -358,15 +824,15 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             notifier = Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
         }
         let auth = engine_auth::Auth::new(
-            conn.db.clone(),
-            auth_cfg,
+            db.clone(),
+            w.auth_cfg,
             &cfg.site.name,
             &public_url,
             notifier,
         );
-        let n = conn.rt.block_on(auth.check_totp_storage())?;
+        let n = rt.block_on(auth.check_totp_storage())?;
         if n > 0 {
-            println!("Encrypted {n} two-factor secret(s) stored by an earlier version.");
+            say!("Encrypted {n} two-factor secret(s) stored by an earlier version.");
         }
         auth
     };
@@ -375,23 +841,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     // when the hosting admin says so.
     #[cfg(feature = "realtime")]
     let live = engine_realtime::Hub::from_limits();
-    #[cfg(feature = "realtime")]
-    let live_keeps_awake = engine_core::host::live_keeps_awake()?;
-    // Each stream is an open file: take the hard limit, as servers do.
-    #[cfg(feature = "realtime")]
-    if let Some(n) = engine_core::resources::raise_open_files() {
-        let want = live.stats().limit as u64 + 256;
-        if n < want {
-            eprintln!(
-                "note: the open-file limit ({n}) is below the live-region subscriber limit plus \
-                 room for requests ({want}): raise it (LimitNOFILE=) or set [limits] \
-                 live_subscribers"
-            );
-        }
-    }
     // What the site crate's handlers and hooks get (App::route...).
     let app_cx = crate::app::Context::new(crate::app::ContextParts {
-        db: conn.db.clone(),
+        db: db.clone(),
         site: site.clone(),
         public_url: public_url.clone(),
         current: current.clone(),
@@ -406,9 +858,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let rm = crate::request::RequestMode {
         current: current.clone(),
         csrf: anon,
-        db: conn.db.clone(),
+        db: db.clone(),
         renders: Arc::new(tokio::sync::Semaphore::new(
-            conn.db.max_connections().max(1) as usize,
+            db.max_connections().max(1) as usize
         )),
         published: output.clone(),
         #[cfg(feature = "auth")]
@@ -448,7 +900,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 .iter()
                 .map(|p| p.name.as_str())
                 .collect();
-            println!("Single sign-on with: {}", names.join(", "));
+            say!("Single sign-on with: {}", names.join(", "));
         }
         #[cfg(feature = "admin")]
         if let Some((store, content)) = admin_parts {
@@ -469,15 +921,15 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             }
             #[cfg(feature = "jobs")]
             if jobs_parts.is_some() {
-                admin = admin.with_jobs(engine_jobs::Jobs::new(conn.db.clone()));
+                admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
             }
             #[cfg(feature = "payments")]
             if extras.shop.is_some() {
-                admin = admin.with_orders(engine_payments::OrderStore::new(conn.db.clone()));
+                admin = admin.with_orders(engine_payments::OrderStore::new(db.clone()));
             }
             #[cfg(feature = "api")]
             {
-                admin = admin.with_api_tokens(engine_api::TokenStore::new(conn.db.clone()));
+                admin = admin.with_api_tokens(engine_api::TokenStore::new(db.clone()));
             }
             #[cfg(any(feature = "workflow", feature = "visual-editor"))]
             {
@@ -488,7 +940,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 }));
             }
             app = app.merge(engine_admin::router(admin));
-            println!("Admin at http://{addr}/admin/");
+            say!("Admin at http://{addr}/admin/");
         }
         #[cfg(feature = "api")]
         if let Some((store, content)) = api_parts {
@@ -499,13 +951,13 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 engine_api::ApiConfig::from_site(cfg.api.as_ref())?,
             );
             app = app.merge(engine_api::web::router(api));
-            println!("JSON API at http://{addr}/api/v1/");
+            say!("JSON API at http://{addr}/api/v1/");
         }
         #[cfg(feature = "payments")]
         if let Some(shop) = &extras.shop {
             let provider = engine_payments::provider(&shop.config)?;
             let payments = engine_payments::Payments::new(
-                conn.db.clone(),
+                db.clone(),
                 provider,
                 shop.catalogue.clone(),
                 shop.config.clone(),
@@ -518,7 +970,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 anon,
                 &cfg.site.name,
             ));
-            println!(
+            say!(
                 "Payments: provider `{name}`, webhooks to {}/_engine/payments/webhook/{name}/",
                 public_url.trim_end_matches('/')
             );
@@ -529,15 +981,15 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                     engine_payments::FAKE_ENV
                 );
             }
-            if !workers {
+            if !workers && !quiet {
                 eprintln!(
                     "note: payment events are applied to orders by job workers; with \
                      --no-workers, run `engine jobs work` alongside"
                 );
             }
         }
-        if conn.rt.block_on(auth.user_count())? == 0 {
-            println!(
+        if rt.block_on(auth.user_count())? == 0 {
+            say!(
                 "No accounts yet. Create the first administrator with:\n  engine user create --site {} --email you@example.org",
                 site.display()
             );
@@ -567,10 +1019,10 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         if let Err(e) = forms.remember_stamp_key() {
             eprintln!("forms: keeping the stamp key in the spool's folder: {e:#}");
         }
-        conn.rt.spawn(engine_forms::web::replay_forever(
+        background.push(rt.spawn(engine_forms::web::replay_forever(
             forms.clone(),
             hooks.clone(),
-        ));
+        )));
         let r = engine_forms::web::router(forms.clone(), hooks, anon, behind_proxy);
         app_router = Some(match app_router {
             Some(a) => a.merge(r),
@@ -595,7 +1047,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     // HEALTH_PROBE_EVERY whoever asks; otherwise the last known state is
     // reported without a query.
     {
-        let db = conn.db.clone();
+        let db = db.clone();
         #[cfg(feature = "forms")]
         let spool = extras.forms.as_ref().and_then(|f| f.spool().cloned());
         #[cfg(feature = "realtime")]
@@ -731,7 +1183,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     // The site crate's handlers, beside the engine's routes (resolved now:
     // nothing is looked up per request that axum's router does not).
     if let Some(r) = crate::app::router(&app_cx) {
-        println!(
+        say!(
             "Site handlers: {}",
             crate::app::registry().server.routes.len()
         );
@@ -751,7 +1203,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     // Every handler answers 503 itself when its error's chain says the
     // database is unavailable; this catches one that did not while the
     // database is known to be down.
-    let health = conn.db.health().clone();
+    let health = db.health().clone();
     config.app = app_router.map(|a| {
         a.layer(axum::middleware::map_response(
             move |mut r: axum::response::Response| {
@@ -776,367 +1228,96 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             },
         ))
     });
-
-    // Pick up template and Markdown edits.
-    #[cfg(feature = "publish")]
-    let reload_publisher = publisher.clone();
-    let reload_own = own.clone();
-    let reload_ext = ext.clone();
-    let reload_site = site.clone();
-    // `engine dev`: after a reload, the browser reloads (and TagCheck runs).
-    let after = dev.as_ref().map(|d| {
-        (
-            d.version.clone(),
-            d.build.clone(),
-            d.checker.clone(),
-            output.clone(),
-        )
-    });
-    let _watcher = watch_sources(&site, &output, command, move || {
-        let fresh = match Renderer::load(&reload_site, drafts, reload_ext.clone()) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!(
-                    "templates changed, but the site does not load: {e:#} (still serving the previous version)"
-                );
-                return;
-            }
-        };
-        for w in fresh.warnings() {
-            eprintln!("warning: {w}");
-        }
-        let done = |ok: bool| {
-            if let (true, Some((version, _, checker, out))) = (ok, &after) {
-                version.send_modify(|v| *v += 1);
-                if let Some(c) = checker {
-                    match crate::check::dev_summary(c, out) {
-                        Ok(s) => println!("{s}"),
-                        Err(e) => eprintln!("TagCheck failed: {e:#}"),
-                    }
-                }
-            }
-        };
+    Ok(Wired {
+        config,
+        background,
+        own,
+        ext,
+        current,
+        app_cx,
         #[cfg(feature = "publish")]
-        if let Some(p) = &reload_publisher {
-            match p.reload(fresh) {
-                Ok(r) => {
-                    println!("{}", r.summary());
-                    done(true);
-                }
-                Err(e) => eprintln!("re-rendering after a template change failed: {e:#}"),
-            }
-            return;
-        }
-        *reload_own.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
-        println!("Templates reloaded.");
-        // `engine dev` without a publisher: the build's pages are written
-        // again too (`engine serve` leaves them to `engine build`).
-        if let Some((_, opts, ..)) = &after {
-            match builder::build_site_with(&reload_site, opts, reload_ext.clone()) {
-                Ok(r) => {
-                    crate::print_report(&r, false);
-                    done(true);
-                }
-                Err(e) => eprintln!("build failed: {e:#}"),
-            }
-        }
-    })?;
-
-    // Not idle while a job runs, or while the form spool holds posts that
-    // could be written now (the database is up); posts waiting for a down
-    // database do not keep it awake: the next start replays them.
-    {
-        #[cfg(feature = "forms")]
-        let health = conn.db.health().clone();
-        #[cfg(feature = "realtime")]
-        let live = live_keeps_awake.then(|| live.clone());
-        config.busy = Some(Arc::new(move || {
-            #[cfg(feature = "jobs")]
-            if engine_jobs::running() > 0 {
-                return true;
-            }
-            #[cfg(feature = "realtime")]
-            if live.as_ref().is_some_and(|l| l.subscribers() > 0) {
-                return true;
-            }
-            #[cfg(feature = "forms")]
-            if idle_spool.as_ref().is_some_and(|s| !s.is_empty()) && !health.is_down() {
-                return true;
-            }
-            false
-        }));
-    }
-    // The sleeping database's watchdog (the hosting admin's setting).
-    #[allow(unused_mut)]
-    let mut sleeper: Option<Arc<engine_db::sleep::Sleeper>> = None;
-    if let (Some(s), Some((wake, sleep))) = (&db_sleep, sleep_hooks) {
-        #[cfg(feature = "forms")]
-        let spool = extras.forms.as_ref().and_then(|f| f.spool().cloned());
-        #[cfg(feature = "realtime")]
-        let live = live_keeps_awake.then(|| live.clone());
-        #[cfg(feature = "jobs")]
-        let jobs_db = conn.db.clone();
-        // Only jobs this process's workers run keep it awake or wake it.
-        #[cfg(feature = "jobs")]
-        let kinds: Arc<Vec<String>> = Arc::new(
-            jobs_parts
-                .as_ref()
-                .filter(|_| workers)
-                .map(|p| p.handlers.kinds())
-                .unwrap_or_default(),
-        );
-        let next_due: engine_db::sleep::NextDue =
-            Arc::new(move || -> engine_db::sleep::DueFuture {
-                #[cfg(feature = "jobs")]
-                {
-                    let (db, kinds) = (jobs_db.clone(), kinds.clone());
-                    Box::pin(async move { engine_jobs::next_due(&db, &kinds).await })
-                }
-                #[cfg(not(feature = "jobs"))]
-                Box::pin(async { Ok(None) })
-            });
-        let sl = engine_db::sleep::Sleeper {
-            idle: s.idle,
-            wake,
-            sleep,
-            wake_timeout: s.wake_timeout,
-            busy: Arc::new(move || {
-                #[cfg(feature = "jobs")]
-                if engine_jobs::running() > 0 {
-                    return true;
-                }
-                #[cfg(feature = "forms")]
-                if spool.as_ref().is_some_and(|s| !s.is_empty()) {
-                    return true;
-                }
-                #[cfg(feature = "realtime")]
-                if live.as_ref().is_some_and(|l| l.subscribers() > 0) {
-                    return true;
-                }
-                false
-            }),
-            next_due,
-            state_file: sleep_state.clone(),
-        };
-        engine_db::sleep::enable(&conn.db, &sl);
-        println!(
-            "Database sleep: after {} s unused (the hosting admin's setting)",
-            s.idle.as_secs()
-        );
-        sleeper = Some(Arc::new(sl));
-    }
-    println!(
-        "Serving {} at http://{}/ (Ctrl+C to stop)",
-        output.display(),
-        starting.local_addr().unwrap_or(addr)
-    );
-    let run_workers = workers;
-    #[cfg(not(feature = "jobs"))]
-    let _ = run_workers;
-    let db = conn.db.clone();
-    let evict_current = current.clone();
-    #[cfg(feature = "publish")]
-    let hooks_cx = app_cx.clone();
-    let _ = &app_cx;
-    #[cfg(feature = "realtime")]
-    if live_keeps_awake {
-        println!("Live regions: open streams keep the site awake (the hosting admin's setting)");
-    }
-    conn.rt.block_on(async move {
-        let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
-        // A new database (or one restored without its index) gets its
-        // search index built once; later the change feed keeps it current.
-        // Checked beside serving, not before it (a cold start answers
-        // sooner; an index that is already built costs one lookup).
+        publisher,
         #[cfg(feature = "search")]
-        if let Some(s) = &search {
-            // On PostgreSQL the index is an unlogged table, which a crash or
-            // failover of the database server empties while this server
-            // keeps running: look once a minute (one indexed lookup) and
-            // refill it.
-            let s = s.clone();
-            let db_health = db.health().clone();
-            tokio::spawn(async move {
-                match s.ensure_built().await {
-                    Ok(Some(n)) => println!("Search index: {n} document(s)."),
-                    Ok(None) => {}
-                    Err(e) => eprintln!("search: building the index failed: {e:#}"),
-                }
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
-                tick.tick().await;
-                loop {
-                    tick.tick().await;
-                    if db_health.is_down() {
-                        continue;
-                    }
-                    match engine_db::sleep::quietly(s.ensure_built()).await {
-                        Ok(Some(n)) => {
-                            println!("Search index was empty; rebuilt: {n} document(s).")
-                        }
-                        Ok(None) => {}
-                        Err(e) => eprintln!("search: checking the index: {e:#}"),
-                    }
-                }
-            });
-        }
-        #[cfg(feature = "publish")]
-        let listener = if let Some(p) = publisher {
-            // The site crate's publish hooks (App::on_publish).
-            crate::app::spawn_publish_hooks(&p, &hooks_cx);
-            let mut reports = p.subscribe();
-            let cur = evict_current.clone();
-            #[cfg(feature = "search")]
-            let search = search.clone();
-            #[cfg(feature = "realtime")]
-            let (live, live_db) = (live.clone(), db.clone());
-            tokio::spawn(async move {
-                while let Ok(r) = reports.recv().await {
-                    #[allow(unused_mut)]
-                    let mut changed = r.tags.clone();
-                    // The search index follows the same change feed.
-                    #[cfg(feature = "search")]
-                    if let Some(s) = &search {
-                        let mut reindexed = false;
-                        for t in &r.tags {
-                            let mut parts = t.splitn(3, ':');
-                            if let (Some("i"), Some(ty), Some(id)) =
-                                (parts.next(), parts.next(), parts.next())
-                                && let Ok(id) = id.parse::<i64>()
-                            {
-                                reindexed = true;
-                                if let Err(e) = s.reindex_item(ty, id).await {
-                                    eprintln!("search: indexing {ty} #{id}: {e:#}");
-                                }
-                            }
-                        }
-                        // Results pages recorded `c:search`: any reindexed
-                        // item may change them (after the index has it).
-                        if reindexed {
-                            changed.push("c:search".into());
-                        }
-                    }
-                    // The fragment cache (and the ETags of request pages)
-                    // drops what the change touched.
-                    let everything = r.reason == "rebuild" || r.reason == "templates changed";
-                    if let Some(c) = cur().fragments() {
-                        if everything {
-                            c.clear();
-                        } else {
-                            c.evict(&changed);
-                        }
-                    }
-                    // Then live regions fetch again, here and in the other
-                    // engine processes (which drop their fragments too).
-                    #[cfg(feature = "realtime")]
-                    {
-                        let sent = if everything {
-                            live.reset(&live_db).await
-                        } else {
-                            live.change(&live_db, &changed).await
-                        };
-                        if let Err(e) = sent {
-                            eprintln!("live: telling the other engine processes: {e:#}");
-                        }
-                    }
-                    if !r.is_empty() {
-                        println!("{}", r.summary());
-                    }
-                }
-            });
-            let mut stop = stop_tx.subscribe();
-            Some(tokio::spawn(engine_publish::listener::listen(
-                db.clone(),
-                p,
-                async move {
-                    let _ = stop.recv().await;
-                },
-            )))
-        } else {
-            None
-        };
-        let _ = &evict_current;
+        search,
         #[cfg(feature = "jobs")]
-        let workers = if let (true, Some(parts)) = (run_workers, jobs_parts) {
-            let crate::jobs::Parts {
-                handlers,
-                config: jobs_cfg,
-                ..
-            } = parts;
-            let mut stop = stop_tx.subscribe();
-            let wo = engine_jobs::WorkerOptions::from_config(&jobs_cfg)?;
-            let mut wo = wo;
-            wo.schedules.extend(crate::jobs::engine_schedules());
-            println!(
-                "Job workers: {} ({} kinds)",
-                wo.concurrency,
-                handlers.kinds().len()
-            );
-            Some(tokio::spawn(engine_jobs::run(
-                db.clone(),
-                handlers,
-                wo,
-                async move {
-                    let _ = stop.recv().await;
-                },
-            )))
-        } else {
-            None
-        };
-        let _ = &db;
-        // The one listening connection for the other processes' events
-        // (open only while someone here subscribes).
+        jobs_parts,
         #[cfg(feature = "realtime")]
-        {
-            let mut stop = stop_tx.subscribe();
-            tokio::spawn(engine_realtime::listen(
-                db.clone(),
-                live.clone(),
-                async move {
-                    let _ = stop.recv().await;
-                },
-            ));
-        }
-        if let Some(sl) = &sleeper {
-            let mut stop = stop_tx.subscribe();
-            tokio::spawn(engine_db::sleep::watch(
-                db.clone(),
-                sl.clone(),
-                async move {
-                    let _ = stop.recv().await;
-                },
-            ));
-        }
-        let served = starting.serve(config).await;
-        let _ = stop_tx.send(());
-        #[cfg(feature = "jobs")]
-        if let Some(w) = workers {
-            match w.await {
-                Ok(Err(e)) => eprintln!("job workers stopped: {e:#}"),
-                Err(e) => eprintln!("job workers stopped: {e}"),
-                Ok(Ok(())) => {}
+        live,
+        #[cfg(feature = "forms")]
+        form_spool: idle_spool,
+    })
+}
+
+/// The task that follows a publisher's batch reports, beside the publish
+/// path: the search index reindexes the changed items, the fragment cache
+/// (and request pages' ETags) drops what they touched, then live regions
+/// are told (here and, through `NOTIFY`, in the other engine processes).
+/// `serve` runs it; so does the test client (`testing`).
+#[cfg(feature = "publish")]
+pub(crate) fn spawn_reports(
+    p: &engine_publish::Publisher,
+    cur: CurrentRenderer,
+    #[cfg(feature = "search")] search: Option<engine_search::SearchIndex>,
+    #[cfg(feature = "realtime")] live: engine_realtime::Hub,
+    #[allow(unused_variables)] db: engine_db::Db,
+) -> tokio::task::JoinHandle<()> {
+    let mut reports = p.subscribe();
+    #[cfg(feature = "realtime")]
+    let live_db = db;
+    tokio::spawn(async move {
+        while let Ok(r) = reports.recv().await {
+            #[allow(unused_mut)]
+            let mut changed = r.tags.clone();
+            // The search index follows the same change feed.
+            #[cfg(feature = "search")]
+            if let Some(s) = &search {
+                let mut reindexed = false;
+                for t in &r.tags {
+                    let mut parts = t.splitn(3, ':');
+                    if let (Some("i"), Some(ty), Some(id)) =
+                        (parts.next(), parts.next(), parts.next())
+                        && let Ok(id) = id.parse::<i64>()
+                    {
+                        reindexed = true;
+                        if let Err(e) = s.reindex_item(ty, id).await {
+                            eprintln!("search: indexing {ty} #{id}: {e:#}");
+                        }
+                    }
+                }
+                // Results pages recorded `c:search`: any reindexed
+                // item may change them (after the index has it).
+                if reindexed {
+                    changed.push("c:search".into());
+                }
+            }
+            // The fragment cache (and the ETags of request pages)
+            // drops what the change touched.
+            let everything = r.reason == "rebuild" || r.reason == "templates changed";
+            if let Some(c) = cur().fragments() {
+                if everything {
+                    c.clear();
+                } else {
+                    c.evict(&changed);
+                }
+            }
+            // Then live regions fetch again, here and in the other
+            // engine processes (which drop their fragments too).
+            #[cfg(feature = "realtime")]
+            {
+                let sent = if everything {
+                    live.reset(&live_db).await
+                } else {
+                    live.change(&live_db, &changed).await
+                };
+                if let Err(e) = sent {
+                    eprintln!("live: telling the other engine processes: {e:#}");
+                }
+            }
+            if !r.is_empty() {
+                println!("{}", r.summary());
             }
         }
-        #[cfg(feature = "publish")]
-        if let Some(listener) = listener {
-            match listener.await {
-                Ok(Err(e)) => eprintln!("publish listener stopped: {e:#}"),
-                Err(e) => eprintln!("publish listener stopped: {e}"),
-                Ok(Ok(())) => {}
-            }
-        }
-        // An idle exit with sleeping on: the engine is the database's only
-        // user, so it sleeps now too (checked as usual first).
-        if let Some(sl) = &sleeper
-            && engine_core::host::idle_exited()
-        {
-            match engine_db::sleep::sleep_now(&db, sl).await {
-                Ok(true) | Ok(false) => {}
-                Err(e) => eprintln!("database: {e:#}"),
-            }
-        }
-        served
-    })?;
-    Ok(true)
+    })
 }
 
 /// The bearer token that unlocks the health endpoint's detail for callers

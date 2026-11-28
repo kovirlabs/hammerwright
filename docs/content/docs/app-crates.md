@@ -22,7 +22,8 @@ fn main() -> std::process::ExitCode {
 ```
 
 The example in the repository, `examples/custom-app`, registers one of each
-kind and is tested end to end on PostgreSQL. `engine generate app` turns a
+kind and is tested on PostgreSQL with the [test client](/docs/testing/) and
+end to end through its binary. `engine generate app` turns a
 site into such a crate, and `engine generate handler` and `generate job`
 add code to it with tests ([generators](/docs/generators/)); `routes`
 lists the handlers next to the site's pages.
@@ -256,6 +257,28 @@ engine's migrations, then the app's, then the site folder's
 history with checksums, as before. Numbers are unique within the app's
 migrations.
 
+### Factories
+
+`App::factory(name, f)` says how a test makes a valid row of the site's
+own table: `f` gets the test's overrides (`cx.get`, `cx.string`,
+`cx.int`), a sequence number (`cx.seq()`, 1, 2, 3... per test app) and the
+database, and returns the row as JSON. Content types need none (the test
+client builds their items from the type files). See
+[testing](/docs/testing/#factories).
+
+```rust
+.factory("signup", |cx| async move {
+    let email = cx.string("email", |n| format!("signup{n}@example.org"));
+    let row: serde_json::Value = engine_db::query(
+        "INSERT INTO app_signups (email) VALUES ($1) RETURNING to_jsonb(app_signups)",
+    )
+    .bind(email)
+    .scalar(cx.db())
+    .await?;
+    Ok(row)
+})
+```
+
 ### Commands
 
 `command(clap::Command, run)` adds a command to the binary. It gets a
@@ -296,8 +319,34 @@ not rebuilt.
 
 ## Testing an app crate
 
-The example's tests (`examples/custom-app/tests/`) run the crate's binary
-against a throwaway PostgreSQL database
-(`engine_db::testing::TestDb`, which needs `ENGINE_TEST_DATABASE_URL` and
-skips otherwise) and drive it over HTTP: migrate, build, serve, post to the
-handler, wait for the job and the republished page, and run the command.
+The [test client](/docs/testing/) (`engine_cli::testing`, feature
+`testing` in `[dev-dependencies]`) runs the site's whole server in the
+test's process on a fresh PostgreSQL database: requests go straight into
+the router (no binary, no port), jobs run when the test says, mail is kept
+instead of sent, and every response carries the queries its request ran.
+
+```rust
+use engine_cli::serde_json::json;
+use engine_cli::testing::TestApp;
+
+#[engine_cli::tokio::test(flavor = "multi_thread", crate = "engine_cli::tokio")]
+async fn a_signup_is_welcomed() {
+    let Some(app) = TestApp::new(env!("CARGO_MANIFEST_DIR"))
+        .app(my_site::app())
+        .start()
+        .await
+    else {
+        return; // no ENGINE_TEST_DATABASE_URL: skipped
+    };
+    let r = app.client().post("/signups/").json(&json!({ "email": "ada@example.org" })).await;
+    r.assert_status(201).assert_queries_at_most(3);
+    let ran = app.run_jobs().await;
+    assert!(ran.failed.is_empty(), "{ran:?}");
+}
+```
+
+`examples/custom-app/tests/test_client.rs` drives the example's handler,
+job, named queries, publish hook and factory this way;
+`examples/custom-app/tests/custom_app.rs` runs the crate's binary instead
+(migrate, build, serve, then HTTP), which is also how
+`scripts/check-app-acceptance.sh` checks a generated app end to end.

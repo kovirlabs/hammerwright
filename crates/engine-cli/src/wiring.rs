@@ -154,3 +154,18 @@ pub fn plain_build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildRepor
     drop(rt);
     Ok(Some(report))
 }
+
+/// [`plain_build`] on a database already connected (the test client).
+/// Blocks on `rt`; call it off the runtime's threads.
+#[cfg(feature = "testing")]
+pub(crate) fn plain_build_on(
+    site: &Path,
+    opts: &engine_core::builder::BuildOptions,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
+) -> Result<engine_core::builder::BuildReport> {
+    use engine_core::builder;
+    let (cfg, _) = builder::load_config(site)?;
+    let x = extras(site, &cfg, Some(db), rt)?;
+    builder::build_site_with(site, opts, builder::Extensions(x.list).into_option())
+}

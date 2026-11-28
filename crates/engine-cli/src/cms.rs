@@ -594,41 +594,47 @@ pub fn build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildReport>> {
     }
     use engine_core::timings::time;
     let conn = time("connect", || connect(site))?;
+    let report = build_on(site, opts, &cfg, &conn.db, conn.rt.handle())?;
+    time("close database", move || drop(conn));
+    Ok(Some(report))
+}
+
+/// [`build`] of a content site on a database already connected (the test
+/// client builds on its own test database). Blocks on `rt`.
+pub(crate) fn build_on(
+    site: &Path,
+    opts: &BuildOptions,
+    cfg: &engine_core::config::SiteConfig,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
+) -> Result<BuildReport> {
+    use engine_core::timings::time;
     let mut extra = time("extensions", || {
-        crate::wiring::extras(site, &cfg, Some(&conn.db), conn.rt.handle())
+        crate::wiring::extras(site, cfg, Some(db), rt)
     })?
     .list;
     #[cfg(feature = "publish")]
     let report = {
         let cms = time("open site", || {
-            conn.rt.block_on(engine_publish::CmsSite::open(
-                site,
-                conn.db.clone(),
-                conn.rt.handle().clone(),
-            ))
+            rt.block_on(engine_publish::CmsSite::open(site, db.clone(), rt.clone()))
         })?;
         extra.extend(time("extensions", || {
-            crate::wiring::content_extras(&cfg, &conn.db, conn.rt.handle(), &cms.content)
+            crate::wiring::content_extras(cfg, db, rt, &cms.content)
         })?);
-        time("search index", || reindex(&cfg, &conn, &cms.content))?;
+        time("search index", || reindex(cfg, db, rt, &cms.content))?;
         let cms = cms.with_extensions(extra);
         cms.build(opts)?
     };
     #[cfg(not(feature = "publish"))]
     let report = {
-        let mut app = conn.app()?;
-        extra.extend(crate::wiring::content_extras(
-            &cfg,
-            &conn.db,
-            conn.rt.handle(),
-            &app.content,
-        )?);
-        reindex(&cfg, &conn, &app.content)?;
+        let migrations = migrations_for(site)?;
+        let mut app = rt.block_on(ContentApp::open(site, db.clone(), rt.clone(), &migrations))?;
+        extra.extend(crate::wiring::content_extras(cfg, db, rt, &app.content)?);
+        reindex(cfg, db, rt, &app.content)?;
         app.extra = extra;
         builder::build_site_with(site, opts, Some(app.extension()))?
     };
-    time("close database", move || drop(conn));
-    Ok(Some(report))
+    Ok(report)
 }
 
 /// Rebuild the search index (`search` feature) before pages that show
@@ -636,13 +642,14 @@ pub fn build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildReport>> {
 #[allow(unused_variables)]
 fn reindex(
     cfg: &engine_core::config::SiteConfig,
-    conn: &Conn,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
     content: &engine_content::ContentSite,
 ) -> Result<()> {
     #[cfg(feature = "search")]
     {
-        let idx = crate::wiring::search_index(cfg, &conn.db, content)?;
-        let n = conn.rt.block_on(idx.reindex_all())?;
+        let idx = crate::wiring::search_index(cfg, db, content)?;
+        let n = rt.block_on(idx.reindex_all())?;
         println!("Search index: {n} document(s).");
     }
     Ok(())
@@ -674,7 +681,7 @@ pub fn dev_builder(site: &Path) -> Result<Option<DevBuild>> {
                 conn.rt.handle(),
                 &cms.content,
             )?);
-            reindex(&cfg, &conn, &cms.content)?;
+            reindex(&cfg, &conn.db, conn.rt.handle(), &cms.content)?;
             cms.with_extensions(extra).build(opts)
         }
         #[cfg(not(feature = "publish"))]
@@ -686,7 +693,7 @@ pub fn dev_builder(site: &Path) -> Result<Option<DevBuild>> {
                 conn.rt.handle(),
                 &app.content,
             )?);
-            reindex(&cfg, &conn, &app.content)?;
+            reindex(&cfg, &conn.db, conn.rt.handle(), &app.content)?;
             app.extra = extra;
             builder::build_site_with(site, opts, Some(app.extension()))
         }
@@ -738,7 +745,7 @@ pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
         &cms.content,
     )?);
     if tags.is_empty() {
-        reindex(&cfg, &conn, &cms.content)?;
+        reindex(&cfg, &conn.db, conn.rt.handle(), &cms.content)?;
     }
     let cms = cms.with_extensions(extra);
     let publisher = publisher(&cms, site, &cfg, conn.rt.handle())?;

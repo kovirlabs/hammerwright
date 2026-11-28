@@ -9,6 +9,32 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- The test client and factories (`engine_cli::testing`, feature `testing`,
+  for a site crate's `[dev-dependencies]`): `TestApp` is the site's whole
+  `engine serve` server in the test's process (the router driven with
+  `tower::oneshot`, no binary, no port) on a fresh PostgreSQL database
+  (`FixtureDb`, every migration, an optional fixture) and its own copy of
+  the site folder, built at start. `Client` is a browser: cookie jar,
+  redirects, `Origin` on unsafe requests, forms read from their page and
+  submitted with their hidden fields (`response.form(...).set(...)
+  .submit()`), `login` / `login_as(roles)` through the account pages, live
+  streams (`client.live(tags)`, `stream(path)`). Responses carry the
+  queries their request ran (`assert_queries_at_most`,
+  `assert_no_n_plus_one`) and HTML helpers over a small CSS-selector
+  subset (no new dependency). `run_jobs()` runs due jobs on the test's
+  task, `mail()` is the mail they delivered (captured, never sent),
+  `publish()` publishes pending changes now. Factories:
+  `app.factory("note").set("title", "x").create()` for every content type
+  from its type file (required fields filled, sequences, relations), and
+  `App::factory(name, f)` for an app crate's own tables. Docs: "Testing".
+- `engine generate` writes tests that use the test client: `handler` (GET
+  page, or JSON with a cross-site refusal), `job` (queued and run),
+  `mailer` (sent and delivered), and in an app crate `type` (items
+  published, page and list, no N+1) and `form` (posted from its page);
+  `generate app` adds the `testing` dev-dependency.
+- `engine_jobs::run_pending` (every due job on the calling task),
+  `engine_db::testing::TestDb::cleanup_blocking`,
+  `engine_cli::fixtures::FixtureDb::fresh`.
 - `engine console`: a shell on the site's PostgreSQL. SQL (ended by `;`)
   on one held session, printed as tables with row counts and time;
   `\content` runs the `engine content` commands through the admin's store
@@ -266,6 +292,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- `examples/custom-app` is a library plus a thin binary (`src/lib.rs` has
+  `app()`), so its tests reach the registrations; it registers a factory.
+- `engine serve`'s wiring is one function the test client shares
+  (`server::wire`); nothing changes on the request path.
 - A change to a row of a table that feeds the change log but is not a
   content type (`media`, a site's own tables) now also carries the
   collection tag `c:<kind>`, so pages listing such rows are republished.

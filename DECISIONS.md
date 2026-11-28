@@ -4582,3 +4582,120 @@ task.
   store, registered like seeds; fixtures may later take app functions
   (`App::fixture`) if a data set needs Rust; the test client can take a
   `FixtureDb` and `app::router`.
+
+### Test client and factories (2026-11-28)
+Roadmap v0.8, "Developer experience": "a test client and factories".
+- **The client drives the real router in-process.** `engine serve`'s
+  wiring (every compiled feature's routes, render hooks, the site crate's
+  handlers, the mailer, the hub) was one 700-line block between listening
+  and serving; it is now `server::wire(Wire) -> Wired`, called by `serve`
+  after it connected and by the test client after it made a database, and
+  the task that follows publish reports (evictions, live events) is
+  `server::spawn_reports`, also shared. The router is
+  `engine_core::serve::router(config)`, the one `serve` answers with;
+  requests go into it with `tower::ServiceExt::oneshot` (no socket, no
+  second process). One path, so a test cannot pass against wiring that
+  `serve` does not have. Listen first, the idle exit, the sleeping
+  database, job workers and the publish listener stay `serve`'s.
+  `Wire::quiet` silences the start-up messages for tests; nothing changes
+  on the request path.
+- **Per `TestApp`: a fresh database and a copy of the site folder.**
+  `FixtureDb` (every migration, an optional fixture; `fresh()` for none),
+  and the site copied without `target/`, `.git`, `.engine/` and its output
+  folder into a temporary folder, then built there on that database
+  (`build_any_on`, the `engine build` of the content or plain site). So
+  parallel tests never share an output folder, a form spool or media files,
+  and a crate's folder is never written by its tests. Dropping the
+  `TestApp` aborts its tasks, drops the database (`TestDb::cleanup_blocking`:
+  one connection of its own on a thread with its own runtime, `WITH
+  (FORCE)`, so it works from `Drop` whatever runtime the test is on) and
+  removes the copy. The wiring blocks on its queries (as `serve` does on its
+  main thread), so it runs in `spawn_blocking`; tests use the
+  `multi_thread` flavour (documented; the generated ones do).
+- **A browser, not a bypass.** The client keeps a cookie jar (paths,
+  deletion; `Secure` cookies are sent: it is the site's own browser on its
+  `base_url`), follows same-site redirects (`303`/`301`/`302` become a
+  `GET`, `307`/`308` repeat, at most 10), sends `Origin` and
+  `Sec-Fetch-Site: same-origin` on unsafe methods, and comes from
+  `127.0.0.1` (`ConnectInfo`, so login rate limits work as for a local
+  client). CSRF is handled the way a browser would: a form is read from its
+  page with every field's value, hidden ones (the token) included, and
+  submitted; there is no test switch that turns a check off. `login` uses
+  `/account/login/` and its form; `login_as(roles)` makes the account with
+  `Auth::create_user` (as `engine user create`) first. Two-factor sign-in
+  is refused, not faked.
+- **Query counts reuse `engine dev`'s log.** `engine_core::dev` gained
+  `enable_for_tests` (doc-hidden, called only by the test client, which
+  only the `testing` feature compiles); each request runs in
+  `dev::scope`, and the response carries its queries. Turning the log on
+  changes what it changes under `engine dev`: named queries get labels, a
+  handler's error is attached to the response (never sent). Assertions
+  choose the threshold (`assert_no_repeated_queries(n)`;
+  `assert_no_n_plus_one()` is `engine dev`'s 5).
+- **Mail, jobs, publish, live.** `Wire::capture` keeps mail after the queue,
+  as `engine dev` does (the job queue, retries and the account messages
+  run as in production; nothing is ever sent). `engine_jobs::run_pending`
+  claims and runs due jobs one at a time on the caller's task with the
+  workers' own claim, lease, timeout and result code, so `run_jobs()`
+  finishes when the queue is empty and a failed attempt is retried later,
+  as by the workers. Publishing is explicit (`publish()`, the publisher's
+  `process_pending`) instead of the `LISTEN` listener: a test says when,
+  and gets the report. The report task and `on_publish` hooks run as in
+  `serve`, so a live stream (`client.live(tags)`, read frame by frame from
+  the response body) receives the event; the cross-process `LISTEN` task is
+  not started (local subscribers get events directly).
+- **HTML helpers without a dependency.** `scraper` is not in the tree, and
+  `html5ever` is only there through `ammonia` with `content` (a `jobs`
+  app has neither). A forgiving parser into a small tree (void and raw-text
+  elements, implied ends of `p`, `li`, `option`, table cells; entities) and
+  a CSS subset (tags, `#id`, `.class`, attribute operators, descendant and
+  child combinators, lists; pseudo-classes refused with a message) are
+  about 500 lines with unit tests, enough for the engine's well-formed
+  pages.
+- **Factories: one string-keyed API, not `factory::<Note>()`.** Content
+  types are TOML data, not Rust types, and an app crate's tables have no
+  Rust model in the engine either; a typed API would need code generation
+  or a derive the engine does not have (models are v0.9's "model
+  lifecycle"). So `app.factory(name).set(field, value).create()` returns
+  JSON for both: every content type has a built-in factory from its type
+  file (required fields and the title get a value, a sequence number where
+  it must be unique, relations an item made by their type's factory,
+  published unless `.draft()`, through the admin's store with its
+  validation and change log), and an app crate registers factories for its
+  own tables with `App::factory(name, f)` (`FactoryContext`: overrides,
+  `seq()`, the database), the same shape as `App::seed`. A registered
+  factory of a content type's name replaces the built-in one. Sequences
+  count per test app, so data is the same every run.
+- **`testing` is a feature for `[dev-dependencies]`.** With resolver 2+ a
+  dev-dependency's features are not unified into the site's binary, so
+  production builds never compile it. It adds `tower` (`util`), already in
+  the tree through axum with the same feature. The module needs a
+  database feature; `scripts/check-features.sh` checks it with several.
+- **Generators write tests that use the client.** A handler's test requests
+  it (a JSON one also checks a cross-site request is refused), a job's
+  queues it and runs the queue, a mailer's sends and reads the delivered
+  mail, and in an app crate `generate type` and `generate form` write one
+  too (factory, publish, page and list without N+1; the form posted from
+  its page after its time trap). They replace the `routes --json` checks;
+  the cost is that they need `ENGINE_TEST_DATABASE_URL` and are skipped
+  without it, so `tests/app.rs` keeps a check that runs anywhere
+  (`app().install()` fails on a refused registration) and the tests inside
+  `src/` (payload, templates) still need no database. `generate app` adds
+  the dev-dependency; the first generated test adds it to a crate that has
+  none. A crate whose registrations live in `main.rs` only gets a note
+  instead of a test (`tests/` reaches `app()` through a library), so
+  `examples/custom-app` became a library plus a thin binary.
+- **Tests:** unit tests of the HTML parser and selectors, the cookie jar
+  and form encoding; `engine-cli/tests/testing.rs` (small-app example):
+  factories and publish, request pages and their queries, the redirect to
+  sign in, `login_as`, the support form posted from its page with its
+  receipts delivered, a password reset's mailed link opening the form, a
+  live event after a publish, a refused private tag, and factory errors;
+  `examples/custom-app/tests/test_client.rs`: the handler, job, named
+  queries on the published home page, publish hook and factory; the
+  generated crate of `tests/generate.rs` and the acceptance script run the
+  generated tests.
+- **Not covered:** two-factor sign-in, file uploads (a file field is left
+  out), JavaScript (the browser checks cover pages in Chromium), events
+  from other processes.
+

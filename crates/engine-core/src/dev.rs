@@ -37,7 +37,16 @@ pub fn enable_for_console() {
     ENABLED.store(true, Ordering::Release);
 }
 
-/// Whether this process is `engine dev` (or `engine console`).
+/// Turn the query log on for a test process (`engine_cli::testing`, the
+/// test client, which counts each request's queries). Only that calls this;
+/// it lives in the `testing` feature, which production binaries lack.
+#[doc(hidden)]
+pub fn enable_for_tests() {
+    ENABLED.store(true, Ordering::Release);
+}
+
+/// Whether this process is `engine dev` (or `engine console`, or a test
+/// using the test client).
 #[inline]
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)

@@ -97,6 +97,21 @@ mod s3;
     feature = "realtime"
 ))]
 mod server;
+/// The test client and factories (feature `testing`, for a site crate's
+/// `[dev-dependencies]`): the site's whole server driven in-process on a
+/// fresh database.
+#[cfg(all(
+    feature = "testing",
+    any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    )
+))]
+pub mod testing;
 #[cfg(feature = "auth")]
 mod user;
 #[cfg(any(
@@ -522,6 +537,35 @@ fn build_any(site: &std::path::Path, opts: &BuildOptions) -> Result<builder::Bui
         return Ok(report);
     }
     builder::build_site(site, opts)
+}
+
+/// [`build_any`] on a database already connected (the test client's
+/// build of its copy of the site). Blocks on `rt`.
+#[cfg(all(
+    feature = "testing",
+    any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    )
+))]
+pub(crate) fn build_any_on(
+    site: &std::path::Path,
+    opts: &BuildOptions,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
+) -> Result<builder::BuildReport> {
+    #[cfg(feature = "content")]
+    {
+        let (cfg, _) = builder::load_config(site)?;
+        if engine_content::site::uses_content(site, &cfg) {
+            return cms::build_on(site, opts, &cfg, db, rt);
+        }
+    }
+    wiring::plain_build_on(site, opts, db, rt)
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {

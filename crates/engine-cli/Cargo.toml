@@ -67,6 +67,11 @@ visual-editor = ["admin", "engine-admin/visual-editor", "engine-core/visual-edit
 # feed and cache tags of publish and by the site's own messages, between
 # engine processes through PostgreSQL NOTIFY. Needs the database.
 realtime = ["db-postgres", "dep:engine-realtime", "engine-core/realtime"]
+# The test client and factories (`engine_cli::testing`): a site crate's
+# tests drive its whole server in-process on a fresh database. For
+# `[dev-dependencies]` only: production binaries never carry it. Needs a
+# database feature to do anything.
+testing = ["db-postgres", "dep:tower"]
 # Presets. `cms` is the spec's cms preset (content, publish, admin,
 # workflow, media) plus roles so several editors can have different
 # rights, search, the visual editor and `s3` (the Ingotyard bucket option),
@@ -106,6 +111,9 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
+# The test client's requests into the router (`testing`; already in the
+# tree through axum, with the same feature).
+tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

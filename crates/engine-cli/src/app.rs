@@ -3,14 +3,20 @@
 //! A site crate's `main.rs` builds an [`App`], registers what the site adds
 //! to the engine, and runs it:
 //!
-//! ```text
+//! ```no_run
+//! use engine_cli::{App, clap};
+//!
 //! fn main() -> std::process::ExitCode {
-//!     engine_cli::App::new()
+//!     App::new()
 //!         // .route("/signups/", post(add_signup))      HTTP handlers
 //!         // .query("recent", "SELECT ... LIMIT $1")     named SQL for templates
 //!         // .job("signup.welcome", welcome)             job handlers
 //!         // .on_publish(log_publish)                    lifecycle hooks
-//!         // .command(clap::Command::new("stats"), stats)  extra commands
+//!         .command(clap::Command::new("stats"), |cx| {
+//!             // An extra command: `<binary> stats --site DIR`.
+//!             println!("stats for {}", cx.site.display());
+//!             Ok(())
+//!         })
 //!         .run()
 //! }
 //! ```
@@ -300,6 +306,68 @@ mod server_side {
     pub(crate) type SeedFn = Arc<dyn Fn(SeedContext) -> SeedFuture + Send + Sync>;
     pub(crate) type SeedFuture = std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
+    /// A factory of the site (`App::factory`).
+    pub(crate) type FactoryFn = Arc<dyn Fn(FactoryContext) -> FactoryFuture + Send + Sync>;
+    pub(crate) type FactoryFuture =
+        std::pin::Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send>>;
+
+    /// What a factory gets (see [`App::factory`]): the database, this
+    /// factory's sequence number and the values the test set.
+    pub struct FactoryContext {
+        pub(crate) db: Db,
+        pub(crate) seq: u64,
+        pub(crate) values: serde_json::Map<String, serde_json::Value>,
+    }
+
+    impl FactoryContext {
+        /// The site's database (the test's).
+        pub fn db(&self) -> &Db {
+            &self.db
+        }
+
+        /// 1 for the first row this factory builds in a test app, 2 for
+        /// the next...: for values that must be unique (`user{n}@...`).
+        pub fn seq(&self) -> u64 {
+            self.seq
+        }
+
+        /// A value the test set (`.set(name, value)`), if any.
+        pub fn get(&self, name: &str) -> Option<&serde_json::Value> {
+            self.values.get(name)
+        }
+
+        /// Every value the test set.
+        pub fn values(&self) -> &serde_json::Map<String, serde_json::Value> {
+            &self.values
+        }
+
+        /// The text the test set for `name`, else `default` (given the
+        /// sequence number).
+        pub fn string(&self, name: &str, default: impl FnOnce(u64) -> String) -> String {
+            match self.values.get(name) {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(v) if !v.is_null() => v.to_string(),
+                _ => default(self.seq),
+            }
+        }
+
+        /// The integer the test set for `name`, else `default`.
+        pub fn int(&self, name: &str, default: i64) -> i64 {
+            self.values
+                .get(name)
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(default)
+        }
+
+        /// The boolean the test set for `name`, else `default`.
+        pub fn bool(&self, name: &str, default: bool) -> bool {
+            self.values
+                .get(name)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default)
+        }
+    }
+
     /// What a seed function gets.
     pub struct SeedContext {
         db: Db,
@@ -398,6 +466,8 @@ mod server_side {
         pub(crate) migrations: Vec<Migration>,
         /// `engine db seed`'s functions, in registration order.
         pub(crate) seeds: Vec<(String, SeedFn)>,
+        /// Factories for tests (`App::factory`), by name.
+        pub(crate) factories: Vec<(String, FactoryFn)>,
         #[cfg(feature = "jobs")]
         pub(crate) jobs: Vec<(String, JobFn)>,
         #[cfg(feature = "publish")]
@@ -423,6 +493,25 @@ mod server_side {
         /// session cookie must check the request's origin
         /// ([`engine_core::serve::same_origin`]) or a CSRF token, as the
         /// engine's own forms do.
+        ///
+        /// ```
+        /// use engine_cli::App;
+        /// use engine_cli::app::{Context, HandlerResult, Page};
+        /// use engine_cli::axum::extract::State;
+        /// use engine_cli::axum::routing::get;
+        ///
+        /// async fn hello(State(cx): State<Context>) -> HandlerResult<Page> {
+        ///     Ok(cx.render("hello.html", engine_cli::minijinja::context! {}).await?)
+        /// }
+        ///
+        /// let app = App::new()
+        ///     .route("/hello/", get(hello))
+        ///     .route("/ping/", get(|| async { "pong" }));
+        /// // `run()` in a site's `main`; a test installs the registrations.
+        /// app.install().unwrap();
+        /// // The engine's own paths are refused when the app runs.
+        /// assert!(App::new().route("/admin/x/", get(|| async { "" })).install().is_err());
+        /// ```
         pub fn route(mut self, path: &str, handler: MethodRouter<Context>) -> Self {
             if !path.starts_with('/') {
                 self.errors
@@ -516,6 +605,50 @@ mod server_side {
             self.reg.server.seeds.push((
                 name.to_string(),
                 Arc::new(move |cx| -> SeedFuture { Box::pin(f(cx)) }),
+            ));
+            self
+        }
+
+        /// A factory for tests: how to make a valid row of the site's own
+        /// table `name` (or anything else a test needs made), with
+        /// defaults, the test's overrides (`cx.get`, `cx.string`...) and a
+        /// sequence number for unique values (`cx.seq()`). It returns the
+        /// row as JSON (`RETURNING to_jsonb(t)`). Used by the test client:
+        /// `app.factory("signup").set("email", "a@example.org").create()`
+        /// (`engine_cli::testing`, which also makes items of every content
+        /// type without a registration). A factory of a content type's
+        /// name replaces the built-in one.
+        ///
+        /// ```
+        /// use engine_cli::{App, engine_db, serde_json};
+        ///
+        /// let app = App::new().factory("signup", |cx| async move {
+        ///     let email = cx.string("email", |n| format!("user{n}@example.org"));
+        ///     let row: serde_json::Value = engine_db::query(
+        ///         "INSERT INTO app_signups (email) VALUES ($1) RETURNING to_jsonb(app_signups)",
+        ///     )
+        ///     .bind(email)
+        ///     .scalar(cx.db())
+        ///     .await?;
+        ///     Ok(row)
+        /// });
+        /// app.install().unwrap();
+        /// ```
+        pub fn factory<F, Fut>(mut self, name: &str, f: F) -> Self
+        where
+            F: Fn(FactoryContext) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<serde_json::Value>> + Send + 'static,
+        {
+            if name.is_empty() {
+                self.errors.push("factory: give it a name".into());
+            } else if self.reg.server.factories.iter().any(|(n, _)| n == name) {
+                self.errors
+                    .push(format!("factory `{name}` is registered twice"));
+            }
+            let f = Arc::new(f);
+            self.reg.server.factories.push((
+                name.to_string(),
+                Arc::new(move |cx| -> FactoryFuture { Box::pin(f(cx)) }),
             ));
             self
         }
@@ -1022,14 +1155,17 @@ mod server_side {
     /// Run the site's publish hooks on every report of `publisher`, in a
     /// task of their own (none when there are no hooks).
     #[cfg(feature = "publish")]
-    pub(crate) fn spawn_publish_hooks(publisher: &engine_publish::Publisher, cx: &Context) {
+    pub(crate) fn spawn_publish_hooks(
+        publisher: &engine_publish::Publisher,
+        cx: &Context,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let hooks = &super::registry().server.on_publish;
         if hooks.is_empty() {
-            return;
+            return None;
         }
         let mut reports = publisher.subscribe();
         let cx = cx.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             loop {
                 let r = match reports.recv().await {
                     Ok(r) => Arc::new(r),
@@ -1045,7 +1181,7 @@ mod server_side {
                     }
                 }
             }
-        });
+        }))
     }
 
     /// Run the site's form hooks for one accepted post.

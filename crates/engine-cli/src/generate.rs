@@ -777,6 +777,25 @@ fn type_plan(site: &Path, name: &str, specs: &[String]) -> Result<Plan> {
             ],
         ),
     );
+    // An app crate gets a test: an item made by the factory, published.
+    if is_app_crate(site) {
+        let app = app_crate(site, "the type's test")?;
+        if app.has("content") && app.has("publish") {
+            let test_vars = [
+                ("name", name.as_str()),
+                ("list_path", list_path.as_str()),
+                ("crate_ident", app.lib_ident.as_str()),
+            ];
+            test_client_test(
+                &mut plan,
+                site,
+                &app,
+                format!("tests/type_{name}.rs"),
+                fill("type/test.rs", &test_vars),
+                &mut notes,
+            )?;
+        }
+    }
     plan.check = Some(Box::new(move |site: &Path| {
         check_config(site)?;
         notes.extend(type_migration(site)?);
@@ -1050,7 +1069,58 @@ fn form_plan(site: &Path, name: &str, specs: &[String]) -> Result<Plan> {
             )],
         ),
     );
-    plan.check = Some(Box::new(check_config));
+    // An app crate gets a test: the form posted from its page.
+    let mut notes = Vec::new();
+    if is_app_crate(site) {
+        let app = app_crate(site, "the form's test")?;
+        if app.has("forms") {
+            let mut fills = String::new();
+            for f in &fields {
+                let v = match f.kind.as_str() {
+                    "email" => "ada@example.org".to_string(),
+                    "textarea" => "A message from the test.".to_string(),
+                    "number" => "1".to_string(),
+                    "date" => "2026-01-01".to_string(),
+                    "url" => "https://example.org/".to_string(),
+                    "tel" => "+1 555 0100".to_string(),
+                    "checkbox" => "on".to_string(),
+                    "select" | "radio" => f
+                        .arg
+                        .as_deref()
+                        .and_then(|a| a.split('|').map(str::trim).find(|o| !o.is_empty()))
+                        .unwrap_or_default()
+                        .to_string(),
+                    "file" => continue,
+                    _ => "Ada".to_string(),
+                };
+                fills.push_str(&format!(
+                    "\n        .set({}, {})",
+                    rust_str(&f.name),
+                    rust_str(&v)
+                ));
+            }
+            let test_vars = [
+                ("name", name.as_str()),
+                ("page", page.as_str()),
+                ("wait_ms", "2100"),
+                ("fills", fills.as_str()),
+                ("crate_ident", app.lib_ident.as_str()),
+            ];
+            test_client_test(
+                &mut plan,
+                site,
+                &app,
+                format!("tests/form_{name}.rs"),
+                fill("form/test.rs", &test_vars),
+                &mut notes,
+            )?;
+        }
+    }
+    plan.check = Some(Box::new(move |site: &Path| {
+        let mut n = check_config(site)?;
+        n.extend(notes);
+        Ok(n)
+    }));
     plan.next = vec![
         "engine migrate   # the forms tables, once".into(),
         format!("engine serve     # then open {page}"),
@@ -1064,14 +1134,120 @@ fn form_plan(site: &Path, name: &str, specs: &[String]) -> Result<Plan> {
 struct AppCrate {
     /// The binary's name (`CARGO_BIN_EXE_<bin>` in tests).
     bin: String,
+    /// The library's name in Rust (`my_site`), for tests.
+    lib_ident: String,
     /// The file with `App::new()`: `src/lib.rs` or `src/main.rs`.
     reg_file: PathBuf,
-    /// Whether that is a library (modules are `pub mod`).
+    /// Whether that is a library (modules are `pub mod`; tests in tests/
+    /// can reach `app()`).
     lib: bool,
     deps: toml::Table,
+    dev_deps: toml::Table,
+    /// The engine features of the `engine-cli` dependency.
+    features: Vec<String>,
+}
+
+/// Features a feature (or preset) switches on (engine-cli's Cargo.toml).
+fn implied(f: &str) -> &'static [&'static str] {
+    match f {
+        "app" => &[
+            "cms",
+            "forms",
+            "jobs",
+            "mail",
+            "api",
+            "realtime",
+            "content",
+            "publish",
+            "auth",
+            "roles",
+            "admin",
+            "workflow",
+            "media",
+            "search",
+            "s3",
+            "visual-editor",
+        ],
+        "cms" => &[
+            "content",
+            "publish",
+            "auth",
+            "roles",
+            "admin",
+            "workflow",
+            "media",
+            "search",
+            "s3",
+            "visual-editor",
+        ],
+        "publish" | "search" => &["content"],
+        "admin" | "workflow" | "visual-editor" => &["auth", "content", "admin"],
+        "api" => &["auth", "content"],
+        "mail" => &["jobs"],
+        "payments" => &["auth", "jobs"],
+        "roles" | "oidc" => &["auth"],
+        _ => &[],
+    }
+}
+
+/// Whether `features` (an engine-cli dependency's) switch on `want`.
+fn has_feature(features: &[String], want: &str) -> bool {
+    features
+        .iter()
+        .any(|f| f == want || implied(f).contains(&want))
+}
+
+/// Whether `features` include one the test client works with (a database
+/// feature).
+fn has_database_feature(features: &[String]) -> bool {
+    ["content", "auth", "forms", "jobs", "media", "realtime"]
+        .iter()
+        .any(|f| has_feature(features, f))
 }
 
 impl AppCrate {
+    fn has(&self, feature: &str) -> bool {
+        has_feature(&self.features, feature)
+    }
+
+    /// Cargo.toml with `engine-cli` (feature `testing`) among the
+    /// dev-dependencies, when it is not there yet: the generated tests use
+    /// the test client.
+    fn testing_dev_dep(&self, site: &Path) -> Result<Option<String>> {
+        if let Some(d) = self.dev_deps.get("engine-cli") {
+            let has = d
+                .get("features")
+                .and_then(|f| f.as_array())
+                .is_some_and(|f| f.iter().any(|x| x.as_str() == Some("testing")));
+            if !has {
+                bail!(
+                    "the generated test uses the test client: add \"testing\" to the features of \
+                     engine-cli in Cargo.toml's [dev-dependencies]"
+                );
+            }
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(site.join("Cargo.toml"))?;
+        let line = format!("engine-cli = {}", testing_dep(self.deps.get("engine-cli")));
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        match lines.iter().position(|l| l.trim() == "[dev-dependencies]") {
+            Some(i) => lines.insert(i + 1, line),
+            None => {
+                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push("[dev-dependencies]".into());
+                lines.push(
+                    "# The test client and factories (`engine_cli::testing`) for the tests in"
+                        .into(),
+                );
+                lines.push("# tests/: tests only, never in the site's binary.".into());
+                lines.push(line);
+            }
+        }
+        Ok(Some(lines.join("\n") + "\n"))
+    }
+
     fn has_dep(&self, name: &str) -> bool {
         self.deps.contains_key(name)
     }
@@ -1082,6 +1258,25 @@ impl AppCrate {
         }
         Ok(())
     }
+}
+
+/// The dev-dependency on engine-cli with `testing`, from the same source as
+/// the `[dependencies]` one (path, version or git).
+fn testing_dep(dep: Option<&toml::Value>) -> String {
+    let mut parts = Vec::new();
+    match dep {
+        Some(toml::Value::String(v)) => parts.push(format!("version = {}", toml_str(v))),
+        Some(toml::Value::Table(t)) => {
+            for k in ["path", "version", "git", "branch", "tag", "rev"] {
+                if let Some(v) = t.get(k).and_then(|v| v.as_str()) {
+                    parts.push(format!("{k} = {}", toml_str(v)));
+                }
+            }
+        }
+        _ => {}
+    }
+    parts.push("features = [\"testing\"]".into());
+    format!("{{ {} }}", parts.join(", "))
 }
 
 /// Whether the site folder is an app crate (a Cargo.toml depending on
@@ -1132,13 +1327,37 @@ fn app_crate(site: &Path, what: &str) -> Result<AppCrate> {
         .and_then(|n| n.as_str())
         .unwrap_or(package)
         .to_string();
+    let lib_ident = t
+        .get("lib")
+        .and_then(|l| l.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or(package)
+        .replace('-', "_");
+    let dev_deps = t
+        .get("dev-dependencies")
+        .and_then(|d| d.as_table())
+        .cloned()
+        .unwrap_or_default();
+    let features: Vec<String> = deps
+        .get("engine-cli")
+        .and_then(|d| d.get("features"))
+        .and_then(|f| f.as_array())
+        .map(|f| {
+            f.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     for (file, lib) in [("src/lib.rs", true), ("src/main.rs", false)] {
         if std::fs::read_to_string(site.join(file)).is_ok_and(|s| find_app_new(&s).is_some()) {
             return Ok(AppCrate {
                 bin,
+                lib_ident,
                 reg_file: PathBuf::from(file),
                 lib,
                 deps,
+                dev_deps,
+                features,
             });
         }
     }
@@ -1262,15 +1481,23 @@ fn handler_plan(site: &Path, name: &str, path: Option<&str>, method: &str) -> Re
     let template = format!("{name}.html");
     let up = method.to_ascii_uppercase();
     let label_ = label(&name);
+    // The test requests the path with `1` for each `{param}`.
+    let test_path: String = path
+        .split('/')
+        .map(|seg| if seg.starts_with('{') { "1" } else { seg })
+        .collect::<Vec<_>>()
+        .join("/");
     let vars = [
         ("name", name.as_str()),
         ("module", name.as_str()),
         ("path", path.as_str()),
+        ("test_path", test_path.as_str()),
         ("template", template.as_str()),
         ("Label", label_.as_str()),
         ("METHOD", up.as_str()),
         ("layout", layout(site)),
         ("bin", app.bin.as_str()),
+        ("crate_ident", app.lib_ident.as_str()),
     ];
     let mut plan = Plan::default();
     if method == "get" {
@@ -1288,10 +1515,22 @@ fn handler_plan(site: &Path, name: &str, path: Option<&str>, method: &str) -> Re
             fill("handler/json.rs", &vars),
         );
     }
-    plan.create(
+    let mut notes = Vec::new();
+    test_client_test(
+        &mut plan,
+        site,
+        &app,
         format!("tests/handler_{name}.rs"),
-        fill("handler/test.rs", &vars),
-    );
+        fill(
+            if method == "get" {
+                "handler/test_get.rs"
+            } else {
+                "handler/test_json.rs"
+            },
+            &vars,
+        ),
+        &mut notes,
+    )?;
     add_module(
         &mut plan,
         site,
@@ -1309,11 +1548,43 @@ fn handler_plan(site: &Path, name: &str, path: Option<&str>, method: &str) -> Re
         ),
     )?;
     plan.edit(app.reg_file.clone(), reg_src);
-    plan.next = vec![
+    plan.next = notes;
+    plan.next.extend([
         "cargo test".into(),
         format!("cargo run -- serve   # then {up} {path}"),
-    ];
+    ]);
     Ok(plan)
+}
+
+/// A test of `tests/` that uses the test client, with the dev-dependency it
+/// needs, when the crate can have one (a library with a database
+/// feature); otherwise a note in `notes` saying why there is none.
+fn test_client_test(
+    plan: &mut Plan,
+    site: &Path,
+    app: &AppCrate,
+    path: String,
+    text: String,
+    notes: &mut Vec<String>,
+) -> Result<()> {
+    if !app.lib {
+        notes.push(format!(
+            "no {path}: tests reach the app through a library (src/lib.rs with `pub fn app() \
+             -> App`, as `engine generate app` writes)"
+        ));
+        return Ok(());
+    }
+    if !has_database_feature(&app.features) {
+        notes.push(format!(
+            "no {path}: the test client needs a database feature of engine-cli"
+        ));
+        return Ok(());
+    }
+    if let Some(cargo) = app.testing_dev_dep(site)? {
+        plan.edit("Cargo.toml", cargo);
+    }
+    plan.create(path, text);
+    Ok(())
 }
 
 /// Job kinds of the engine (`App::job` refuses them).
@@ -1365,6 +1636,21 @@ fn job_plan(site: &Path, kind: &str, specs: &[String]) -> Result<Plan> {
     ];
     let mut plan = Plan::default();
     plan.create(format!("src/jobs/{module}.rs"), fill("job/job.rs", &vars));
+    let mut notes = Vec::new();
+    let test_vars = [
+        ("kind", kind),
+        ("module", module.as_str()),
+        ("sample_json", json.as_str()),
+        ("crate_ident", app.lib_ident.as_str()),
+    ];
+    test_client_test(
+        &mut plan,
+        site,
+        &app,
+        format!("tests/job_{module}.rs"),
+        fill("job/test.rs", &test_vars),
+        &mut notes,
+    )?;
     add_module(
         &mut plan,
         site,
@@ -1379,10 +1665,11 @@ fn job_plan(site: &Path, kind: &str, specs: &[String]) -> Result<Plan> {
         &format!(".job(jobs::{module}::KIND, jobs::{module}::run)"),
     )?;
     plan.edit(app.reg_file.clone(), reg_src);
-    plan.next = vec![
+    plan.next = notes;
+    plan.next.extend([
         "cargo test".into(),
         format!("queue it: cx.enqueue(jobs::{module}::KIND, serde_json::json!({{...}}))"),
-    ];
+    ]);
     Ok(plan)
 }
 
@@ -1461,13 +1748,31 @@ fn mailer_plan(site: &Path, name: &str, specs: &[String]) -> Result<Plan> {
                 "The site's emails: templates in templates/mail/, senders here.",
             )?;
             plan.edit(app.reg_file.clone(), reg_src);
-            plan.next = vec![
+            let mut notes = Vec::new();
+            if app.has("mail") {
+                let test_vars = [
+                    ("name", name.as_str()),
+                    ("Struct", strukt.as_str()),
+                    ("sample_rust", lit.as_str()),
+                    ("crate_ident", app.lib_ident.as_str()),
+                ];
+                test_client_test(
+                    &mut plan,
+                    site,
+                    &app,
+                    format!("tests/mailer_{name}.rs"),
+                    fill("mailer/test.rs", &test_vars),
+                    &mut notes,
+                )?;
+            }
+            plan.next = notes;
+            plan.next.extend([
                 "cargo test".into(),
                 format!(
                     "send it: mailers::{name}::send(mailer, to, name, &{strukt} {{ ... }}) (the \
                      engine needs the `mail` feature)"
                 ),
-            ];
+            ]);
         }
         None => {
             plan.next = vec![format!(
@@ -1531,6 +1836,7 @@ fn app_plan(
     if ["engine", "engine-cli", "test", "build"].contains(&krate.as_str()) {
         bail!("the crate name `{krate}` is taken; pass --name");
     }
+    let features_list = features;
     for f in features {
         if !FEATURES.contains(&f.as_str()) {
             bail!(
@@ -1564,18 +1870,45 @@ fn app_plan(
     } else {
         cfg.site.name.clone()
     };
+    let names: Vec<String> = features_list.to_vec();
+    let test_client = has_database_feature(&names);
+    let dev_deps = if test_client {
+        let dep: toml::Value = format!("d = {engine_dep}")
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|t| t.get("d").cloned())
+            .unwrap_or(toml::Value::Table(Default::default()));
+        format!(
+            "\n[dev-dependencies]\n# The test client and factories (`engine_cli::testing`) for the tests in\n\
+             # tests/: tests only, never in the site's binary.\nengine-cli = {}\n",
+            testing_dep(Some(&dep))
+        )
+    } else {
+        String::new()
+    };
     let vars = [
         ("Label", label_.as_str()),
         ("crate", krate.as_str()),
         ("crate_ident", ident_.as_str()),
         ("engine_dep", engine_dep.as_str()),
         ("bin", krate.as_str()),
+        ("dev_deps", dev_deps.as_str()),
     ];
     let mut plan = Plan::default();
     plan.create("Cargo.toml", fill("app/Cargo.toml", &vars));
     plan.create("src/lib.rs", fill("app/lib.rs", &vars));
     plan.create("src/main.rs", fill("app/main.rs", &vars));
-    plan.create("tests/app.rs", fill("app/test.rs", &vars));
+    plan.create(
+        "tests/app.rs",
+        fill(
+            if test_client {
+                "app/test.rs"
+            } else {
+                "app/test_static.rs"
+            },
+            &vars,
+        ),
+    );
     let ignore = std::fs::read_to_string(site.join(".gitignore")).unwrap_or_default();
     if !ignore
         .lines()
@@ -1790,8 +2123,14 @@ mod tests {
             "handler/get.rs",
             "handler/json.rs",
             "handler/page.html",
-            "handler/test.rs",
+            "handler/test_get.rs",
+            "handler/test_json.rs",
+            "app/test_static.rs",
             "job/job.rs",
+            "job/test.rs",
+            "mailer/test.rs",
+            "type/test.rs",
+            "form/test.rs",
             "mailer/mail.txt",
             "mailer/mail.html",
             "mailer/sender.rs",

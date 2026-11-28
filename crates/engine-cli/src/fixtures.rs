@@ -198,8 +198,9 @@ pub async fn load(db: &Db, site: &Path, name: &str) -> Result<DataReport> {
 /// A fresh test database with every migration applied and a fixture
 /// loaded: the start of a test that needs known data.
 ///
-/// ```text
+/// ```no_run
 /// use engine_cli::fixtures::FixtureDb;
+/// # async fn t() {
 /// let site = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
 /// // An app crate installs its registrations first (its migrations,
 /// // seeds, queries): `app().install().unwrap();`
@@ -208,7 +209,11 @@ pub async fn load(db: &Db, site: &Path, name: &str) -> Result<DataReport> {
 /// };
 /// // ... f.db(), or f.url() for an `engine` process ...
 /// f.cleanup().await;
+/// # }
 /// ```
+///
+/// To drive the site's server on such a database, see
+/// `engine_cli::testing::TestApp` (feature `testing`).
 ///
 /// Uses [`engine_db::testing::TestDb`] (`ENGINE_TEST_DATABASE_URL`;
 /// `None` when it is not set, so the test is skipped). Panics when the
@@ -221,16 +226,36 @@ pub struct FixtureDb {
 
 impl FixtureDb {
     pub async fn create(site: &Path, fixture: &str) -> Option<FixtureDb> {
-        let test = engine_db::testing::TestDb::create(&format!("fixture {fixture}")).await?;
+        let mut f = Self::migrated(site, &format!("fixture {fixture}")).await?;
+        f.report = load(&f.test.db, site, fixture)
+            .await
+            .unwrap_or_else(|e| panic!("loading fixture `{fixture}`: {e:#}"));
+        Some(f)
+    }
+
+    /// A fresh test database with every migration applied and no data.
+    pub async fn fresh(site: &Path) -> Option<FixtureDb> {
+        Self::migrated(site, "fresh database").await
+    }
+
+    async fn migrated(site: &Path, what: &str) -> Option<FixtureDb> {
+        let test = engine_db::testing::TestDb::create(what).await?;
         let migrations = crate::db::migrations_for(site)
             .unwrap_or_else(|e| panic!("the migrations of {}: {e:#}", site.display()));
         engine_db::migrate::apply(&test.db, &migrations)
             .await
             .unwrap_or_else(|e| panic!("migrating the test database: {e:#}"));
-        let report = load(&test.db, site, fixture)
-            .await
-            .unwrap_or_else(|e| panic!("loading fixture `{fixture}`: {e:#}"));
-        Some(FixtureDb { test, report })
+        Some(FixtureDb {
+            test,
+            report: DataReport::default(),
+        })
+    }
+
+    /// The test database, for the test client (which drops it when it is
+    /// dropped).
+    #[cfg(feature = "testing")]
+    pub(crate) fn into_test(self) -> engine_db::testing::TestDb {
+        self.test
     }
 
     /// The database, its migrations applied and the fixture loaded.

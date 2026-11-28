@@ -21,3 +21,4 @@ engine-cli = __engine_dep__
 # The engine's versions of these, with the extractors the handlers use.
 axum = { version = "0.8", default-features = false, features = ["form", "json"] }
 serde = { version = "1", features = ["derive"] }
+__dev_deps__
