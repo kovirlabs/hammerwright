@@ -238,6 +238,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- Job workers: releasing a job stopped at shutdown committed synchronously,
+  so a shutdown could wait several seconds for the disk's sync (the cause of
+  `shutdown_finishes_or_releases_running_jobs` failing under load); it
+  commits like the other job bookkeeping now. A job's heartbeat task no
+  longer outlives a run aborted at shutdown.
+- Doctests on a machine whose `/tmp` is mounted `noexec`: the test scripts
+  point `TMPDIR` at a folder that can run programs (rustdoc runs each
+  doctest from the temporary folder). The App API examples are real
+  doctests again.
 - Start (listen first): a connection the early server accepted at the
   moment the full server took over, or a browser's kept-alive connection
   from the start, was closed without an answer. They are now answered by

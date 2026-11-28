@@ -162,3 +162,38 @@ drop_check_dbs() {
   done
   CHECK_DBS=""
 }
+
+# rustdoc builds each doctest into the system's temporary folder and runs
+# it from there; where /tmp is mounted `noexec` (this development machine)
+# every doctest fails, and the merged doctests of edition 2024 say only
+# "doctest failed" (DECISIONS.md, "Test client and factories", doctests).
+# When TMPDIR (or /tmp) cannot run programs, point TMPDIR at one that can:
+# $XDG_RUNTIME_DIR (a tmpfs as well), else target/tmp.
+exec_tmpdir() {
+  t="${TMPDIR:-/tmp}"
+  if can_exec_in "$t"; then
+    return 0
+  fi
+  for d in "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/hammerwright-tmp}" "$(pwd)/target/tmp"; do
+    [ -n "$d" ] || continue
+    mkdir -p "$d" 2>/dev/null || continue
+    if can_exec_in "$d"; then
+      echo "note: $t cannot run programs (noexec); TMPDIR=$d for the doctests" >&2
+      TMPDIR=$d
+      export TMPDIR
+      return 0
+    fi
+  done
+  echo "warning: no temporary folder that can run programs: doctests will fail" >&2
+}
+can_exec_in() {
+  probe="$1/hammerwright-exec-probe-$$"
+  printf '#!/bin/sh\nexit 0\n' >"$probe" 2>/dev/null || return 1
+  chmod +x "$probe"
+  if "$probe" 2>/dev/null; then
+    rm -f "$probe"
+    return 0
+  fi
+  rm -f "$probe"
+  return 1
+}

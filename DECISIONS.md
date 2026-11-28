@@ -4699,3 +4699,38 @@ Roadmap v0.8, "Developer experience": "a test client and factories".
   out), JavaScript (the browser checks cover pages in Chromium), events
   from other processes.
 
+### A shutdown that waited for the disk; doctests on a `noexec` /tmp (2026-11-28)
+- **`shutdown_finishes_or_releases_running_jobs` (engine-jobs) took over
+  its 5 s bound once under full-suite load.** The bound is right: with a
+  1 s grace the shutdown is about one second plus one statement. The
+  cause was the statement: releasing the job stopped at shutdown was the
+  only job bookkeeping that committed synchronously (claims, heartbeats,
+  results and failures use `begin_relaxed`, "Edit to published" and the
+  build stall entries), so the shutdown waited for the write-ahead log's
+  `fdatasync`, and on this VM's disk an 8 KiB sync takes 5 to 8.6 s
+  several times an hour ("The intermittent build stall"). A real slow
+  shutdown, not test timing: `engine serve` stopping while a job runs
+  waited the same way. Fixed: the release commits relaxed too (lost in a
+  crash, the job is taken back at lease expiry, as for a crashed worker).
+  Also found: a run's heartbeat task was a separate `tokio::spawn` that
+  nothing stopped when the run was aborted at shutdown; it is aborted on
+  drop now. No timeout was changed.
+- **Doctests "failed with no message" on this machine because `/tmp` is
+  mounted `noexec`.** rustdoc compiles each doctest into the system's
+  temporary folder and runs it from there; the merged doctests of edition
+  2024 report only "all doctests ran ...; error: doctest failed". A probe
+  crate outside the workspace failed the same way on the pinned 1.100.0
+  (so not the workspace, sccache, the linker or `--all-features`); rustdoc
+  with `--persist-doctests --no-capture` (unstable, used once to
+  diagnose) printed "Couldn't run the test: Permission denied (os error
+  13) - maybe your tempdir is mounted with noexec?", `findmnt /tmp` shows
+  `noexec` (and `/dev/shm` too), and with `TMPDIR` on an exec tmpfs the
+  same doctest passes. Fixed where the suite runs: `scripts/lib.sh`'s
+  `exec_tmpdir` (called by `test-postgres.sh` and the acceptance check)
+  probes `TMPDIR`/`/tmp` and, when it cannot run programs, uses
+  `$XDG_RUNTIME_DIR/hammerwright-tmp` (a tmpfs that can) or
+  `target/tmp`. CI's runners mount `/tmp` with exec and need nothing. A
+  plain `cargo test` by hand on such a machine needs `TMPDIR` set the same
+  way (CONTRIBUTING.md). The App API examples (module docs, `App::route`,
+  `App::factory`, `FixtureDb`, the testing module) are compiled doctests
+  again, the registration ones run.
