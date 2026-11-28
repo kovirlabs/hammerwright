@@ -63,7 +63,7 @@ use engine_db::Migration;
 
 pub use config::{JobsConfig, Schedule, parse_duration};
 pub use queue::{Enqueue, JobInfo, Jobs};
-pub use worker::{WorkerOptions, run, running, worker_id};
+pub use worker::{Ran, WorkerOptions, run, run_pending, running, worker_id};
 
 /// When the next job of one of `kinds` (those this process's workers
 /// handle) is due, in Unix seconds: the earliest schedule or queued job.

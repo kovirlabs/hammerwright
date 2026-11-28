@@ -242,6 +242,15 @@ pub fn running() -> usize {
     RUNNING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Aborts its task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct Running;
 
 impl Running {
@@ -263,7 +272,7 @@ async fn run_one(
     handlers: &Handlers,
     in_flight: &InFlight,
     job: Claimed,
-) {
+) -> Outcome {
     let _running = Running::start();
     let ctx = JobContext {
         id: job.id,
@@ -276,7 +285,7 @@ async fn run_one(
     let Some(handler) = handlers.get(&job.kind).cloned() else {
         // Not claimable (kinds are filtered), but be safe.
         let _ = fail(pool, opts, job.id, job.attempts, "no handler for this kind").await;
-        return;
+        return Outcome::Failed(job.id, job.kind, "no handler for this kind".into());
     };
     let task = tokio::spawn(handler(ctx.clone()));
     in_flight
@@ -284,8 +293,9 @@ async fn run_one(
         .unwrap_or_else(|p| p.into_inner())
         .insert(job.id, task.abort_handle());
 
-    // Heartbeat: keep the lease while the handler runs.
-    let hb = {
+    // Heartbeat: keep the lease while the handler runs. Stopped when this
+    // run ends, however it ends (also when it is aborted at shutdown).
+    let _hb = AbortOnDrop({
         let pool = pool.clone();
         let id = opts.id.clone();
         let lease = opts.lease;
@@ -303,7 +313,7 @@ async fn run_one(
                 }
             }
         })
-    };
+    });
 
     let outcome = match tokio::time::timeout(opts.timeout, task).await {
         Ok(Ok(Ok(()))) => Ok(()),
@@ -315,12 +325,12 @@ async fn run_one(
             opts.timeout.as_secs_f64()
         )),
     };
-    hb.abort();
+    drop(_hb);
     in_flight
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&job.id);
-    let res = match outcome {
+    let res = match &outcome {
         Ok(()) => finish(pool, &opts.id, job.id, ctx.scrubbed()).await,
         Err(msg) => {
             if job.attempts >= job.max_attempts {
@@ -331,12 +341,50 @@ async fn run_one(
                     job.id, job.kind, job.attempts, job.max_attempts
                 );
             }
-            fail(pool, opts, job.id, job.attempts, &msg).await
+            fail(pool, opts, job.id, job.attempts, msg).await
         }
     };
     if let Err(e) = res {
         eprintln!("jobs: recording the result of job {}: {e:#}", job.id);
     }
+    match outcome {
+        Ok(()) => Outcome::Done(job.id, job.kind),
+        Err(msg) => Outcome::Failed(job.id, job.kind, msg),
+    }
+}
+
+/// How one run of a job ended.
+enum Outcome {
+    Done(i64, String),
+    Failed(i64, String, String),
+}
+
+/// What [`run_pending`] ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// `(id, kind)` of the jobs that succeeded, in the order they ran.
+    pub done: Vec<(i64, String)>,
+    /// `(id, kind, error)` of the attempts that failed (queued again with
+    /// backoff, or dead after the last attempt).
+    pub failed: Vec<(i64, String, String)>,
+}
+
+/// Run every job that is due now, one at a time, on this task, until none
+/// is left (jobs they queue for now run too); a failed attempt is retried
+/// later, as by the workers, so it is not run again here. The same claim,
+/// lease, timeout and result bookkeeping as [`run`]: for tests (the test
+/// client's `run_jobs`) and one-off runs.
+pub async fn run_pending(db: &Db, handlers: &Handlers, opts: &WorkerOptions) -> Result<Ran> {
+    let kinds = handlers.kinds();
+    let in_flight: InFlight = Arc::default();
+    let mut ran = Ran::default();
+    while let Some(job) = claim(db, opts, &kinds).await? {
+        match run_one(db, opts, handlers, &in_flight, job).await {
+            Outcome::Done(id, kind) => ran.done.push((id, kind)),
+            Outcome::Failed(id, kind, e) => ran.failed.push((id, kind, e)),
+        }
+    }
+    Ok(ran)
 }
 
 /// Renew a lease; the number of rows touched (0: the lease was lost).
@@ -396,8 +444,17 @@ async fn reap(pool: &Pool, base: f64, max: f64) -> Result<()> {
     Ok(())
 }
 
+/// Give a job stopped at shutdown back to the queue. Bookkeeping like a
+/// claim or a result, so it commits without waiting for the disk
+/// (`begin_relaxed`): lost in a crash, the job is still taken back when its
+/// lease runs out. A synchronous commit here made a shutdown wait for the
+/// write-ahead log's `fdatasync`, which takes several seconds now and then
+/// on a busy disk (DECISIONS.md, "Test client and factories", the flaky
+/// shutdown test).
 async fn release(pool: &Pool, worker: &str, id: i64) -> Result<()> {
-    sql::RELEASE.bind(id).bind(worker).execute(pool).await?;
+    let mut tx = pool.begin_relaxed().await?;
+    sql::RELEASE.bind(id).bind(worker).execute(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
