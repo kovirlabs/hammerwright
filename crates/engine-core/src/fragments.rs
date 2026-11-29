@@ -61,6 +61,10 @@ pub struct CacheConfig {
     /// machine, see [`crate::limits::fragment_cache_bytes`]).
     #[serde(default)]
     pub max_mb: Option<u64>,
+    /// `[cache.cdn]`: surrogate keys, the shared caches' lifetime and
+    /// purges (see [`crate::cdn`]).
+    #[serde(default)]
+    pub cdn: crate::cdn::CdnConfig,
 }
 
 fn yes() -> bool {
@@ -76,6 +80,7 @@ impl Default for CacheConfig {
             fragments: true,
             fragment_ttl_seconds: d_ttl(),
             max_mb: None,
+            cdn: Default::default(),
         }
     }
 }
@@ -234,6 +239,19 @@ impl FragmentCache {
         #[cfg(feature = "request")]
         {
             self.pages.get(key).map(|e| e.etag.clone())
+        }
+        #[cfg(not(feature = "request"))]
+        {
+            let _ = key;
+            None
+        }
+    }
+
+    /// The ETag and tags kept for a page (see [`Self::page_etag`]).
+    pub fn page(&self, key: &str) -> Option<Arc<PageEntry>> {
+        #[cfg(feature = "request")]
+        {
+            self.pages.get(key)
         }
         #[cfg(not(feature = "request"))]
         {

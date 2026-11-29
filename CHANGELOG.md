@@ -9,6 +9,32 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- Surrogate keys and purge by tag (`[cache.cdn]`, off by default; docs:
+  "Deployment", "Behind a CDN"). Shared pages (published, and `request`
+  pages that are the same for every visitor) and their 304s carry their
+  cache tags as `Cache-Tag` (comma-separated) and `Surrogate-Key`
+  (space-separated), plus `CDN-Cache-Control` and `Surrogate-Control`
+  (`max-age=<shared_max_age>, stale-while-revalidate=...`, 60 s each by
+  default) for shared caches only; browsers keep `no-cache` with the ETag,
+  hashed files keep `immutable`, and nothing personal carries any of them
+  (the safety layer removes them from whatever it makes `private`). Tags
+  outside `A-Z a-z 0-9 . _ : -` or longer than 64 bytes are sent as `h:` and
+  16 hex digits of their SHA-256; every page also carries `hw:all`; a
+  page's list stays within 180 bytes (`engine_core::cdn`). Published files
+  get theirs from a marker the engine writes under `.engine-keys/` in the
+  output, which `deploy/hammerwright-site.caddy` reads with one glob when
+  Caddy runs with `HAMMERWRIGHT_CDN=on` (no request to the engine).
+  `purge = "webhook"` (with `jobs`): each publish batch's keys go into one
+  `engine.cdn_purge` job that later batches join while it waits, sent as
+  `{"tags": [...]}` to `[cache.cdn.webhook] url` with a token from
+  `token_env`, `max_keys` per request and one request per `interval_ms`,
+  retried by the queue; a template change, a full `engine rebuild` and
+  `engine build` purge `hw:all`. New crate `engine-cdn` (`CdnPurger`,
+  `WebhookPurger`, `RecordingPurger`); `engine doctor` shows the settings;
+  `scripts/check-caching.sh` checks the headers through `engine serve` and
+  Caddy. No CDN provider's API is called or bundled.
+- `engine_jobs::Jobs::enqueue_merged`: add items to a queued job that has
+  not run yet instead of queueing another (batching).
 - The test client and factories (`engine_cli::testing`, feature `testing`,
   for a site crate's `[dev-dependencies]`): `TestApp` is the site's whole
   `engine serve` server in the test's process (the router driven with

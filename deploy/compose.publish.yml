@@ -23,6 +23,8 @@ services:
       HAMMERWRIGHT_PORT: ${HAMMERWRIGHT_PORT:-8791}
       OUTPUT: ${OUTPUT:-public}
       ENGINE_UPSTREAM: ${ENGINE_UPSTREAM:-127.0.0.1:4400}
+      # `on` with [cache.cdn] enabled: surrogate keys on published pages.
+      HAMMERWRIGHT_CDN: ${HAMMERWRIGHT_CDN:-off}
     volumes:
       - ./Caddyfile.publish:/etc/caddy/Caddyfile:ro
       - ./hammerwright-site.caddy:/etc/caddy/hammerwright-site.caddy:ro

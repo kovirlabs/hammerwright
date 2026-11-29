@@ -24,6 +24,7 @@ not compiled at all.
 | `engine-admin` | `admin`, `workflow`, `visual-editor` | the server-rendered admin (minijinja + bundled htmx), review and preview, and the visual editor (its Svelte + Tiptap bundle built from `editor/` and embedded) |
 | `engine-forms` | `forms` | form definitions, validation, submissions, spam guard, Forms components |
 | `engine-jobs` | `jobs` | the Postgres job queue (`SKIP LOCKED`), leases, schedules |
+| `engine-cdn` | `jobs` | CDN purge by tag: the `CdnPurger` trait, the webhook purger, purges batched and rate-limited through the job queue |
 | `engine-mail` | `mail` | SMTP through lettre, mail templates, sending from jobs |
 | `engine-media` | `media` | uploads checked by content, metadata stripping, variants, `/media/` |
 | `engine-search` | `search` | PostgreSQL `tsvector` full-text search, search components |

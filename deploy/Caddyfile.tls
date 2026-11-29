@@ -4,14 +4,14 @@
 # settings and security headers of front-door.caddy (both mounted next to
 # this file), and a redirect from http:// to https://.
 #
-# Env: HAMMERWRIGHT_DOMAIN (the site's name, e.g. example.org), OUTPUT and
-# ENGINE_UPSTREAM (see hammerwright-site.caddy). Ports 80 and 443 (TCP) and 443
-# (UDP, for HTTP/3) must reach Caddy. Put an ACME account address in the
-# global options (`email you@example.org`) to hear about expiring
-# certificates. Settings for tests or local use go in global.d/*.caddy
-# (the shipped check, scripts/check-front-door.sh, uses Caddy's internal
-# certificate authority and high ports there); without the folder nothing
-# is added.
+# Env: HAMMERWRIGHT_DOMAIN (the site's name, e.g. example.org), OUTPUT,
+# ENGINE_UPSTREAM and HAMMERWRIGHT_CDN (see hammerwright-site.caddy). Ports 80
+# and 443 (TCP) and 443 (UDP, for HTTP/3) must reach Caddy. Put an ACME
+# account address in the global options (`email you@example.org`) to hear
+# about expiring certificates. Settings for tests or local use go in
+# global.d/*.caddy (the shipped check, scripts/check-front-door.sh, uses
+# Caddy's internal certificate authority and high ports there); without the
+# folder nothing is added.
 {
 	admin off
 	servers {

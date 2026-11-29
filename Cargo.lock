@@ -766,6 +766,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-cdn"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "engine-core",
+ "engine-db",
+ "engine-jobs",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "engine-cli"
 version = "0.7.0"
 dependencies = [
@@ -775,6 +790,7 @@ dependencies = [
  "engine-admin",
  "engine-api",
  "engine-auth",
+ "engine-cdn",
  "engine-content",
  "engine-core",
  "engine-db",

@@ -3031,7 +3031,7 @@ below is one of them.
 - **Not done:** cache tags as surrogate keys (`Cache-Tag` /
   `Surrogate-Key`) with purge by tag, and the `s-maxage` +
   `stale-while-revalidate` fallback for CDNs (spec items; not asked for
-  now). The bucket target keeps its `html_max_age` (60 s) for pages behind a
+  now; done since, "Surrogate keys and purge by tag"). The bucket target keeps its `html_max_age` (60 s) for pages behind a
   CDN invalidation. `url(...)` references inside a stylesheet are not
   rewritten to hashed names (they revalidate).
 
@@ -4772,3 +4772,145 @@ store)".
   way (CONTRIBUTING.md). The App API examples (module docs, `App::route`,
   `App::factory`, `FixtureDb`, the testing module) are compiled doctests
   again, the registration ones run.
+
+### Surrogate keys and purge by tag (2026-11-29)
+- **The last item of the v0.8 caching block** (spec: shared caches get the
+  page's cache tags as `Cache-Tag` / `Surrogate-Key`, are purged by tag on
+  publish, with a short `s-maxage` plus `stale-while-revalidate` where tag
+  purge is unavailable). `[cache.cdn]`, off by default, under the existing
+  `[cache]` (it is about caching; `[publish.cdn]` is the bucket target's
+  URL invalidation and stays as it is). One switch, `enabled`, for keys,
+  lifetime and markers; `purge = "none" | "webhook"` on top.
+- **Which responses.** Exactly those that are already the same for every
+  visitor: published pages (the files' `no-cache` branch, so never a hashed
+  file) and `request` pages with a shared ETag (signed out, no form token),
+  and their 304s (a CDN updates stored headers from a 304). Personal
+  responses never: `request.rs` only adds them with the shared ETag, and
+  the safety layer (`cache_safety`) removes all four headers from whatever
+  it forces to `private, no-store`, so a handler that forgets cannot leak
+  them. Checked through the test client with a real sign-in.
+- **Keys** (`engine_core::cdn`). A tag of `A-Z a-z 0-9 . _ : -` up to 64
+  bytes is its own key; anything else is `h:` + the first 16 hex digits of
+  its SHA-256 (64 bits: a collision only purges more). Every page carries
+  `hw:all` (purged by template changes, full rebuilds and `engine build`).
+  A page's list is bounded (180 bytes, so a marker's folder name stays
+  below 255 with the lifetime beside it) by three widening steps: drop
+  `i:T:id` when the page has `c:T`; then turn every `i:T:id` into `c:T`;
+  then `hw:all hw:more`. All three are safe because every purge set is
+  closed the other way: each `i:T:id` purged also purges `c:T`, and every
+  purge includes `hw:more`. The change log already emits `c:T` with every
+  item change, so for publish batches the closure purges nothing extra
+  (those pages were re-rendered anyway); only `engine rebuild --tag i:..`
+  over-purges. `key_prefix` namespaces several sites on one CDN zone.
+- **The fallback lifetime is not in `Cache-Control`.** `no-cache` binds
+  shared caches too (RFC 9111: no `s-maxage` overrides it), and
+  `stale-while-revalidate` in `Cache-Control` is honoured by browsers
+  (Chrome would show a stale page on a link click, breaking "a refresh is
+  all it takes"). So `Cache-Control` stays `no-cache` + ETag for browsers
+  and the shared lifetime goes where only shared caches look:
+  `CDN-Cache-Control` (RFC 9213: Cloudflare, Akamai) and
+  `Surrogate-Control` (Fastly, Varnish), `max-age=60,
+  stale-while-revalidate=60` by default (in a header that only shared
+  caches read, `max-age` is the shared lifetime: the spec's `s-maxage`).
+  With purge working, a site raises `shared_max_age`.
+- **How Caddy gets the tags of a published file without asking the engine.**
+  Probed on `caddy:2.11.8-alpine` (a throwaway `wrought-test-surrogate-probe`
+  container, high port, removed): Caddy's `{file.*}` placeholder reads a
+  file only at a path written in the configuration (no placeholder
+  nesting: `{file./srv{path}.tags}` is cut at the first `}`); `map`'s regex
+  output is expanded once and not replaced again, and expands only the
+  first match (so it cannot turn spaces into commas); `templates` would
+  run every page body through Go templates and cannot read the
+  pre-compressed copies; a generated `map` file needs the admin API, a
+  reload of the whole configuration on every publish, a linear scan per
+  request, and leaves keys stale until the reload; proxying HTML to the
+  engine is the per-request engine call this was to avoid. What Caddy can
+  do cheaply is a glob in a `file` matcher's `try_files`, and
+  `{http.matchers.file.relative}` then holds the matched path. So the
+  engine writes, beside the output, a *marker* whose path is the data:
+  `.engine-keys/<file>/#<Surrogate-Key>#<CDN-Cache-Control>/<Cache-Tag>`
+  (both key forms, because the comma one cannot be derived in Caddy). One
+  folder per file, so the glob reads a folder holding one entry (a
+  listing's own folder may hold thousands of children); `#` separates the
+  parts because it can never be in a URL path, and keys never hold `#`,
+  `/` or glob characters. A `map` with one regex turns the path into the
+  three values, one `header` block sets four headers (the matcher runs
+  once). Cost with `HAMMERWRIGHT_CDN=on`: a glob of a one-entry folder per
+  page request (up to two more failed stats for paths that are not a
+  directory URL). With `off` (the default) `import
+  hammerwright_cdn_{$HAMMERWRIGHT_CDN:off}` picks an empty snippet when
+  Caddy reads its configuration: nothing per request. `engine serve` reads
+  the same markers (one `read_dir`, only with `[cache.cdn] enabled`), so
+  both front doors answer alike. The folder is a dotfolder: never served
+  (`@hidden`, `serve::resolve`), never uploaded (the bucket sync skips
+  dotfolders).
+- **Markers are written after their page and before the purge is queued.**
+  `engine build` writes each page's marker into staging on the render
+  threads (swapped in with the rest). The publisher collects (output, tags)
+  while rendering and writes the markers after the batch's files
+  (`PublishTarget::put_keys` / `delete_keys`; the disk target only, a
+  bucket's objects cannot carry these headers). A CDN that fetches in
+  between gets the new page with its old keys, which contain the batch's
+  triggering tag (that is how the page was found) and which the batch's
+  purge, queued after the markers, names. The other order (marker first)
+  could pair an old page with new keys that lack the tag being purged.
+  A marker for the same keys is left alone (no write per unchanged page).
+- **Purge** (crate `engine-cdn`). `CdnPurger` (`max_keys`, `interval`,
+  `purge(keys)`) is provider-neutral; `WebhookPurger` sends `{"tags":
+  [...]}` (Cloudflare's purge body as it is; any other provider behind a
+  small relay) with the token from `token_env` in a configurable header;
+  `RecordingPurger` serves the tests. No provider's API ships or is
+  called; an adapter is one more `CdnPurger` chosen in `from_config`.
+  After each publish report `engine serve` spawns the enqueue (the batch's
+  tags plus `c:search` when the search index changed, as for fragments),
+  so publishing never waits; `engine rebuild` and `engine build` queue
+  theirs. One job kind, `engine.cdn_purge`, in the existing queue (no
+  second store): `Jobs::enqueue_merged` adds the keys to a queued job that
+  has not run yet (`attempts = 0`: a job waiting for a retry is not
+  delayed further by joining it), else queues one `interval_ms` later, so
+  a burst of publishes is one job and a few requests. The handler sends
+  `max_keys` per request, at most one request per `interval_ms` across the
+  process's jobs (one async mutex), collapses to `hw:all` above 1000 keys,
+  and fails the attempt on any non-2xx (retried with the queue's backoff,
+  12 attempts, about a day). A crash between a publish and its enqueue
+  loses that purge; the CDN copy then expires after `shared_max_age` (the
+  same fallback as a CDN without tag purge). Purge needs `jobs` (the
+  queue), so `engine-cdn` comes with the `jobs` feature (the `app` preset
+  already had reqwest through `s3`); no new spec feature. A `cms` build
+  gets keys and the lifetime; its `engine doctor` and config check say
+  purge needs `jobs`.
+- **Secrets.** The token only from the environment; `[cache.cdn.webhook]`
+  is kept as a table and a setting named like a secret (`token`,
+  `secret`, `password`...) is refused by name before it is parsed (the
+  TOML error would have printed the line, value and all). The token is only
+  sent over HTTPS or plain HTTP to loopback, checked at start and before
+  each request; redirects are never followed; the header value is marked
+  sensitive.
+- **Verified.** Unit tests: header-safe keys and consistent hashing, the
+  three widening steps and the purge closure, config refusals (no secret
+  echoed), marker round trip and replacement. engine-jobs:
+  `enqueue_merged` merges, never loses an item under 20 concurrent
+  callers, leaves a job that ran alone. engine-cdn: batches split, spaced
+  and collapsed; two publishes become one job through the queue, a failed
+  attempt is retried; the webhook against a local axum server (body,
+  token header from the environment, other header and method, 503 and a
+  307 as errors with the redirect target untouched, an unset token
+  variable sending nothing, plain HTTP refused except to loopback).
+  engine-cli `tests/cdn.rs` (test client on the small-app example): keys
+  and lifetime on a published page and its 304, on the shared status page
+  and its 304, none for a signed-in member or a page with a form token,
+  and an edit purged by `i:update:<id>`, `c:update` and `hw:more` through
+  `run_jobs` and the webhook. `scripts/check-caching.sh` now also asserts
+  no CDN headers with the section off, then turns it on, rebuilds and
+  checks keys, lifetime, 304s, an edit's republished page, and none on
+  hashed files, sign-in and admin, through `engine serve` and Caddy with
+  `HAMMERWRIGHT_CDN=on`.
+- **Found by the check:** `engine serve` answers published pages from an
+  early router while it reaches the database (listen first), and that
+  router had no `[cache.cdn]` flag, so the first seconds' pages came
+  without keys. `Starting::early` takes the flag too.
+- **Off costs nothing measurable:** a `bool` in the file server, the
+  `enabled` check after a request render, and four header removals only on
+  the branch that already forces `private`. `scripts/check-speed.sh` after
+  the change: file 7,351, render 1,220, search 2,545 a second (the
+  recorded means: 7,160, 1,220, 2,530).

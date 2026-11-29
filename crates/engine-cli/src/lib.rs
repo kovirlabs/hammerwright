@@ -708,6 +708,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ServeConfig {
                     root: dir,
                     idle_exit: engine_core::host::engine_idle_exit()?,
+                    // Built pages carry their markers' surrogate keys.
+                    cdn_markers: builder::load_config(&site.site)
+                        .is_ok_and(|(c, _)| c.cache.cdn.enabled),
                     ..Default::default()
                 },
                 addr,

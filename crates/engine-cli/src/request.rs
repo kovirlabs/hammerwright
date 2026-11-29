@@ -69,6 +69,26 @@ pub struct Rendered {
     /// Strong ETag, for pages that are the same for every visitor (signed
     /// out, no form token): cacheable with revalidation.
     pub etag: Option<Arc<str>>,
+    /// Surrogate keys and the shared caches' lifetime (`[cache.cdn]`), for
+    /// pages with an ETag only.
+    pub keys: Option<engine_core::cdn::KeyHeaders>,
+}
+
+/// The CDN headers of a shared page that recorded `tags`, when
+/// `[cache.cdn]` is on.
+fn cdn_keys(
+    r: &Renderer,
+    tags: &[engine_core::tags::CacheTag],
+) -> Option<engine_core::cdn::KeyHeaders> {
+    let cdn = &r.config().cache.cdn;
+    if !cdn.enabled {
+        return None;
+    }
+    let tags: Vec<String> = tags.iter().map(ToString::to_string).collect();
+    Some(engine_core::cdn::KeyHeaders::new(
+        &cdn.page_keys(&tags),
+        cdn.shared_cache_control(),
+    ))
 }
 
 /// Whether `path` could be a `request`-mode route (cheap; no database).
@@ -189,10 +209,10 @@ impl RequestMode {
         let fragments = r.fragments().cloned();
         if !personal
             && let Some(c) = &fragments
-            && let Some(etag) = c.page_etag(&key)
-            && engine_core::serve::none_match(&req.headers, &etag)
+            && let Some(page) = c.page(&key)
+            && engine_core::serve::none_match(&req.headers, &page.etag)
         {
-            return Some(not_modified(&etag));
+            return Some(not_modified(&page.etag, cdn_keys(&r, &page.tags).as_ref()));
         }
         let epoch = fragments.as_ref().map(|c| c.epoch());
         let (csrf, new_cookie) = self.visitor_csrf(session.as_ref(), &req.headers);
@@ -207,6 +227,7 @@ impl RequestMode {
         let has_query = req.query.is_some();
         let path = req.path.clone();
         let db = self.db.clone();
+        let rr = r.clone();
         let Ok(_permit) = self.renders.acquire().await else {
             return Some(failed(&req.path, anyhow::anyhow!("shutting down")));
         };
@@ -248,13 +269,14 @@ impl RequestMode {
             Ok(Outcome::Page(Ok((html, tags, stats)), needs_user)) => {
                 let set_cookie = Self::cookie_if_used(new_cookie, &csrf, &html);
                 let etag = shared_etag(personal || needs_user, &csrf, &html);
+                let keys = etag.as_ref().and_then(|_| cdn_keys(&rr, &tags));
                 if let (Some(etag), Some(c), Some(epoch)) = (&etag, &fragments, epoch) {
                     c.remember_page(key, etag.clone(), tags, epoch);
                 }
                 if let Some(etag) = &etag
                     && engine_core::serve::none_match(&req.headers, etag)
                 {
-                    return Some(not_modified(etag));
+                    return Some(not_modified(etag, keys.as_ref()));
                 }
                 Some(page_response(
                     StatusCode::OK,
@@ -264,6 +286,7 @@ impl RequestMode {
                         set_cookie,
                         personal,
                         etag,
+                        keys,
                     },
                     needs_user,
                 ))
@@ -360,6 +383,7 @@ impl RequestMode {
             set_cookie,
             personal,
             etag: None,
+            keys: None,
         })
     }
 
@@ -426,7 +450,7 @@ fn shared_etag(personal: bool, csrf: &str, html: &str) -> Option<Arc<str>> {
 }
 
 /// `304 Not Modified` for a page whose ETag the browser already has.
-fn not_modified(etag: &str) -> Response {
+fn not_modified(etag: &str, keys: Option<&engine_core::cdn::KeyHeaders>) -> Response {
     let mut resp = StatusCode::NOT_MODIFIED.into_response();
     let h = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(etag) {
@@ -434,6 +458,9 @@ fn not_modified(etag: &str) -> Response {
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    if let Some(k) = keys {
+        k.apply(h);
+    }
     resp
 }
 
@@ -464,6 +491,10 @@ pub fn page_response(status: StatusCode, p: Rendered, needs_user: bool) -> Respo
             .and_then(|t| HeaderValue::from_str(t).ok())
     {
         h.insert(header::ETAG, v);
+    }
+    // Surrogate keys only on what every visitor gets (`[cache.cdn]`).
+    if shared && let Some(k) = &p.keys {
+        k.apply(h);
     }
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
     h.insert(

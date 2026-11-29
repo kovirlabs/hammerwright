@@ -39,7 +39,9 @@ workflow = ["admin", "engine-admin/workflow", "engine-core/workflow"]
 # With `admin` too, the admin gets its forms screens (`engine-admin?/forms`
 # only applies when the admin is compiled in).
 forms = ["db-postgres", "dep:engine-forms", "engine-core/forms", "request", "engine-admin?/forms"]
-jobs = ["db-postgres", "dep:engine-jobs", "engine-core/jobs", "engine-admin?/jobs"]
+# With `jobs`, purges by tag at the CDN go through the queue (engine-cdn,
+# `[cache.cdn] purge`).
+jobs = ["db-postgres", "dep:engine-jobs", "dep:engine-cdn", "engine-core/jobs", "engine-admin?/jobs"]
 mail = ["jobs", "dep:engine-mail", "engine-core/mail"]
 # Uploads and image variants; needs the database like `content`.
 media = ["db-postgres", "dep:engine-media", "engine-core/media", "engine-admin?/media", "engine-forms?/media"]
@@ -89,6 +91,7 @@ engine-auth = { workspace = true, optional = true }
 engine-admin = { workspace = true, optional = true }
 engine-forms = { workspace = true, optional = true }
 engine-jobs = { workspace = true, optional = true }
+engine-cdn = { workspace = true, optional = true }
 engine-mail = { workspace = true, optional = true }
 engine-media = { workspace = true, optional = true }
 engine-search = { workspace = true, optional = true }

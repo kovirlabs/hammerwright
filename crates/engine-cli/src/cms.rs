@@ -595,6 +595,14 @@ pub fn build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildReport>> {
     use engine_core::timings::time;
     let conn = time("connect", || connect(site))?;
     let report = build_on(site, opts, &cfg, &conn.db, conn.rt.handle())?;
+    // Every page was written again: the CDN's copies go too.
+    #[cfg(all(feature = "jobs", feature = "publish"))]
+    conn.rt.block_on(crate::jobs::queue_purge(
+        &conn.db,
+        &cfg.cache.cdn,
+        &[],
+        true,
+    ));
     time("close database", move || drop(conn));
     Ok(Some(report))
 }
@@ -755,6 +763,14 @@ pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
         publisher.rebuild_tags(&tags)?
     };
     println!("{}", report.summary());
+    // The CDN's copies of what was re-rendered (`[cache.cdn] purge`).
+    #[cfg(feature = "jobs")]
+    conn.rt.block_on(crate::jobs::queue_purge(
+        &conn.db,
+        &cfg.cache.cdn,
+        &report.tags,
+        tags.is_empty(),
+    ));
     if !report.errors.is_empty() {
         bail!("{} page(s) failed to render", report.errors.len());
     }

@@ -215,29 +215,52 @@ impl Publisher {
     /// route. Returns `false` if the target skips unchanged pages and the
     /// bytes equal the last published version (nothing was written).
     fn publish_route(&self, route: &Route) -> Result<bool> {
-        let (entry, written) = self.render_route(route)?;
+        let mut marks = Vec::new();
+        let (entry, written) = self.render_route_into(route, None, &mut marks)?;
+        self.write_marks(marks)?;
         if let Some(e) = entry {
             self.block_on(self.index.record(&e))?;
         }
         Ok(written)
     }
 
-    /// Render one route and write it unless the target skips unchanged
-    /// pages and these bytes are already published. Returns the tag index
-    /// entry to record if it is a publish route (batches record theirs in
-    /// one transaction) and whether anything was written.
-    fn render_route(&self, route: &Route) -> Result<(Option<PageEntry>, bool)> {
-        self.render_route_into(route, None)
+    /// `[cache.cdn]`: record the surrogate keys of pages just written, for
+    /// the front door (after the pages themselves, so a copy fetched in
+    /// between carries its old keys, which the batch's purge names).
+    fn write_marks(&self, marks: Vec<(std::path::PathBuf, Vec<String>)>) -> Result<()> {
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let renderer = self.renderer();
+        let cdn = &renderer.config().cache.cdn;
+        let cc = cdn.shared_cache_control();
+        for (output, tags) in marks {
+            let keys = engine_core::cdn::KeyHeaders::new(&cdn.page_keys(&tags), cc.clone());
+            self.target.put_keys(&output, &keys)?;
+        }
+        Ok(())
     }
 
-    /// [`Self::render_route`], with the write deferred into `pending` when
-    /// given (written later by [`Self::flush`], several files at once).
+    /// Render one route and write it unless the target skips unchanged
+    /// pages and these bytes are already published, with the write
+    /// deferred into `pending` when given (written later by
+    /// [`Self::flush`], several files at once). Returns the tag index entry
+    /// to record if it is a publish route (batches record theirs in one
+    /// transaction) and whether anything was written. With `[cache.cdn]`
+    /// on, the page's output and tags go into `marks` (for
+    /// [`Self::write_marks`] once it is written).
     fn render_route_into(
         &self,
         route: &Route,
         pending: Option<&mut Vec<(std::path::PathBuf, Vec<u8>)>>,
+        marks: &mut Vec<(std::path::PathBuf, Vec<String>)>,
     ) -> Result<(Option<PageEntry>, bool)> {
-        let (html, tags) = self.renderer().render(route)?;
+        let renderer = self.renderer();
+        let (html, tags) = renderer.render(route)?;
+        let tags: Vec<String> = tags.iter().map(ToString::to_string).collect();
+        if renderer.config().cache.cdn.enabled {
+            marks.push((route.output.clone(), tags.clone()));
+        }
         let body = html.as_bytes();
         let sha256 = sha256_hex(body);
         let publish = route.mode == RenderMode::Publish;
@@ -260,7 +283,7 @@ impl Publisher {
             path: route.path.clone(),
             output: route.output.to_string_lossy().to_string(),
             sha256,
-            tags: tags.iter().map(ToString::to_string).collect(),
+            tags,
         });
         Ok((entry, !unchanged))
     }
@@ -294,6 +317,7 @@ impl Publisher {
     ) -> Result<()> {
         let mut entries = Vec::new();
         let mut pending = Vec::new();
+        let mut marks = Vec::new();
         let renderer = self.renderer();
         let mut bulk = None;
         let ordered: Vec<String> = first
@@ -319,7 +343,7 @@ impl Publisher {
                     // The first pages are written at once; the rest are
                     // written (and compressed) several at a time.
                     let defer = (i >= n_first).then_some(&mut pending);
-                    let rendered = self.render_route_into(&route, defer);
+                    let rendered = self.render_route_into(&route, defer, &mut marks);
                     if pending.len() >= FLUSH_EVERY {
                         self.flush(&mut pending)?;
                     }
@@ -338,12 +362,14 @@ impl Publisher {
                 Some(_) => {} // a `build` route: only `engine build` writes it
                 None => {
                     self.target.delete(&output_file(&path))?;
+                    self.target.delete_keys(&output_file(&path))?;
                     self.block_on(self.index.remove(&path))?;
                     report.deleted.push(path);
                 }
             }
         }
         self.flush(&mut pending)?;
+        self.write_marks(marks)?;
         drop(bulk);
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
@@ -434,9 +460,10 @@ impl Publisher {
         let mut live = BTreeSet::new();
         let mut entries = Vec::new();
         let mut pending = Vec::new();
+        let mut marks = Vec::new();
         for route in &routes {
             live.insert(route.path.clone());
-            let rendered = self.render_route_into(route, Some(&mut pending));
+            let rendered = self.render_route_into(route, Some(&mut pending), &mut marks);
             if pending.len() >= FLUSH_EVERY {
                 self.flush(&mut pending)?;
             }
@@ -453,6 +480,7 @@ impl Publisher {
             }
         }
         self.flush(&mut pending)?;
+        self.write_marks(marks)?;
         self.block_on(self.index.record_many(&entries))?;
         for (path, output) in self.block_on(self.index.all())? {
             let still_publish = routes
@@ -461,6 +489,7 @@ impl Publisher {
             if !still_publish {
                 if !live.contains(&path) {
                     self.target.delete(Path::new(&output))?;
+                    self.target.delete_keys(Path::new(&output))?;
                     report.deleted.push(path.clone());
                 }
                 self.block_on(self.index.remove(&path))?;

@@ -146,6 +146,50 @@ The fragment cache of `request` pages; see
 | `fragment_ttl_seconds` | 600 | Longest a fragment is kept, even without changes |
 | `max_mb` | sized from the machine | Memory budget in MiB; unset: 1/64 of memory, 4 to 256 MiB ([limits](#limits)) |
 
+### [cache.cdn]
+
+Surrogate keys, a lifetime for shared caches and purge by tag, for a site
+behind a CDN; see [deployment](/docs/deployment/#behind-a-cdn). Off by
+default: nothing changes.
+
+```toml
+[cache.cdn]
+enabled = true
+shared_max_age = 60
+purge = "webhook"
+
+[cache.cdn.webhook]
+url = "https://purge.example.org/hammerwright"
+token_env = "CDN_PURGE_TOKEN"
+```
+
+- `enabled` (false): send `Cache-Tag` and `Surrogate-Key` on shared pages,
+  `CDN-Cache-Control` and `Surrogate-Control` for shared caches, and write
+  the markers the front door reads them from.
+- `key_prefix` (empty): put before every key, for several sites on one CDN
+  zone; at most 16 characters of `A-Z a-z 0-9 . _ : -`.
+- `shared_max_age` (60): seconds a CDN may serve a page without asking
+  again, the fallback where purge by tag is unavailable (1 s to a year).
+- `stale_while_revalidate` (60): seconds after that a CDN may still serve
+  it while it fetches a new copy (0: not sent).
+- `purge` (`none`): `webhook` sends the keys a publish touched to
+  `[cache.cdn.webhook]`, through the job queue (needs the `jobs` feature,
+  in the `app` preset).
+
+`[cache.cdn.webhook]`:
+
+- `url`: `https://` (plain `http://` only to this machine).
+- `method` (`POST`): or `PUT`, `PATCH`, `DELETE`.
+- `token_env` (none): the environment variable that holds the token.
+  Never put the token itself in `site.toml`: a setting named like a
+  secret is refused.
+- `header` (`Authorization`) and `scheme` (`Bearer`): the token is sent
+  as `<header>: <scheme> <token>`; an empty `scheme` sends the token alone.
+- `max_keys` (30): keys per request.
+- `interval_ms` (1000): least time between two requests, and how long a
+  purge waits for the keys of other publishes to join it.
+- `timeout_seconds` (10): how long a request may take.
+
 ## [jobs] and [mail]
 
 Background jobs (`jobs`) and email (`mail`), PostgreSQL only; see

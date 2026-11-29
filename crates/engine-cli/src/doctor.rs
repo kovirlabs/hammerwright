@@ -7,11 +7,11 @@ use anyhow::Result;
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
 
 pub fn run(site: &Path) -> Result<()> {
-    let loaded = if site.join("site.toml").is_file() {
+    let (loaded, cdn) = if site.join("site.toml").is_file() {
         let (cfg, _) = engine_core::builder::load_config(site)?;
-        Some(cfg.site.name)
+        (Some(cfg.site.name), Some(cfg.cache.cdn))
     } else {
-        None
+        (None, None)
     };
     let (cfg, sections) = limits::overrides();
     let (cpus, memory) = engine_core::resources::describe();
@@ -26,10 +26,74 @@ pub fn run(site: &Path) -> Result<()> {
             &sections
         )
     );
+    if let Some(cdn) = &cdn {
+        print!("{}", cdn_report(cdn));
+    }
     if loaded.is_some() {
         print!("{}", database(site));
     }
     Ok(())
+}
+
+/// `[cache.cdn]`: what shared caches are told, and how they are purged.
+fn cdn_report(c: &engine_core::cdn::CdnConfig) -> String {
+    use engine_core::cdn::PurgeKind;
+    let mut out = String::from(
+        "
+CDN ([cache.cdn])
+",
+    );
+    if !c.enabled {
+        out.push_str(
+            "  off: no surrogate keys; shared HTML is `no-cache` with an ETag, like for \
+             browsers
+",
+        );
+        return out;
+    }
+    out.push_str(&format!(
+        "  surrogate keys   Cache-Tag and Surrogate-Key on shared pages{}; published pages \
+         from their markers in {}/ (Caddy: HAMMERWRIGHT_CDN=on)
+",
+        if c.key_prefix.is_empty() {
+            String::new()
+        } else {
+            format!(", prefixed `{}`", c.key_prefix)
+        },
+        engine_core::cdn::KEYS_DIR
+    ));
+    out.push_str(&format!(
+        "  shared caches    CDN-Cache-Control and Surrogate-Control: {} (browsers: no-cache)\n",
+        c.shared_cache_control()
+    ));
+    let purge = match (c.purge, c.webhook()) {
+        (PurgeKind::None, _) => {
+            "none: CDN copies expire after shared_max_age (the fallback)".to_string()
+        }
+        (PurgeKind::Webhook, Ok(Some(w))) => {
+            let token = match &w.token_env {
+                None => "no token".to_string(),
+                Some(v) if std::env::var_os(v).is_some() => format!("token from {v} (set)"),
+                Some(v) => format!("token from {v} (NOT SET: purges will fail)"),
+            };
+            format!(
+                "webhook {} {} ({token}); {} keys per request, one request per {} ms, \
+                 through the job queue{}",
+                w.method,
+                w.url,
+                w.max_keys,
+                w.interval_ms,
+                if cfg!(feature = "jobs") {
+                    ""
+                } else {
+                    " (NOT IN THIS BUILD: it needs the `jobs` feature)"
+                }
+            )
+        }
+        (PurgeKind::Webhook, _) => "webhook (misconfigured)".to_string(),
+    };
+    out.push_str(&format!("  purge by tag     {purge}\n"));
+    out
 }
 
 /// Whether the site's database answers now, and what waits in the form
@@ -236,6 +300,28 @@ fn report(
 mod tests {
     use super::*;
     use engine_core::resources::Resources;
+
+    #[test]
+    fn cdn_report_shows_the_settings() {
+        let off = cdn_report(&Default::default());
+        assert!(off.contains("off"), "{off}");
+        let on: engine_core::cdn::CdnConfig = toml::from_str(
+            "enabled = true\nkey_prefix = 'b-'\nshared_max_age = 300\npurge = 'webhook'\n\
+             [webhook]\nurl = 'https://purge.example/'\ntoken_env = 'HAMMERWRIGHT_UNSET_TEST_VAR'",
+        )
+        .unwrap();
+        let text = cdn_report(&on);
+        assert!(text.contains("prefixed `b-`"), "{text}");
+        assert!(
+            text.contains("max-age=300, stale-while-revalidate=60"),
+            "{text}"
+        );
+        assert!(
+            text.contains("webhook POST https://purge.example/"),
+            "{text}"
+        );
+        assert!(text.contains("NOT SET"), "{text}");
+    }
 
     #[test]
     fn report_says_what_and_why() {

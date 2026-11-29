@@ -514,6 +514,14 @@ impl SiteConfig {
                 "[cache] max_mb and fragment_ttl_seconds must be at least 1".into(),
             ));
         }
+        self.cache.cdn.check().map_err(ConfigError::Invalid)?;
+        if self.cache.cdn.purge != crate::cdn::PurgeKind::None && !cfg!(feature = "jobs") {
+            warnings.push(
+                "[cache.cdn] purge needs the `jobs` feature (its queue sends the purges); this \
+                 build has none: CDN copies expire after shared_max_age"
+                    .into(),
+            );
+        }
         Ok(warnings)
     }
 }

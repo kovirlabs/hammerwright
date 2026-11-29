@@ -164,6 +164,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         addr,
         crate::shutdown_signal(),
         early_app,
+        cfg.cache.cdn.enabled,
     ))?;
     let asleep = match (&db_sleep, &sleep_hooks) {
         (Some(s), Some((wake, _))) => Some(crate::db::AsleepStart {
@@ -751,6 +752,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
 
     #[allow(unused_mut)]
     let mut config = w.config;
+    // Published pages carry their markers' surrogate keys (`[cache.cdn]`).
+    config.cdn_markers = cfg.cache.cdn.enabled;
     #[cfg(feature = "forms")]
     #[allow(unused_mut)]
     let mut idle_spool: Option<Arc<engine_forms::spool::Spool>> = None;
@@ -1263,6 +1266,8 @@ pub(crate) fn spawn_reports(
     #[allow(unused_variables)] db: engine_db::Db,
 ) -> tokio::task::JoinHandle<()> {
     let mut reports = p.subscribe();
+    #[cfg(feature = "jobs")]
+    let purge_db = db.clone();
     #[cfg(feature = "realtime")]
     let live_db = db;
     tokio::spawn(async move {
@@ -1312,6 +1317,21 @@ pub(crate) fn spawn_reports(
                 };
                 if let Err(e) = sent {
                     eprintln!("live: telling the other engine processes: {e:#}");
+                }
+            }
+            // And the CDN purges what the change touched (`[cache.cdn]
+            // purge`): queued, never waited for here.
+            #[cfg(feature = "jobs")]
+            {
+                let renderer = cur();
+                let cdn = &renderer.config().cache.cdn;
+                if cdn.enabled && cdn.purge != engine_core::cdn::PurgeKind::None {
+                    let all = r.reason == "templates changed"
+                        || (r.reason == "rebuild" && r.tags.is_empty());
+                    let (db, cdn, changed) = (purge_db.clone(), cdn.clone(), changed.clone());
+                    tokio::spawn(async move {
+                        crate::jobs::queue_purge(&db, &cdn, &changed, all).await;
+                    });
                 }
             }
             if !r.is_empty() {

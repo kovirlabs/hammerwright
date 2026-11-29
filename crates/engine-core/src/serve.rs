@@ -175,6 +175,9 @@ pub struct ServeConfig {
     /// A layer around every route (`engine dev`'s tools: error pages, the
     /// query log, the overlay). `None` for `engine serve`: nothing is added.
     pub outer: Option<Arc<dyn Fn(Router) -> Router + Send + Sync>>,
+    /// `[cache.cdn] enabled`: published pages get the surrogate keys and
+    /// shared-cache lifetime their markers hold ([`crate::cdn`]).
+    pub cdn_markers: bool,
 }
 
 struct AppState {
@@ -183,6 +186,7 @@ struct AppState {
     live_reload: Option<watch::Receiver<u64>>,
     on_miss: Option<MissHandler>,
     on_request: Option<RequestHandler>,
+    cdn_markers: bool,
 }
 
 /// The live-reload client: long-polls `/_engine/reload` and reloads the page
@@ -200,6 +204,7 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         live_reload: cfg.live_reload,
         on_miss: cfg.on_miss,
         on_request: cfg.on_request,
+        cdn_markers: cfg.cdn_markers,
     });
     let files = Router::new().fallback(handle).with_state(state);
     let app = match cfg.app {
@@ -241,6 +246,10 @@ async fn cache_safety(req: Request, next: axum::middleware::Next) -> Response {
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
         );
+        // Nothing personal tells a CDN what it is or how long to keep it.
+        for name in crate::cdn::HEADERS {
+            h.remove(name);
+        }
     }
     resp
 }
@@ -363,16 +372,20 @@ impl Starting {
     /// otherwise `503` with `Retry-After`. `app` (routes that work without
     /// the database: form posts into the spool) answers instead of that
     /// `503` when given; its fallback should be the outage answer.
+    /// `cdn_markers`: published pages carry their surrogate keys from the
+    /// start, as from the full server ([`ServeConfig::cdn_markers`]).
     pub async fn early(
         root: &Path,
         addr: SocketAddr,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
         app: Option<Router>,
+        cdn_markers: bool,
     ) -> anyhow::Result<Starting> {
         let mut s = Starting::listen(addr, shutdown).await?;
         let root = root.canonicalize()?;
         let files = router(ServeConfig {
             root: root.clone(),
+            cdn_markers,
             ..Default::default()
         })?;
         let st = Arc::new(Early {
@@ -832,10 +845,10 @@ async fn file_response(
     // Content-hashed names are kept for a year; everything else (pages,
     // feeds, files linked by a hand-written path) is revalidated on every
     // use, so a refresh always shows an edit (crate::assets).
+    let rel = path.strip_prefix(&st.root).unwrap_or(path);
     let cache = if live {
         "no-store"
     } else {
-        let rel = path.strip_prefix(&st.root).unwrap_or(path);
         crate::assets::cache_control(&rel.to_string_lossy())
     };
     let mut h = HeaderMap::new();
@@ -846,6 +859,14 @@ async fn file_response(
     }
     if let Some(t) = etag.as_deref().and_then(|t| HeaderValue::from_str(t).ok()) {
         h.insert(header::ETAG, t);
+    }
+    // A published page's surrogate keys, from its marker (`[cache.cdn]`).
+    if st.cdn_markers
+        && status == StatusCode::OK
+        && cache == "no-cache"
+        && let Some(k) = crate::cdn::read_marker(&st.root, rel)
+    {
+        k.apply(&mut h);
     }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -1167,6 +1188,75 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn cdn_markers_on_shared_pages_only() {
+        let (_d, root) = fixture();
+        std::fs::create_dir_all(root.join("admin")).unwrap();
+        std::fs::write(root.join("admin/index.html"), "admin").unwrap();
+        let hashed = crate::assets::hashed_name("/site.css", b"a{}");
+        let hashed_rel = hashed.trim_start_matches('/').to_string();
+        std::fs::write(root.join(&hashed_rel), "a{}").unwrap();
+        let cdn = crate::cdn::CdnConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let keys =
+            crate::cdn::KeyHeaders::new(&cdn.page_keys(&["c:x"]), cdn.shared_cache_control());
+        // Markers for a page, a private area's page and (wrongly) a hashed
+        // file: only the page may show them.
+        for rel in ["docs/index.html", "admin/index.html", hashed_rel.as_str()] {
+            crate::cdn::write_marker(&root, Path::new(rel), &keys).unwrap();
+        }
+        let get = |cdn_markers: bool| {
+            let root = root.clone();
+            let hashed = hashed.clone();
+            async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = router(ServeConfig {
+                    root,
+                    cdn_markers,
+                    ..Default::default()
+                })
+                .unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                tokio::task::spawn_blocking(move || {
+                    ["/docs/", "/admin/", hashed.as_str(), "/.engine-keys/docs/"]
+                        .map(|p| raw_get(addr, p).to_ascii_lowercase())
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let r = get(true).await;
+        assert!(r[0].contains("surrogate-key: c:x hw:all"), "{}", r[0]);
+        assert!(r[0].contains("cache-tag: c:x,hw:all"), "{}", r[0]);
+        assert!(
+            r[0].contains("cdn-cache-control: max-age=60, stale-while-revalidate=60"),
+            "{}",
+            r[0]
+        );
+        assert!(r[0].contains("cache-control: no-cache"), "{}", r[0]);
+        for (resp, what) in [(&r[1], "a private area"), (&r[2], "a hashed file")] {
+            for h in crate::cdn::HEADERS {
+                assert!(!resp.contains(&format!("{h}:")), "{what}: {h}\n{resp}");
+            }
+        }
+        assert!(
+            r[1].contains("cache-control: private, no-store"),
+            "{}",
+            r[1]
+        );
+        assert!(
+            r[3].starts_with("http/1.1 403"),
+            "markers are never served: {}",
+            r[3]
+        );
+        // Off: the markers are not even looked at.
+        let r = get(false).await;
+        assert!(!r[0].contains("surrogate-key"), "{}", r[0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn miss_handler_can_write_the_file() {
         let (_d, root) = fixture();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1271,6 +1361,7 @@ mod tests {
                 let _ = rx.await;
             },
             None,
+            false,
         )
         .await
         .unwrap();
@@ -1330,6 +1421,7 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(),
             std::future::pending(),
             None,
+            false,
         )
         .await
         .unwrap();
