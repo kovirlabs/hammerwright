@@ -4914,3 +4914,12 @@ store)".
   the branch that already forces `private`. `scripts/check-speed.sh` after
   the change: file 7,351, render 1,220, search 2,545 a second (the
   recorded means: 7,160, 1,220, 2,530).
+
+### v1.0 proving ground (owner, 2026-11-29)
+
+The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:
+- **Test host:** Linux on the development server, which is close to rented cloud hardware. It runs in an isolated system container (LXD, Docker nested inside) rather than in the server's own Docker, so the tests never share containers, ports or volumes with the owner's running sites. An LXD VM, or a hypervisor VM, is the fallback.
+- **Web app:** "members and bookings" was chosen because it uses the most of the engine in one app: accounts, forms, jobs, mail, live updates and payments.
+- **Addresses:** local `.test` names with Caddy's local CA. They exercise TLS and HTTP/3 like a real deployment, with no public domain or ACME.
+- **Load generators:** containers on this machine and on a second machine on the LAN (Docker Desktop on Windows). The traffic crosses a real network, and Ingotyard gets a Windows rollout.
+- **Tuning:** the "no tuning passes before v1.0" rule (2026-11-27) ends at this phase; the proving ground is where tuning is measured.
