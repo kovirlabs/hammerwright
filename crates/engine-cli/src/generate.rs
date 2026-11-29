@@ -579,6 +579,12 @@ fn rust_struct(fields: &[Field]) -> Result<(String, String, String, String)> {
     let mut lit = Vec::new();
     for f in fields {
         let (ty, j, r) = rust_field(f)?;
+        // A sample address for a field that holds one.
+        let (j, r) = if ty == "String" && f.name.contains("email") {
+            ("\"ada@example.org\"", "\"ada@example.org\".into()")
+        } else {
+            (j, r)
+        };
         decl.push(format!("pub {}: {ty},", f.name));
         names.push(f.name.clone());
         json.push(format!("{:?}: {j}", f.name));

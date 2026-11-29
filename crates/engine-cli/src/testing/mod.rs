@@ -192,6 +192,7 @@ fn temp_folder() -> PathBuf {
 impl TestApp {
     /// A test app for the site folder `site` (an app crate's is
     /// `env!("CARGO_MANIFEST_DIR")`); see [`Builder`].
+    #[allow(clippy::new_ret_no_self)]
     pub fn new(site: impl AsRef<Path>) -> Builder {
         Builder {
             site: site.as_ref().to_path_buf(),

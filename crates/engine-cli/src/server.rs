@@ -464,7 +464,8 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         let listener = if let Some(p) = publisher {
             // The site crate's publish hooks (App::on_publish).
             let _ = crate::app::spawn_publish_hooks(&p, &hooks_cx);
-            let _ = spawn_reports(
+            // Runs until the publisher's reports end (the process does).
+            drop(spawn_reports(
                 &p,
                 evict_current.clone(),
                 #[cfg(feature = "search")]
@@ -472,7 +473,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 #[cfg(feature = "realtime")]
                 live.clone(),
                 db.clone(),
-            );
+            ));
             let mut stop = stop_tx.subscribe();
             Some(tokio::spawn(engine_publish::listener::listen(
                 db.clone(),
@@ -669,7 +670,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     #[allow(unused_mut)]
     let mut background: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     #[allow(unused_variables)]
-    let extras = crate::wiring::extras(&site, &cfg, Some(&db), rt)?;
+    let extras = crate::wiring::extras(&site, cfg, Some(&db), rt)?;
 
     // Content: the template extension, the store, the publisher.
     #[allow(unused_mut)]
@@ -696,10 +697,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         ))?;
         app.extra = extras.list.clone();
         app.extra
-            .extend(crate::wiring::content_extras(&cfg, &db, rt, &app.content)?);
+            .extend(crate::wiring::content_extras(cfg, &db, rt, &app.content)?);
         #[cfg(feature = "search")]
         {
-            search = Some(crate::wiring::search_index(&cfg, &db, &app.content)?);
+            search = Some(crate::wiring::search_index(cfg, &db, &app.content)?);
         }
         ext = Some(app.extension());
         #[cfg(feature = "realtime")]
@@ -717,7 +718,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         #[cfg(feature = "publish")]
         {
             let cms = engine_publish::CmsSite::from_app(app);
-            let p = Arc::new(crate::cms::publisher(&cms, &site, &cfg, rt)?);
+            let p = Arc::new(crate::cms::publisher(&cms, &site, cfg, rt)?);
             // Assets under the names this renderer links (static/ may have
             // changed since the last build).
             p.write_assets()
@@ -784,7 +785,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
 
     // Jobs and mail.
     #[cfg(feature = "jobs")]
-    let jobs_parts = Some(crate::jobs::parts(&site, &cfg, &db, &public_url)?);
+    let jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
     // `engine dev`: mail is kept and shown, never sent.
     #[cfg(feature = "mail")]
     if let (Some(d), Some(p)) = (&dev, &jobs_parts) {

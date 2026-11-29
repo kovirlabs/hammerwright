@@ -845,14 +845,16 @@ mod server_side {
             let db = db.clone();
             let jobs = engine_jobs::Jobs::new(db.clone());
             #[cfg(feature = "mail")]
-            let mailer = mailer.filter(|m| m.configured()).cloned();
+            let mailer = mailer.cloned();
             handlers.register(kind, move |job| {
                 f(JobContext {
                     job,
                     db: db.clone(),
                     jobs: jobs.clone(),
+                    // Asked per job: a capture (the test client's) may be
+                    // set after the handlers are registered.
                     #[cfg(feature = "mail")]
-                    mailer: mailer.clone(),
+                    mailer: mailer.clone().filter(|m| m.configured()),
                 })
             });
         }
