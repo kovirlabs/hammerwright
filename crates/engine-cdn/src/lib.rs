@@ -270,8 +270,9 @@ impl CdnPurger for WebhookPurger {
                 req = req.header(name.clone(), value.clone());
             }
             let resp = req.send().await.map_err(|e| {
-                // reqwest's error names the URL; that is fine (no token in it).
-                anyhow::anyhow!("webhook request failed: {e}")
+                // Without the URL: some webhooks carry their secret in the
+                // query string, and this error reaches the job log.
+                anyhow::anyhow!("webhook request failed: {}", e.without_url())
             })?;
             let status = resp.status();
             if !status.is_success() {

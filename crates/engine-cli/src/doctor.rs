@@ -35,6 +35,20 @@ pub fn run(site: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A webhook URL for printing: scheme, host and path only. Some webhooks
+/// carry their secret in the query string, so it is never shown.
+fn redact_url(url: &str) -> String {
+    let (base, hidden) = match url.find(['?', '#']) {
+        Some(i) => (&url[..i], true),
+        None => (url, false),
+    };
+    if hidden {
+        format!("{base}?… (query hidden)")
+    } else {
+        base.to_string()
+    }
+}
+
 /// `[cache.cdn]`: what shared caches are told, and how they are purged.
 fn cdn_report(c: &engine_core::cdn::CdnConfig) -> String {
     use engine_core::cdn::PurgeKind;
@@ -80,7 +94,7 @@ CDN ([cache.cdn])
                 "webhook {} {} ({token}); {} keys per request, one request per {} ms, \
                  through the job queue{}",
                 w.method,
-                w.url,
+                redact_url(&w.url),
                 w.max_keys,
                 w.interval_ms,
                 if cfg!(feature = "jobs") {
@@ -300,6 +314,18 @@ fn report(
 mod tests {
     use super::*;
     use engine_core::resources::Resources;
+
+    #[test]
+    fn webhook_url_query_is_hidden() {
+        assert_eq!(
+            redact_url("https://cdn.example/purge"),
+            "https://cdn.example/purge"
+        );
+        assert_eq!(
+            redact_url("https://cdn.example/purge?key=s3cret"),
+            "https://cdn.example/purge?… (query hidden)"
+        );
+    }
 
     #[test]
     fn cdn_report_shows_the_settings() {
