@@ -4923,3 +4923,17 @@ The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tu
 - **Addresses:** local `.test` names with Caddy's local CA. They exercise TLS and HTTP/3 like a real deployment, with no public domain or ACME.
 - **Load generators:** containers on this machine and on a second machine on the LAN (Docker Desktop on Windows). The traffic crosses a real network, and Ingotyard gets a Windows rollout.
 - **Tuning:** the "no tuning passes before v1.0" rule (2026-11-27) ends at this phase; the proving ground is where tuning is measured.
+
+### v1.7 traffic and edge, v1.8 AI operation (owner, 2026-11-29)
+
+The owner asked for three more post-v1.0 milestones:
+- a load balancer that can be stood up, that balances requests and traffic, and that adds hosts in Google Cloud or AWS when needed;
+- first-class Bunny and Cloudflare integration;
+- MCP instruction sets so an AI assistant or a local model can administer, draft, publish, edit, check and deploy the whole stack.
+
+The owner offered a new repository for the load balancer.
+
+- **No new repository; it goes in Ingotyard as a component.** The positioning rule is one product per job, with heavier features as toggles or separate Ingotyard components, so a small install stays one Caddy. Caddy already balances HTTP/1–3 with health checks, so the balancer is Caddy configuration plus a small control loop for scaling, not a second proxy. The scaler drives the clouds' own scaling groups, AWS Auto Scaling and Google Cloud managed instance groups, where they exist, rather than reimplementing them, and adds spending caps.
+- **CDNs:** the v0.8 `CdnPurger` trait stays provider-neutral, and Bunny and Cloudflare become adapters behind it with setup, rules and analytics. v1.5's "several CDN providers" now points to v1.7.
+- **MCP:** the admin, CLI, API and MCP tools must be thin layers over the same operations, so an assistant can do nothing a person with the same role cannot. Approvals, the audit log (v0.9) and scoped tokens (v1.3) carry the safety. The instruction sets are tested on a local open-weight model as well as a hosted one, because the owner wants local models to work.
+- **Numbering:** added as v1.7 and v1.8 after the existing v1.1–v1.6 so earlier references stay valid; the section already says the order can change with demand. Later gateways moved to item 19.

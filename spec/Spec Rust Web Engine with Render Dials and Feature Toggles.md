@@ -275,7 +275,7 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
 
 ### After v1.0: closing the gap to enterprise systems
 
-Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list what enterprise platforms (Adobe Experience Manager, Sitecore, Drupal with a CDN, WordPress VIP, headless CMS plus a front-end host) provide that Hammerwright and Ingotyard do not yet. The order is by how much each gap blocks a growing customer; it can change with demand. The small-host rule still applies to all of it: nothing here may make a single small install heavier or slower, so each item is a feature toggle or a separate Ingotyard component.
+Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the milestones below follow it. They list what enterprise platforms (Adobe Experience Manager, Sitecore, Drupal with a CDN, WordPress VIP, headless CMS plus a front-end host) provide that Hammerwright and Ingotyard do not yet. The order is by how much each gap blocks a growing customer; it can change with demand. The small-host rule still applies to all of it: nothing here may make a single small install heavier or slower, so each item is a feature toggle or a separate Ingotyard component.
 
 11. **v1.1, scale-out and high availability.** Gap: one engine process and one database per site; a failed machine means downtime.
     - **Several engine nodes:** any number of engine processes behind a load balancer, with sessions, jobs, locks and the fragment cache held in PostgreSQL or shared storage, never in one process's memory.
@@ -316,7 +316,7 @@ Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list 
     - **Tenant isolation:** per-site resource limits and quotas (CPU, memory, disk, bandwidth) enforced by the host, so one site cannot starve the rest.
     - **Metering and billing hooks:** usage per site exported for a host's billing system; white-label branding.
     - **Edge protection:** web application firewall rules, rate limiting, bot and denial-of-service controls in the shipped front door.
-    - **CDN integration:** tag purge wired to several CDN providers, not only one.
+    - **CDN integration:** tag purge wired to several CDN providers, not only one. Bunny and Cloudflare come first, as full integrations, in v1.7.
     - **Observability:** metrics, traces and logs in OpenTelemetry form, shipped dashboards and alerts, per-site health and uptime.
     - **Fleet updates:** staged rollouts of engine and stack updates with automatic rollback.
     - **Environments for customers:** one-step staging copies and push to live.
@@ -328,7 +328,56 @@ Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list 
     - **Release policy:** long-term-support releases, security backports, and a written deprecation policy.
     - **Commercial backing:** paid support with response-time commitments, a partner programme for agencies and hosts, and training material.
     - [ ] An existing WordPress site with a thousand posts is imported, published and passes a link check without hand editing
-17. **Later, more gateways:** Givebutter, Anedot and Donorbox (embed plus sync), then GoCardless, Square, Braintree and Authorize.net, as set out under "Payments and donations".
+17. **v1.7, traffic and edge: load balancer, cloud scale-out, first-class CDNs.** Gap: v1.1 runs several engine nodes behind "a load balancer", but the stack ships none and cannot add capacity by itself. Decided 2026-11-29. It is an Ingotyard component, off by default, not a separate product. It is built on the Caddy front door the stack already ships, so one small host still runs one Caddy and nothing more.
+    - **Load balancer:**
+      - Ingotyard can stand up a balancing tier in front of any number of hosts.
+      - It balances HTTP/1.1, HTTP/2 and HTTP/3 requests by least load or round robin, with active and passive health checks, retries of safe requests, connection draining and slow start for new hosts.
+      - It forwards TCP for services that need it.
+      - Sessions live in PostgreSQL (v1.1), so no sticky sessions are needed.
+      - Per-site and per-client rate limits and request queues stop one site or client from taking the whole tier.
+      - The balancer itself can run as an active pair with a shared address, so it is not a single point of failure.
+    - **Traffic management:**
+      - Weighted routing for canary and blue/green releases, tied to the v1.1 zero-downtime deploys.
+      - Sending a share of traffic to a new engine version, with automatic rollback when errors or latency rise.
+      - Mirroring a share of traffic to a staging host for testing.
+    - **Scale-out to the cloud:**
+      - A small control loop watches each pool: requests a second, p95 latency, CPU, memory and job-queue depth.
+      - It adds and removes hosts within limits the operator sets: minimum and maximum hosts, targets, cool-downs, and a spending cap per hour and per month.
+      - New hosts come from an image or template built by the release pipeline, join the pool only after their health check passes, and are drained before removal.
+      - Providers: AWS (EC2 launch templates and Auto Scaling groups) and Google Cloud (Compute Engine instance templates and managed instance groups) first, driving the cloud's own scaling groups where they exist; on-premises hypervisors (Proxmox) as a third target. A host on owned hardware can burst into a cloud and come back.
+      - Credentials come from the environment or the cloud's workload identity, never from configuration files.
+    - **First-class CDNs: Bunny and Cloudflare.** Beyond the v0.8 generic purge webhook, each gets a full integration:
+      - purge by tag (Cloudflare cache tags; Bunny tags), with the v0.8 surrogate keys;
+      - zone or pull-zone setup through the provider's API;
+      - origin shielding and cache rules that follow the engine's caching headers;
+      - TLS and DNS records for custom domains;
+      - edge rules for the v1.4 segment variants;
+      - each provider's analytics shown in the admin.
+      The engine's tag purge stays provider-neutral (`CdnPurger`); the providers are adapters behind it.
+    - [ ] Under a rising load from the v1.0 load generators, the tier adds two cloud hosts in each of AWS and Google Cloud within limits and spend caps, serves without errors through the change, and removes them again when the load falls
+    - [ ] A canary release takes 5 % of traffic, is rolled back automatically on an injected error, and no visitor sees an error
+    - [ ] An edit on a site behind Bunny and one behind Cloudflare is visible at the edge after one refresh, purged by tag
+18. **v1.8, run by people, developers and AI agents alike.** Gap: Hammerwright is driven by a developer's command line or an editor's admin. The goal is that a person working through an AI assistant, including a local model, can run the whole stack with the same safety. Decided 2026-11-29.
+    - **MCP servers:**
+      - `engine mcp` serves the Model Context Protocol for a site, over standard input and output for a local assistant and over streamable HTTP for a remote one.
+      - Ingotyard serves the same for the stack: sites, hosts, deploys, scaling, backups and logs.
+    - **Tools for the whole life of a site:**
+      - Content: list, read, draft, edit, schedule, publish and unpublish content and media, and arrange blocks in the visual editor.
+      - Checks: TagCheck, accessibility, links, SEO and the speed guard.
+      - Code: run `engine generate` scaffolds, run migrations, and build.
+      - Operations: deploy to staging, then production; scale a pool; read logs, health and benchmark results; run read-only SQL; restore from backup.
+      - Read-only resources describe the site to the assistant: content types, routes, components, design tokens, settings and the docs.
+    - **Instruction sets:** task guides shipped with the servers, such as "write and publish a post", "fix the accessibility report", "add a content type and its admin" and "deploy and verify". They are written so a small local model can follow them as well as a large hosted one. They are tested against both, with open-weight models run locally through an MCP-capable client.
+    - **The same rules as a person:**
+      - An assistant signs in with a scoped token tied to a user and role (v1.3 fine-grained permissions), and can do nothing that user cannot.
+      - Publishing, deploying, deleting, scaling and spending can be set to need a person's approval in the admin, with a preview or diff first.
+      - Every action is in the audit log (v0.9), marked as done by an assistant, with the client and model named.
+      - Tools never return secrets.
+      - Rate limits and a read-only mode apply.
+    - **One interface for everyone.** The command line, the admin, the API and the MCP tools are thin layers over the same operations, so a feature added once is available to all four and behaves the same.
+    - [ ] Given only the MCP servers and a request in plain language, an assistant on a local open-weight model drafts a post with an image, passes the checks, gets a person's approval, publishes it and deploys a template fix to staging and then production, and every step is in the audit log
+    - [ ] The same request succeeds with a hosted frontier model, and a request outside the token's role is refused
+19. **Later, more gateways:** Givebutter, Anedot and Donorbox (embed plus sync), then GoCardless, Square, Braintree and Authorize.net, as set out under "Payments and donations".
 
 ## Payments and donations
 
