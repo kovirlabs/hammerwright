@@ -4914,3 +4914,26 @@ store)".
   the branch that already forces `private`. `scripts/check-speed.sh` after
   the change: file 7,351, render 1,220, search 2,545 a second (the
   recorded means: 7,160, 1,220, 2,530).
+
+### v1.0 proving ground (owner, 2026-11-29)
+
+The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:
+- **Test host:** Linux on the development server, which is close to rented cloud hardware. It runs in an isolated system container (LXD, Docker nested inside) rather than in the server's own Docker, so the tests never share containers, ports or volumes with the owner's running sites. An LXD VM, or a hypervisor VM, is the fallback.
+- **Web app:** "members and bookings" was chosen because it uses the most of the engine in one app: accounts, forms, jobs, mail, live updates and payments.
+- **Addresses:** local `.test` names with Caddy's local CA. They exercise TLS and HTTP/3 like a real deployment, with no public domain or ACME.
+- **Load generators:** containers on this machine and on a second machine on the LAN (Docker Desktop on Windows). The traffic crosses a real network, and Ingotyard gets a Windows rollout.
+- **Tuning:** the "no tuning passes before v1.0" rule (2026-11-27) ends at this phase; the proving ground is where tuning is measured.
+
+### v1.7 traffic and edge, v1.8 AI operation (owner, 2026-11-29)
+
+The owner asked for three more post-v1.0 milestones:
+- a load balancer that can be stood up, that balances requests and traffic, and that adds hosts in Google Cloud or AWS when needed;
+- first-class Bunny and Cloudflare integration;
+- MCP instruction sets so an AI assistant or a local model can administer, draft, publish, edit, check and deploy the whole stack.
+
+The owner offered a new repository for the load balancer.
+
+- **No new repository; it goes in Ingotyard as a component.** The positioning rule is one product per job, with heavier features as toggles or separate Ingotyard components, so a small install stays one Caddy. Caddy already balances HTTP/1–3 with health checks, so the balancer is Caddy configuration plus a small control loop for scaling, not a second proxy. The scaler drives the clouds' own scaling groups, AWS Auto Scaling and Google Cloud managed instance groups, where they exist, rather than reimplementing them, and adds spending caps.
+- **CDNs:** the v0.8 `CdnPurger` trait stays provider-neutral, and Bunny and Cloudflare become adapters behind it with setup, rules and analytics. v1.5's "several CDN providers" now points to v1.7.
+- **MCP:** the admin, CLI, API and MCP tools must be thin layers over the same operations, so an assistant can do nothing a person with the same role cannot. Approvals, the audit log (v0.9) and scoped tokens (v1.3) carry the safety. The instruction sets are tested on a local open-weight model as well as a hosted one, because the owner wants local models to work.
+- **Numbering:** added as v1.7 and v1.8 after the existing v1.1–v1.6 so earlier references stay valid; the section already says the order can change with demand. Later gateways moved to item 19.
