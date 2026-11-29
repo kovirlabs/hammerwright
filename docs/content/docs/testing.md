@@ -56,15 +56,13 @@ output folder), so tests run in parallel.
 
 `app.client()` is a browser with its own cookie jar:
 
-| | |
-| --- | --- |
-| `get`, `post`, `put`, `patch`, `delete`, `request(method, path)` | a request; `.json(&value)`, `.form(&[(k, v)])`, `.body(bytes, type)`, `.header(k, v)`, `.no_redirects()`, then `.await` |
-| redirects | followed on the site (at most 10); `303` becomes a `GET`, `307`/`308` repeat the request; `response.redirects()` lists the paths |
-| `Origin` | sent on unsafe methods, as a browser does on the site's own pages (`same_origin` checks pass; send another with `.header("origin", ...)` to test a refusal) |
-| `response.form(selector)`, `form_with(field)` | a form of the page with every field's value (hidden ones included: the CSRF token); `.set(name, value)`, `.submit().await` |
-| `login(email, password)` | signs in through `/account/login/`, its form and token; the session cookie stays in the jar |
-| `login_as(&["editor"])` | a new account with those roles (`user<n>@example.org`), signed in |
-| `live(&["c:note"])` | follows `/_engine/live`; `stream(path)` follows a handler's `Context::live` stream; `.expect("live").await` or `.next(timeout).await` |
+- `get`, `post`, `put`, `patch`, `delete`, `request(method, path)`: a request; `.json(&value)`, `.form(&[(k, v)])`, `.body(bytes, type)`, `.header(k, v)`, `.no_redirects()`, then `.await`.
+- redirects: followed on the site (at most 10); `303` becomes a `GET`, `307`/`308` repeat the request; `response.redirects()` lists the paths.
+- `Origin`: sent on unsafe methods, as a browser does on the site's own pages (`same_origin` checks pass; send another with `.header("origin", ...)` to test a refusal).
+- `response.form(selector)`, `form_with(field)`: a form of the page with every field's value (hidden ones included: the CSRF token); `.set(name, value)`, `.submit().await`.
+- `login(email, password)`: signs in through `/account/login/`, its form and token; the session cookie stays in the jar.
+- `login_as(&["editor"])`: a new account with those roles (`user<n>@example.org`), signed in.
+- `live(&["c:note"])`: follows `/_engine/live`; `stream(path)` follows a handler's `Context::live` stream; `.expect("live").await` or `.next(timeout).await`.
 
 Responses carry `status()`, `header(name)`, `text()`, `json()`, `html()`
 and the `assert_*` helpers, which print the status and the body when they
