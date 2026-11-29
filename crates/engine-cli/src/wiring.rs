@@ -1,5 +1,6 @@
 //! Template extensions of the features that are not content (`auth`'s
-//! Accounts components, `forms`' Forms components and functions), so every
+//! Accounts components, `forms`' Forms components and functions,
+//! `realtime`'s live region), so every
 //! command that renders pages (`build`, `dev`, `serve`, `rebuild`) sees the
 //! same templates.
 
@@ -8,7 +9,12 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use engine_core::builder::SiteExtension;
-#[cfg(any(feature = "auth", feature = "forms", feature = "media"))]
+#[cfg(any(
+    feature = "auth",
+    feature = "forms",
+    feature = "media",
+    feature = "realtime"
+))]
 use engine_core::builder::{self, BuildOptions, BuildReport, Extensions};
 use engine_core::config::SiteConfig;
 
@@ -34,6 +40,16 @@ pub fn extras(
     rt: &tokio::runtime::Handle,
 ) -> Result<Extras> {
     let mut x = Extras::default();
+    // The site crate's named queries (App::query), prepared now.
+    if let Some(db) = db
+        && let Some(q) = crate::app::query_extension(db, rt)
+    {
+        rt.block_on(crate::app::check_queries(db))?;
+        x.list.push(q);
+    }
+    // The live_region component (no database needed to render it).
+    #[cfg(feature = "realtime")]
+    x.list.push(Arc::new(engine_realtime::LiveExtension));
     #[cfg(feature = "auth")]
     {
         let ac = engine_auth::AuthConfig::from_site(cfg.auth.as_ref())?;
@@ -109,7 +125,12 @@ pub fn content_extras(
     Ok(v)
 }
 
-#[cfg(any(feature = "auth", feature = "forms", feature = "media"))]
+#[cfg(any(
+    feature = "auth",
+    feature = "forms",
+    feature = "media",
+    feature = "realtime"
+))]
 /// `engine build` of a site without database content, with the
 /// extensions of this build (connecting to the database when the site has
 /// one). `Ok(None)`: nothing to add, use the plain build.
@@ -132,4 +153,19 @@ pub fn plain_build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildRepor
         .map_err(|_| anyhow::anyhow!("the build panicked"))??;
     drop(rt);
     Ok(Some(report))
+}
+
+/// [`plain_build`] on a database already connected (the test client).
+/// Blocks on `rt`; call it off the runtime's threads.
+#[cfg(feature = "testing")]
+pub(crate) fn plain_build_on(
+    site: &Path,
+    opts: &engine_core::builder::BuildOptions,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
+) -> Result<engine_core::builder::BuildReport> {
+    use engine_core::builder;
+    let (cfg, _) = builder::load_config(site)?;
+    let x = extras(site, &cfg, Some(db), rt)?;
+    builder::build_site_with(site, opts, builder::Extensions(x.list).into_option())
 }

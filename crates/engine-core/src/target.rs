@@ -70,6 +70,19 @@ pub trait PublishTarget: Send + Sync {
     fn finish_batch(&self, _changed_paths: &[String]) -> Result<()> {
         Ok(())
     }
+
+    /// Record the surrogate keys of the file at `rel` for the front door
+    /// (`[cache.cdn]`; [`crate::cdn::write_marker`]). Only a folder that a
+    /// front door serves from keeps them; a bucket's objects cannot carry
+    /// them, so remote targets ignore this.
+    fn put_keys(&self, _rel: &Path, _keys: &crate::cdn::KeyHeaders) -> Result<()> {
+        Ok(())
+    }
+
+    /// Forget the surrogate keys of the file at `rel` (it was deleted).
+    fn delete_keys(&self, _rel: &Path) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Reject absolute paths and `..` (route paths are already checked; this is
@@ -160,6 +173,18 @@ impl DiskTarget {
 impl PublishTarget for DiskTarget {
     fn name(&self) -> &str {
         "disk"
+    }
+
+    fn put_keys(&self, rel: &Path, keys: &crate::cdn::KeyHeaders) -> Result<()> {
+        check_rel(rel)?;
+        crate::cdn::write_marker(&self.root, rel, keys)
+            .with_context(|| format!("writing the surrogate keys of {}", rel.display()))
+    }
+
+    fn delete_keys(&self, rel: &Path) -> Result<()> {
+        check_rel(rel)?;
+        crate::cdn::remove_marker(&self.root, rel)
+            .with_context(|| format!("removing the surrogate keys of {}", rel.display()))
     }
 
     fn put(&self, rel: &Path, body: &[u8]) -> Result<()> {

@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+# The library is the App crate API (`engine_cli::App`): a site crate's
+# own binary registers handlers, queries, jobs, hooks and commands on it.
+# The `engine` binary is the empty app.
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "engine"
 path = "src/main.rs"
@@ -33,7 +39,9 @@ workflow = ["admin", "engine-admin/workflow", "engine-core/workflow"]
 # With `admin` too, the admin gets its forms screens (`engine-admin?/forms`
 # only applies when the admin is compiled in).
 forms = ["db-postgres", "dep:engine-forms", "engine-core/forms", "request", "engine-admin?/forms"]
-jobs = ["db-postgres", "dep:engine-jobs", "engine-core/jobs", "engine-admin?/jobs"]
+# With `jobs`, purges by tag at the CDN go through the queue (engine-cdn,
+# `[cache.cdn] purge`).
+jobs = ["db-postgres", "dep:engine-jobs", "dep:engine-cdn", "engine-core/jobs", "engine-admin?/jobs"]
 mail = ["jobs", "dep:engine-mail", "engine-core/mail"]
 # Uploads and image variants; needs the database like `content`.
 media = ["db-postgres", "dep:engine-media", "engine-core/media", "engine-admin?/media", "engine-forms?/media"]
@@ -57,12 +65,22 @@ payments = ["auth", "jobs", "dep:engine-payments", "engine-core/payments", "engi
 # built from editor/ and committed (scripts/build-editor.sh); building the
 # engine never needs Node.
 visual-editor = ["admin", "engine-admin/visual-editor", "engine-core/visual-editor"]
+# Live regions: server-sent events at /_engine/live, fed by the change
+# feed and cache tags of publish and by the site's own messages, between
+# engine processes through PostgreSQL NOTIFY. Needs the database.
+realtime = ["db-postgres", "dep:engine-realtime", "engine-core/realtime"]
+# The test client and factories (`engine_cli::testing`): a site crate's
+# tests drive its whole server in-process on a fresh database. For
+# `[dev-dependencies]` only: production binaries never carry it. Needs a
+# database feature to do anything.
+testing = ["db-postgres", "dep:tower"]
 # Presets. `cms` is the spec's cms preset (content, publish, admin,
 # workflow, media) plus roles so several editors can have different
 # rights, search, the visual editor and `s3` (the Ingotyard bucket option),
-# on PostgreSQL. `app` is cms plus forms, jobs, mail and the JSON API.
+# on PostgreSQL. `app` is cms plus forms, jobs, mail, the JSON API and
+# live regions (`realtime`).
 cms = ["static", "db-postgres", "content", "publish", "auth", "roles", "admin", "workflow", "media", "search", "s3", "visual-editor", "engine-core/cms"]
-app = ["cms", "forms", "jobs", "mail", "api", "engine-core/app"]
+app = ["cms", "forms", "jobs", "mail", "api", "realtime", "engine-core/app"]
 
 [dependencies]
 engine-core.workspace = true
@@ -73,15 +91,22 @@ engine-auth = { workspace = true, optional = true }
 engine-admin = { workspace = true, optional = true }
 engine-forms = { workspace = true, optional = true }
 engine-jobs = { workspace = true, optional = true }
+engine-cdn = { workspace = true, optional = true }
 engine-mail = { workspace = true, optional = true }
 engine-media = { workspace = true, optional = true }
 engine-search = { workspace = true, optional = true }
 engine-api = { workspace = true, optional = true }
 engine-s3 = { workspace = true, optional = true }
 engine-payments = { workspace = true, optional = true }
+engine-realtime = { workspace = true, optional = true }
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
+# `engine dev`'s per-run token for its tools when it listens beyond
+# loopback (random, compared in constant time). Already in the tree
+# (engine-core's `request`, engine-auth).
+getrandom = "0.2"
+subtle = "2"
 include_dir.workspace = true
 minijinja.workspace = true
 notify.workspace = true
@@ -89,8 +114,13 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
+# The test client's requests into the router (`testing`; already in the
+# tree through axum, with the same feature).
+tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Driving routers without a socket in unit tests (dev tools' access gate).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # The bucket end-to-end test (tests/s3.rs) reads the bucket with it.
 engine-s3.workspace = true

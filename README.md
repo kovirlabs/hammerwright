@@ -137,6 +137,8 @@ crates/
                    `workflow` (review, preview) and the forms screens
   engine-forms/    `forms`: form definitions, validation, submissions, spam guard
   engine-jobs/     `jobs`: job queue and schedules on Postgres (SKIP LOCKED)
+  engine-cdn/      `jobs`: CDN purge by tag (purger trait, webhook purger),
+                   batched and rate-limited through the job queue
   engine-mail/     `mail`: SMTP (lettre) with minijinja templates, via jobs
   engine-media/    `media`: uploads checked by content, metadata stripping,
                    responsive variants, `/media/`, `media()`
@@ -146,6 +148,8 @@ crates/
                    invalidation (CloudFront, Google Cloud CDN), media copies
   engine-payments/ `payments`: provider trait, Stripe, fake provider,
                    webhooks, orders, cart, Commerce components (PostgreSQL)
+  engine-realtime/ `realtime`: live regions over server-sent events, fed by
+                   the change feed through PostgreSQL LISTEN/NOTIFY
   engine-cli/      the `engine` binary
 examples/
   static-blog/     the `static` preset copied by `engine new`

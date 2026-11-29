@@ -86,6 +86,10 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
             Ok(())
         }
     });
+    // Purges by tag at the CDN after publishing (`[cache.cdn] purge`).
+    if let Some(purger) = engine_cdn::from_config(&cfg.cache.cdn)? {
+        engine_cdn::register(&mut handlers, purger);
+    }
     // Applies payment provider events to orders (`payments` feature).
     #[cfg(feature = "payments")]
     engine_payments::register_jobs(&mut handlers, db.clone());
@@ -96,12 +100,41 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         m.register(&mut handlers);
         m
     };
+    // The site crate's (App::job).
+    crate::app::register_jobs(
+        &mut handlers,
+        db,
+        #[cfg(feature = "mail")]
+        Some(&mailer),
+    );
     Ok(Parts {
         handlers,
         config,
         #[cfg(feature = "mail")]
         mailer,
     })
+}
+
+/// Queue the CDN purge of a publish batch that changed `changed` (or
+/// everything) when `[cache.cdn] purge` is set. Never fails the caller: an
+/// error is printed (the CDN's copies then expire after `shared_max_age`).
+#[cfg(feature = "publish")]
+pub async fn queue_purge(
+    db: &Db,
+    cdn: &engine_core::cdn::CdnConfig,
+    changed: &[String],
+    everything: bool,
+) {
+    if !cdn.enabled || cdn.purge == engine_core::cdn::PurgeKind::None {
+        return;
+    }
+    let keys = cdn.purge_keys(changed, everything);
+    if let Err(e) = engine_cdn::enqueue(&Jobs::new(db.clone()), cdn, &keys).await {
+        eprintln!(
+            "cdn: queueing a purge of {} key(s) failed: {e:#}",
+            keys.len()
+        );
+    }
 }
 
 pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {

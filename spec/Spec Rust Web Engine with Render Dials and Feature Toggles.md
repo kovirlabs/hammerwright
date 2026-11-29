@@ -53,8 +53,9 @@ Features are Cargo features, and each one adds routes, tables and admin screens 
 | `api` | JSON API for content types, tokens | `auth` |
 | `payments` | Checkout and webhooks through a pluggable provider | `auth`, `jobs` |
 | `oidc` | Single sign-on via OpenID Connect | `auth` |
+| `realtime` | Live regions: server-sent events driven by the change feed and cache tags, NOTIFY between engine processes | `db` |
 
-Presets bundle common sets: `static` (core only), `cms` (content, publish, admin, workflow, media), `app` (cms plus auth, roles, forms, jobs, mail, api).
+Presets bundle common sets: `static` (core only), `cms` (content, publish, admin, workflow, media), `app` (cms plus auth, roles, forms, jobs, mail, api, realtime).
 
 ## Architecture
 
@@ -224,12 +225,12 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
        - Request-rendered pages derive their `ETag` from the versions of the cache tags they depend on, so revalidation is answered without rendering; personalised responses are `private`.
        - Shared caches and CDNs receive the page's cache tags as surrogate keys (`Cache-Tag` / `Surrogate-Key`) and are purged by tag on publish, with a short `s-maxage` plus `stale-while-revalidate` as the fallback where tag purge is unavailable.
        - No service worker caches pages by default.
-     - [x] After any edit, one refresh in a browser that had the page and its assets cached shows the new content, with unchanged assets served from cache and no manual purge (`scripts/check-caching.sh`, through `engine serve` and Caddy; surrogate keys and CDN purge by tag still to do)
+     - [x] After any edit, one refresh in a browser that had the page and its assets cached shows the new content, with unchanged assets served from cache and no manual purge (`scripts/check-caching.sh`, through `engine serve` and Caddy, with and without `[cache.cdn]` surrogate keys; purge by tag through the job queue in `crates/engine-cli/tests/cdn.rs`)
      - **Disk to memory:** rely on the operating system's page cache first; measure before adding anything. Add engine-side work (zero-copy file sends, read-ahead of hot files after publish) only where a benchmark on NVMe shows a gain.
      - **ARM builds:** `aarch64` binaries are released with the others and run the full test suite.
      - [ ] Ten sites on one Raspberry Pi 5 with NVMe: memory, p50/p99 response time and power at the wall are measured on real hardware and published
      - [ ] Ten sites sharing one PostgreSQL server on a small host: total database memory is measured and published
-   - [ ] A custom app with its own handler, job and mailer is scaffolded, tested and running on PostgreSQL alone (no Redis, no second store)
+   - [x] A custom app with its own handler, job and mailer is scaffolded, tested and running on PostgreSQL alone (no Redis, no second store) (`scripts/check-app-acceptance.sh`, host CI)
 9. **v0.9, agency:** the rest of the Rails and Django toolkit, plus first-class payment gateways.
    - **Internationalisation:** translations, locale-aware dates and numbers, time zones, translated content and URLs.
    - **Model lifecycle:** validations, hooks/signals, data migrations, rollback, outbound webhooks, audit log.

@@ -20,11 +20,30 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::serve::ListenerExt as _;
 
 use crate::precompress::Encoding;
 use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
 use tokio::sync::watch;
+
+/// Whether a POST's `Origin` (when sent) is this host. Browsers send it on
+/// every cross-origin POST, so this stops cross-site form posts even before
+/// the CSRF token is checked. Also `web::same_origin` (the `request`
+/// feature's helpers); here so every build has it (an app crate's handlers).
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    match origin.split_once("://") {
+        Some((_, rest)) => !host.is_empty() && rest.eq_ignore_ascii_case(host),
+        None => false,
+    }
+}
 
 /// Where a request path leads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +167,17 @@ pub struct ServeConfig {
     pub idle_exit: Option<std::time::Duration>,
     /// Work that keeps the process from being idle (running jobs).
     pub busy: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Called once when the server begins to stop (a signal or the idle
+    /// exit), before it waits for the requests in flight: long-lived
+    /// responses (live-region event streams) end here, so the graceful
+    /// shutdown does not wait for them for ever.
+    pub on_shutdown: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// A layer around every route (`engine dev`'s tools: error pages, the
+    /// query log, the overlay). `None` for `engine serve`: nothing is added.
+    pub outer: Option<Arc<dyn Fn(Router) -> Router + Send + Sync>>,
+    /// `[cache.cdn] enabled`: published pages get the surrogate keys and
+    /// shared-cache lifetime their markers hold ([`crate::cdn`]).
+    pub cdn_markers: bool,
 }
 
 struct AppState {
@@ -156,11 +186,12 @@ struct AppState {
     live_reload: Option<watch::Receiver<u64>>,
     on_miss: Option<MissHandler>,
     on_request: Option<RequestHandler>,
+    cdn_markers: bool,
 }
 
 /// The live-reload client: long-polls `/_engine/reload` and reloads the page
 /// when the build version changes.
-const RELOAD_SCRIPT: &str = "<script type=\"module\">\
+pub const RELOAD_SCRIPT: &str = "<script type=\"module\">\
 let v=null;for(;;){try{const r=await fetch('/_engine/reload'+(v===null?'':'?since='+v));\
 const t=await r.text();if(v!==null&&t!==v){location.reload();break}v=t}\
 catch(e){await new Promise(r=>setTimeout(r,1000))}}</script>";
@@ -173,11 +204,16 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         live_reload: cfg.live_reload,
         on_miss: cfg.on_miss,
         on_request: cfg.on_request,
+        cdn_markers: cfg.cdn_markers,
     });
     let files = Router::new().fallback(handle).with_state(state);
     let app = match cfg.app {
         Some(app) => app.fallback_service(files),
         None => files,
+    };
+    let app = match &cfg.outer {
+        Some(outer) => outer(app),
+        None => app,
     };
     // Every request counts, so the allocator is tidied only when idle.
     Ok(app
@@ -210,6 +246,10 @@ async fn cache_safety(req: Request, next: axum::middleware::Next) -> Response {
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
         );
+        // Nothing personal tells a CDN what it is or how long to keep it.
+        for name in crate::cdn::HEADERS {
+            h.remove(name);
+        }
     }
     resp
 }
@@ -273,6 +313,9 @@ pub struct Starting {
     phase: watch::Sender<Phase>,
     full: Arc<std::sync::OnceLock<Router>>,
     early: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    /// Set when the full server begins to stop (shutdown or idle exit): the
+    /// early server's connections end with it.
+    closing: watch::Sender<bool>,
     trim: tokio::task::JoinHandle<()>,
     /// A request the published files could not answer arrived.
     demand: Arc<tokio::sync::Notify>,
@@ -312,6 +355,7 @@ impl Starting {
             phase,
             full: Arc::new(std::sync::OnceLock::new()),
             early: None,
+            closing: watch::channel(false).0,
             demand: Arc::new(tokio::sync::Notify::new()),
             // Free memory goes back to the system when requests stop.
             trim: tokio::spawn(crate::memory::trim_when_idle(crate::memory::IDLE_CHECK)),
@@ -328,16 +372,20 @@ impl Starting {
     /// otherwise `503` with `Retry-After`. `app` (routes that work without
     /// the database: form posts into the spool) answers instead of that
     /// `503` when given; its fallback should be the outage answer.
+    /// `cdn_markers`: published pages carry their surrogate keys from the
+    /// start, as from the full server ([`ServeConfig::cdn_markers`]).
     pub async fn early(
         root: &Path,
         addr: SocketAddr,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
         app: Option<Router>,
+        cdn_markers: bool,
     ) -> anyhow::Result<Starting> {
         let mut s = Starting::listen(addr, shutdown).await?;
         let root = root.canonicalize()?;
         let files = router(ServeConfig {
             root: root.clone(),
+            cdn_markers,
             ..Default::default()
         })?;
         let st = Arc::new(Early {
@@ -349,9 +397,20 @@ impl Starting {
             demand: s.demand.clone(),
         });
         let app = Router::new().fallback(early).with_state(st);
-        let listener = tokio::net::TcpListener::from_std(s.listener.try_clone()?)?;
+        let listener = UntilReady {
+            addr: s.listener.local_addr()?,
+            inner: Some(tokio::net::TcpListener::from_std(s.listener.try_clone()?)?),
+            phase: s.phase.subscribe(),
+        }
+        .tap_io(|_| {});
         let mut stop = s.stop.clone();
-        let mut phase = s.phase.subscribe();
+        let mut closing = s.closing.subscribe();
+        // The early server stops *accepting* when the full server takes
+        // over ([`UntilReady`]), but the connections it holds are not
+        // closed then: one it accepted in that moment (its request not read
+        // yet) or a browser's kept-alive one would get no answer at all.
+        // They are answered by the full server through `early` and end
+        // with it (shutdown or idle exit: `closing`).
         s.early = Some(tokio::spawn(
             axum::serve(
                 listener,
@@ -360,7 +419,7 @@ impl Starting {
             .with_graceful_shutdown(async move {
                 tokio::select! {
                     _ = stop.wait_for(|s| *s) => {}
-                    _ = phase.wait_for(|p| *p == Phase::Ready) => {}
+                    _ = closing.wait_for(|c| *c) => {}
                 }
             })
             .into_future(),
@@ -421,6 +480,7 @@ impl Starting {
     /// Give up before serving (a shutdown during the start): the early
     /// server finishes its requests.
     pub async fn abandon(mut self) {
+        self.closing.send_replace(true);
         if let Some(e) = self.early.take() {
             let _ = e.await;
         }
@@ -433,11 +493,13 @@ impl Starting {
     pub async fn serve(mut self, cfg: ServeConfig) -> anyhow::Result<()> {
         let idle_exit = cfg.idle_exit;
         let busy = cfg.busy.clone();
+        let on_shutdown = cfg.on_shutdown.clone();
         let app = router(cfg)?;
         let _ = self.full.set(app.clone());
         let listener = tokio::net::TcpListener::from_std(self.listener)?;
         self.phase.send_replace(Phase::Ready);
         let mut stop = self.stop.clone();
+        let closing = self.closing.clone();
         // Stop at the shutdown signal, or after the idle period: either way
         // requests in flight finish first (graceful shutdown).
         let shutdown = async move {
@@ -457,6 +519,11 @@ impl Starting {
                     let _ = stop.wait_for(|s| *s).await;
                 }
             }
+            if let Some(f) = &on_shutdown {
+                f();
+            }
+            // The early server's connections stop with this server's.
+            closing.send_replace(true);
         };
         // Connection info lets handlers see the peer address (login rate limits).
         let served = axum::serve(
@@ -470,6 +537,45 @@ impl Starting {
         }
         self.trim.abort();
         Ok(served?)
+    }
+}
+
+/// The early server's listener: it accepts until the full server takes
+/// over (`Phase::Ready`), then never again and lets its copy of the socket
+/// go. Both servers accept on the same socket around that moment; a
+/// connection either one takes is answered.
+struct UntilReady {
+    addr: SocketAddr,
+    inner: Option<tokio::net::TcpListener>,
+    phase: watch::Receiver<Phase>,
+}
+
+impl axum::serve::Listener for UntilReady {
+    type Io = tokio::net::TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let Some(l) = self.inner.as_mut() else {
+                return std::future::pending().await;
+            };
+            if *self.phase.borrow() == Phase::Ready {
+                self.inner = None;
+                continue;
+            }
+            tokio::select! {
+                conn = axum::serve::Listener::accept(l) => return conn,
+                changed = self.phase.changed() => {
+                    if changed.is_err() {
+                        self.inner = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        Ok(self.addr)
     }
 }
 
@@ -739,10 +845,10 @@ async fn file_response(
     // Content-hashed names are kept for a year; everything else (pages,
     // feeds, files linked by a hand-written path) is revalidated on every
     // use, so a refresh always shows an edit (crate::assets).
+    let rel = path.strip_prefix(&st.root).unwrap_or(path);
     let cache = if live {
         "no-store"
     } else {
-        let rel = path.strip_prefix(&st.root).unwrap_or(path);
         crate::assets::cache_control(&rel.to_string_lossy())
     };
     let mut h = HeaderMap::new();
@@ -753,6 +859,14 @@ async fn file_response(
     }
     if let Some(t) = etag.as_deref().and_then(|t| HeaderValue::from_str(t).ok()) {
         h.insert(header::ETAG, t);
+    }
+    // A published page's surrogate keys, from its marker (`[cache.cdn]`).
+    if st.cdn_markers
+        && status == StatusCode::OK
+        && cache == "no-cache"
+        && let Some(k) = crate::cdn::read_marker(&st.root, rel)
+    {
+        k.apply(&mut h);
     }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -1074,6 +1188,75 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn cdn_markers_on_shared_pages_only() {
+        let (_d, root) = fixture();
+        std::fs::create_dir_all(root.join("admin")).unwrap();
+        std::fs::write(root.join("admin/index.html"), "admin").unwrap();
+        let hashed = crate::assets::hashed_name("/site.css", b"a{}");
+        let hashed_rel = hashed.trim_start_matches('/').to_string();
+        std::fs::write(root.join(&hashed_rel), "a{}").unwrap();
+        let cdn = crate::cdn::CdnConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let keys =
+            crate::cdn::KeyHeaders::new(&cdn.page_keys(&["c:x"]), cdn.shared_cache_control());
+        // Markers for a page, a private area's page and (wrongly) a hashed
+        // file: only the page may show them.
+        for rel in ["docs/index.html", "admin/index.html", hashed_rel.as_str()] {
+            crate::cdn::write_marker(&root, Path::new(rel), &keys).unwrap();
+        }
+        let get = |cdn_markers: bool| {
+            let root = root.clone();
+            let hashed = hashed.clone();
+            async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = router(ServeConfig {
+                    root,
+                    cdn_markers,
+                    ..Default::default()
+                })
+                .unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                tokio::task::spawn_blocking(move || {
+                    ["/docs/", "/admin/", hashed.as_str(), "/.engine-keys/docs/"]
+                        .map(|p| raw_get(addr, p).to_ascii_lowercase())
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let r = get(true).await;
+        assert!(r[0].contains("surrogate-key: c:x hw:all"), "{}", r[0]);
+        assert!(r[0].contains("cache-tag: c:x,hw:all"), "{}", r[0]);
+        assert!(
+            r[0].contains("cdn-cache-control: max-age=60, stale-while-revalidate=60"),
+            "{}",
+            r[0]
+        );
+        assert!(r[0].contains("cache-control: no-cache"), "{}", r[0]);
+        for (resp, what) in [(&r[1], "a private area"), (&r[2], "a hashed file")] {
+            for h in crate::cdn::HEADERS {
+                assert!(!resp.contains(&format!("{h}:")), "{what}: {h}\n{resp}");
+            }
+        }
+        assert!(
+            r[1].contains("cache-control: private, no-store"),
+            "{}",
+            r[1]
+        );
+        assert!(
+            r[3].starts_with("http/1.1 403"),
+            "markers are never served: {}",
+            r[3]
+        );
+        // Off: the markers are not even looked at.
+        let r = get(false).await;
+        assert!(!r[0].contains("surrogate-key"), "{}", r[0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn miss_handler_can_write_the_file() {
         let (_d, root) = fixture();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1131,5 +1314,139 @@ mod tests {
             version.ends_with("\r\n\r\n1") || version.ends_with("\n1"),
             "{version}"
         );
+    }
+
+    /// Read one response of a kept-alive connection (`Content-Length`).
+    fn read_response(s: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut b = [0u8; 4096];
+        loop {
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(i) = text.find("\r\n\r\n") {
+                let len = text[..i]
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= i + 4 + len {
+                    return text;
+                }
+            }
+            match s.read(&mut b) {
+                Ok(0) | Err(_) => return text,
+                Ok(n) => buf.extend_from_slice(&b[..n]),
+            }
+        }
+    }
+
+    fn full_app() -> Router {
+        Router::new().route("/x", axum::routing::get(|| async { "full" }))
+    }
+
+    /// A connection the early server took while the engine started (a
+    /// browser's kept-alive one; or a new one it accepted in the moment
+    /// the start finished) is answered by the full server afterwards, not
+    /// closed without an answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_taken_while_starting_are_answered_after_the_start() {
+        let (_d, root) = fixture();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let s = Starting::early(
+            &root,
+            "127.0.0.1:0".parse().unwrap(),
+            async move {
+                let _ = rx.await;
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let addr = s.local_addr().unwrap();
+        let mut kept = tokio::task::spawn_blocking(move || {
+            let mut c = std::net::TcpStream::connect(addr).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            write!(c, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let r = read_response(&mut c);
+            assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+            c
+        })
+        .await
+        .unwrap();
+        let cfg = ServeConfig {
+            root: root.clone(),
+            app: Some(full_app()),
+            ..Default::default()
+        };
+        let served = tokio::spawn(s.serve(cfg));
+        // Started: a new connection gets the full server.
+        let r = tokio::task::spawn_blocking(move || raw_get(addr, "/x"))
+            .await
+            .unwrap();
+        assert!(r.ends_with("full"), "{r}");
+        // The connection the early server holds is still answered.
+        let r = tokio::task::spawn_blocking(move || {
+            write!(
+                kept,
+                "GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            read_response(&mut kept)
+        })
+        .await
+        .unwrap();
+        assert!(
+            r.starts_with("HTTP/1.1 200") && r.ends_with("full"),
+            "{r:?}"
+        );
+        let _ = tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(10), served)
+            .await
+            .expect("stops at the shutdown")
+            .unwrap()
+            .unwrap();
+    }
+
+    /// The idle exit ends the early server's connections too (the process
+    /// exits instead of waiting for a browser's idle connection).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn idle_exit_is_not_held_up_by_an_early_connection() {
+        let (_d, root) = fixture();
+        let s = Starting::early(
+            &root,
+            "127.0.0.1:0".parse().unwrap(),
+            std::future::pending(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let addr = s.local_addr().unwrap();
+        let kept = tokio::task::spawn_blocking(move || {
+            let mut c = std::net::TcpStream::connect(addr).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            write!(c, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let r = read_response(&mut c);
+            assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+            c
+        })
+        .await
+        .unwrap();
+        let cfg = ServeConfig {
+            root: root.clone(),
+            app: Some(full_app()),
+            idle_exit: Some(std::time::Duration::from_millis(300)),
+            ..Default::default()
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), s.serve(cfg))
+            .await
+            .expect("exits when idle")
+            .unwrap();
+        drop(kept);
     }
 }

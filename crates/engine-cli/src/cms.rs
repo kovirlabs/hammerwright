@@ -109,6 +109,27 @@ pub enum ContentCmd {
         #[arg(long, default_value = "cli")]
         author: String,
     },
+    /// Publish an item (`set TYPE KEY --publish`).
+    Publish {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        /// Id or slug (omit for a singleton).
+        key: Option<String>,
+        #[arg(long, default_value = "cli")]
+        author: String,
+    },
+    /// Make an item a draft again (`set TYPE KEY --unpublish`).
+    Unpublish {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        key: Option<String>,
+        #[arg(long, default_value = "cli")]
+        author: String,
+    },
     /// Delete an item.
     Delete {
         #[command(flatten)]
@@ -194,8 +215,15 @@ pub fn types_cmd(cmd: TypesCmd) -> Result<std::process::ExitCode> {
                 println!("Next: engine migrate");
             }
         }
-        TypesCmd::List { site } => {
-            let reg = Registry::load(&site.site)?;
+        TypesCmd::List { site } => print_types(&Registry::load(&site.site)?)?,
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `engine types list` (and the console's `\types`).
+pub(crate) fn print_types(reg: &Registry) -> Result<()> {
+    {
+        {
             if reg.is_empty() {
                 println!("No content types (add types/<name>.toml).");
             }
@@ -239,7 +267,7 @@ pub fn types_cmd(cmd: TypesCmd) -> Result<std::process::ExitCode> {
             }
         }
     }
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(())
 }
 
 fn parse_sets(
@@ -312,21 +340,68 @@ fn save_error(e: SaveError) -> anyhow::Error {
     anyhow::Error::new(e)
 }
 
+impl ContentCmd {
+    fn site(&self) -> &Path {
+        match self {
+            ContentCmd::List { site, .. }
+            | ContentCmd::Show { site, .. }
+            | ContentCmd::Create { site, .. }
+            | ContentCmd::Set { site, .. }
+            | ContentCmd::Publish { site, .. }
+            | ContentCmd::Unpublish { site, .. }
+            | ContentCmd::Delete { site, .. }
+            | ContentCmd::Revisions { site, .. }
+            | ContentCmd::Terms { site, .. }
+            | ContentCmd::Seed { site, .. } => &site.site,
+        }
+    }
+
+    /// Whether the command changes content (refused by `console --read-only`).
+    pub(crate) fn writes(&self) -> bool {
+        matches!(
+            self,
+            ContentCmd::Create { .. }
+                | ContentCmd::Set { .. }
+                | ContentCmd::Publish { .. }
+                | ContentCmd::Unpublish { .. }
+                | ContentCmd::Delete { .. }
+                | ContentCmd::Seed { .. }
+        )
+    }
+}
+
+/// The console's `\content ARGS`: the arguments of `engine content`.
+#[derive(clap::Parser)]
+#[command(
+    name = "\\content",
+    no_binary_name = true,
+    disable_help_subcommand = true
+)]
+struct ConsoleContent {
+    #[command(subcommand)]
+    cmd: ContentCmd,
+}
+
+pub(crate) fn parse_content_args(args: &[String]) -> Result<ContentCmd> {
+    use clap::Parser as _;
+    ConsoleContent::try_parse_from(args)
+        .map(|c| c.cmd)
+        .map_err(|e| anyhow::anyhow!("{}", e.render().to_string().trim_end()))
+}
+
 pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
-    let site = match &cmd {
-        ContentCmd::List { site, .. }
-        | ContentCmd::Show { site, .. }
-        | ContentCmd::Create { site, .. }
-        | ContentCmd::Set { site, .. }
-        | ContentCmd::Delete { site, .. }
-        | ContentCmd::Revisions { site, .. }
-        | ContentCmd::Terms { site, .. }
-        | ContentCmd::Seed { site, .. } => site.site.clone(),
-    };
-    let conn = connect(&site)?;
+    let conn = connect(cmd.site())?;
     let app = conn.app()?;
-    let rt = &conn.rt;
+    content_with(&app, cmd)
+}
+
+/// Run a content command on an open site (the command line and the
+/// console): the store the admin uses.
+pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
+    let rt = &app.rt;
     let store = &app.store;
+    let site = app.dir.clone();
+    let publish_kind = matches!(cmd, ContentCmd::Publish { .. });
     match cmd {
         ContentCmd::List {
             type_name,
@@ -355,7 +430,7 @@ pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
                     i.slug,
                     i.status.as_str(),
                     i.version,
-                    title_of(&app, i)
+                    title_of(app, i)
                 );
             }
             println!(
@@ -365,7 +440,7 @@ pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
             );
         }
         ContentCmd::Show { type_name, key, .. } => {
-            let item = find(&app, &type_name, key.as_deref())?;
+            let item = find(app, &type_name, key.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&item)?);
         }
         ContentCmd::Create {
@@ -388,7 +463,7 @@ pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
             let item = rt
                 .block_on(store.create(&type_name, &changes, Some(&author)))
                 .map_err(save_error)?;
-            saved(&app, "created", &item);
+            saved(app, "created", &item);
         }
         ContentCmd::Set {
             type_name,
@@ -416,7 +491,7 @@ pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
             let existing = if key.is_none() && t.singleton {
                 rt.block_on(store.singleton(&type_name))?
             } else {
-                Some(find(&app, &type_name, key.as_deref())?)
+                Some(find(app, &type_name, key.as_deref())?)
             };
             let item = match existing {
                 Some(cur) => rt
@@ -432,7 +507,38 @@ pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
                     .block_on(store.create(&type_name, &changes, Some(&author)))
                     .map_err(save_error)?,
             };
-            saved(&app, "saved", &item);
+            saved(app, "saved", &item);
+        }
+        ContentCmd::Publish {
+            type_name,
+            key,
+            author,
+            ..
+        }
+        | ContentCmd::Unpublish {
+            type_name,
+            key,
+            author,
+            ..
+        } => {
+            let publish = publish_kind;
+            let cur = find(app, &type_name, key.as_deref())?;
+            let changes = Changes {
+                status: Some(if publish {
+                    Status::Published
+                } else {
+                    Status::Draft
+                }),
+                ..Default::default()
+            };
+            let item = rt
+                .block_on(store.update(&type_name, cur.id, cur.version, &changes, Some(&author)))
+                .map_err(save_error)?;
+            saved(
+                app,
+                if publish { "published" } else { "unpublished" },
+                &item,
+            );
         }
         ContentCmd::Delete {
             type_name,
@@ -441,13 +547,13 @@ pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
             author,
             ..
         } => {
-            let cur = find(&app, &type_name, Some(&key))?;
+            let cur = find(app, &type_name, Some(&key))?;
             rt.block_on(store.delete(&type_name, cur.id, expect_version, Some(&author)))
                 .map_err(save_error)?;
             println!("deleted {type_name} #{} `{}`", cur.id, cur.slug);
         }
         ContentCmd::Revisions { type_name, key, .. } => {
-            let cur = find(&app, &type_name, key.as_deref())?;
+            let cur = find(app, &type_name, key.as_deref())?;
             for r in rt.block_on(store.revisions(&type_name, cur.id))? {
                 println!(
                     "v{:<4} {:<7} {}  by {}",
@@ -488,41 +594,55 @@ pub fn build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildReport>> {
     }
     use engine_core::timings::time;
     let conn = time("connect", || connect(site))?;
+    let report = build_on(site, opts, &cfg, &conn.db, conn.rt.handle())?;
+    // Every page was written again: the CDN's copies go too.
+    #[cfg(all(feature = "jobs", feature = "publish"))]
+    conn.rt.block_on(crate::jobs::queue_purge(
+        &conn.db,
+        &cfg.cache.cdn,
+        &[],
+        true,
+    ));
+    time("close database", move || drop(conn));
+    Ok(Some(report))
+}
+
+/// [`build`] of a content site on a database already connected (the test
+/// client builds on its own test database). Blocks on `rt`.
+pub(crate) fn build_on(
+    site: &Path,
+    opts: &BuildOptions,
+    cfg: &engine_core::config::SiteConfig,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
+) -> Result<BuildReport> {
+    use engine_core::timings::time;
     let mut extra = time("extensions", || {
-        crate::wiring::extras(site, &cfg, Some(&conn.db), conn.rt.handle())
+        crate::wiring::extras(site, cfg, Some(db), rt)
     })?
     .list;
     #[cfg(feature = "publish")]
     let report = {
         let cms = time("open site", || {
-            conn.rt.block_on(engine_publish::CmsSite::open(
-                site,
-                conn.db.clone(),
-                conn.rt.handle().clone(),
-            ))
+            rt.block_on(engine_publish::CmsSite::open(site, db.clone(), rt.clone()))
         })?;
         extra.extend(time("extensions", || {
-            crate::wiring::content_extras(&cfg, &conn.db, conn.rt.handle(), &cms.content)
+            crate::wiring::content_extras(cfg, db, rt, &cms.content)
         })?);
-        time("search index", || reindex(&cfg, &conn, &cms.content))?;
+        time("search index", || reindex(cfg, db, rt, &cms.content))?;
         let cms = cms.with_extensions(extra);
         cms.build(opts)?
     };
     #[cfg(not(feature = "publish"))]
     let report = {
-        let mut app = conn.app()?;
-        extra.extend(crate::wiring::content_extras(
-            &cfg,
-            &conn.db,
-            conn.rt.handle(),
-            &app.content,
-        )?);
-        reindex(&cfg, &conn, &app.content)?;
+        let migrations = migrations_for(site)?;
+        let mut app = rt.block_on(ContentApp::open(site, db.clone(), rt.clone(), &migrations))?;
+        extra.extend(crate::wiring::content_extras(cfg, db, rt, &app.content)?);
+        reindex(cfg, db, rt, &app.content)?;
         app.extra = extra;
         builder::build_site_with(site, opts, Some(app.extension()))?
     };
-    time("close database", move || drop(conn));
-    Ok(Some(report))
+    Ok(report)
 }
 
 /// Rebuild the search index (`search` feature) before pages that show
@@ -530,13 +650,14 @@ pub fn build(site: &Path, opts: &BuildOptions) -> Result<Option<BuildReport>> {
 #[allow(unused_variables)]
 fn reindex(
     cfg: &engine_core::config::SiteConfig,
-    conn: &Conn,
+    db: &engine_db::Db,
+    rt: &tokio::runtime::Handle,
     content: &engine_content::ContentSite,
 ) -> Result<()> {
     #[cfg(feature = "search")]
     {
-        let idx = crate::wiring::search_index(cfg, &conn.db, content)?;
-        let n = conn.rt.block_on(idx.reindex_all())?;
+        let idx = crate::wiring::search_index(cfg, db, content)?;
+        let n = rt.block_on(idx.reindex_all())?;
         println!("Search index: {n} document(s).");
     }
     Ok(())
@@ -568,7 +689,7 @@ pub fn dev_builder(site: &Path) -> Result<Option<DevBuild>> {
                 conn.rt.handle(),
                 &cms.content,
             )?);
-            reindex(&cfg, &conn, &cms.content)?;
+            reindex(&cfg, &conn.db, conn.rt.handle(), &cms.content)?;
             cms.with_extensions(extra).build(opts)
         }
         #[cfg(not(feature = "publish"))]
@@ -580,7 +701,7 @@ pub fn dev_builder(site: &Path) -> Result<Option<DevBuild>> {
                 conn.rt.handle(),
                 &app.content,
             )?);
-            reindex(&cfg, &conn, &app.content)?;
+            reindex(&cfg, &conn.db, conn.rt.handle(), &app.content)?;
             app.extra = extra;
             builder::build_site_with(site, opts, Some(app.extension()))
         }
@@ -632,7 +753,7 @@ pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
         &cms.content,
     )?);
     if tags.is_empty() {
-        reindex(&cfg, &conn, &cms.content)?;
+        reindex(&cfg, &conn.db, conn.rt.handle(), &cms.content)?;
     }
     let cms = cms.with_extensions(extra);
     let publisher = publisher(&cms, site, &cfg, conn.rt.handle())?;
@@ -642,6 +763,14 @@ pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
         publisher.rebuild_tags(&tags)?
     };
     println!("{}", report.summary());
+    // The CDN's copies of what was re-rendered (`[cache.cdn] purge`).
+    #[cfg(feature = "jobs")]
+    conn.rt.block_on(crate::jobs::queue_purge(
+        &conn.db,
+        &cfg.cache.cdn,
+        &report.tags,
+        tags.is_empty(),
+    ));
     if !report.errors.is_empty() {
         bail!("{} page(s) failed to render", report.errors.len());
     }

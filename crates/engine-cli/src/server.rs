@@ -19,11 +19,56 @@ use notify::{RecursiveMode, Watcher};
 /// The renderer currently in use (swapped when templates change).
 pub type CurrentRenderer = Arc<dyn Fn() -> Arc<Renderer> + Send + Sync>;
 
-/// Options of `engine serve`.
-#[derive(Debug, Clone, Copy)]
+/// Options of `engine serve` (and of `engine dev`, which runs the same
+/// server with [`DevServe`]).
 pub struct ServeOptions {
     /// Run job workers in this process (`jobs` feature).
     pub workers: bool,
+    /// `engine dev`: live reload, rebuilds and the developer tools. Only
+    /// `dev::run` sets it; `engine serve` passes `None`.
+    pub dev: Option<DevServe>,
+}
+
+/// What `engine dev` adds to the server.
+pub struct DevServe {
+    pub tools: Arc<crate::devtools::DevTools>,
+    /// Bumped after each rebuild (the browser reloads).
+    pub version: tokio::sync::watch::Sender<u64>,
+    /// The build's options (`--drafts`).
+    pub build: BuildOptions,
+    /// TagCheck after each rebuild.
+    pub checker: Option<crate::check::Checker>,
+}
+
+/// Whether `site` needs this server (database content, or a database and a
+/// feature that uses it) rather than the plain static one. An error when
+/// the site crate's handlers need a database the site does not name.
+pub fn wanted(site: &Path) -> Result<bool> {
+    let (cfg, _) = builder::load_config(site)?;
+    #[cfg(feature = "content")]
+    let has_content = engine_content::site::uses_content(site, &cfg);
+    #[cfg(not(feature = "content"))]
+    let has_content = false;
+    let _ = &cfg;
+    let has_db = crate::db::db_config(site)?.is_some();
+    let db_features = cfg!(any(
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ));
+    if !(has_content || (has_db && db_features)) {
+        if crate::app::needs_database() {
+            bail!(
+                "this site's handlers and queries (App::route, App::query) need its database: \
+                 set `[database] url` in site.toml or {}",
+                engine_db::config::URL_ENV
+            );
+        }
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Serve a site that has database content, accounts, forms or jobs.
@@ -32,21 +77,17 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let site = site
         .canonicalize()
         .with_context(|| format!("site folder {}", site.display()))?;
-    let (cfg, _) = builder::load_config(&site)?;
-    #[cfg(feature = "content")]
-    let has_content = engine_content::site::uses_content(&site, &cfg);
-    #[cfg(not(feature = "content"))]
-    let has_content = false;
-    let has_db = crate::db::db_config(&site)?.is_some();
-    let db_features = cfg!(any(
-        feature = "auth",
-        feature = "forms",
-        feature = "jobs",
-        feature = "media"
-    ));
-    if !(has_content || (has_db && db_features)) {
+    if !wanted(&site)? {
         return Ok(false);
     }
+    let (cfg, _) = builder::load_config(&site)?;
+    let ServeOptions { workers, dev } = opts;
+    let command = if dev.is_some() {
+        "engine dev"
+    } else {
+        "engine serve"
+    };
+    let drafts = dev.as_ref().is_some_and(|d| d.build.drafts);
     let output = builder::output_dir(&site, &cfg, &BuildOptions::default());
     if !output.is_dir() {
         bail!(
@@ -123,6 +164,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         addr,
         crate::shutdown_signal(),
         early_app,
+        cfg.cache.cdn.enabled,
     ))?;
     let asleep = match (&db_sleep, &sleep_hooks) {
         (Some(s), Some((wake, _))) => Some(crate::db::AsleepStart {
@@ -153,455 +195,67 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 cfg.site.base_url.clone()
             }
         });
-    #[allow(unused_variables)]
-    let extras = crate::wiring::extras(&site, &cfg, Some(&conn.db), conn.rt.handle())?;
-
-    // Content: the template extension, the store, the publisher.
-    #[allow(unused_mut)]
-    let mut ext: Option<Arc<dyn SiteExtension>> = Extensions(extras.list.clone()).into_option();
-    #[cfg(feature = "admin")]
-    let mut admin_parts = None;
-    #[cfg(feature = "api")]
-    let mut api_parts: Option<(engine_content::Store, engine_content::ContentSite)> = None;
-    #[cfg(feature = "publish")]
-    let mut publisher: Option<Arc<engine_publish::Publisher>> = None;
-    #[cfg(feature = "search")]
-    let mut search: Option<engine_search::SearchIndex> = None;
-    #[cfg(feature = "content")]
-    if has_content {
-        let migrations = crate::db::migrations_for(&site)?;
-        let mut app = conn.rt.block_on(engine_content::ContentApp::open(
-            &site,
-            conn.db.clone(),
-            conn.rt.handle().clone(),
-            &migrations,
-        ))?;
-        app.extra = extras.list.clone();
-        app.extra.extend(crate::wiring::content_extras(
-            &cfg,
-            &conn.db,
-            conn.rt.handle(),
-            &app.content,
-        )?);
-        #[cfg(feature = "search")]
-        {
-            search = Some(crate::wiring::search_index(&cfg, &conn.db, &app.content)?);
-        }
-        ext = Some(app.extension());
-        #[cfg(feature = "admin")]
-        {
-            admin_parts = Some((app.store.clone(), app.content.clone()));
-        }
-        #[cfg(feature = "api")]
-        {
-            api_parts = Some((app.store.clone(), app.content.clone()));
-        }
-        #[cfg(feature = "publish")]
-        {
-            let cms = engine_publish::CmsSite::from_app(app);
-            let p = Arc::new(crate::cms::publisher(&cms, &site, &cfg, conn.rt.handle())?);
-            // Assets under the names this renderer links (static/ may have
-            // changed since the last build).
-            p.write_assets()
-                .context("writing the site's assets to the output folder")?;
-            publisher = Some(p);
-        }
-    }
-
-    let own = Arc::new(RwLock::new(Arc::new(Renderer::load(
-        &site,
-        false,
-        ext.clone(),
-    )?)));
-    #[allow(unused_variables)]
-    let current: CurrentRenderer = {
-        #[cfg(feature = "publish")]
-        if let Some(p) = &publisher {
-            let p = p.clone();
-            Arc::new(move || p.renderer())
-        } else {
-            let own = own.clone();
-            Arc::new(move || own.read().unwrap_or_else(|p| p.into_inner()).clone())
-        }
-        #[cfg(not(feature = "publish"))]
-        {
-            let own = own.clone();
-            Arc::new(move || own.read().unwrap_or_else(|p| p.into_inner()).clone())
-        }
-    };
-
-    #[allow(unused_mut)]
-    let mut config = ServeConfig {
+    #[cfg(feature = "realtime")]
+    let live_keeps_awake = engine_core::host::live_keeps_awake()?;
+    let config = ServeConfig {
         root: output.clone(),
         idle_exit,
+        // `engine dev` only: live reload and the developer tools' layer.
+        live_reload: dev.as_ref().map(|d| d.version.subscribe()),
+        outer: dev.as_ref().map(|d| d.tools.layer()),
         ..Default::default()
     };
-    #[cfg(feature = "forms")]
-    #[allow(unused_mut)]
-    let mut idle_spool: Option<Arc<engine_forms::spool::Spool>> = None;
-    #[allow(unused_mut, unused_assignments)]
-    let mut app_router: Option<axum::Router> = None;
-
-    #[cfg(feature = "publish")]
-    if let Some(p) = publisher.as_ref().filter(|p| p.renders_on_miss()) {
-        let p = p.clone();
-        config.on_miss = Some(Arc::new(move |path: String| {
-            let p = p.clone();
-            Box::pin(async move {
-                let shown = path.clone();
-                match tokio::task::spawn_blocking(move || p.render_missing(&path)).await {
-                    Ok(Ok(found)) => found,
-                    Ok(Err(e)) => {
-                        eprintln!("render on miss {shown}: {e:#}");
-                        false
-                    }
-                    Err(e) => {
-                        eprintln!("render on miss {shown}: {e}");
-                        false
-                    }
-                }
-            })
-        }));
-    }
-
-    // Jobs and mail.
-    #[cfg(feature = "jobs")]
-    let jobs_parts = Some(crate::jobs::parts(&site, &cfg, &conn.db, &public_url)?);
-    #[cfg(feature = "mail")]
-    let mailer: Option<engine_mail::Mailer> = jobs_parts
-        .as_ref()
-        .map(|p| p.mailer.clone())
-        .filter(|m| m.configured());
-    #[cfg(feature = "mail")]
-    if jobs_parts.is_some() && mailer.is_none() {
-        eprintln!(
-            "note: no SMTP server configured (set {} and [mail] from); account messages go to \
-             this log, and queued mail waits",
-            engine_mail::SMTP_URL_ENV
-        );
-    }
-
-    // Accounts, the admin and request mode.
-    #[cfg(feature = "auth")]
-    let auth = {
-        #[allow(unused_mut)]
-        let mut notifier: Arc<dyn engine_auth::AccountNotifier> =
-            Arc::new(engine_auth::LogNotifier);
-        #[cfg(feature = "mail")]
-        if let Some(m) = &mailer {
-            notifier = Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
-        }
-        let auth = engine_auth::Auth::new(
-            conn.db.clone(),
-            auth_cfg,
-            &cfg.site.name,
-            &public_url,
-            notifier,
-        );
-        let n = conn.rt.block_on(auth.check_totp_storage())?;
-        if n > 0 {
-            println!("Encrypted {n} two-factor secret(s) stored by an earlier version.");
-        }
-        auth
-    };
-    #[cfg(any(feature = "auth", feature = "forms"))]
-    let rm = crate::request::RequestMode {
-        current: current.clone(),
-        csrf: anon,
+    let w = wire(Wire {
+        site: &site,
+        cfg: &cfg,
         db: conn.db.clone(),
-        renders: Arc::new(tokio::sync::Semaphore::new(
-            conn.db.max_connections().max(1) as usize,
-        )),
-        published: output.clone(),
+        rt: conn.rt.handle(),
+        output: output.clone(),
+        public_url: public_url.clone(),
+        addr: addr.to_string(),
+        quiet: false,
+        drafts,
+        workers,
+        dev: dev.as_ref(),
+        config,
+        #[cfg(feature = "mail")]
+        capture: None,
+        #[cfg(any(feature = "auth", feature = "forms"))]
+        anon,
+        #[cfg(any(feature = "auth", feature = "forms"))]
+        behind_proxy,
         #[cfg(feature = "auth")]
-        auth: Some(auth.clone()),
-    };
-    #[cfg(feature = "auth")]
-    {
-        #[cfg(feature = "admin")]
-        let ui = if admin_parts.is_some() {
-            engine_admin::ui(&cfg.site.name)
-        } else {
-            Arc::new(engine_auth::web::Ui::new(&cfg.site.name, &[], &[]))
-        };
-        #[cfg(not(feature = "admin"))]
-        let ui = Arc::new(engine_auth::web::Ui::new(&cfg.site.name, &[], &[]));
-        #[cfg(feature = "admin")]
-        let home = if admin_parts.is_some() {
-            "/admin/"
-        } else {
-            "/"
-        };
-        #[cfg(not(feature = "admin"))]
-        let home = "/";
-        let web = engine_auth::web::Web {
-            auth: auth.clone(),
-            ui,
-            home: home.into(),
-        };
-        #[allow(unused_mut)]
-        let mut app = engine_auth::web::router(web.clone());
-        #[cfg(feature = "oidc")]
-        if !auth.oidc_providers().is_empty() {
-            let oidc = engine_auth::oidc::Oidc::new(auth.oidc_providers())?;
-            app = app.merge(engine_auth::oidc::router(web.clone(), oidc));
-            let names: Vec<&str> = auth
-                .oidc_providers()
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect();
-            println!("Single sign-on with: {}", names.join(", "));
-        }
-        #[cfg(feature = "admin")]
-        if let Some((store, content)) = admin_parts {
-            #[allow(unused_mut)]
-            let mut admin = engine_admin::Admin::new(web, store, content.clone()).with_design(
-                engine_admin::design::Design {
-                    components: crate::components::catalogue(&site)?.to_json(),
-                    tokens: crate::components::tokens(&site)?,
-                },
-            );
-            #[cfg(feature = "forms")]
-            if let Some(f) = &extras.forms {
-                admin = admin.with_forms(f.clone());
-            }
-            #[cfg(feature = "media")]
-            if let Some(m) = &extras.media {
-                admin = admin.with_media(m.clone());
-            }
-            #[cfg(feature = "jobs")]
-            if jobs_parts.is_some() {
-                admin = admin.with_jobs(engine_jobs::Jobs::new(conn.db.clone()));
-            }
-            #[cfg(feature = "payments")]
-            if extras.shop.is_some() {
-                admin = admin.with_orders(engine_payments::OrderStore::new(conn.db.clone()));
-            }
-            #[cfg(feature = "api")]
-            {
-                admin = admin.with_api_tokens(engine_api::TokenStore::new(conn.db.clone()));
-            }
-            #[cfg(any(feature = "workflow", feature = "visual-editor"))]
-            {
-                admin = admin.with_preview(Arc::new(crate::preview::Preview {
-                    rm: rm.clone(),
-                    content,
-                    public_url: public_url.clone(),
-                }));
-            }
-            app = app.merge(engine_admin::router(admin));
-            println!("Admin at http://{addr}/admin/");
-        }
-        #[cfg(feature = "api")]
-        if let Some((store, content)) = api_parts {
-            let api = engine_api::web::Api::new(
-                auth.clone(),
-                store,
-                content,
-                engine_api::ApiConfig::from_site(cfg.api.as_ref())?,
-            );
-            app = app.merge(engine_api::web::router(api));
-            println!("JSON API at http://{addr}/api/v1/");
-        }
-        #[cfg(feature = "payments")]
-        if let Some(shop) = &extras.shop {
-            let provider = engine_payments::provider(&shop.config)?;
-            let payments = engine_payments::Payments::new(
-                conn.db.clone(),
-                provider,
-                shop.catalogue.clone(),
-                shop.config.clone(),
-                &public_url,
-            )?;
-            let name = payments.provider().name();
-            app = app.merge(engine_payments::web::router(
-                payments,
-                auth.clone(),
-                anon,
-                &cfg.site.name,
-            ));
-            println!(
-                "Payments: provider `{name}`, webhooks to {}/_engine/payments/webhook/{name}/",
-                public_url.trim_end_matches('/')
-            );
-            if name == "fake" {
-                eprintln!(
-                    "warning: the FAKE payment provider is on ({}=1): no money moves and every \
-                     payment succeeds when asked to. Never use it for a live shop.",
-                    engine_payments::FAKE_ENV
-                );
-            }
-            if !opts.workers {
-                eprintln!(
-                    "note: payment events are applied to orders by job workers; with \
-                     --no-workers, run `engine jobs work` alongside"
-                );
-            }
-        }
-        if conn.rt.block_on(auth.user_count())? == 0 {
-            println!(
-                "No accounts yet. Create the first administrator with:\n  engine user create --site {} --email you@example.org",
-                site.display()
-            );
-        }
-        app_router = Some(app);
-    }
-    #[cfg(any(feature = "auth", feature = "forms"))]
-    {
-        config.on_request = Some(rm.clone().handler());
-    }
-    #[cfg(feature = "forms")]
-    if let Some(forms) = &extras.forms {
-        let hooks = Arc::new(crate::formhooks::FormHooks {
-            rm: rm.clone(),
-            #[cfg(feature = "mail")]
-            mailer: mailer.clone(),
-            public_url: public_url.clone(),
-        });
-        // The same spool (and outage limit) as during the start.
-        idle_spool = Some(spool.clone());
-        forms.set_spool(spool.clone());
-        if let Some(early) = &offline_forms {
-            forms.share_outage_limit(early);
-        }
-        // So that the next start can take posts before the database.
-        if let Err(e) = forms.remember_stamp_key() {
-            eprintln!("forms: keeping the stamp key in the spool's folder: {e:#}");
-        }
-        conn.rt.spawn(engine_forms::web::replay_forever(
-            forms.clone(),
-            hooks.clone(),
-        ));
-        let r = engine_forms::web::router(forms.clone(), hooks, anon, behind_proxy);
-        app_router = Some(match app_router {
-            Some(a) => a.merge(r),
-            None => r,
-        });
-    }
-    #[cfg(any(feature = "auth", feature = "forms"))]
-    let _ = behind_proxy;
-    #[cfg(feature = "media")]
-    if let Some(m) = &extras.media {
-        let r = engine_media::web::router(m.clone());
-        app_router = Some(match app_router {
-            Some(a) => a.merge(r),
-            None => r,
-        });
-    }
-    // Health: anyone gets the status only (`ok` or `degraded`, 200 or
-    // 503), with no error text. The detail (the database's last error,
-    // outages, probes, the form spool) is for a caller on this machine that
-    // did not come through a proxy, or one with ENGINE_HEALTH_TOKEN as a
-    // bearer token. `?check` probes the database, at most once per
-    // HEALTH_PROBE_EVERY whoever asks; otherwise the last known state is
-    // reported without a query.
-    {
-        let db = conn.db.clone();
+        auth_cfg,
         #[cfg(feature = "forms")]
-        let spool = extras.forms.as_ref().and_then(|f| f.spool().cloned());
-        let token = std::env::var(HEALTH_TOKEN_ENV)
-            .ok()
-            .filter(|t| t.len() >= 16);
-        let r = axum::Router::new().route(
-            "/_engine/health",
-            axum::routing::get(
-                move |q: axum::extract::RawQuery,
-                      peer: axum::extract::ConnectInfo<SocketAddr>,
-                      headers: axum::http::HeaderMap| {
-                    let db = db.clone();
-                    #[cfg(feature = "forms")]
-                    let spool = spool.clone();
-                    let token = token.clone();
-                    async move {
-                        if q.0
-                            .as_deref()
-                            .is_some_and(|q| q.split('&').any(|p| p == "check"))
-                        {
-                            db.health().check_recent(HEALTH_PROBE_EVERY).await;
-                        }
-                        let st = db.health().status();
-                        // Asleep is a normal state, not a failure (and this
-                        // never wakes it).
-                        let ok = st.up || st.asleep;
-                        #[allow(unused_mut)]
-                        let mut body = serde_json::json!({
-                            "status": if ok { "ok" } else { "degraded" },
-                        });
-                        if health_detail(peer.0, &headers, token.as_deref()) {
-                            body["database"] = serde_json::json!({
-                                "up": st.up,
-                                "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
-                                "outages": st.outages,
-                                "probes": st.probes,
-                                "last_error": st.last_error,
-                            });
-                            let sl = db.health().sleep_status();
-                            if sl.on {
-                                body["database"]["sleep"] = serde_json::json!({
-                                    "asleep": sl.asleep, "sleeps": sl.sleeps, "wakes": sl.wakes,
-                                    "wake_failures": sl.wake_failures,
-                                    "last_wake_ms": sl.last_wake_ms,
-                                    "last_sleep_error": sl.last_sleep_error,
-                                });
-                            }
-                            #[cfg(feature = "forms")]
-                            if let Some(s) = &spool {
-                                body["form_spool"] = serde_json::json!({
-                                    "posts": s.len(), "bytes": s.used(),
-                                    "limit_bytes": s.limit(), "quarantined": s.quarantined(),
-                                });
-                            }
-                        }
-                        let code = if ok {
-                            axum::http::StatusCode::OK
-                        } else {
-                            axum::http::StatusCode::SERVICE_UNAVAILABLE
-                        };
-                        (
-                            code,
-                            [
-                                (axum::http::header::CACHE_CONTROL, "no-store"),
-                                (axum::http::header::CONTENT_TYPE, "application/json"),
-                            ],
-                            body.to_string(),
-                        )
-                    }
-                },
-            ),
-        );
-        app_router = Some(match app_router {
-            Some(a) => a.merge(r),
-            None => r,
-        });
+        spool: spool.clone(),
+        #[cfg(feature = "forms")]
+        offline_forms: offline_forms.as_ref(),
+    })?;
+    #[allow(unused_mut)]
+    let mut config = w.config;
+    let (own, ext, current, app_cx) = (w.own, w.ext, w.current, w.app_cx);
+    #[cfg(feature = "publish")]
+    let publisher = w.publisher;
+    #[cfg(feature = "search")]
+    let search = w.search;
+    #[cfg(feature = "jobs")]
+    let jobs_parts = w.jobs_parts;
+    #[cfg(feature = "realtime")]
+    let live = w.live;
+    #[cfg(feature = "forms")]
+    let form_spool = w.form_spool;
+    // Each stream is an open file: take the hard limit, as servers do.
+    #[cfg(feature = "realtime")]
+    if let Some(n) = engine_core::resources::raise_open_files() {
+        let want = live.stats().limit as u64 + 256;
+        if n < want {
+            eprintln!(
+                "note: the open-file limit ({n}) is below the live-region subscriber limit plus \
+                 room for requests ({want}): raise it (LimitNOFILE=) or set [limits] \
+                 live_subscribers"
+            );
+        }
     }
-    // Every handler answers 503 itself when its error's chain says the
-    // database is unavailable; this catches one that did not while the
-    // database is known to be down.
-    let health = conn.db.health().clone();
-    config.app = app_router.map(|a| {
-        a.layer(axum::middleware::map_response(
-            move |mut r: axum::response::Response| {
-                let health = health.clone();
-                async move {
-                    if r.status() == axum::http::StatusCode::INTERNAL_SERVER_ERROR
-                        && health.is_down()
-                    {
-                        *r.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
-                        let h = r.headers_mut();
-                        h.insert(
-                            axum::http::header::RETRY_AFTER,
-                            axum::http::HeaderValue::from_static("30"),
-                        );
-                        h.insert(
-                            axum::http::header::CACHE_CONTROL,
-                            axum::http::HeaderValue::from_static("no-store"),
-                        );
-                    }
-                    r
-                }
-            },
-        ))
-    });
 
     // Pick up template and Markdown edits.
     #[cfg(feature = "publish")]
@@ -609,8 +263,17 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let reload_own = own.clone();
     let reload_ext = ext.clone();
     let reload_site = site.clone();
-    let _watcher = watch_sources(&site, &output, move || {
-        let fresh = match Renderer::load(&reload_site, false, reload_ext.clone()) {
+    // `engine dev`: after a reload, the browser reloads (and TagCheck runs).
+    let after = dev.as_ref().map(|d| {
+        (
+            d.version.clone(),
+            d.build.clone(),
+            d.checker.clone(),
+            output.clone(),
+        )
+    });
+    let _watcher = watch_sources(&site, &output, command, move || {
+        let fresh = match Renderer::load(&reload_site, drafts, reload_ext.clone()) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!(
@@ -622,16 +285,41 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         for w in fresh.warnings() {
             eprintln!("warning: {w}");
         }
+        let done = |ok: bool| {
+            if let (true, Some((version, _, checker, out))) = (ok, &after) {
+                version.send_modify(|v| *v += 1);
+                if let Some(c) = checker {
+                    match crate::check::dev_summary(c, out) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => eprintln!("TagCheck failed: {e:#}"),
+                    }
+                }
+            }
+        };
         #[cfg(feature = "publish")]
         if let Some(p) = &reload_publisher {
             match p.reload(fresh) {
-                Ok(r) => println!("{}", r.summary()),
+                Ok(r) => {
+                    println!("{}", r.summary());
+                    done(true);
+                }
                 Err(e) => eprintln!("re-rendering after a template change failed: {e:#}"),
             }
             return;
         }
         *reload_own.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
         println!("Templates reloaded.");
+        // `engine dev` without a publisher: the build's pages are written
+        // again too (`engine serve` leaves them to `engine build`).
+        if let Some((_, opts, ..)) = &after {
+            match builder::build_site_with(&reload_site, opts, reload_ext.clone()) {
+                Ok(r) => {
+                    crate::print_report(&r, false);
+                    done(true);
+                }
+                Err(e) => eprintln!("build failed: {e:#}"),
+            }
+        }
     })?;
 
     // Not idle while a job runs, or while the form spool holds posts that
@@ -640,13 +328,21 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     {
         #[cfg(feature = "forms")]
         let health = conn.db.health().clone();
+        #[cfg(feature = "forms")]
+        let form_spool = form_spool.clone();
+        #[cfg(feature = "realtime")]
+        let live = live_keeps_awake.then(|| live.clone());
         config.busy = Some(Arc::new(move || {
             #[cfg(feature = "jobs")]
             if engine_jobs::running() > 0 {
                 return true;
             }
+            #[cfg(feature = "realtime")]
+            if live.as_ref().is_some_and(|l| l.subscribers() > 0) {
+                return true;
+            }
             #[cfg(feature = "forms")]
-            if idle_spool.as_ref().is_some_and(|s| !s.is_empty()) && !health.is_down() {
+            if form_spool.as_ref().is_some_and(|s| !s.is_empty()) && !health.is_down() {
                 return true;
             }
             false
@@ -657,7 +353,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let mut sleeper: Option<Arc<engine_db::sleep::Sleeper>> = None;
     if let (Some(s), Some((wake, sleep))) = (&db_sleep, sleep_hooks) {
         #[cfg(feature = "forms")]
-        let spool = extras.forms.as_ref().and_then(|f| f.spool().cloned());
+        let spool = form_spool.clone();
+        #[cfg(feature = "realtime")]
+        let live = live_keeps_awake.then(|| live.clone());
         #[cfg(feature = "jobs")]
         let jobs_db = conn.db.clone();
         // Only jobs this process's workers run keep it awake or wake it.
@@ -665,7 +363,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         let kinds: Arc<Vec<String>> = Arc::new(
             jobs_parts
                 .as_ref()
-                .filter(|_| opts.workers)
+                .filter(|_| workers)
                 .map(|p| p.handlers.kinds())
                 .unwrap_or_default(),
         );
@@ -693,6 +391,10 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 if spool.as_ref().is_some_and(|s| !s.is_empty()) {
                     return true;
                 }
+                #[cfg(feature = "realtime")]
+                if live.as_ref().is_some_and(|l| l.subscribers() > 0) {
+                    return true;
+                }
                 false
             }),
             next_due,
@@ -710,11 +412,18 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         output.display(),
         starting.local_addr().unwrap_or(addr)
     );
-    let run_workers = opts.workers;
+    let run_workers = workers;
     #[cfg(not(feature = "jobs"))]
     let _ = run_workers;
     let db = conn.db.clone();
     let evict_current = current.clone();
+    #[cfg(feature = "publish")]
+    let hooks_cx = app_cx.clone();
+    let _ = &app_cx;
+    #[cfg(feature = "realtime")]
+    if live_keeps_awake {
+        println!("Live regions: open streams keep the site awake (the hosting admin's setting)");
+    }
     conn.rt.block_on(async move {
         let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
         // A new database (or one restored without its index) gets its
@@ -754,50 +463,18 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         }
         #[cfg(feature = "publish")]
         let listener = if let Some(p) = publisher {
-            let mut reports = p.subscribe();
-            let cur = evict_current.clone();
-            #[cfg(feature = "search")]
-            let search = search.clone();
-            tokio::spawn(async move {
-                while let Ok(r) = reports.recv().await {
-                    #[allow(unused_mut)]
-                    let mut changed = r.tags.clone();
-                    // The search index follows the same change feed.
-                    #[cfg(feature = "search")]
-                    if let Some(s) = &search {
-                        let mut reindexed = false;
-                        for t in &r.tags {
-                            let mut parts = t.splitn(3, ':');
-                            if let (Some("i"), Some(ty), Some(id)) =
-                                (parts.next(), parts.next(), parts.next())
-                                && let Ok(id) = id.parse::<i64>()
-                            {
-                                reindexed = true;
-                                if let Err(e) = s.reindex_item(ty, id).await {
-                                    eprintln!("search: indexing {ty} #{id}: {e:#}");
-                                }
-                            }
-                        }
-                        // Results pages recorded `c:search`: any reindexed
-                        // item may change them (after the index has it).
-                        if reindexed {
-                            changed.push("c:search".into());
-                        }
-                    }
-                    // The fragment cache (and the ETags of request pages)
-                    // drops what the change touched.
-                    if let Some(c) = cur().fragments() {
-                        if r.reason == "rebuild" || r.reason == "templates changed" {
-                            c.clear();
-                        } else {
-                            c.evict(&changed);
-                        }
-                    }
-                    if !r.is_empty() {
-                        println!("{}", r.summary());
-                    }
-                }
-            });
+            // The site crate's publish hooks (App::on_publish).
+            let _ = crate::app::spawn_publish_hooks(&p, &hooks_cx);
+            // Runs until the publisher's reports end (the process does).
+            drop(spawn_reports(
+                &p,
+                evict_current.clone(),
+                #[cfg(feature = "search")]
+                search.clone(),
+                #[cfg(feature = "realtime")]
+                live.clone(),
+                db.clone(),
+            ));
             let mut stop = stop_tx.subscribe();
             Some(tokio::spawn(engine_publish::listener::listen(
                 db.clone(),
@@ -838,6 +515,19 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             None
         };
         let _ = &db;
+        // The one listening connection for the other processes' events
+        // (open only while someone here subscribes).
+        #[cfg(feature = "realtime")]
+        {
+            let mut stop = stop_tx.subscribe();
+            tokio::spawn(engine_realtime::listen(
+                db.clone(),
+                live.clone(),
+                async move {
+                    let _ = stop.recv().await;
+                },
+            ));
+        }
         if let Some(sl) = &sleeper {
             let mut stop = stop_tx.subscribe();
             tokio::spawn(engine_db::sleep::watch(
@@ -881,6 +571,776 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     Ok(true)
 }
 
+/// What [`wire`] builds a site's server from: `serve` passes what it read
+/// and connected before listening, the test client (`testing`) the same
+/// for a fresh database.
+pub(crate) struct Wire<'a> {
+    /// Canonical.
+    pub site: &'a Path,
+    pub cfg: &'a engine_core::config::SiteConfig,
+    pub db: engine_db::Db,
+    pub rt: &'a tokio::runtime::Handle,
+    pub output: PathBuf,
+    pub public_url: String,
+    /// Where it listens, for the messages printed.
+    pub addr: String,
+    /// Print nothing about what was wired (the test client).
+    pub quiet: bool,
+    pub drafts: bool,
+    pub workers: bool,
+    pub dev: Option<&'a DevServe>,
+    /// The server's settings so far (root, idle exit, `engine dev`'s
+    /// layer); the routes are added.
+    pub config: ServeConfig,
+    /// Keep outgoing mail here instead of sending it (the test client).
+    #[cfg(feature = "mail")]
+    pub capture: Option<engine_mail::Capture>,
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    pub anon: engine_core::web::AnonCsrf,
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    pub behind_proxy: bool,
+    #[cfg(feature = "auth")]
+    pub auth_cfg: engine_auth::AuthConfig,
+    #[cfg(feature = "forms")]
+    pub spool: Arc<engine_forms::spool::Spool>,
+    /// The forms that took posts while the engine started.
+    #[cfg(feature = "forms")]
+    pub offline_forms: Option<&'a engine_forms::Forms>,
+}
+
+/// A site's server, wired: the router's parts and what the background
+/// tasks need.
+pub(crate) struct Wired {
+    pub config: ServeConfig,
+    /// Tasks it started (the form spool's replay), for the test client to
+    /// stop; `serve` lets them run until the process ends.
+    #[allow(dead_code)]
+    pub background: Vec<tokio::task::JoinHandle<()>>,
+    pub own: Arc<RwLock<Arc<Renderer>>>,
+    pub ext: Option<Arc<dyn SiteExtension>>,
+    pub current: CurrentRenderer,
+    pub app_cx: crate::app::Context,
+    #[cfg(feature = "publish")]
+    pub publisher: Option<Arc<engine_publish::Publisher>>,
+    #[cfg(feature = "search")]
+    pub search: Option<engine_search::SearchIndex>,
+    #[cfg(feature = "jobs")]
+    pub jobs_parts: Option<crate::jobs::Parts>,
+    #[cfg(feature = "realtime")]
+    pub live: engine_realtime::Hub,
+    /// The form spool, when the site has forms.
+    #[cfg(feature = "forms")]
+    pub form_spool: Option<Arc<engine_forms::spool::Spool>>,
+}
+
+/// Every compiled feature's routes, render hooks and parts for a site whose
+/// database is reachable and migrated: what `serve` answers with once it
+/// started, and what the test client drives in-process. Blocks on `rt` for
+/// its queries (call it off the runtime's own threads).
+pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
+    let site: PathBuf = w.site.to_path_buf();
+    let cfg = w.cfg;
+    let db = w.db.clone();
+    let rt = w.rt;
+    #[allow(unused_variables)]
+    let output = w.output.clone();
+    #[allow(unused_variables)]
+    let public_url = w.public_url.clone();
+    #[allow(unused_variables)]
+    let addr = w.addr.clone();
+    let drafts = w.drafts;
+    #[allow(unused_variables)]
+    let workers = w.workers;
+    let dev = w.dev;
+    // The test client wires a server per test: no start-up messages.
+    let quiet = w.quiet;
+    macro_rules! say {
+        ($($t:tt)*) => {
+            if !quiet {
+                println!($($t)*)
+            }
+        };
+    }
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    #[allow(unused_variables)]
+    let (anon, behind_proxy) = (w.anon, w.behind_proxy);
+    #[cfg(feature = "forms")]
+    let (spool, offline_forms) = (w.spool.clone(), w.offline_forms);
+    #[cfg(feature = "content")]
+    let has_content = engine_content::site::uses_content(&site, cfg);
+    #[allow(unused_mut)]
+    let mut background: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    #[allow(unused_variables)]
+    let extras = crate::wiring::extras(&site, cfg, Some(&db), rt)?;
+
+    // Content: the template extension, the store, the publisher.
+    #[allow(unused_mut)]
+    let mut ext: Option<Arc<dyn SiteExtension>> = Extensions(extras.list.clone()).into_option();
+    #[cfg(feature = "admin")]
+    let mut admin_parts = None;
+    #[cfg(feature = "api")]
+    let mut api_parts: Option<(engine_content::Store, engine_content::ContentSite)> = None;
+    #[cfg(feature = "publish")]
+    let mut publisher: Option<Arc<engine_publish::Publisher>> = None;
+    #[cfg(feature = "search")]
+    let mut search: Option<engine_search::SearchIndex> = None;
+    // The content types, whose tags anyone may follow live.
+    #[cfg(all(feature = "content", feature = "realtime"))]
+    let mut live_content: Option<engine_content::ContentSite> = None;
+    #[cfg(feature = "content")]
+    if has_content {
+        let migrations = crate::db::migrations_for(&site)?;
+        let mut app = rt.block_on(engine_content::ContentApp::open(
+            &site,
+            db.clone(),
+            rt.clone(),
+            &migrations,
+        ))?;
+        app.extra = extras.list.clone();
+        app.extra
+            .extend(crate::wiring::content_extras(cfg, &db, rt, &app.content)?);
+        #[cfg(feature = "search")]
+        {
+            search = Some(crate::wiring::search_index(cfg, &db, &app.content)?);
+        }
+        ext = Some(app.extension());
+        #[cfg(feature = "realtime")]
+        {
+            live_content = Some(app.content.clone());
+        }
+        #[cfg(feature = "admin")]
+        {
+            admin_parts = Some((app.store.clone(), app.content.clone()));
+        }
+        #[cfg(feature = "api")]
+        {
+            api_parts = Some((app.store.clone(), app.content.clone()));
+        }
+        #[cfg(feature = "publish")]
+        {
+            let cms = engine_publish::CmsSite::from_app(app);
+            let p = Arc::new(crate::cms::publisher(&cms, &site, cfg, rt)?);
+            // Assets under the names this renderer links (static/ may have
+            // changed since the last build).
+            p.write_assets()
+                .context("writing the site's assets to the output folder")?;
+            publisher = Some(p);
+        }
+    }
+
+    let own = Arc::new(RwLock::new(Arc::new(Renderer::load(
+        &site,
+        drafts,
+        ext.clone(),
+    )?)));
+    #[allow(unused_variables)]
+    let current: CurrentRenderer = {
+        #[cfg(feature = "publish")]
+        if let Some(p) = &publisher {
+            let p = p.clone();
+            Arc::new(move || p.renderer())
+        } else {
+            let own = own.clone();
+            Arc::new(move || own.read().unwrap_or_else(|p| p.into_inner()).clone())
+        }
+        #[cfg(not(feature = "publish"))]
+        {
+            let own = own.clone();
+            Arc::new(move || own.read().unwrap_or_else(|p| p.into_inner()).clone())
+        }
+    };
+
+    #[allow(unused_mut)]
+    let mut config = w.config;
+    // Published pages carry their markers' surrogate keys (`[cache.cdn]`).
+    config.cdn_markers = cfg.cache.cdn.enabled;
+    #[cfg(feature = "forms")]
+    #[allow(unused_mut)]
+    let mut idle_spool: Option<Arc<engine_forms::spool::Spool>> = None;
+    #[allow(unused_mut, unused_assignments)]
+    let mut app_router: Option<axum::Router> = None;
+
+    #[cfg(feature = "publish")]
+    if let Some(p) = publisher.as_ref().filter(|p| p.renders_on_miss()) {
+        let p = p.clone();
+        config.on_miss = Some(Arc::new(move |path: String| {
+            let p = p.clone();
+            Box::pin(async move {
+                let shown = path.clone();
+                match tokio::task::spawn_blocking(engine_core::dev::carry(move || {
+                    p.render_missing(&path)
+                }))
+                .await
+                {
+                    Ok(Ok(found)) => found,
+                    Ok(Err(e)) => {
+                        eprintln!("render on miss {shown}: {e:#}");
+                        false
+                    }
+                    Err(e) => {
+                        eprintln!("render on miss {shown}: {e}");
+                        false
+                    }
+                }
+            })
+        }));
+    }
+
+    // Jobs and mail.
+    #[cfg(feature = "jobs")]
+    let jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    // `engine dev`: mail is kept and shown, never sent.
+    #[cfg(feature = "mail")]
+    if let (Some(d), Some(p)) = (&dev, &jobs_parts) {
+        d.tools.capture_mail(&p.mailer);
+        say!(
+            "Mail is captured, not sent: {}",
+            d.tools.url(&format!("http://{addr}"), "/_engine/dev/mail/")
+        );
+    }
+    // The test client: mail is kept, never sent.
+    #[cfg(feature = "mail")]
+    if let (Some(c), Some(p)) = (w.capture.clone(), &jobs_parts) {
+        p.mailer.capture_into(c);
+    }
+    #[cfg(feature = "mail")]
+    let mailer: Option<engine_mail::Mailer> = jobs_parts
+        .as_ref()
+        .map(|p| p.mailer.clone())
+        .filter(|m| m.configured());
+    #[cfg(feature = "mail")]
+    if jobs_parts.is_some() && mailer.is_none() && !quiet {
+        eprintln!(
+            "note: no SMTP server configured (set {} and [mail] from); account messages go to \
+             this log, and queued mail waits",
+            engine_mail::SMTP_URL_ENV
+        );
+    }
+
+    // Accounts, the admin and request mode.
+    #[cfg(feature = "auth")]
+    let auth = {
+        #[allow(unused_mut)]
+        let mut notifier: Arc<dyn engine_auth::AccountNotifier> =
+            Arc::new(engine_auth::LogNotifier);
+        #[cfg(feature = "mail")]
+        if let Some(m) = &mailer {
+            notifier = Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
+        }
+        let auth = engine_auth::Auth::new(
+            db.clone(),
+            w.auth_cfg,
+            &cfg.site.name,
+            &public_url,
+            notifier,
+        );
+        let n = rt.block_on(auth.check_totp_storage())?;
+        if n > 0 {
+            say!("Encrypted {n} two-factor secret(s) stored by an earlier version.");
+        }
+        auth
+    };
+    // Live regions: one hub per process, sized by the machine
+    // (DECISIONS.md, "Real-time"); open streams keep the site awake only
+    // when the hosting admin says so.
+    #[cfg(feature = "realtime")]
+    let live = engine_realtime::Hub::from_limits();
+    // What the site crate's handlers and hooks get (App::route...).
+    let app_cx = crate::app::Context::new(crate::app::ContextParts {
+        db: db.clone(),
+        site: site.clone(),
+        public_url: public_url.clone(),
+        current: current.clone(),
+        #[cfg(feature = "auth")]
+        auth: auth.clone(),
+        #[cfg(feature = "mail")]
+        mailer: mailer.clone(),
+        #[cfg(feature = "realtime")]
+        live: live.clone(),
+    });
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    let rm = crate::request::RequestMode {
+        current: current.clone(),
+        csrf: anon,
+        db: db.clone(),
+        renders: Arc::new(tokio::sync::Semaphore::new(
+            db.max_connections().max(1) as usize
+        )),
+        published: output.clone(),
+        #[cfg(feature = "auth")]
+        auth: Some(auth.clone()),
+    };
+    #[cfg(feature = "auth")]
+    {
+        #[cfg(feature = "admin")]
+        let ui = if admin_parts.is_some() {
+            engine_admin::ui(&cfg.site.name)
+        } else {
+            Arc::new(engine_auth::web::Ui::new(&cfg.site.name, &[], &[]))
+        };
+        #[cfg(not(feature = "admin"))]
+        let ui = Arc::new(engine_auth::web::Ui::new(&cfg.site.name, &[], &[]));
+        #[cfg(feature = "admin")]
+        let home = if admin_parts.is_some() {
+            "/admin/"
+        } else {
+            "/"
+        };
+        #[cfg(not(feature = "admin"))]
+        let home = "/";
+        let web = engine_auth::web::Web {
+            auth: auth.clone(),
+            ui,
+            home: home.into(),
+        };
+        #[allow(unused_mut)]
+        let mut app = engine_auth::web::router(web.clone());
+        #[cfg(feature = "oidc")]
+        if !auth.oidc_providers().is_empty() {
+            let oidc = engine_auth::oidc::Oidc::new(auth.oidc_providers())?;
+            app = app.merge(engine_auth::oidc::router(web.clone(), oidc));
+            let names: Vec<&str> = auth
+                .oidc_providers()
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
+            say!("Single sign-on with: {}", names.join(", "));
+        }
+        #[cfg(feature = "admin")]
+        if let Some((store, content)) = admin_parts {
+            #[allow(unused_mut)]
+            let mut admin = engine_admin::Admin::new(web, store, content.clone()).with_design(
+                engine_admin::design::Design {
+                    components: crate::components::catalogue(&site)?.to_json(),
+                    tokens: crate::components::tokens(&site)?,
+                },
+            );
+            #[cfg(feature = "forms")]
+            if let Some(f) = &extras.forms {
+                admin = admin.with_forms(f.clone());
+            }
+            #[cfg(feature = "media")]
+            if let Some(m) = &extras.media {
+                admin = admin.with_media(m.clone());
+            }
+            #[cfg(feature = "jobs")]
+            if jobs_parts.is_some() {
+                admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
+            }
+            #[cfg(feature = "payments")]
+            if extras.shop.is_some() {
+                admin = admin.with_orders(engine_payments::OrderStore::new(db.clone()));
+            }
+            #[cfg(feature = "api")]
+            {
+                admin = admin.with_api_tokens(engine_api::TokenStore::new(db.clone()));
+            }
+            #[cfg(any(feature = "workflow", feature = "visual-editor"))]
+            {
+                admin = admin.with_preview(Arc::new(crate::preview::Preview {
+                    rm: rm.clone(),
+                    content,
+                    public_url: public_url.clone(),
+                }));
+            }
+            app = app.merge(engine_admin::router(admin));
+            say!("Admin at http://{addr}/admin/");
+        }
+        #[cfg(feature = "api")]
+        if let Some((store, content)) = api_parts {
+            let api = engine_api::web::Api::new(
+                auth.clone(),
+                store,
+                content,
+                engine_api::ApiConfig::from_site(cfg.api.as_ref())?,
+            );
+            app = app.merge(engine_api::web::router(api));
+            say!("JSON API at http://{addr}/api/v1/");
+        }
+        #[cfg(feature = "payments")]
+        if let Some(shop) = &extras.shop {
+            let provider = engine_payments::provider(&shop.config)?;
+            let payments = engine_payments::Payments::new(
+                db.clone(),
+                provider,
+                shop.catalogue.clone(),
+                shop.config.clone(),
+                &public_url,
+            )?;
+            let name = payments.provider().name();
+            app = app.merge(engine_payments::web::router(
+                payments,
+                auth.clone(),
+                anon,
+                &cfg.site.name,
+            ));
+            say!(
+                "Payments: provider `{name}`, webhooks to {}/_engine/payments/webhook/{name}/",
+                public_url.trim_end_matches('/')
+            );
+            if name == "fake" {
+                eprintln!(
+                    "warning: the FAKE payment provider is on ({}=1): no money moves and every \
+                     payment succeeds when asked to. Never use it for a live shop.",
+                    engine_payments::FAKE_ENV
+                );
+            }
+            if !workers && !quiet {
+                eprintln!(
+                    "note: payment events are applied to orders by job workers; with \
+                     --no-workers, run `engine jobs work` alongside"
+                );
+            }
+        }
+        if rt.block_on(auth.user_count())? == 0 {
+            say!(
+                "No accounts yet. Create the first administrator with:\n  engine user create --site {} --email you@example.org",
+                site.display()
+            );
+        }
+        app_router = Some(app);
+    }
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    {
+        config.on_request = Some(rm.clone().handler());
+    }
+    #[cfg(feature = "forms")]
+    if let Some(forms) = &extras.forms {
+        let hooks = Arc::new(crate::formhooks::FormHooks {
+            rm: rm.clone(),
+            app: app_cx.clone(),
+            #[cfg(feature = "mail")]
+            mailer: mailer.clone(),
+            public_url: public_url.clone(),
+        });
+        // The same spool (and outage limit) as during the start.
+        idle_spool = Some(spool.clone());
+        forms.set_spool(spool.clone());
+        if let Some(early) = &offline_forms {
+            forms.share_outage_limit(early);
+        }
+        // So that the next start can take posts before the database.
+        if let Err(e) = forms.remember_stamp_key() {
+            eprintln!("forms: keeping the stamp key in the spool's folder: {e:#}");
+        }
+        background.push(rt.spawn(engine_forms::web::replay_forever(
+            forms.clone(),
+            hooks.clone(),
+        )));
+        let r = engine_forms::web::router(forms.clone(), hooks, anon, behind_proxy);
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    let _ = behind_proxy;
+    #[cfg(feature = "media")]
+    if let Some(m) = &extras.media {
+        let r = engine_media::web::router(m.clone());
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    // Health: anyone gets the status only (`ok` or `degraded`, 200 or
+    // 503), with no error text. The detail (the database's last error,
+    // outages, probes, the form spool) is for a caller on this machine that
+    // did not come through a proxy, or one with ENGINE_HEALTH_TOKEN as a
+    // bearer token. `?check` probes the database, at most once per
+    // HEALTH_PROBE_EVERY whoever asks; otherwise the last known state is
+    // reported without a query.
+    {
+        let db = db.clone();
+        #[cfg(feature = "forms")]
+        let spool = extras.forms.as_ref().and_then(|f| f.spool().cloned());
+        #[cfg(feature = "realtime")]
+        let live = live.clone();
+        let token = std::env::var(HEALTH_TOKEN_ENV)
+            .ok()
+            .filter(|t| t.len() >= 16);
+        let r = axum::Router::new().route(
+            "/_engine/health",
+            axum::routing::get(
+                move |q: axum::extract::RawQuery,
+                      peer: axum::extract::ConnectInfo<SocketAddr>,
+                      headers: axum::http::HeaderMap| {
+                    let db = db.clone();
+                    #[cfg(feature = "forms")]
+                    let spool = spool.clone();
+                    #[cfg(feature = "realtime")]
+                    let live = live.clone();
+                    let token = token.clone();
+                    async move {
+                        if q.0
+                            .as_deref()
+                            .is_some_and(|q| q.split('&').any(|p| p == "check"))
+                        {
+                            db.health().check_recent(HEALTH_PROBE_EVERY).await;
+                        }
+                        let st = db.health().status();
+                        // Asleep is a normal state, not a failure (and this
+                        // never wakes it).
+                        let ok = st.up || st.asleep;
+                        #[allow(unused_mut)]
+                        let mut body = serde_json::json!({
+                            "status": if ok { "ok" } else { "degraded" },
+                        });
+                        if health_detail(peer.0, &headers, token.as_deref()) {
+                            body["database"] = serde_json::json!({
+                                "up": st.up,
+                                "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
+                                "outages": st.outages,
+                                "probes": st.probes,
+                                "last_error": st.last_error,
+                            });
+                            let sl = db.health().sleep_status();
+                            if sl.on {
+                                body["database"]["sleep"] = serde_json::json!({
+                                    "asleep": sl.asleep, "sleeps": sl.sleeps, "wakes": sl.wakes,
+                                    "wake_failures": sl.wake_failures,
+                                    "last_wake_ms": sl.last_wake_ms,
+                                    "last_sleep_error": sl.last_sleep_error,
+                                });
+                            }
+                            #[cfg(feature = "realtime")]
+                            {
+                                body["live"] = serde_json::json!(live.stats());
+                            }
+                            #[cfg(feature = "forms")]
+                            if let Some(s) = &spool {
+                                body["form_spool"] = serde_json::json!({
+                                    "posts": s.len(), "bytes": s.used(),
+                                    "limit_bytes": s.limit(), "quarantined": s.quarantined(),
+                                });
+                            }
+                        }
+                        let code = if ok {
+                            axum::http::StatusCode::OK
+                        } else {
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE
+                        };
+                        (
+                            code,
+                            [
+                                (axum::http::header::CACHE_CONTROL, "no-store"),
+                                (axum::http::header::CONTENT_TYPE, "application/json"),
+                            ],
+                            body.to_string(),
+                        )
+                    }
+                },
+            ),
+        );
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    // Live regions' event streams: public tags only (the content types'
+    // and those the site crate declared public).
+    #[cfg(feature = "realtime")]
+    {
+        let declared = crate::app::live_public();
+        #[cfg(feature = "content")]
+        let content = live_content.clone();
+        let public = engine_realtime::Public::new(move |t: &engine_core::tags::CacheTag| {
+            if declared
+                .iter()
+                .any(|p| engine_realtime::pattern_matches(p, t))
+            {
+                return true;
+            }
+            #[cfg(feature = "content")]
+            if let Some(c) = &content {
+                use engine_core::tags::CacheTag;
+                let reg = c.registry();
+                return match t {
+                    CacheTag::Item { kind, .. } | CacheTag::Collection { kind } => {
+                        reg.get(kind).is_some_and(|ty| !ty.singleton) || reg.is_vocabulary(kind)
+                    }
+                    CacheTag::Singleton { name } => reg.get(name).is_some_and(|ty| ty.singleton),
+                };
+            }
+            let _ = t;
+            false
+        });
+        if let Some(d) = &dev {
+            d.tools.set_live_public(public.clone());
+        }
+        let r = engine_realtime::router(live.clone(), public);
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+        // Changes another process published: its fragments are dropped
+        // here too, so a region fetching again gets the new content.
+        let cur = current.clone();
+        live.set_evict(Arc::new(move |tags: &[String]| {
+            if let Some(c) = cur().fragments() {
+                c.evict(tags);
+            }
+        }));
+        let l = live.clone();
+        config.on_shutdown = Some(Arc::new(move || l.close(engine_core::host::idle_exited())));
+    }
+    // The site crate's handlers, beside the engine's routes (resolved now:
+    // nothing is looked up per request that axum's router does not).
+    if let Some(r) = crate::app::router(&app_cx) {
+        say!(
+            "Site handlers: {}",
+            crate::app::registry().server.routes.len()
+        );
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    // `engine dev`'s pages (requests, queries, mail).
+    if let Some(d) = &dev {
+        let r = d.tools.router();
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    // Every handler answers 503 itself when its error's chain says the
+    // database is unavailable; this catches one that did not while the
+    // database is known to be down.
+    let health = db.health().clone();
+    config.app = app_router.map(|a| {
+        a.layer(axum::middleware::map_response(
+            move |mut r: axum::response::Response| {
+                let health = health.clone();
+                async move {
+                    if r.status() == axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                        && health.is_down()
+                    {
+                        *r.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+                        let h = r.headers_mut();
+                        h.insert(
+                            axum::http::header::RETRY_AFTER,
+                            axum::http::HeaderValue::from_static("30"),
+                        );
+                        h.insert(
+                            axum::http::header::CACHE_CONTROL,
+                            axum::http::HeaderValue::from_static("no-store"),
+                        );
+                    }
+                    r
+                }
+            },
+        ))
+    });
+    Ok(Wired {
+        config,
+        background,
+        own,
+        ext,
+        current,
+        app_cx,
+        #[cfg(feature = "publish")]
+        publisher,
+        #[cfg(feature = "search")]
+        search,
+        #[cfg(feature = "jobs")]
+        jobs_parts,
+        #[cfg(feature = "realtime")]
+        live,
+        #[cfg(feature = "forms")]
+        form_spool: idle_spool,
+    })
+}
+
+/// The task that follows a publisher's batch reports, beside the publish
+/// path: the search index reindexes the changed items, the fragment cache
+/// (and request pages' ETags) drops what they touched, then live regions
+/// are told (here and, through `NOTIFY`, in the other engine processes).
+/// `serve` runs it; so does the test client (`testing`).
+#[cfg(feature = "publish")]
+pub(crate) fn spawn_reports(
+    p: &engine_publish::Publisher,
+    cur: CurrentRenderer,
+    #[cfg(feature = "search")] search: Option<engine_search::SearchIndex>,
+    #[cfg(feature = "realtime")] live: engine_realtime::Hub,
+    #[allow(unused_variables)] db: engine_db::Db,
+) -> tokio::task::JoinHandle<()> {
+    let mut reports = p.subscribe();
+    #[cfg(feature = "jobs")]
+    let purge_db = db.clone();
+    #[cfg(feature = "realtime")]
+    let live_db = db;
+    tokio::spawn(async move {
+        while let Ok(r) = reports.recv().await {
+            #[allow(unused_mut)]
+            let mut changed = r.tags.clone();
+            // The search index follows the same change feed.
+            #[cfg(feature = "search")]
+            if let Some(s) = &search {
+                let mut reindexed = false;
+                for t in &r.tags {
+                    let mut parts = t.splitn(3, ':');
+                    if let (Some("i"), Some(ty), Some(id)) =
+                        (parts.next(), parts.next(), parts.next())
+                        && let Ok(id) = id.parse::<i64>()
+                    {
+                        reindexed = true;
+                        if let Err(e) = s.reindex_item(ty, id).await {
+                            eprintln!("search: indexing {ty} #{id}: {e:#}");
+                        }
+                    }
+                }
+                // Results pages recorded `c:search`: any reindexed
+                // item may change them (after the index has it).
+                if reindexed {
+                    changed.push("c:search".into());
+                }
+            }
+            // The fragment cache (and the ETags of request pages)
+            // drops what the change touched.
+            let everything = r.reason == "rebuild" || r.reason == "templates changed";
+            if let Some(c) = cur().fragments() {
+                if everything {
+                    c.clear();
+                } else {
+                    c.evict(&changed);
+                }
+            }
+            // Then live regions fetch again, here and in the other
+            // engine processes (which drop their fragments too).
+            #[cfg(feature = "realtime")]
+            {
+                let sent = if everything {
+                    live.reset(&live_db).await
+                } else {
+                    live.change(&live_db, &changed).await
+                };
+                if let Err(e) = sent {
+                    eprintln!("live: telling the other engine processes: {e:#}");
+                }
+            }
+            // And the CDN purges what the change touched (`[cache.cdn]
+            // purge`): queued, never waited for here.
+            #[cfg(feature = "jobs")]
+            {
+                let renderer = cur();
+                let cdn = &renderer.config().cache.cdn;
+                if cdn.enabled && cdn.purge != engine_core::cdn::PurgeKind::None {
+                    let all = r.reason == "templates changed"
+                        || (r.reason == "rebuild" && r.tags.is_empty());
+                    let (db, cdn, changed) = (purge_db.clone(), cdn.clone(), changed.clone());
+                    tokio::spawn(async move {
+                        crate::jobs::queue_purge(&db, &cdn, &changed, all).await;
+                    });
+                }
+            }
+            if !r.is_empty() {
+                println!("{}", r.summary());
+            }
+        }
+    })
+}
+
 /// The bearer token that unlocks the health endpoint's detail for callers
 /// elsewhere (at least 16 characters; unset: only local callers see it).
 const HEALTH_TOKEN_ENV: &str = "ENGINE_HEALTH_TOKEN";
@@ -922,6 +1382,7 @@ fn health_detail(peer: SocketAddr, headers: &axum::http::HeaderMap, token: Optio
 fn watch_sources(
     site: &Path,
     output: &Path,
+    command: &'static str,
     reload: impl Fn() + Send + 'static,
 ) -> Result<notify::RecommendedWatcher> {
     let (tx, rx) = mpsc::channel();
@@ -948,6 +1409,8 @@ fn watch_sources(
                 // `static/` too: its files' hashed names are in the pages.
                 "templates" | "content" | "static" => Some("reload"),
                 "types" | "site.toml" | "migrations" | "forms" => Some("restart"),
+                // An app crate's Rust code: its binary has to be built again.
+                "src" | "Cargo.toml" if site.join("Cargo.toml").is_file() => Some("rust"),
                 _ => None,
             }
         };
@@ -962,19 +1425,29 @@ fn watch_sources(
             }
             let mut restart = kinds.contains(&"restart");
             let mut reload_needed = kinds.contains(&"reload");
+            let mut rust = kinds.contains(&"rust");
             while let Ok(Ok(more)) = rx.recv_timeout(Duration::from_millis(200)) {
                 for p in &more.paths {
                     match kind(p) {
                         Some("restart") => restart = true,
                         Some("reload") => reload_needed = true,
+                        Some("rust") => rust = true,
                         _ => {}
                     }
                 }
             }
             if restart {
                 eprintln!(
-                    "site.toml, types/, forms/ or migrations/ changed: restart `engine serve` to \
+                    "site.toml, types/, forms/ or migrations/ changed: restart `{command}` to \
                      use them (after `engine types sync` and `engine migrate` if types changed)"
+                );
+            }
+            if rust {
+                eprintln!(
+                    "the site crate's Rust code changed: it runs from its compiled binary, so \
+                     stop this server and run `cargo run -- {}` again (or keep `cargo watch -x \
+                     'run -- {0}'` running, which does that on every save)",
+                    command.trim_start_matches("engine ")
                 );
             }
             if reload_needed {

@@ -3031,7 +3031,7 @@ below is one of them.
 - **Not done:** cache tags as surrogate keys (`Cache-Tag` /
   `Surrogate-Key`) with purge by tag, and the `s-maxage` +
   `stale-while-revalidate` fallback for CDNs (spec items; not asked for
-  now). The bucket target keeps its `html_max_age` (60 s) for pages behind a
+  now; done since, "Surrogate keys and purge by tag"). The bucket target keeps its `html_max_age` (60 s) for pages behind a
   CDN invalidation. `url(...)` references inside a stylesheet are not
   rewritten to hashed names (they revalidate).
 
@@ -3929,3 +3929,988 @@ below is one of them.
   the `hammerwright` user, and update Caddy mounts of the snippet. The new
   cookie names sign everyone out once; webhook senders using the fake
   provider's header must send `Hammerwright-Signature`.
+
+### App crate API (2026-11-28)
+Roadmap v0.8, "App crate API": a site can be its own Rust crate that
+registers handlers, queries, jobs, hooks and CLI tasks on the engine;
+compile-time crates are the plugin model.
+- **Decision: the API lives in `engine-cli`, which became a library plus
+  the `engine` binary.** `engine_cli::App` is the public API; `main.rs` of
+  the stock binary is `App::new().run()`, the empty app, and a site
+  crate's `main.rs` is the same call with registrations in between. Why
+  there and not in `engine-core` or a new thin crate: all the wiring
+  (which features exist, the server's router, the job worker's table, the
+  publish listener, form hooks, migrations, the command line) already
+  lives in `engine-cli`; `engine-core` depends on no feature crate by
+  design and could not name a database pool, a job or a publish report;
+  a new facade crate would either duplicate the wiring or re-export
+  `engine-cli` with nothing of its own. The crate keeps its name
+  (`hammerwright-*` names are a v1.0 task); it re-exports what the API is
+  made of (`axum`, `clap`, `minijinja`, `serde_json`, `tokio`, `anyhow`,
+  `engine_core` and the feature crates it uses) so a site gets the
+  engine's versions.
+- **Features are the site crate's choice:** it depends on
+  `engine-cli` with a preset or features, as the stock build does, and
+  each registration method exists only with the features it needs
+  (handlers, queries and migrations with a database feature; `job` with
+  `jobs`; `on_publish` with `publish`; `on_form_submitted` with `forms`;
+  `command` always). A missing feature is a compile error, not a runtime
+  surprise.
+- **Resolved at startup, nothing added per request.** `App::run` stores
+  the registrations in a process-wide `OnceLock` before the command line
+  is parsed; each part is used where the engine already assembles the
+  same thing: handlers are axum `MethodRouter<Context>`s mounted on the
+  server's router next to the engine's routes (so a request costs what
+  axum's routing costs, no table of our own and no `dyn` call beyond the
+  handler itself); queries are one template function added only when the
+  site registered queries; job handlers join `engine_jobs::Handlers`;
+  publish hooks run in a task of their own subscribed to the publisher's
+  existing broadcast (spawned only when there are hooks, so a slow hook
+  never delays a page); form hooks are called from the existing
+  `FormHooks::submitted`. A site that registers nothing runs exactly the
+  stock code paths (`router()` returns `None`, no extension, no task).
+- **Handlers are plain axum handlers** with `State<Context>`. Reasons:
+  every extractor and response type works and is documented upstream; the
+  engine's own routes are axum routers, so site routes share the 503
+  mapping of database outages, `cache_safety` (`private, no-store` by
+  default) and the start-on-demand path for free. `Context` carries the
+  pool, sessions and accounts (`auth`), rendering through the site's
+  templates (on the blocking pool, one pinned connection per render,
+  bounded by the pool size like `request` pages), fragment eviction by tag,
+  the job queue and the mailer. `HandlerResult` gives `?` with the
+  "no error detail in responses" rule. Paths under the engine's routes
+  (`/_engine/`, `/admin`, `/account`, `/api/v1/`, `/media/`) are refused
+  at registration. CSRF is the handler's job for cookie-authenticated
+  unsafe methods (documented, with `same_origin`); a JSON API without
+  cookies needs none.
+- **Named queries return rows as JSON made by PostgreSQL**
+  (`SELECT to_jsonb(q) FROM (<sql>) AS q`, one round trip). This handles
+  every column type without decoding code in the engine and keeps the
+  query's order (a plain projection of the subquery). Arguments bind with
+  their template type; other types are cast in the SQL. Each query is
+  prepared when the site starts (build, serve), the same idea as the
+  statement catalogue test: a typo fails the start with the query's name.
+  During a whole-site build a (query, arguments) pair runs once (memo, as
+  `media()` does).
+- **Cache tags through the change log, with one engine change:** a
+  query declares the tags pages using it depend on (`c:signups`). A
+  site's own table gets the existing `engine_record_change('<name>')`
+  trigger; `tags_for_change` now gives a kind the content registry does
+  not know (a site table, or `media`) the collection tag `c:<kind>` as
+  well as `i:<kind>:<id>`, so a list made by a named query is
+  republished when a row is added. The extra tag costs one more key in the
+  tag-index lookup per changed row; for media it matches nothing (no page
+  records `c:media`). No new invalidation path was built: inserts from a
+  handler, a job or `psql` all publish the same way, fragments are
+  evicted by the same broadcast, and `on_publish` hooks see the batch.
+- **Hooks use what exists; before-save hooks are not built.** The
+  engine has two event points: the publish batch (content saved anywhere,
+  rows of triggered tables) and the accepted form post (including spooled
+  posts at replay). Both are hooks now, async, errors logged, never
+  changing the visitor's answer. A hook before a content save (validate,
+  veto) needs a hook point inside `engine_content::Store` used by the
+  admin, the API and the CLI alike; that is the "model lifecycle"
+  (validations, hooks/signals) of v0.9 and is left to it. The form hook
+  runs outside the replay transaction, so delivery is at least once
+  (documented: put retryable work in a job).
+- **Migrations:** `App::migration(name, sql)` embeds a migration
+  (`app/<name>`), applied after the engine's and before the site folder's
+  `migrations/postgres/`, which work as before (including `types sync`).
+  The site folder's migrations stay the place for generated ones; embedded
+  ones let a crate ship its tables with its code.
+- **Commands:** a `clap::Command` plus a function; `--site` is added
+  unless the command has one; engine command names are refused. The
+  command line is now built from `Cli::command()` with the site's commands
+  added and dispatched by name before the derive parser sees the matches,
+  so the engine's commands, help and the feature-missing message are
+  unchanged.
+- **Registration errors stop the binary before anything runs** (collected
+  and printed by `run`), instead of panicking in a builder: a site sees
+  every mistake at once.
+- **The example (`examples/custom-app`) is a workspace member but not a
+  default member.** `--workspace` (CI's clippy and test jobs) checks,
+  lints and tests it; a plain `cargo build`/`cargo test` does not build it.
+  Its cost under `--workspace --all-features` is one more link of an
+  `app` binary: every crate it uses is already compiled for `engine-cli`.
+  Side effect worth knowing: `cargo test --workspace` without
+  `--all-features` now builds `engine-cli` with the `app` preset (Cargo
+  unifies features across members), so the database tests in
+  `engine-cli` are compiled there too and skip without
+  `ENGINE_TEST_DATABASE_URL`, as they do under `--all-features`.
+- **Not designed out:** `engine generate` can write an app crate's
+  `main.rs` and handler files against this API; `engine routes` can list
+  the registry's routes next to the site's; real-time (SSE) can be a
+  handler kind on the same router with the same `Context` and the publish
+  broadcast; a test client can drive `app::router` with `tower::oneshot`
+  without a socket. An `askama` path (deferred in v0.6 until a library API
+  existed) can now be a registration of compiled templates for named
+  routes.
+
+### Generators and engine routes (2026-11-28)
+Roadmap v0.8, "Generators" (`engine generate` scaffolds types, routes,
+handlers, forms, jobs and mailers) and, under developer experience,
+`engine routes`.
+- **One command, `engine generate <kind>`, with the same contract for
+  every kind:** plan the files to create and the files to edit, refuse to
+  replace an existing file unless `--force` (and then write nothing at
+  all, rather than half a scaffold), `--dry-run` lists the plan, then write
+  and check. The check is what the engine would do next anyway: load
+  `site.toml`, load the type registry and write the type's migration with
+  `engine_content::schema::sync` (the same code as `engine types sync`, so
+  a generated migration is the one `types sync` would have written). A
+  failed check restores every file and removes the folders it made, so a
+  refused type leaves no `types/x.toml` behind to break the next build.
+  Edits (appending `[[routes]]`, a `pub mod` line, a registration) are
+  never "overwrites": they are refused only when they would duplicate (a
+  route path already in `site.toml`, a path or job already registered).
+- **Templates of the generated files are files in `crates/engine-cli/
+  generators/`, embedded with `include_dir`**, with `__token__`
+  placeholders replaced by plain string substitution. Not minijinja: the
+  generated HTML templates are themselves Jinja, and a second syntax
+  would need escaping in every one of them. The parts that depend on the
+  fields (the type's TOML, the item page's markup per field type, a
+  payload struct) are built in Rust, where each field type is one match
+  arm. A unit test checks every template is embedded; the integration
+  test runs every generator.
+- **Handlers and jobs need an app crate; converting is an explicit step,
+  `engine generate app`.** Generating Rust into a site that is not a crate
+  would silently turn a no-Rust site into one that needs a toolchain, a
+  `Cargo.toml` with an engine version and a build; a generator that does
+  that as a side effect surprises. So `generate handler|job` on such a site
+  stops with a message naming `engine generate app`, and `generate mailer`
+  writes the templates (useful on their own with `Mailer::send`) and says
+  how to get the sender. `generate app` writes `Cargo.toml` (engine-cli
+  from crates.io at this version's minor, or `--engine-path` for a
+  checkout; `--features`, default `app`), `src/lib.rs` with `pub fn app()
+  -> App`, `src/main.rs` calling it, a test and `/target/` in
+  `.gitignore`.
+- **A generated crate is a library plus a thin binary.** Registrations live
+  in `lib.rs`, modules are `pub mod`: a generated sender or job helper
+  that nothing calls yet is not dead code (a binary-only crate would fail
+  `clippy -D warnings` on every fresh scaffold), and tests can reach
+  `app()`. Hand-written crates with everything in `main.rs` (like
+  `examples/custom-app`) still work: the generator registers in whichever
+  of `lib.rs`/`main.rs` has `App::new()`, and marks a mailer module of a
+  binary-only crate `allow(dead_code)` until it is used.
+- **Registration is a text edit right after `App::new()`, then rustfmt.**
+  Parsing Rust (syn) to insert one chained call would add a dependency and
+  still lose comments' places; the chain after `App::new()` is the one
+  place every app has. The line is inserted there (a one-line
+  `App::new().run()` is split), module declarations go after the last
+  `mod` or `use`, and `rustfmt --edition 2024` formats the written files
+  when it is on `PATH` (a missing rustfmt is a note, not an error). A unit
+  test covers the shapes (one-line chain, multi-line `use`, comments).
+- **Generated tests need no database.** A handler's test runs the crate's
+  own binary with `routes --json` and checks the path and method are
+  registered (it proves the registration was accepted: `App::run` stops
+  on a refused one before any command); a job's test reads a sample
+  payload; a mailer's test renders its templates with
+  `engine_mail::MailTemplates` and sample data. They run in plain `cargo
+  test`; HTTP-level tests against a throwaway database stay what
+  "Testing an app crate" describes (a test client is a later task).
+- **Generated JSON handlers check the origin with
+  `engine_core::serve::same_origin`.** It lived in `engine_core::web`,
+  which only the `request` feature compiles, so an app with `jobs` and
+  `mail` but no `request` could not call it; moved to the always-compiled
+  `serve` module and re-exported from `web` (no caller changes).
+- **`engine routes` reads, it does not render.** Pages come from
+  `site.toml` and `content/` with the same template and mode rules as the
+  build's route table (re-implemented in a few lines rather than calling
+  `routes::build_routes`, which fails on a mode the build lacks: a listing
+  should say "needs the `publish` feature" next to the route instead);
+  cache tags come from the last build's `.engine-manifest.json` (exactly
+  what each page recorded; pattern routes show `i:<type>:*` plus the
+  generalised tags of their built pages); no database connection, so it
+  works on a laptop without PostgreSQL. There was no `build --routes`;
+  `build -v` prints the rendered route table and stays.
+- **Handlers' methods come from the registration.** axum's
+  `MethodRouter` has no accessor for its methods; its `Debug` output names
+  each method's endpoint (`None` when absent). `App::route` reads that
+  once, at registration, and a unit test pins the format (`get`, `post` +
+  `delete`, `any` as `*`), so an axum upgrade that changes it fails a test
+  instead of listing wrong methods. `HEAD` is folded into `GET`.
+- **The engine's own endpoints are one table in `routes.rs`**, filtered by
+  the features compiled in, with the admin as one line (`/admin/`, about
+  forty screens: listing them would bury the site's own routes). A test
+  checks every listed path is under a prefix the App API reserves, so the
+  table and the reserved list cannot drift apart silently. A listed
+  endpoint may still need configuration to be live (`[[auth.oidc]]`,
+  `[shop]`); its note says so.
+- **The stock binary cannot see an app crate's handlers** (they are
+  compiled into the site's own binary). `engine routes` on an app crate
+  run with the stock `engine` notes that and names `cargo run -- routes`.
+- **Testing the generated crate compiles it for real.** The integration
+  test makes a static site an app crate on this checkout with features
+  `jobs,mail` (no admin, media or image codecs: the smallest engine with
+  handlers, jobs and mail), then runs `cargo fmt --check`, `clippy
+  --all-targets -D warnings` and `cargo test` in it, offline, with the
+  workspace's `Cargo.lock` (same versions, nothing fetched), the pinned
+  toolchain's binaries first on `PATH` (the temporary crate has no
+  `rust-toolchain.toml`) and its own target folder,
+  `target/generators`: Cargo holds the workspace target folder's lock for
+  the whole outer `cargo test`, so a nested build there would wait
+  forever. The first run builds that engine once (about six minutes on a
+  24-thread machine); later runs reuse it (well under a minute). With a
+  database it migrates, builds and serves the crate's binary and calls
+  both generated handlers over HTTP.
+
+### Real-time (2026-11-28)
+Roadmap v0.8, "Real-time" (server-sent events with htmx, driven by the same
+change feed and cache tags as publish) and "One database" (real-time on the
+site's PostgreSQL, no Redis).
+- **A feature and a crate of its own:** `realtime` (`engine-realtime`;
+  engine-core marker), needs the database like `forms`; in the `app`
+  preset, not in `cms` (a cms site adds it with `--features cms,realtime`;
+  it costs one `NOTIFY` per publish batch, so a preset that rarely needs it
+  does not pay for it). Every `any(content, auth, forms, jobs, media)` gate
+  of engine-cli gained `realtime`, so a build with only `realtime` serves
+  an app crate's handlers and the endpoint.
+- **Events come from the publish reports, not the raw change log.** The
+  task that already evicts fragments for each `PublishReport` hands the
+  batch's tags to the hub after the eviction, so an event arrives after
+  the page is written and the cache is clean: a region fetching again gets
+  the new content. No query per change, nothing on the publish path (the
+  report task runs beside it). A rebuild or a template change is a
+  `reset` (every region fetches). An app crate's `Context::evict` sends a
+  change for its tags, `Context::notify` / `JobContext::notify` /
+  `engine_realtime::notify` a message with an optional JSON payload.
+- **Between processes: `NOTIFY engine_realtime`** from the process that
+  published (or evicted, or sent the message), with its origin (pid and a
+  random key) so it skips its own; the others hand the event to their
+  subscribers and, for a change, drop their own fragments of those tags
+  (otherwise a region refetching on another node would get a stale
+  fragment). PostgreSQL's 8000-byte payload limit: tag lists are split
+  over several notifications, a message's payload is at most 4 KiB, a
+  batch of more than 256 tags is sent as a reset. Local subscribers get the
+  event directly, before the round trip.
+- **One `LISTEN` connection per process, only while it has subscribers.**
+  It connects when the first subscriber arrives and closes 60 s after the
+  last one left (`listener.rs`), on its own one-connection pool
+  (`Db::pg_listener`, as the publish listener). Not shared with the
+  publish listener: that loop runs publish batches inline, so an event
+  would wait for a batch (a rebuild: seconds), and it exists only with
+  `publish`; the speed of events wins over one connection, and with nobody
+  subscribed there is none at all. Subscribers never hold a connection.
+- **Ids and resume.** Event ids are `<epoch>-<seq>`. The epoch changes
+  whenever events of other processes may have been missed (a new listener
+  session after a lost connection, the database asleep, the listener
+  closed for lack of subscribers), and at start. A reconnect with
+  `Last-Event-ID` (header from the browser's own reconnect, `last=` from
+  the page's script after it closed a stream) of the current epoch, still
+  covered by the history (recent events, 16 buffers' worth of bytes), gets
+  the events of its tags since; otherwise a `reset`. A lost listener
+  session sends `reset` to the subscribers once listening again. Not
+  covered, inherent: the moment between a page's render and its stream
+  opening (a region catches up on the next change).
+- **Fan-out in memory, bounded in bytes.** Each event is formatted once
+  (one `Bytes`, shared by reference count) per tag; one mutex guards the
+  subscriptions, the history and the counter, so "subscribe and replay"
+  and "publish" are exclusive (no event lost or doubled for a subscriber
+  that arrives meanwhile); events are rare next to requests. A subscriber's
+  queue counts its bytes: past `[limits] live_buffer_kb` it is
+  disconnected (what was queued is still sent, then the stream ends; the
+  browser reconnects and resumes or resets). Its queue cannot grow past
+  that; the kernel's socket buffers fill first, so a stalled client is
+  dropped after its socket buffers plus the cap (the integration test
+  sends 4 KiB messages to a client that does not read: dropped, the server
+  keeps nothing more for it, the other subscriber unaffected).
+- **Limits scaled to the machine** (`engine_core::limits`): buffer 1/32768
+  of memory, 16 to 64 KiB (an event is ~100 bytes); subscribers as many as
+  fit 1/16 of memory with every buffer full, 256 to 65536 (512 MiB: 16 KiB
+  and 2048; 8 GiB: 64 KiB and 8192; 256 GiB: 65536). More get `503` with
+  `Retry-After`. `engine doctor` prints both and the open-file limit;
+  `serve` raises its soft open-file limit to the hard one (every stream is
+  a socket; systemd's soft default of 1024 would bind long before
+  memory). Heartbeat: a comment line every 25 s (proxies close silent
+  connections after 60 s); `retry: 3000`.
+- **Tag rule: public tags only on the engine's endpoint.** Public: the
+  site's content types and vocabularies (`c:<type>`, `i:<type>:<id>`,
+  `s:<singleton type>`), which are the content of published pages, plus
+  what an app crate declares with `App::live_public` (`c:board`,
+  `i:game:*`). Everything else (`media`, a site's own tables, anything
+  personal) gets `403`. Events carry the tag (and a message's payload),
+  never content: the region fetches through its normal route and that
+  route's access checks. Residual, documented: an event says *when* a
+  tag's data changed (a draft save of a published item changes its tag
+  too), and a payload reaches everyone following the tag. Private tags are
+  streamed by the site's own handler after it checked the visitor
+  (`Context::live(tags, headers, query)`, tags chosen by the handler, never
+  taken from the request), and a region's `endpoint` points the page's
+  stream there.
+- **Sleep and idle (start on demand, sleeping database).** An open stream
+  is not use: it is counted as one request when it opens and never after
+  (heartbeats are not requests). The idle exit happens on schedule; the
+  new `ServeConfig::on_shutdown` (called when the server begins to stop,
+  before the graceful shutdown waits for requests in flight) ends every
+  stream with `bye` (`{"idle":true}` for the idle exit), since axum's
+  graceful shutdown would otherwise wait for them for ever. The page's
+  script then stays quiet until the visitor does something (key, click,
+  focus, scroll, the tab shown again), so an open tab does not start a
+  socket-activated engine again by itself; after a restart (`idle:false`)
+  it reconnects after 2-5 s. The sleeping database's watchdog ignores
+  streams (no query, no checkout; the `LISTEN` session is this process's
+  and idle, so `pg_stat_activity` does not count it); the listener waits
+  for the database to wake and then resets its subscribers. The hosting
+  admin can choose otherwise per site or in `[defaults]` with
+  `live_keeps_awake = true` (host.toml only): an open stream then keeps
+  the engine (idle exit) and its database (watchdog busy) awake. Tested:
+  idle exit with a stream open (bye, exit 0), and with
+  `live_keeps_awake` (still running 5 s past the quiet period, exits
+  once the stream closed).
+- **The client: one module, no htmx dependency.** TagAction (the shipped
+  behaviour library, 0.2.0) was checked: it has no fetch, no swap and no
+  event source, and htmx is bundled only in admin builds. So the
+  `live_region` component (group App UI, `features = ["realtime"]`, from
+  engine-realtime's template folder; hidden in the visual editor, as it
+  needs a page's data) renders `<div id data-live>` and loads
+  `live_region.js` (content-hashed under `/_engine/components/`, ~5 KB):
+  one `EventSource` per page per endpoint, refetch of `data-live-src` or
+  the page itself (revalidated: `no-cache` and the page's ETag), the
+  children of the element with the region's id swapped in (scripts
+  removed), a 50 ms debounce per region, `aria-busy` while fetching,
+  `aria-live` only on request. htmx works with it: a region with `hx-get`
+  gets an htmx `live` trigger; `data-live-swap="none"` and the
+  `hammerwright:live` DOM event leave it to the page's own script.
+- **No WebSockets.** Nothing needs browser-to-server messages over the same
+  connection: a page changes data through ordinary requests (forms,
+  handlers), which keep CSRF, sessions, the outage path and rate limits as
+  they are. SSE reconnects and resumes by itself, passes every proxy,
+  needs no new dependency (axum's `ws` feature pulls in tungstenite and a
+  SHA-1) and no upgrade handling at the front door. A collaborative editor
+  would be the concrete need; it could add a route on the same hub.
+- **Front door.** `hammerwright-site.caddy` routes `/_engine/live` first,
+  to the engine with `flush_interval -1` and without `encode` (the
+  compression writer holds small writes back). The response also sends
+  `X-Accel-Buffering: no` for nginx and `Cache-Control: no-store`.
+- **No `engine generate` kind for a live fragment.** A live region is one
+  component call around content a template already renders; its fragment
+  route, if any, is what `generate route` already writes. A generator
+  would write one line.
+- **Cost when nobody subscribes:** nothing on the request path (the hub is
+  touched only by the publish report task and the endpoint); one
+  `pg_notify` per publish batch with tags, in the report task; no
+  listening connection; the history is not kept. Speed guard
+  (`scripts/check-speed.sh`, this VM): `cms` 7245 / 1115 / 2242 req/s
+  (file / render / search; floors 4400 / 750 / 1550); the same run with
+  `cms,realtime` compiled in 6936 / 1165 / 2382, within the run-to-run
+  noise both ways.
+- **Tests:** unit tests of the hub (fan-out by tag, payloads, resume and
+  reset, the slow subscriber dropped at its byte cap, the limit and
+  closing, own messages skipped, remote changes evict), of the wire format
+  (splitting under the limit, payload cap, tag check), of the query and
+  pattern parsing, the limits at the three machine sizes and with
+  overrides, and the host setting. `engine-cli/tests/realtime.rs`
+  (PostgreSQL): the cms example with a live region; 403/400 for tags that
+  are not public or not tags; an `engine content set` reaches a
+  `c:article` subscriber as an event after the list page holds the new
+  title (about 0.56 s from the command's start, which includes the CLI's
+  own start and connect); another process's `NOTIFY` with a payload; a
+  `Last-Event-ID` reconnect replays, an unknown id resets; the slow
+  client; the idle exit and `live_keeps_awake`. Browser
+  (`scripts/check-realtime.sh`, headless Chromium through Playwright):
+  the region shows an edit without a reload, the rest of the page
+  untouched, one stream per page, no script errors, straight against
+  `engine serve` and through the shipped Caddy configuration.
+- **Not done:** regions added to the page after it loaded (an htmx swap)
+  are not picked up until the next page load; focus inside a region is
+  lost when it is swapped; cross-process fragment eviction happens only
+  while a process listens (it has subscribers), so it is not the general
+  answer for several engine nodes (that roadmap item stays open).
+
+### Dev server tools (2026-11-28)
+Roadmap v0.8, "Developer experience", first half: `engine dev` serves the
+whole app, rich dev error pages, the query log with N+1 detection, mail
+previews in the browser. (`engine routes` and `engine doctor` existed;
+`engine console`, seeds, fixtures, a test client and factories are the
+next task.)
+- **`engine dev` runs `server::serve`, not a copy of it.** `ServeOptions`
+  gained `dev: Option<DevServe>` (the tools, the live-reload version, the
+  build options, TagCheck); `engine serve` passes `None`. Whether a site
+  needs that server is one function (`server::wanted`), used by both
+  commands, so `dev` and `serve` cannot disagree about which server a site
+  gets. Under `dev` the server also: sets `ServeConfig::live_reload` (the
+  existing `/_engine/reload` and `no-store`), re-renders after template
+  changes as `serve` does and, without a publisher, writes the `build`
+  pages again (`builder::build_site_with` with the same extensions; `serve`
+  leaves them to `engine build`), then bumps the reload version and runs
+  TagCheck. Job workers always run. A site without a database keeps the
+  static dev server (same layer, same rebuild loop as before). The first
+  build is `build_any`, the same as `engine build`; a failed one is
+  printed and the server starts anyway.
+- **App crates: no Rust hot reloader.** The crate's binary *is* the engine,
+  so changed Rust needs it rebuilt and restarted. `engine dev` says so at
+  start (when the site folder has a `Cargo.toml`) and when `src/` or
+  `Cargo.toml` changes, naming `cargo watch -x 'run -- dev'`. Restarting
+  from inside would mean `engine dev` running Cargo and supervising its
+  own replacement: a second, fragile process model for the one case Cargo
+  already handles.
+- **Dev is decided by the command, never by configuration.** The switch is
+  `engine_core::dev::enable_for_engine_dev()` (doc-hidden), called by
+  `dev::run` and nothing else; no `site.toml` key, no environment variable.
+  The layer is `ServeConfig::outer` and the `/_engine/dev/` routes are
+  merged only when `ServeOptions::dev` is set, which only `dev::run` does.
+  So a site cannot ship it switched on, and "No error detail in
+  responses" holds for `engine serve` by construction. The integration
+  test runs the same site under both commands and checks `serve`'s
+  answers byte for byte (500 body, 403 body, no overlay, `/_engine/dev/`
+  is a 404).
+- **Errors reach the page as a response extension.** `app::Error` (handler
+  `?`) and `request::failed` (request renders) keep the `anyhow::Error` on
+  the response (`engine_core::dev::ErrorDetail`) when dev is on; nothing is
+  attached otherwise and the body is unchanged either way, so production
+  output is identical. The layer turns such a `500` into the page: chain,
+  the innermost template's file and line (`templates::error_location`,
+  which walks the same causes as `any_cause`, so an error in an include
+  or a component names that file) with six lines either side (site file,
+  else the built-in one), the request (cookie values and authorization
+  hidden), and the queries. A client asking for JSON without HTML gets the
+  chain as text. A `500` a handler built itself carries nothing; the page
+  says to look at the terminal. Other crates' errors (admin, forms, shop)
+  can attach theirs the same way later.
+- **Query log: recorded at the one place every query runs.** Every query
+  goes through `engine_db::sql::Query`'s methods (feature crates never
+  touch the pool, "Queries" decision), so recording there covers the
+  engine's catalogue statements, per-type SQL and an app crate's named and
+  ad-hoc queries alike. `Query` carries the statement's catalogue name and
+  a `#[track_caller]` location from `Sql::q`/`Sql::bind`/`query()` (the
+  Rust call site, free: a pointer); `App::query` names its runs
+  `App::query("name")` (only under dev: the name is formatted then). The
+  request's log is a `tokio::task_local` entered by the layer and carried
+  into blocking renders by `engine_core::dev::carry` (a thread-local while
+  the closure runs: template functions block on their queries on that
+  thread); the four `spawn_blocking` sites of request rendering, handler
+  renders and render-on-miss use it. Only statement text is kept (bound
+  values never: they are the visitor's data); at most 2000 queries per
+  request; the last 100 requests in memory. Template-level call sites
+  (which `{{ }}` ran the query) are not recorded: minijinja's state does
+  not expose the line, and the statement name plus Rust location already
+  say which function to look at.
+- **N+1 = the same statement text, whitespace collapsed, at least N times
+  in one request; N = `engine dev --n-plus-one`, default 5.** Values are
+  parameters, so the text is the shape; no SQL normalisation is needed for
+  the engine's own queries, and an app that interpolates values into SQL
+  is not something to encourage with smarter matching. 5 rather than 2
+  (Bullet) because a page legitimately calls the same lookup a few times
+  (three `get_page` calls for a nav); the flag lowers it. Warned on the
+  terminal (with the first call site), on the overlay and on the request
+  page.
+- **Cost on `engine serve`: one relaxed atomic load per query**
+  (`dev::current()` returns `None` before touching the task-local), two
+  more pointer-sized fields in `Query`, and nothing else: no layer, no
+  route, no allocation. Speed guard (`scripts/check-speed.sh`, this VM,
+  `cms`, two runs): 7650 / 1012 / 2814 and 7972 / 1319 / 2686 req/s
+  (file / render / search; floors 4400 / 750 / 1550; the Real-time entry's
+  run was 7245 / 1115 / 2242): within the run-to-run noise.
+- **Overlay and pages are server HTML, no script of their own.** The
+  overlay is one `<aside>` link added before `</body>` of successful HTML
+  responses (pages that are not files also get the live-reload script, as
+  request pages and handlers never had it); the body is buffered only
+  then (16 MiB cap, compressed responses untouched). `/_engine/dev/`
+  (requests), `/_engine/dev/requests/<id>`, `/_engine/dev/mail/...` are
+  plain pages, axe-checked.
+- **404 near matches** come from `routes::list` (the same listing as
+  `engine routes`, read per 404, dev only): edit distance between paths,
+  where a `{param}` segment takes the requested segment at its place,
+  within half the path's length (at least 3); the eight nearest, and all
+  routes under a fold. A refused `/_engine/live` stream gets per-tag
+  verdicts from the server's own `Public` rule and the rule spelled out.
+- **Mail: captured in the worker, after the queue.** `Mailer::capture_into`
+  (dev only) makes `deliver` keep the message (built by the same
+  `message()` as the SMTP path, so headers are what would have gone out)
+  in an in-memory ring of 200 and makes `configured()` true, so account
+  messages use the mailer too. Capturing after the queue (not in `send`)
+  keeps the job queue, retries and payload scrubbing exercised as in
+  production; a dev server never sends, whatever `ENGINE_SMTP_URL` says.
+  Residual, documented: an `engine serve` or `engine jobs work` on the same
+  database would deliver jobs it picks up. Previews render each template
+  with `templates/mail/<name>.sample.json` (site, else built-in; the
+  built-in templates ship theirs, `generate mailer` writes one) through
+  `Mailer::render`, sending nothing; HTML parts are shown in a sandboxed
+  frame served with `Content-Security-Policy: sandbox`.
+- **Tests:** unit tests of N+1 grouping, the off state (nothing current,
+  nothing attached), `error_location` through an include, near-route
+  matching with patterns, hidden cookie and authorization values, the
+  source excerpt, the mail capture ring and header parsing, and every
+  built-in mail template previewing with its sample.
+  `engine-cli/tests/devserver.rs` (PostgreSQL): the small-app example
+  under `engine dev` serves request pages and the reset form with the
+  overlay and live reload; a template error shows chain, file, line 3 and
+  its source; JSON clients get text; six runs of one statement give the
+  N+1 warning on the overlay, the request page (6 times, a `.rs:` call
+  site) and the terminal; a 404 suggests `/updates/`; a refused live tag
+  is explained per tag; a password reset is captured (headers, the reset
+  link, HTML served with `CSP: sandbox`) and templates preview. Then the
+  same site under `engine serve` answers as before. axe (WCAG 2.2 AA,
+  three views) over the dev pages: 0 violations.
+- **Who sees the tools (security review, 2026-11-28).** An automated
+  review flagged `/_engine/dev/mail/{id}` and `/_engine/dev/requests/{id}`:
+  captured mail holds reset and sign-in links, request pages queries and
+  headers, so a page on another site using DNS rebinding (its own name
+  pointed at `127.0.0.1`) could read them, and so could the network when
+  `engine dev --host 0.0.0.0`. Fixed with one gate (`DevTools::gate`) used
+  by the pages (a layer on their router, whatever wraps it) and by the
+  outer layer for everything it adds: (a) the `Host` (or the HTTP/2
+  authority) must be `localhost`, a loopback address literal, any port, or
+  the host of `ENGINE_PUBLIC_URL` / `[site] base_url`; otherwise the
+  production answer (`404` for the pages, the response untouched
+  otherwise). (b) When the listen address is not loopback, a 256-bit
+  random token made per run (`getrandom`, hex) is needed too, compared
+  with `subtle` in constant time; the terminal prints the tools' address
+  with `?token=`, which answers `303` to the same path with an `HttpOnly`,
+  `SameSite=Strict`, `Path=/` cookie (so links work and the token leaves
+  the address bar). Exposed, any address literal is accepted as `Host`
+  (rebinding needs a DNS name; the token covers the network), else only
+  loopback ones. The rich `500` needed (a) too, and gets (b) with it: its
+  chain can carry SQL, file paths and values, and the request section the
+  headers; the 404 suggestions, live-refusal explanation and overlay are
+  behind the same gate for simplicity (one rule: either a request may see
+  the tools or it gets `engine serve`'s answer). Recording and the
+  terminal's lines are unchanged (the terminal is the developer's). Unit
+  tests drive the router and the layer with `tower::oneshot`: allowed and
+  refused hosts (rebinding names, an address beyond loopback, none),
+  token absent/wrong/right, the redirect's cookie flags, the cookie under
+  another name, and the `500` and `404` detail per case.
+- **Not designed out (next task):** `engine console` can open a
+  `RequestLog` scope around each statement to show the same timing; a
+  test client can drive the router with the layer to assert query counts
+  (`dev::repeated` is public); seeds and fixtures can use `Mailer`
+  capture to assert mail without Mailpit.
+
+### The start's handover dropped connections (2026-11-28)
+Two full `scripts/test-postgres.sh` runs each had one test fail with an
+empty HTTP answer just after an `engine serve` started (once in `app`,
+once in `realtime`, right after a start with a 2 s idle exit); alone they
+passed, CI was green.
+- **Cause: an engine bug in listen first, not the tests.** The early
+  server (`serve::Starting::early`) ran `axum::serve` with a graceful
+  shutdown on `Phase::Ready`. Graceful shutdown does two things: stop
+  accepting, and tell every connection it holds to shut down, which hyper
+  does at once for a connection with no request in progress. Both servers
+  accept on the same socket around the handover, and axum only notices
+  the signal a task hop later (and `select!` picks a ready accept at
+  random), so a connection the early server accepted in that moment, its
+  request not read yet, was closed with no answer; so was a browser's
+  kept-alive connection from the start (a form post on it would fail, a
+  `GET` the browser retries). The tests' `serve` helper waits for
+  `/_engine/health` (answered just after `Ready`) and the next request
+  comes microseconds later, so on a loaded machine it sometimes landed in
+  that window.
+- **Reproduced:** a stress loop (200 starts, four clients opening
+  connections across the handover, CPU burners on every core) got 6 empty
+  answers in 862 connections before the fix, 0 after; a unit test with a
+  kept-alive connection from the start fails before the fix
+  deterministically.
+- **Fix:** the early server's listener (`UntilReady`) stops accepting at
+  `Ready` and drops its copy of the socket, but its connections are not
+  shut down then: they go on being answered by the full router (as held
+  requests already were) and end with the full server, through a
+  `closing` signal sent when it begins to stop (shutdown or idle exit), so
+  the idle exit is not held up by them. No retry, no sleep. Tests:
+  `connections_taken_while_starting_are_answered_after_the_start`,
+  `idle_exit_is_not_held_up_by_an_early_connection` (engine-core).
+
+### Console, seeds and fixtures (2026-11-28)
+Roadmap v0.8, "Developer experience": "`engine console` (query and content
+shell) ... seeds, fixtures". The test client and factories are the next
+task.
+- **`engine console` is SQL plus `\` commands, psql's shape.** SQL runs
+  when a line ends with `;` (no SQL lexer: a dollar-quoted body with `;`
+  at a line end would run early; the console is for queries, not for
+  writing functions). It runs through `engine_db::sql::console` on one
+  connection held for the session, with the **simple query protocol**:
+  several statements per input, and every value arrives in PostgreSQL's
+  own text form whatever its type, so the console needs no decoder per
+  type (the extended protocol would give binary values and need one).
+  Zero-row results show no header (the simple protocol's row description
+  is not exposed by sqlx without rows): "(0 rows)".
+- **Content commands reuse `engine content`'s clap definitions and code**
+  (`cms::content_with`, split out of `content_cmd`), so the console and the
+  command line take the same arguments and run the same store calls as the
+  admin: validation, optimistic locking, revisions, the change-log trigger
+  (publish, live regions and `on_publish` hooks then fire in the serving
+  process, as for any save). `publish`/`unpublish` were added to `engine
+  content` for both.
+- **Timing reuses `engine dev`'s query log.** `engine_core::dev` gained
+  `enable_for_console` (doc-hidden, called only by `engine console`, which
+  serves nothing) and `on_thread(log, f)`; each content command or named
+  query runs with a `RequestLog` on the thread, and the console prints its
+  queries with their times. SQL inputs are timed as a whole.
+- **`--read-only`:** each SQL input is first *prepared* (PostgreSQL
+  refuses to prepare several statements, so `COMMIT; DELETE ...` cannot
+  smuggle a second one), then run between `BEGIN READ ONLY` and
+  `ROLLBACK`. Content commands that write are refused before the store is
+  called; named queries run in a `READ ONLY` transaction. Documented: a
+  read-only role is the guarantee beyond the console.
+- **No line editor.** rustyline and reedline pull in terminal and Unix
+  crates (nix, fd-lock, unicode tables) for every binary; the console reads
+  plain standard input, appends inputs to `.engine/console_history`
+  (`\history`) and the docs name `rlwrap`. History can hold data typed
+  into SQL (security review, 2026-11-28): the file is 0600 in a 0700
+  `.engine/` that carries its own `.gitignore` of `*`, and inputs starting
+  with a space or naming a password, secret or token are not kept. Non-interactive (stdin not a
+  terminal, or `-c`): no prompt, the first error exits 1.
+- **Seeds keep the `seed/` folder** that `engine content seed` and the
+  examples already use (the roadmap's wording said `seeds/`; two folders
+  for one thing would confuse). `engine db seed` runs `seed/*.toml`
+  (content, existing slug skipped), then `seed/*.sql` in name order (each in
+  a transaction), then `App::seed` functions in registration order. SQL and
+  functions are run every time and must be written to be re-runnable
+  (`ON CONFLICT DO NOTHING`), like Rails' `seeds.rb`; tracking applied seed
+  files in a table would make "edit the seed, run it again" not work and
+  needs a migration. Content first: SQL can refer to content by slug, never
+  the other way round.
+- **Fixtures share the format, not the contract.** `fixtures/<name>/`
+  holds the same `.toml` and `.sql` files; loading applies every migration,
+  then the content with `Existing::Fail` (a fixture is the whole data set:
+  an existing item means the database was not fresh), then the SQL. On a
+  fresh database ids and data are the same every time (the test loads the
+  same fixture twice and compares). `engine db fixtures load` refuses a
+  database that already holds content (`--force`). In Rust,
+  `engine_cli::fixtures::FixtureDb::create(site, name)` builds on
+  `engine_db::testing::TestDb` (skipped without
+  `ENGINE_TEST_DATABASE_URL`, panics on a bad fixture: it is for tests) and
+  gives `db()` and `url()`, which is what the next task's test client
+  needs to drive the app's router or its binary.
+- **`App::install()`** puts an app crate's registrations (migrations,
+  queries, seeds, handlers) in the process-wide registry without the
+  command line, first install wins; `FixtureDb` needs the crate's
+  migrations, and a test client its handlers.
+- **`engine generate seed`** writes one example item per content type in
+  dependency order (relations, blocks, media and tokens as comments), or an
+  SQL template with `--sql`.
+- **Not designed out:** factories can be functions over `SeedContext`/the
+  store, registered like seeds; fixtures may later take app functions
+  (`App::fixture`) if a data set needs Rust; the test client can take a
+  `FixtureDb` and `app::router`.
+
+### Test client and factories (2026-11-28)
+Roadmap v0.8, "Developer experience": "a test client and factories".
+- **The client drives the real router in-process.** `engine serve`'s
+  wiring (every compiled feature's routes, render hooks, the site crate's
+  handlers, the mailer, the hub) was one 700-line block between listening
+  and serving; it is now `server::wire(Wire) -> Wired`, called by `serve`
+  after it connected and by the test client after it made a database, and
+  the task that follows publish reports (evictions, live events) is
+  `server::spawn_reports`, also shared. The router is
+  `engine_core::serve::router(config)`, the one `serve` answers with;
+  requests go into it with `tower::ServiceExt::oneshot` (no socket, no
+  second process). One path, so a test cannot pass against wiring that
+  `serve` does not have. Listen first, the idle exit, the sleeping
+  database, job workers and the publish listener stay `serve`'s.
+  `Wire::quiet` silences the start-up messages for tests; nothing changes
+  on the request path.
+- **Per `TestApp`: a fresh database and a copy of the site folder.**
+  `FixtureDb` (every migration, an optional fixture; `fresh()` for none),
+  and the site copied without `target/`, `.git`, `.engine/` and its output
+  folder into a temporary folder, then built there on that database
+  (`build_any_on`, the `engine build` of the content or plain site). So
+  parallel tests never share an output folder, a form spool or media files,
+  and a crate's folder is never written by its tests. Dropping the
+  `TestApp` aborts its tasks, drops the database (`TestDb::cleanup_blocking`:
+  one connection of its own on a thread with its own runtime, `WITH
+  (FORCE)`, so it works from `Drop` whatever runtime the test is on) and
+  removes the copy. The wiring blocks on its queries (as `serve` does on its
+  main thread), so it runs in `spawn_blocking`; tests use the
+  `multi_thread` flavour (documented; the generated ones do).
+- **A browser, not a bypass.** The client keeps a cookie jar (paths,
+  deletion; `Secure` cookies are sent: it is the site's own browser on its
+  `base_url`), follows same-site redirects (`303`/`301`/`302` become a
+  `GET`, `307`/`308` repeat, at most 10), sends `Origin` and
+  `Sec-Fetch-Site: same-origin` on unsafe methods, and comes from
+  `127.0.0.1` (`ConnectInfo`, so login rate limits work as for a local
+  client). CSRF is handled the way a browser would: a form is read from its
+  page with every field's value, hidden ones (the token) included, and
+  submitted; there is no test switch that turns a check off. `login` uses
+  `/account/login/` and its form; `login_as(roles)` makes the account with
+  `Auth::create_user` (as `engine user create`) first. Two-factor sign-in
+  is refused, not faked.
+- **Query counts reuse `engine dev`'s log.** `engine_core::dev` gained
+  `enable_for_tests` (doc-hidden, called only by the test client, which
+  only the `testing` feature compiles); each request runs in
+  `dev::scope`, and the response carries its queries. Turning the log on
+  changes what it changes under `engine dev`: named queries get labels, a
+  handler's error is attached to the response (never sent). Assertions
+  choose the threshold (`assert_no_repeated_queries(n)`;
+  `assert_no_n_plus_one()` is `engine dev`'s 5).
+- **Mail, jobs, publish, live.** `Wire::capture` keeps mail after the queue,
+  as `engine dev` does (the job queue, retries and the account messages
+  run as in production; nothing is ever sent). `engine_jobs::run_pending`
+  claims and runs due jobs one at a time on the caller's task with the
+  workers' own claim, lease, timeout and result code, so `run_jobs()`
+  finishes when the queue is empty and a failed attempt is retried later,
+  as by the workers. Publishing is explicit (`publish()`, the publisher's
+  `process_pending`) instead of the `LISTEN` listener: a test says when,
+  and gets the report. The report task and `on_publish` hooks run as in
+  `serve`, so a live stream (`client.live(tags)`, read frame by frame from
+  the response body) receives the event; the cross-process `LISTEN` task is
+  not started (local subscribers get events directly).
+- **HTML helpers without a dependency.** `scraper` is not in the tree, and
+  `html5ever` is only there through `ammonia` with `content` (a `jobs`
+  app has neither). A forgiving parser into a small tree (void and raw-text
+  elements, implied ends of `p`, `li`, `option`, table cells; entities) and
+  a CSS subset (tags, `#id`, `.class`, attribute operators, descendant and
+  child combinators, lists; pseudo-classes refused with a message) are
+  about 500 lines with unit tests, enough for the engine's well-formed
+  pages.
+- **Factories: one string-keyed API, not `factory::<Note>()`.** Content
+  types are TOML data, not Rust types, and an app crate's tables have no
+  Rust model in the engine either; a typed API would need code generation
+  or a derive the engine does not have (models are v0.9's "model
+  lifecycle"). So `app.factory(name).set(field, value).create()` returns
+  JSON for both: every content type has a built-in factory from its type
+  file (required fields and the title get a value, a sequence number where
+  it must be unique, relations an item made by their type's factory,
+  published unless `.draft()`, through the admin's store with its
+  validation and change log), and an app crate registers factories for its
+  own tables with `App::factory(name, f)` (`FactoryContext`: overrides,
+  `seq()`, the database), the same shape as `App::seed`. A registered
+  factory of a content type's name replaces the built-in one. Sequences
+  count per test app, so data is the same every run.
+- **`testing` is a feature for `[dev-dependencies]`.** With resolver 2+ a
+  dev-dependency's features are not unified into the site's binary, so
+  production builds never compile it. It adds `tower` (`util`), already in
+  the tree through axum with the same feature. The module needs a
+  database feature; `scripts/check-features.sh` checks it with several.
+- **Generators write tests that use the client.** A handler's test requests
+  it (a JSON one also checks a cross-site request is refused), a job's
+  queues it and runs the queue, a mailer's sends and reads the delivered
+  mail, and in an app crate `generate type` and `generate form` write one
+  too (factory, publish, page and list without N+1; the form posted from
+  its page after its time trap). They replace the `routes --json` checks;
+  the cost is that they need `ENGINE_TEST_DATABASE_URL` and are skipped
+  without it, so `tests/app.rs` keeps a check that runs anywhere
+  (`app().install()` fails on a refused registration) and the tests inside
+  `src/` (payload, templates) still need no database. `generate app` adds
+  the dev-dependency; the first generated test adds it to a crate that has
+  none. A crate whose registrations live in `main.rs` only gets a note
+  instead of a test (`tests/` reaches `app()` through a library), so
+  `examples/custom-app` became a library plus a thin binary.
+- **Tests:** unit tests of the HTML parser and selectors, the cookie jar
+  and form encoding; `engine-cli/tests/testing.rs` (small-app example):
+  factories and publish, request pages and their queries, the redirect to
+  sign in, `login_as`, the support form posted from its page with its
+  receipts delivered, a password reset's mailed link opening the form, a
+  live event after a publish, a refused private tag, and factory errors;
+  `examples/custom-app/tests/test_client.rs`: the handler, job, named
+  queries on the published home page, publish hook and factory; the
+  generated crate of `tests/generate.rs` and the acceptance script run the
+  generated tests.
+- **Not covered:** two-factor sign-in, file uploads (a file field is left
+  out), JavaScript (the browser checks cover pages in Chromium), events
+  from other processes.
+
+### v0.8 acceptance (2026-11-28)
+Spec, v0.8: "A custom app with its own handler, job and mailer is
+scaffolded, tested and running on PostgreSQL alone (no Redis, no second
+store)".
+- **`scripts/check-app-acceptance.sh`** does it from nothing, in
+  `target/acceptance-work`: `engine new --preset app`, `engine generate
+  app` (this checkout, `app` features), `generate handler signup --method
+  post`, `generate job signup.welcome email:string`, `generate mailer
+  welcome`, `generate type note` and `generate form contact`; then wires
+  them (the handler queues the job, the job sends the mail: two small
+  edits the script makes, as a developer would) and adds a test of that
+  chain written with the test client. In the generated crate: `cargo fmt
+  --check`, `clippy -D warnings`, `cargo test` (every generated test plus
+  the chain's, on throwaway databases on `wrought-test-postgres`; a skipped
+  test fails the check). Then the crate's own binary migrates, builds and
+  serves on a throwaway database, a signup is posted over HTTP and the
+  welcome mail must reach Mailpit (`wrought-test-mailpit`; nothing leaves
+  the machine).
+- **"PostgreSQL alone" is checked three ways:** the crate's dependency
+  tree has no client of another store (Redis, Memcached, Kafka, AMQP,
+  MongoDB, SQLite, embedded key-value stores, search servers) and does
+  have `sqlx-postgres`; nothing in its configuration or code names one,
+  nor the environment; and while it serves, the process's only TCP
+  connections are to PostgreSQL and the SMTP sink (plus the check's own
+  request), and it listens on its port only.
+- **Where it runs:** host CI (`host.yml`, job `app-acceptance`): it builds
+  the app preset engine once more for the generated crate (its own target
+  folder, `target/acceptance`, kept between runs: about six minutes cold on
+  this 24-thread machine, under a minute warm) and needs Docker for
+  Mailpit, like the other host checks; too heavy for every pull request.
+- **What it found on the way:** a job's `cx.mailer` was decided when the
+  handlers were registered (`configured()` then), so the test client's
+  capture, set after, gave jobs no mailer; it is asked per job now (one
+  atomic read). And the generated sample payload for a field named
+  `email` is an address now (the job's own test failed once the job sent
+  mail to `"x"`).
+- **Result:** passes on this machine; the spec's checkbox is ticked.
+
+### A shutdown that waited for the disk; doctests on a `noexec` /tmp (2026-11-28)
+- **`shutdown_finishes_or_releases_running_jobs` (engine-jobs) took over
+  its 5 s bound once under full-suite load.** The bound is right: with a
+  1 s grace the shutdown is about one second plus one statement. The
+  cause was the statement: releasing the job stopped at shutdown was the
+  only job bookkeeping that committed synchronously (claims, heartbeats,
+  results and failures use `begin_relaxed`, "Edit to published" and the
+  build stall entries), so the shutdown waited for the write-ahead log's
+  `fdatasync`, and on this VM's disk an 8 KiB sync takes 5 to 8.6 s
+  several times an hour ("The intermittent build stall"). A real slow
+  shutdown, not test timing: `engine serve` stopping while a job runs
+  waited the same way. Fixed: the release commits relaxed too (lost in a
+  crash, the job is taken back at lease expiry, as for a crashed worker).
+  Also found: a run's heartbeat task was a separate `tokio::spawn` that
+  nothing stopped when the run was aborted at shutdown; it is aborted on
+  drop now. No timeout was changed.
+- **Doctests "failed with no message" on this machine because `/tmp` is
+  mounted `noexec`.** rustdoc compiles each doctest into the system's
+  temporary folder and runs it from there; the merged doctests of edition
+  2024 report only "all doctests ran ...; error: doctest failed". A probe
+  crate outside the workspace failed the same way on the pinned 1.100.0
+  (so not the workspace, sccache, the linker or `--all-features`); rustdoc
+  with `--persist-doctests --no-capture` (unstable, used once to
+  diagnose) printed "Couldn't run the test: Permission denied (os error
+  13) - maybe your tempdir is mounted with noexec?", `findmnt /tmp` shows
+  `noexec` (and `/dev/shm` too), and with `TMPDIR` on an exec tmpfs the
+  same doctest passes. Fixed where the suite runs: `scripts/lib.sh`'s
+  `exec_tmpdir` (called by `test-postgres.sh` and the acceptance check)
+  probes `TMPDIR`/`/tmp` and, when it cannot run programs, uses
+  `$XDG_RUNTIME_DIR/hammerwright-tmp` (a tmpfs that can) or
+  `target/tmp`. CI's runners mount `/tmp` with exec and need nothing. A
+  plain `cargo test` by hand on such a machine needs `TMPDIR` set the same
+  way (CONTRIBUTING.md). The App API examples (module docs, `App::route`,
+  `App::factory`, `FixtureDb`, the testing module) are compiled doctests
+  again, the registration ones run.
+
+### Surrogate keys and purge by tag (2026-11-29)
+- **The last item of the v0.8 caching block** (spec: shared caches get the
+  page's cache tags as `Cache-Tag` / `Surrogate-Key`, are purged by tag on
+  publish, with a short `s-maxage` plus `stale-while-revalidate` where tag
+  purge is unavailable). `[cache.cdn]`, off by default, under the existing
+  `[cache]` (it is about caching; `[publish.cdn]` is the bucket target's
+  URL invalidation and stays as it is). One switch, `enabled`, for keys,
+  lifetime and markers; `purge = "none" | "webhook"` on top.
+- **Which responses.** Exactly those that are already the same for every
+  visitor: published pages (the files' `no-cache` branch, so never a hashed
+  file) and `request` pages with a shared ETag (signed out, no form token),
+  and their 304s (a CDN updates stored headers from a 304). Personal
+  responses never: `request.rs` only adds them with the shared ETag, and
+  the safety layer (`cache_safety`) removes all four headers from whatever
+  it forces to `private, no-store`, so a handler that forgets cannot leak
+  them. Checked through the test client with a real sign-in.
+- **Keys** (`engine_core::cdn`). A tag of `A-Z a-z 0-9 . _ : -` up to 64
+  bytes is its own key; anything else is `h:` + the first 16 hex digits of
+  its SHA-256 (64 bits: a collision only purges more). Every page carries
+  `hw:all` (purged by template changes, full rebuilds and `engine build`).
+  A page's list is bounded (180 bytes, so a marker's folder name stays
+  below 255 with the lifetime beside it) by three widening steps: drop
+  `i:T:id` when the page has `c:T`; then turn every `i:T:id` into `c:T`;
+  then `hw:all hw:more`. All three are safe because every purge set is
+  closed the other way: each `i:T:id` purged also purges `c:T`, and every
+  purge includes `hw:more`. The change log already emits `c:T` with every
+  item change, so for publish batches the closure purges nothing extra
+  (those pages were re-rendered anyway); only `engine rebuild --tag i:..`
+  over-purges. `key_prefix` namespaces several sites on one CDN zone.
+- **The fallback lifetime is not in `Cache-Control`.** `no-cache` binds
+  shared caches too (RFC 9111: no `s-maxage` overrides it), and
+  `stale-while-revalidate` in `Cache-Control` is honoured by browsers
+  (Chrome would show a stale page on a link click, breaking "a refresh is
+  all it takes"). So `Cache-Control` stays `no-cache` + ETag for browsers
+  and the shared lifetime goes where only shared caches look:
+  `CDN-Cache-Control` (RFC 9213: Cloudflare, Akamai) and
+  `Surrogate-Control` (Fastly, Varnish), `max-age=60,
+  stale-while-revalidate=60` by default (in a header that only shared
+  caches read, `max-age` is the shared lifetime: the spec's `s-maxage`).
+  With purge working, a site raises `shared_max_age`.
+- **How Caddy gets the tags of a published file without asking the engine.**
+  Probed on `caddy:2.11.8-alpine` (a throwaway `wrought-test-surrogate-probe`
+  container, high port, removed): Caddy's `{file.*}` placeholder reads a
+  file only at a path written in the configuration (no placeholder
+  nesting: `{file./srv{path}.tags}` is cut at the first `}`); `map`'s regex
+  output is expanded once and not replaced again, and expands only the
+  first match (so it cannot turn spaces into commas); `templates` would
+  run every page body through Go templates and cannot read the
+  pre-compressed copies; a generated `map` file needs the admin API, a
+  reload of the whole configuration on every publish, a linear scan per
+  request, and leaves keys stale until the reload; proxying HTML to the
+  engine is the per-request engine call this was to avoid. What Caddy can
+  do cheaply is a glob in a `file` matcher's `try_files`, and
+  `{http.matchers.file.relative}` then holds the matched path. So the
+  engine writes, beside the output, a *marker* whose path is the data:
+  `.engine-keys/<file>/#<Surrogate-Key>#<CDN-Cache-Control>/<Cache-Tag>`
+  (both key forms, because the comma one cannot be derived in Caddy). One
+  folder per file, so the glob reads a folder holding one entry (a
+  listing's own folder may hold thousands of children); `#` separates the
+  parts because it can never be in a URL path, and keys never hold `#`,
+  `/` or glob characters. A `map` with one regex turns the path into the
+  three values, one `header` block sets four headers (the matcher runs
+  once). Cost with `HAMMERWRIGHT_CDN=on`: a glob of a one-entry folder per
+  page request (up to two more failed stats for paths that are not a
+  directory URL). With `off` (the default) `import
+  hammerwright_cdn_{$HAMMERWRIGHT_CDN:off}` picks an empty snippet when
+  Caddy reads its configuration: nothing per request. `engine serve` reads
+  the same markers (one `read_dir`, only with `[cache.cdn] enabled`), so
+  both front doors answer alike. The folder is a dotfolder: never served
+  (`@hidden`, `serve::resolve`), never uploaded (the bucket sync skips
+  dotfolders).
+- **Markers are written after their page and before the purge is queued.**
+  `engine build` writes each page's marker into staging on the render
+  threads (swapped in with the rest). The publisher collects (output, tags)
+  while rendering and writes the markers after the batch's files
+  (`PublishTarget::put_keys` / `delete_keys`; the disk target only, a
+  bucket's objects cannot carry these headers). A CDN that fetches in
+  between gets the new page with its old keys, which contain the batch's
+  triggering tag (that is how the page was found) and which the batch's
+  purge, queued after the markers, names. The other order (marker first)
+  could pair an old page with new keys that lack the tag being purged.
+  A marker for the same keys is left alone (no write per unchanged page).
+- **Purge** (crate `engine-cdn`). `CdnPurger` (`max_keys`, `interval`,
+  `purge(keys)`) is provider-neutral; `WebhookPurger` sends `{"tags":
+  [...]}` (Cloudflare's purge body as it is; any other provider behind a
+  small relay) with the token from `token_env` in a configurable header;
+  `RecordingPurger` serves the tests. No provider's API ships or is
+  called; an adapter is one more `CdnPurger` chosen in `from_config`.
+  After each publish report `engine serve` spawns the enqueue (the batch's
+  tags plus `c:search` when the search index changed, as for fragments),
+  so publishing never waits; `engine rebuild` and `engine build` queue
+  theirs. One job kind, `engine.cdn_purge`, in the existing queue (no
+  second store): `Jobs::enqueue_merged` adds the keys to a queued job that
+  has not run yet (`attempts = 0`: a job waiting for a retry is not
+  delayed further by joining it), else queues one `interval_ms` later, so
+  a burst of publishes is one job and a few requests. The handler sends
+  `max_keys` per request, at most one request per `interval_ms` across the
+  process's jobs (one async mutex), collapses to `hw:all` above 1000 keys,
+  and fails the attempt on any non-2xx (retried with the queue's backoff,
+  12 attempts, about a day). A crash between a publish and its enqueue
+  loses that purge; the CDN copy then expires after `shared_max_age` (the
+  same fallback as a CDN without tag purge). Purge needs `jobs` (the
+  queue), so `engine-cdn` comes with the `jobs` feature (the `app` preset
+  already had reqwest through `s3`); no new spec feature. A `cms` build
+  gets keys and the lifetime; its `engine doctor` and config check say
+  purge needs `jobs`.
+- **Secrets.** The token only from the environment; `[cache.cdn.webhook]`
+  is kept as a table and a setting named like a secret (`token`,
+  `secret`, `password`...) is refused by name before it is parsed (the
+  TOML error would have printed the line, value and all). The token is only
+  sent over HTTPS or plain HTTP to loopback, checked at start and before
+  each request; redirects are never followed; the header value is marked
+  sensitive.
+- **Verified.** Unit tests: header-safe keys and consistent hashing, the
+  three widening steps and the purge closure, config refusals (no secret
+  echoed), marker round trip and replacement. engine-jobs:
+  `enqueue_merged` merges, never loses an item under 20 concurrent
+  callers, leaves a job that ran alone. engine-cdn: batches split, spaced
+  and collapsed; two publishes become one job through the queue, a failed
+  attempt is retried; the webhook against a local axum server (body,
+  token header from the environment, other header and method, 503 and a
+  307 as errors with the redirect target untouched, an unset token
+  variable sending nothing, plain HTTP refused except to loopback).
+  engine-cli `tests/cdn.rs` (test client on the small-app example): keys
+  and lifetime on a published page and its 304, on the shared status page
+  and its 304, none for a signed-in member or a page with a form token,
+  and an edit purged by `i:update:<id>`, `c:update` and `hw:more` through
+  `run_jobs` and the webhook. `scripts/check-caching.sh` now also asserts
+  no CDN headers with the section off, then turns it on, rebuilds and
+  checks keys, lifetime, 304s, an edit's republished page, and none on
+  hashed files, sign-in and admin, through `engine serve` and Caddy with
+  `HAMMERWRIGHT_CDN=on`.
+- **Found by the check:** `engine serve` answers published pages from an
+  early router while it reaches the database (listen first), and that
+  router had no `[cache.cdn]` flag, so the first seconds' pages came
+  without keys. `Starting::early` takes the flag too.
+- **Off costs nothing measurable:** a `bool` in the file server, the
+  `enabled` check after a request render, and four header removals only on
+  the branch that already forces `private`. `scripts/check-speed.sh` after
+  the change: file 7,351, render 1,220, search 2,545 a second (the
+  recorded means: 7,160, 1,220, 2,530).

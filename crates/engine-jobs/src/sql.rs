@@ -22,6 +22,18 @@ engine_db::statements! {
                OR (status = 'dead' AND finished_at < now() - make_interval(secs => $2))";
     ENQUEUE = "INSERT INTO engine_jobs (kind, payload, max_attempts, run_at)
             VALUES ($1, $2, $3, now() + make_interval(secs => $4)) RETURNING id";
+    MERGE_QUEUED = "WITH t AS (
+                SELECT id FROM engine_jobs
+                WHERE kind = $1 AND status = 'queued' AND attempts = 0
+                ORDER BY id LIMIT 1
+                FOR UPDATE SKIP LOCKED)
+            UPDATE engine_jobs j SET payload = jsonb_set(j.payload, ARRAY[$2::text], (
+                SELECT coalesce(jsonb_agg(DISTINCT e), '[]'::jsonb)
+                FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(j.payload -> $2::text) = 'array'
+                         THEN j.payload -> $2::text ELSE '[]'::jsonb END || $3::jsonb) e))
+            FROM t WHERE j.id = t.id
+            RETURNING j.id";
     CLAIM = "UPDATE engine_jobs SET status = 'running', attempts = attempts + 1,
                 locked_by = $1, locked_until = now() + make_interval(secs => $2),
                 started_at = now()

@@ -116,6 +116,44 @@ impl Jobs {
         enqueue_on(tx, kind, payload, opts).await
     }
 
+    /// Add `items` to the array `field` of a queued `kind` job that has not
+    /// run yet (duplicates dropped), or queue a new one with `payload` plus
+    /// `field: items` if there is none. A burst of callers thereby makes one
+    /// job, which runs `opts.delay` after the first of them: batching for
+    /// jobs that take a set of things (CDN purges). A job already running
+    /// or waiting for a retry is left alone. Returns the job's id.
+    pub async fn enqueue_merged(
+        &self,
+        kind: &str,
+        field: &str,
+        items: &[String],
+        payload: Json,
+        opts: Enqueue,
+    ) -> Result<i64> {
+        check(kind, &opts)?;
+        let list = Json::from(items.to_vec());
+        let mut tx = self.db.begin().await?;
+        let merged: Option<i64> = sql::MERGE_QUEUED
+            .bind(kind)
+            .bind(field)
+            .bind(list.clone())
+            .scalar_opt(&mut tx)
+            .await?;
+        let id = match merged {
+            Some(id) => id,
+            None => {
+                let mut payload = match payload {
+                    Json::Object(m) => m,
+                    _ => bail!("enqueue_merged: the payload must be an object"),
+                };
+                payload.insert(field.to_string(), list);
+                enqueue_on(&mut tx, kind, Json::Object(payload), &opts).await?
+            }
+        };
+        tx.commit().await?;
+        Ok(id)
+    }
+
     pub async fn job(&self, id: i64) -> Result<Option<JobInfo>> {
         let row: Option<JobRow> = sql::JOB.bind(id).fetch_optional(&self.db).await?;
         Ok(row.map(Into::into))

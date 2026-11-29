@@ -9,6 +9,171 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- Surrogate keys and purge by tag (`[cache.cdn]`, off by default; docs:
+  "Deployment", "Behind a CDN"). Shared pages (published, and `request`
+  pages that are the same for every visitor) and their 304s carry their
+  cache tags as `Cache-Tag` (comma-separated) and `Surrogate-Key`
+  (space-separated), plus `CDN-Cache-Control` and `Surrogate-Control`
+  (`max-age=<shared_max_age>, stale-while-revalidate=...`, 60 s each by
+  default) for shared caches only; browsers keep `no-cache` with the ETag,
+  hashed files keep `immutable`, and nothing personal carries any of them
+  (the safety layer removes them from whatever it makes `private`). Tags
+  outside `A-Z a-z 0-9 . _ : -` or longer than 64 bytes are sent as `h:` and
+  16 hex digits of their SHA-256; every page also carries `hw:all`; a
+  page's list stays within 180 bytes (`engine_core::cdn`). Published files
+  get theirs from a marker the engine writes under `.engine-keys/` in the
+  output, which `deploy/hammerwright-site.caddy` reads with one glob when
+  Caddy runs with `HAMMERWRIGHT_CDN=on` (no request to the engine).
+  `purge = "webhook"` (with `jobs`): each publish batch's keys go into one
+  `engine.cdn_purge` job that later batches join while it waits, sent as
+  `{"tags": [...]}` to `[cache.cdn.webhook] url` with a token from
+  `token_env`, `max_keys` per request and one request per `interval_ms`,
+  retried by the queue; a template change, a full `engine rebuild` and
+  `engine build` purge `hw:all`. New crate `engine-cdn` (`CdnPurger`,
+  `WebhookPurger`, `RecordingPurger`); `engine doctor` shows the settings;
+  `scripts/check-caching.sh` checks the headers through `engine serve` and
+  Caddy. No CDN provider's API is called or bundled.
+- `engine_jobs::Jobs::enqueue_merged`: add items to a queued job that has
+  not run yet instead of queueing another (batching).
+- The test client and factories (`engine_cli::testing`, feature `testing`,
+  for a site crate's `[dev-dependencies]`): `TestApp` is the site's whole
+  `engine serve` server in the test's process (the router driven with
+  `tower::oneshot`, no binary, no port) on a fresh PostgreSQL database
+  (`FixtureDb`, every migration, an optional fixture) and its own copy of
+  the site folder, built at start. `Client` is a browser: cookie jar,
+  redirects, `Origin` on unsafe requests, forms read from their page and
+  submitted with their hidden fields (`response.form(...).set(...)
+  .submit()`), `login` / `login_as(roles)` through the account pages, live
+  streams (`client.live(tags)`, `stream(path)`). Responses carry the
+  queries their request ran (`assert_queries_at_most`,
+  `assert_no_n_plus_one`) and HTML helpers over a small CSS-selector
+  subset (no new dependency). `run_jobs()` runs due jobs on the test's
+  task, `mail()` is the mail they delivered (captured, never sent),
+  `publish()` publishes pending changes now. Factories:
+  `app.factory("note").set("title", "x").create()` for every content type
+  from its type file (required fields filled, sequences, relations), and
+  `App::factory(name, f)` for an app crate's own tables. Docs: "Testing".
+- `engine generate` writes tests that use the test client: `handler` (GET
+  page, or JSON with a cross-site refusal), `job` (queued and run),
+  `mailer` (sent and delivered), and in an app crate `type` (items
+  published, page and list, no N+1) and `form` (posted from its page);
+  `generate app` adds the `testing` dev-dependency.
+- `scripts/check-app-acceptance.sh` (host CI): the v0.8 acceptance check, a
+  generated app crate with its own handler, job and mailer tested and
+  served on PostgreSQL alone, its mail delivered to Mailpit.
+- `engine_jobs::run_pending` (every due job on the calling task),
+  `engine_db::testing::TestDb::cleanup_blocking`,
+  `engine_cli::fixtures::FixtureDb::fresh`.
+- `engine console`: a shell on the site's PostgreSQL. SQL (ended by `;`)
+  on one held session, printed as tables with row counts and time;
+  `\content` runs the `engine content` commands through the admin's store
+  and lists the queries each ran (the dev query log); `\query` / `\queries`
+  run an app crate's named queries; `\types`, `\tables`, `\timing`,
+  `\history`. `-c` (repeatable) and standard input for scripts (the first
+  error exits 1); `--read-only` runs each input as one statement in a
+  rolled-back `READ ONLY` transaction and refuses content changes. Plain
+  standard input, no line-editor dependency. Docs: "Console, seeds and
+  fixtures".
+- `engine db seed`: `seed/*.toml` (content, existing items skipped),
+  `seed/*.sql` (each in a transaction) and an app crate's
+  `App::seed(name, f)` functions, safe to run again.
+- Fixtures: `fixtures/<name>/` with the same `.toml` and `.sql` files,
+  loaded into a fresh database (every migration applied; an existing item is
+  an error) by `engine db fixtures load [name]` (`list`) and, in Rust tests,
+  `engine_cli::fixtures::FixtureDb::create(site, name)` on a throwaway
+  database; `engine_cli::fixtures::{load, seed}` for a database you have.
+  `App::install()` puts an app crate's registrations in place for such
+  tests without running the command line.
+- `engine generate seed <name> [--type t] [--sql]`.
+- `engine content publish|unpublish <type> [key]`.
+- `engine_db::sql::console` (simple-protocol statements with text values),
+  `engine_content::seed::seed_from` with `Existing::{Skip, Fail}`,
+  `engine_core::dev::on_thread`.
+- Dev server tools (`engine dev`): a site with a database is now served by
+  the same server as `engine serve` (request pages, accounts, forms, the
+  admin, job workers, live regions, an app crate's handlers) with rebuilds
+  and live reload, instead of the published files only. Under `engine dev`
+  only: a `500` shows the error chain, the template file and line with the
+  source around it, the request and its queries; a `404` lists the nearest
+  routes; a refused live-region stream (`403`) says which tags are not
+  public and why. Every request's queries (statement shape, time, rows,
+  call site) go to the terminal, the request's page at
+  `/_engine/dev/requests/<id>` and a small overlay on HTML pages; a
+  statement run `--n-plus-one` times (default 5) in one request is
+  reported as a likely N+1 with its first call site. Mail is captured, not
+  sent, and shown at `/_engine/dev/mail/` (headers, text, HTML), with a
+  preview of every mail template from `templates/mail/<name>.sample.json`
+  (built-in templates ship theirs; `engine generate mailer` writes one).
+  The tools are switched on by the command only, never by a setting;
+  `engine serve` is unchanged. Docs: "The dev server".
+- `MailTemplates::names` and `MailTemplates::sample`; `Mailer::captured`;
+  `engine_core::dev` (the request query log); `engine_db::Query::named`.
+- Real-time: the `realtime` feature (new crate `engine-realtime`, in the
+  `app` preset) with live regions. `{{ component("live_region", id=...,
+  tags=["c:article"], body=...) }}` marks a part of a page that fetches
+  itself again when the data under its cache tags changes; one small
+  module per page opens one server-sent event stream for all its regions
+  (`GET /_engine/live?tags=...`), works with htmx (`hx-trigger="live"`)
+  and dispatches `hammerwright:live` events for a page's own script.
+  Events come from the change feed (after each publish batch has written
+  its pages and the fragment cache dropped what it touched), from an app
+  crate's `Context::evict` and from `Context::notify(tags, payload)` /
+  `JobContext::notify` / `engine_realtime::notify`; every engine process
+  gets them through PostgreSQL `NOTIFY engine_realtime`, received by one
+  `LISTEN` connection per process that exists only while the process has
+  subscribers, and fanned out in memory (no Redis). The engine's endpoint
+  streams public tags only (the site's content types and vocabularies,
+  plus `App::live_public` patterns); others get `403`, and a site's own
+  handler streams private tags after checking the visitor
+  (`Context::live`, a region's `endpoint`). Per-subscriber buffers bounded
+  in bytes (`[limits] live_buffer_kb`; slower clients are disconnected),
+  at most `[limits] live_subscribers` streams (both scaled to the machine,
+  shown by `engine doctor` with the open-file limit, which `serve` raises
+  to the hard limit), a heartbeat every 25 s, `Last-Event-ID` resume from
+  recent history or a `reset`. Open streams do not keep an idle site
+  awake: the idle exit ends them with `bye` (pages reconnect on the
+  visitor's next action) and the sleeping database's watchdog ignores
+  them, unless the hosting admin sets `live_keeps_awake = true` in
+  `host.toml`. The shipped Caddy configuration passes `/_engine/live`
+  through unbuffered. Health detail: `live`. Docs: "Real-time".
+- `ServeConfig::on_shutdown`: called when the server begins to stop,
+  before it waits for requests in flight (long-lived responses end there).
+- Generators: `engine generate type|route|form|mailer|app|handler|job`.
+  `type` writes `types/<name>.toml` from field specs
+  (`name[:type[:arg]][!]`), an item and a list template, their two
+  `publish` routes and the type's migration (as `engine types sync`);
+  `route` a `[[routes]]` entry and its template; `form` `forms/<name>.toml`
+  and a `request` page with the form component; `mailer` the `.txt` and
+  `.html` mail templates and, in an app crate, a sender with a test;
+  `app` makes the site its own Rust crate (`Cargo.toml`, `src/lib.rs`,
+  `src/main.rs`, a test); `handler` and `job` write Rust modules
+  registered on the app with tests (on a site that is not an app crate
+  they stop and point at `generate app`). Files that exist are refused
+  unless `--force`; `--dry-run` lists the plan; a failed check (the
+  configuration, the type registry) puts every file back. The templates
+  are embedded in the binary. Docs: "Generators and routes".
+- `engine routes [--json]`: every route of the site with its methods,
+  source, render mode, template and the cache tags each page recorded in
+  the last build (pattern routes with the tags their pages carry), the app
+  crate's handlers (methods read from the registration), form endpoints and
+  the engine's own endpoints for the features of the build. No database,
+  nothing rendered.
+- `engine_core::serve::same_origin` (also still `web::same_origin`), so an
+  app crate's handlers can check the origin in builds without the
+  `request` feature.
+- App crates: a site can be its own Rust crate. `engine-cli` is now a
+  library as well as the `engine` binary; a site crate's `main.rs` builds
+  an `engine_cli::App`, registers HTTP handlers (axum handlers with
+  `State<Context>`: the database, sessions, rendering through the site's
+  templates, cache-tag eviction, the job queue and mail), named SQL queries
+  for templates (`query("name", args...)`, rows as maps, prepared at
+  startup, with cache tags), job handlers on the PostgreSQL queue, hooks
+  after publish batches and accepted form posts, migrations embedded in
+  the binary (`app/<name>`, before the site folder's) and extra commands,
+  and `.run()` gives the whole `engine` command line plus the site's own.
+  The stock `engine` binary is the empty app (no behaviour change).
+  Example: `examples/custom-app`, tested end to end on PostgreSQL; docs:
+  "App crates".
 - Surviving a sleeping or restarting database. A query whose pooled
   connection broke (PostgreSQL restarted) is retried on a fresh one when
   that is safe: reads always, writes only when the server ended the session
@@ -102,6 +267,25 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- Job workers: releasing a job stopped at shutdown committed synchronously,
+  so a shutdown could wait several seconds for the disk's sync (the cause of
+  `shutdown_finishes_or_releases_running_jobs` failing under load); it
+  commits like the other job bookkeeping now. A job's heartbeat task no
+  longer outlives a run aborted at shutdown.
+- Doctests on a machine whose `/tmp` is mounted `noexec`: the test scripts
+  point `TMPDIR` at a folder that can run programs (rustdoc runs each
+  doctest from the temporary folder). The App API examples are real
+  doctests again.
+- Start (listen first): a connection the early server accepted at the
+  moment the full server took over, or a browser's kept-alive connection
+  from the start, was closed without an answer. They are now answered by
+  the full server and end with it. Seen as rare empty answers in the test
+  suite right after an `engine serve` started.
+- Security: `engine dev`'s tools (`/_engine/dev/` with captured mail and
+  request logs, the `500` detail, `404` suggestions, the overlay) answer
+  only requests whose `Host` is `localhost`, a loopback address or the
+  site's own host (no DNS rebinding); listening beyond loopback they also
+  need a per-run token printed in the terminal. Docs: "The dev server".
 - A page rendered per request whose template function (`list_items`,
   `search()`, `media()`, forms, the shop) found the database unavailable
   answered `500` instead of its published copy or `503` when the database
@@ -146,6 +330,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- `examples/custom-app` is a library plus a thin binary (`src/lib.rs` has
+  `app()`), so its tests reach the registrations; it registers a factory.
+- `engine serve`'s wiring is one function the test client shares
+  (`server::wire`); nothing changes on the request path.
+- A change to a row of a table that feeds the change log but is not a
+  content type (`media`, a site's own tables) now also carries the
+  collection tag `c:<kind>`, so pages listing such rows are republished.
 - Renamed the product from Wrought to Hammerwright, and its serving stack
   from Bloomery to Ingotyard (2026-11-28): `WROUGHT_*` variables are
   `HAMMERWRIGHT_*`, `/etc/wrought/` is `/etc/hammerwright/`, the deploy

@@ -32,6 +32,7 @@ PORT="${HAMMERWRIGHT_PG_PORT:-55432}"
 SMTP_PORT="${HAMMERWRIGHT_SMTP_PORT:-51025}"
 MAILPIT_PORT="${HAMMERWRIGHT_MAILPIT_PORT:-58025}"
 . scripts/lib.sh
+exec_tmpdir
 
 if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
   # DATABASE_URL is not needed (queries are checked by the catalogue test).

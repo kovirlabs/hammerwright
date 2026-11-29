@@ -76,13 +76,19 @@ rebuild`.
 ## engine dev
 
 ```sh
-engine dev [--port 4400] [--host 127.0.0.1] [--drafts] [--no-check]
+engine dev [--port 4400] [--host 127.0.0.1] [--drafts] [--no-check] [--n-plus-one 5]
 ```
 
 Builds, serves the output with the built-in server, watches the site folder
 and rebuilds on every save. Open pages reload themselves: the dev server adds
 a small script to HTML responses (never to the files on disk). If the build
 fails, the error is printed and the last good output stays up.
+
+A site with a database is served by the same server as `engine serve`
+(request pages, accounts, forms, the admin, job workers, live regions and an
+app crate's handlers), with the developer tools: error pages with the
+template line and the request's queries, a query log with N+1 warnings, and
+mail captured instead of sent. See [the dev server](/docs/dev-server/).
 
 After each build `engine dev` runs TagCheck, when it can find it, and prints a
 summary of problems.
@@ -158,6 +164,29 @@ stylesheet; in a site folder also the site's overrides and own components,
 and its design tokens. `--json` prints everything, with every component's
 arguments, editor hints and example, for tools and the visual editor.
 
+## engine generate
+
+```sh
+engine generate type|route|form|mailer|handler|job|app <name> [fields...] [--force] [--dry-run]
+```
+
+Scaffolds a content type (with its templates, routes and migration), a
+page, a form, a mail, or, in an [app crate](/docs/app-crates/), an HTTP
+handler or a job with tests; `generate app` makes the site its own Rust
+crate. Existing files are refused unless `--force`; `--dry-run` lists
+what would be written. See [generators and routes](/docs/generators/).
+
+## engine routes
+
+```sh
+engine routes [--site <folder>] [--json]
+```
+
+Lists every route: the site's pages with method, render mode, template,
+source and the cache tags of the last build, the app crate's handlers (run
+it with the site's own binary), form endpoints and the engine's own
+endpoints. See [generators and routes](/docs/generators/#engine-routes).
+
 ## Database commands (cms and app presets)
 
 These exist in engines built with the `cms` or `app` preset (each with the
@@ -170,6 +199,10 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine types list` | show types, fields, blocks and vocabularies |
 | `engine migrate [--status]` | apply pending engine and site migrations |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
+| `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
+| `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
+| `engine db seed` | run `seed/*.toml`, `seed/*.sql` and the app crate's seed functions (safe to run again) |
+| `engine db fixtures load [name] [--force]` / `list` | migrate and load `fixtures/<name>/` into a fresh database |
 | `engine content list <type> [--all] [--order o] [--limit n]` | list items |
 | `engine content show <type> [<id or slug>]` | print one item as JSON |
 | `engine content create <type> --set f=v... [--slug s] [--publish]` | create an item |

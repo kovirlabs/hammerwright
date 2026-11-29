@@ -412,3 +412,79 @@ async fn schedules_enqueue_once_per_interval_across_processes() {
     db.close().await;
     t.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn merged_jobs_batch_until_they_run() {
+    let Some((t, db)) = setup("merged_jobs_batch_until_they_run").await else {
+        return;
+    };
+    let jobs = Jobs::new(db.clone());
+    let later = engine_jobs::Enqueue {
+        delay: Duration::from_secs(3600),
+        ..Default::default()
+    };
+    let items = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let a = jobs
+        .enqueue_merged(
+            "test.set",
+            "keys",
+            &items(&["a", "b"]),
+            json!({ "x": 1 }),
+            later.clone(),
+        )
+        .await
+        .unwrap();
+    let b = jobs
+        .enqueue_merged(
+            "test.set",
+            "keys",
+            &items(&["b", "c"]),
+            json!({ "x": 2 }),
+            later.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a, b, "a queued job takes the new items");
+    let j = jobs.job(a).await.unwrap().unwrap();
+    assert_eq!(j.payload, json!({ "x": 1, "keys": ["a", "b", "c"] }));
+    // Concurrent callers never lose an item (some may make a job of
+    // their own).
+    let mut tasks = Vec::new();
+    for i in 0..20 {
+        let jobs = jobs.clone();
+        let later = later.clone();
+        tasks.push(tokio::spawn(async move {
+            jobs.enqueue_merged("test.set", "keys", &[format!("k{i}")], json!({}), later)
+                .await
+                .unwrap()
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let all: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT jsonb_array_elements_text(payload->'keys') FROM engine_jobs
+         WHERE kind = 'test.set'",
+    )
+    .fetch_all(pool(&db))
+    .await
+    .unwrap();
+    for i in 0..20 {
+        assert!(all.contains(&format!("k{i}")), "k{i} lost");
+    }
+    // A job that has run (a retry waits) is left alone: a new one is made.
+    sqlx::query("UPDATE engine_jobs SET attempts = 1 WHERE kind = 'test.set'")
+        .execute(pool(&db))
+        .await
+        .unwrap();
+    let c = jobs
+        .enqueue_merged("test.set", "keys", &items(&["z"]), json!({}), later)
+        .await
+        .unwrap();
+    assert_ne!(c, a);
+    assert_eq!(
+        jobs.job(c).await.unwrap().unwrap().payload,
+        json!({ "keys": ["z"] })
+    );
+    t.cleanup().await;
+}

@@ -24,13 +24,15 @@ not compiled at all.
 | `engine-admin` | `admin`, `workflow`, `visual-editor` | the server-rendered admin (minijinja + bundled htmx), review and preview, and the visual editor (its Svelte + Tiptap bundle built from `editor/` and embedded) |
 | `engine-forms` | `forms` | form definitions, validation, submissions, spam guard, Forms components |
 | `engine-jobs` | `jobs` | the Postgres job queue (`SKIP LOCKED`), leases, schedules |
+| `engine-cdn` | `jobs` | CDN purge by tag: the `CdnPurger` trait, the webhook purger, purges batched and rate-limited through the job queue |
 | `engine-mail` | `mail` | SMTP through lettre, mail templates, sending from jobs |
 | `engine-media` | `media` | uploads checked by content, metadata stripping, variants, `/media/` |
 | `engine-search` | `search` | PostgreSQL `tsvector` full-text search, search components |
 | `engine-api` | `api` | the JSON API for content types, scoped tokens |
 | `engine-s3` | `s3` | the S3-compatible publish target (SigV4), CDN invalidation (CloudFront, Google Cloud CDN), public media copies |
 | `engine-payments` | `payments` | provider trait, Stripe and fake providers, webhooks, orders, cart, Commerce components (Postgres only) |
-| `engine-cli` | — | the `engine` binary: commands, feature wiring, the server |
+| `engine-realtime` | `realtime` | live regions: server-sent events at `/_engine/live`, an in-memory fan-out fed by the change feed and `NOTIFY engine_realtime`, the `live_region` component |
+| `engine-cli` | — | the `engine` binary and the App crate API (`engine_cli::App`, a library): commands, feature wiring, the server |
 
 Single sign-on (`oidc`) is a module of `engine-auth` behind its `oidc`
 feature. Templates are minijinja only; an `askama` compiled-template path
@@ -152,8 +154,14 @@ that the default build contains no database code.
 - **Components**: any built-in `components/<name>.html` can be overridden by
   a site's `templates/components/<name>.html`.
 
-There are no runtime plugins; extending Hammerwright means a crate and a
-feature.
+- **App crates** (`engine_cli::App`): a site crate's own binary registers
+  HTTP handlers, named queries, job handlers, publish and form hooks,
+  embedded migrations and commands; resolved at startup into the same
+  router, extension list, worker table and listeners (see
+  [App crates](/docs/app-crates/)).
+
+There are no runtime plugins; extending Hammerwright means a crate (an
+engine feature, or a site's app crate).
 
 ## Security
 

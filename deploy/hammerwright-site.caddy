@@ -5,9 +5,46 @@
 # Caddyfile.publish (plain HTTP on localhost) and Caddyfile.tls (the HTTPS
 # front door). Env: OUTPUT (output folder inside the site mounted at
 # /srv/site, `public`), ENGINE_UPSTREAM (where `engine serve` listens,
-# 127.0.0.1:4400).
+# 127.0.0.1:4400), HAMMERWRIGHT_CDN (`on` with `[cache.cdn] enabled` in
+# site.toml: published pages get their surrogate keys; default `off`).
+
+# Behind a CDN (DECISIONS.md, "Surrogate keys and purge by tag"): a
+# published page's surrogate keys and shared-cache lifetime, read without
+# asking the engine from the marker it wrote beside the output,
+# .engine-keys/<file>/#<Surrogate-Key>#<CDN-Cache-Control>/<Cache-Tag>
+# (one glob of a folder holding only that marker; `#` is never in a URL
+# path). Chosen when Caddy reads its configuration, by HAMMERWRIGHT_CDN:
+# `off` adds nothing to a request.
+(hammerwright_cdn_off) {
+}
+(hammerwright_cdn_on) {
+	@keyed file {
+		root /srv/site/{$OUTPUT:public}/.engine-keys
+		try_files "{path}index.html/#*/*" "{path}/index.html/#*/*" "{path}/#*/*"
+	}
+	map {http.matchers.file.relative} {hw_surrogate_key} {hw_shared_cache} {hw_cache_tag} {
+		~#([^#/]*)#([^#/]*)/([^/]*)$ "${1}" "${2}" "${3}"
+	}
+	header @keyed {
+		Surrogate-Key {hw_surrogate_key}
+		Cache-Tag {hw_cache_tag}
+		CDN-Cache-Control {hw_shared_cache}
+		Surrogate-Control {hw_shared_cache}
+	}
+}
+
 (hammerwright_site) {
 	root * /srv/site/{$OUTPUT:public}
+
+	# Live regions' event streams (the `realtime` feature): straight to the
+	# engine, each event passed on as it comes; never compressed, which
+	# would hold events back. First, so no other handle takes it.
+	@live path /_engine/live
+	handle @live {
+		reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400} {
+			flush_interval -1
+		}
+	}
 
 	# Dotfiles (.engine-manifest.json, temp files of atomic writes) are never
 	# served. A `handle` of its own: `handle` blocks run before `respond` in
@@ -58,6 +95,7 @@
 	handle @published {
 		header @hashed Cache-Control "public, max-age=31536000, immutable"
 		header @unhashed Cache-Control "no-cache"
+		import hammerwright_cdn_{$HAMMERWRIGHT_CDN:off}
 		file_server {
 			precompressed br gzip
 		}

@@ -191,6 +191,24 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-db-sleep.sh
 
+  # v0.8 acceptance: a generated app crate with its own handler, job and
+  # mailer passes its tests (the test client, on PostgreSQL) and serves on
+  # PostgreSQL alone, its mail delivered to Mailpit, nothing else holding
+  # data (scripts/check-app-acceptance.sh; DECISIONS.md, "v0.8
+  # acceptance"). It builds the app preset engine for the generated crate,
+  # so it runs here, beside the other heavy checks, not in ci.yml.
+  app-acceptance:
+    name: v0.8 acceptance (generated app on PostgreSQL alone)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-app-acceptance.sh
+
   queries:
     name: statement catalogue (PostgreSQL)
     needs: test-postgres

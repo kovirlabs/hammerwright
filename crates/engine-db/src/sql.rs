@@ -37,14 +37,18 @@ impl Sql {
     }
 
     /// Start a query with this statement.
+    #[track_caller]
     pub fn q(&'static self) -> Query<'static> {
         Query {
             text: Cow::Borrowed(self.text),
             args: Vec::new(),
+            name: Some(Cow::Borrowed(self.name)),
+            caller: std::panic::Location::caller(),
         }
     }
 
     /// Start a query with this statement and its first argument.
+    #[track_caller]
     pub fn bind(&'static self, a: impl Into<Arg>) -> Query<'static> {
         self.q().bind(a)
     }
@@ -169,13 +173,56 @@ impl From<Vec<String>> for Arg {
 pub struct Query<'a> {
     text: Cow<'a, str>,
     args: Vec<Arg>,
+    /// For `engine dev`'s query log: the statement's catalogue name (or
+    /// what ran it) and where in Rust the query was made.
+    name: Option<Cow<'static, str>>,
+    caller: &'static std::panic::Location<'static>,
 }
 
 /// A query whose SQL is built at run time.
+#[track_caller]
 pub fn query<'a>(sql: impl Into<Cow<'a, str>>) -> Query<'a> {
     Query {
         text: sql.into(),
         args: Vec::new(),
+        name: None,
+        caller: std::panic::Location::caller(),
+    }
+}
+
+// ----- engine dev's query log ------------------------------------------------
+
+/// A query being timed for `engine dev` (`None` otherwise: one atomic load,
+/// nothing else, see `engine_core::dev`).
+struct Timed {
+    log: std::sync::Arc<engine_core::dev::RequestLog>,
+    sql: String,
+    name: Option<Cow<'static, str>>,
+    caller: &'static std::panic::Location<'static>,
+    start: std::time::Instant,
+}
+
+fn timed(q: &Query<'_>) -> Option<Timed> {
+    let log = engine_core::dev::current()?;
+    Some(Timed {
+        log,
+        sql: q.text.to_string(),
+        name: q.name.clone(),
+        caller: q.caller,
+        start: std::time::Instant::now(),
+    })
+}
+
+fn done<T>(t: Option<Timed>, r: &Result<T, sqlx::Error>, rows: impl FnOnce(&T) -> u64) {
+    if let Some(t) = t {
+        t.log.record(engine_core::dev::QueryRecord {
+            sql: t.sql,
+            name: t.name,
+            caller: Some(t.caller),
+            duration: t.start.elapsed(),
+            rows: r.as_ref().ok().map(rows),
+            error: r.as_ref().err().map(|e| e.to_string()),
+        });
     }
 }
 
@@ -451,7 +498,7 @@ macro_rules! dispatch {
     ($self:ident, $ex:ident, |$q:ident, $x:ident| $body:expr) => {{
         let mut ex = $ex;
         let ex = ex.ex();
-        let Query { text, args } = $self;
+        let Query { text, args, .. } = $self;
         match ex {
             // On the pool, a query whose connection turns out to be broken
             // (a database restart) runs again on a fresh one when that is
@@ -592,29 +639,48 @@ impl<'a> Query<'a> {
 }
 
 impl Query<'_> {
+    /// Name the query for `engine dev`'s query log (what ran it, when it
+    /// is not a catalogue statement).
+    pub fn named(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     /// Run a statement; returns the number of rows affected.
     pub async fn execute(self, ex: impl Exec) -> Result<u64, sqlx::Error> {
-        dispatch!(self, ex, |q, x| {
+        let t = timed(&self);
+        let r = dispatch!(self, ex, |q, x| {
             Ok(sqlx::query_with(q.0, q.1).execute(x).await?.rows_affected())
-        })
+        });
+        done(t, &r, |n| *n);
+        r
     }
 
     pub async fn fetch_all<T: FromRow>(self, ex: impl Exec) -> Result<Vec<T>, sqlx::Error> {
-        dispatch!(self, ex, |q, x| sqlx::query_as_with::<_, T, _>(q.0, q.1)
+        let t = timed(&self);
+        let r = dispatch!(self, ex, |q, x| sqlx::query_as_with::<_, T, _>(q.0, q.1)
             .fetch_all(x)
-            .await)
+            .await);
+        done(t, &r, |v| v.len() as u64);
+        r
     }
 
     pub async fn fetch_optional<T: FromRow>(self, ex: impl Exec) -> Result<Option<T>, sqlx::Error> {
-        dispatch!(self, ex, |q, x| sqlx::query_as_with::<_, T, _>(q.0, q.1)
+        let t = timed(&self);
+        let r = dispatch!(self, ex, |q, x| sqlx::query_as_with::<_, T, _>(q.0, q.1)
             .fetch_optional(x)
-            .await)
+            .await);
+        done(t, &r, |v| v.is_some() as u64);
+        r
     }
 
     pub async fn fetch_one<T: FromRow>(self, ex: impl Exec) -> Result<T, sqlx::Error> {
-        dispatch!(self, ex, |q, x| sqlx::query_as_with::<_, T, _>(q.0, q.1)
+        let t = timed(&self);
+        let r = dispatch!(self, ex, |q, x| sqlx::query_as_with::<_, T, _>(q.0, q.1)
             .fetch_one(x)
-            .await)
+            .await);
+        done(t, &r, |_| 1);
+        r
     }
 
     /// The first column of the one row.
@@ -639,17 +705,23 @@ impl Query<'_> {
 
     /// Rows with columns decoded by name ([`Row::get`]).
     pub async fn rows(self, ex: impl Exec) -> Result<Vec<Row>, sqlx::Error> {
-        dispatch!(self, ex, |q, x| {
+        let t = timed(&self);
+        let r = dispatch!(self, ex, |q, x| {
             let rows = sqlx::query_with(q.0, q.1).fetch_all(x).await?;
             Ok(rows.into_iter().map(Row).collect())
-        })
+        });
+        done(t, &r, |v: &Vec<Row>| v.len() as u64);
+        r
     }
 
     pub async fn row_opt(self, ex: impl Exec) -> Result<Option<Row>, sqlx::Error> {
-        dispatch!(self, ex, |q, x| {
+        let t = timed(&self);
+        let r = dispatch!(self, ex, |q, x| {
             let row = sqlx::query_with(q.0, q.1).fetch_optional(x).await?;
             Ok(row.map(Row))
-        })
+        });
+        done(t, &r, |v| v.is_some() as u64);
+        r
     }
 }
 
@@ -683,4 +755,109 @@ pub async fn check(db: &Db, sql: &str) -> Result<(), sqlx::Error> {
         .prepare(sql_text(sql).into_sql_str())
         .await
         .map(|_| ())
+}
+
+// ----- the console -------------------------------------------------------------
+
+/// What one statement of console input gave: its columns and rows (values
+/// as PostgreSQL prints them, `None` for `NULL`), or the rows it changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// Empty for a statement that returns no rows.
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub rows_affected: u64,
+}
+
+/// Run `engine console` input on a held connection, as `psql` does: the
+/// simple query protocol (several statements allowed; every value in
+/// PostgreSQL's text form, whatever its type), one [`Outcome`] per
+/// statement. The connection keeps its session (`SET`, temporary tables,
+/// an open transaction) between calls.
+///
+/// `read_only`: the input must be one statement (it is prepared first,
+/// which PostgreSQL refuses for several), and it runs in a `READ ONLY`
+/// transaction that is rolled back, so it cannot change data or end that
+/// transaction early.
+pub async fn console(
+    conn: &mut Conn,
+    sql: &str,
+    read_only: bool,
+) -> Result<Vec<Outcome>, sqlx::Error> {
+    use sqlx::{Executor as _, Row as _, SqlSafeStr as _, ValueRef as _};
+    if conn.conn.is_none() {
+        conn.conn = Some(pg_checkout(&conn.pool, &conn.health).await?);
+    }
+    let c = &mut **conn.conn.as_mut().expect("just filled");
+    let text = sql.trim().trim_end_matches(';').trim();
+    if read_only {
+        c.prepare(sql_text(text).into_sql_str()).await?;
+        sqlx::raw_sql(sql_text("BEGIN READ ONLY"))
+            .execute(&mut *c)
+            .await?;
+    }
+    let mut out = Vec::new();
+    let mut cur = Outcome {
+        columns: Vec::new(),
+        rows: Vec::new(),
+        rows_affected: 0,
+    };
+    let result = {
+        let stream = sqlx::raw_sql(sql_text(text)).fetch_many(&mut *c);
+        let mut stream = std::pin::pin!(stream);
+        loop {
+            let next =
+                std::future::poll_fn(|cx| futures_core::Stream::poll_next(stream.as_mut(), cx))
+                    .await;
+            match next {
+                None => break Ok(()),
+                Some(Err(e)) => break Err(e),
+                Some(Ok(sqlx::Either::Left(done))) => {
+                    cur.rows_affected = done.rows_affected();
+                    out.push(std::mem::replace(
+                        &mut cur,
+                        Outcome {
+                            columns: Vec::new(),
+                            rows: Vec::new(),
+                            rows_affected: 0,
+                        },
+                    ));
+                }
+                Some(Ok(sqlx::Either::Right(row))) => {
+                    if cur.columns.is_empty() {
+                        cur.columns = row
+                            .columns()
+                            .iter()
+                            .map(|c| sqlx::Column::name(c).to_string())
+                            .collect();
+                    }
+                    let mut values = Vec::with_capacity(row.len());
+                    for i in 0..row.len() {
+                        let v = row.try_get_raw(i)?;
+                        values.push(if v.is_null() {
+                            None
+                        } else {
+                            Some(
+                                v.as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|_| "(not text)".into()),
+                            )
+                        });
+                    }
+                    cur.rows.push(values);
+                }
+            }
+        }
+    };
+    if read_only {
+        let _ = sqlx::raw_sql(sql_text("ROLLBACK")).execute(&mut *c).await;
+    }
+    if result
+        .as_ref()
+        .is_err_and(|e| crate::health::disconnect(e).is_some())
+        && let Some(mut c) = conn.conn.take()
+    {
+        c.close_on_drop();
+    }
+    result.map(|()| out)
 }

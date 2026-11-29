@@ -498,17 +498,29 @@ impl SiteConfig {
             l.blocking_threads,
             l.background_threads,
             l.etag_cache_entries,
+            l.live_subscribers,
         ]
         .contains(&Some(0))
+            || l.live_buffer_kb == Some(0)
         {
             return Err(ConfigError::Invalid(
-                "[limits] thread counts and etag_cache_entries must be at least 1".into(),
+                "[limits] thread counts, etag_cache_entries, live_subscribers and \
+                 live_buffer_kb must be at least 1"
+                    .into(),
             ));
         }
         if self.cache.max_mb == Some(0) || self.cache.fragment_ttl_seconds == 0 {
             return Err(ConfigError::Invalid(
                 "[cache] max_mb and fragment_ttl_seconds must be at least 1".into(),
             ));
+        }
+        self.cache.cdn.check().map_err(ConfigError::Invalid)?;
+        if self.cache.cdn.purge != crate::cdn::PurgeKind::None && !cfg!(feature = "jobs") {
+            warnings.push(
+                "[cache.cdn] purge needs the `jobs` feature (its queue sends the purges); this \
+                 build has none: CDN copies expire after shared_max_age"
+                    .into(),
+            );
         }
         Ok(warnings)
     }

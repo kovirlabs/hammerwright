@@ -6,7 +6,8 @@
 # Used by compose.publish.yml (cms-site) and compose.app.yml (small-app).
 # Env: HAMMERWRIGHT_PORT (listen port, 8791), OUTPUT (output folder inside the
 # mounted site, `public`), ENGINE_UPSTREAM (where `engine serve` listens,
-# 127.0.0.1:4400).
+# 127.0.0.1:4400), HAMMERWRIGHT_CDN (`on`: surrogate keys on published
+# pages, see hammerwright-site.caddy).
 {
 	admin off
 	auto_https off

@@ -18,11 +18,13 @@ pub mod appui;
 pub mod assets;
 pub mod background;
 pub mod builder;
+pub mod cdn;
 #[cfg(test)]
 mod component_tests;
 pub mod components;
 pub mod config;
 pub mod content;
+pub mod dev;
 pub mod features;
 pub mod fragments;
 pub mod host;

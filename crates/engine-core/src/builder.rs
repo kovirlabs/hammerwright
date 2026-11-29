@@ -760,17 +760,27 @@ fn render_parallel(
 ) -> Result<Vec<RenderedRoute>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    // `[cache.cdn]`: each page's surrogate keys beside it, for the front
+    // door (crate::cdn).
+    let cdn = &renderer.config().cache.cdn;
+    let shared_cc = cdn.enabled.then(|| cdn.shared_cache_control());
     let render_one = |route: &Route| -> Result<RenderedRoute> {
         let (html, tags) = renderer
             .render(route)
             .with_context(|| format!("rendering {}", route.path))?;
         write_published(staging, previous, &route.output, html.as_bytes())?;
+        let tags: Vec<String> = tags.into_iter().map(|t| t.to_string()).collect();
+        if let Some(cc) = &shared_cc {
+            let keys = crate::cdn::KeyHeaders::new(&cdn.page_keys(&tags), cc.clone());
+            crate::cdn::write_marker(staging, &route.output, &keys)
+                .with_context(|| format!("writing the surrogate keys of {}", route.path))?;
+        }
         Ok(RenderedRoute {
             path: route.path.clone(),
             output: route.output.clone(),
             template: route.template.clone(),
             mode: route.mode,
-            tags: tags.into_iter().map(|t| t.to_string()).collect(),
+            tags,
             sha256: sha256_hex(html.as_bytes()),
         })
     };

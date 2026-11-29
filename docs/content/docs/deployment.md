@@ -262,8 +262,57 @@ fragments (`[cache] fragment_ttl_seconds`) and are bounded like the file
 ETag cache; a template change starts afresh.
 
 **CDNs.** Hashed files can be cached at the edge for a year. Pages may be
-stored by a CDN too, but revalidated on each request. Purging by cache tag
-(`Surrogate-Key`) is not part of this release.
+stored by a CDN too, but revalidated on each request, unless the site
+turns on `[cache.cdn]` (next section).
+
+## Behind a CDN
+
+With `[cache.cdn] enabled = true` ([settings](/docs/site-config/#cache-cdn))
+every page that is the same for every visitor (published pages, and
+`request` pages served to signed-out visitors without a form) also says:
+
+- `Cache-Tag: c:article,hw:all,i:page:3` and
+  `Surrogate-Key: c:article hw:all i:page:3`: its cache tags as surrogate
+  keys, comma-separated for Cloudflare and Akamai, space-separated for
+  Fastly, Bunny and Varnish. The CDN removes them before the browser
+  sees them, or ignores them.
+- `CDN-Cache-Control` and `Surrogate-Control`: `max-age=60,
+  stale-while-revalidate=60`. Only shared caches read them: a CDN keeps the
+  page for a minute, then serves it while it fetches a new copy.
+  Browsers still get `Cache-Control: no-cache` with the ETag, so a refresh
+  shows an edit at once.
+
+Nothing personal ever carries these headers: signed-in visitors, pages
+with a form token, the admin and account pages and anything that sets a
+cookie stay `private, no-store`. Make the CDN pass requests with the
+`__Host-hammerwright_session` cookie to the origin uncached, as for
+`/admin/*` and `/account/*`.
+
+**Purge by tag.** With `purge = "webhook"`, each publish queues the keys it
+touched (the edited items, their collections) in the job queue; the next
+publishes within `interval_ms` join the same job, which sends them to the
+webhook as `{"tags": [...]}`, `max_keys` per request, one request per
+`interval_ms`, retried with the queue's backoff when the CDN does not
+answer. Publishing never waits for it. A template change or a full build
+purges `hw:all`, which every page carries. The webhook is
+provider-neutral: point it at a small relay that calls your CDN's purge
+API (Cloudflare's takes `{"tags": [...]}` as it is). Without purge, a
+CDN shows an edit within `shared_max_age`; with it, raise `shared_max_age`
+(say to a day).
+
+**Keys.** Tags of `A-Z a-z 0-9 . _ : -` up to 64 bytes are sent as they are;
+any other tag is sent as `h:` and 16 hex digits of its SHA-256, the same in
+headers and purges. To keep a page's list short, an item's tag is left out
+when the page also has its collection's (a purge of an item always
+purges its collection too); a page with very many keys carries its
+collections instead, or `hw:more`, which every purge includes.
+
+**Caddy.** Published files are served by Caddy without asking the engine:
+the engine writes each page's keys into a marker under
+`.engine-keys/` in the output folder (never served), and the shipped
+`hammerwright-site.caddy` copies them into the headers when Caddy runs
+with `HAMMERWRIGHT_CDN=on`. Turn both on together, and run `engine build`
+after changing `[cache.cdn]`. `engine doctor` shows the settings.
 
 ## A bucket and a CDN instead of Caddy
 
