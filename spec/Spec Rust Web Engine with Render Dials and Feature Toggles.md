@@ -230,7 +230,7 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
      - **ARM builds:** `aarch64` binaries are released with the others and run the full test suite.
      - [ ] Ten sites on one Raspberry Pi 5 with NVMe: memory, p50/p99 response time and power at the wall are measured on real hardware and published
      - [ ] Ten sites sharing one PostgreSQL server on a small host: total database memory is measured and published
-   - [ ] A custom app with its own handler, job and mailer is scaffolded, tested and running on PostgreSQL alone (no Redis, no second store)
+   - [x] A custom app with its own handler, job and mailer is scaffolded, tested and running on PostgreSQL alone (no Redis, no second store) (`scripts/check-app-acceptance.sh`, host CI)
 9. **v0.9, agency:** the rest of the Rails and Django toolkit, plus first-class payment gateways.
    - **Internationalisation:** translations, locale-aware dates and numbers, time zones, translated content and URLs.
    - **Model lifecycle:** validations, hooks/signals, data migrations, rollback, outbound webhooks, audit log.

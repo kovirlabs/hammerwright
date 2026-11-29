@@ -70,6 +70,7 @@ scripts/check-caching.sh        # one refresh shows an edit; 304s and cached ass
 scripts/check-front-door.sh     # TLS versions and suites, HTTP/3, HSTS and headers of Caddyfile.tls (Docker)
 scripts/check-memory.sh         # idle memory of the cms preset under its budget (Docker)
 scripts/check-speed.sh          # requests a second above their floors (Docker)
+scripts/check-app-acceptance.sh # v0.8 acceptance: a generated app tested and served on PostgreSQL (Docker)
 cargo deny check && cargo audit # licences, advisories, sources
 ```
 

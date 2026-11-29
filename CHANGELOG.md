@@ -32,6 +32,9 @@ change are in [DECISIONS.md](DECISIONS.md).
   `mailer` (sent and delivered), and in an app crate `type` (items
   published, page and list, no N+1) and `form` (posted from its page);
   `generate app` adds the `testing` dev-dependency.
+- `scripts/check-app-acceptance.sh` (host CI): the v0.8 acceptance check, a
+  generated app crate with its own handler, job and mailer tested and
+  served on PostgreSQL alone, its mail delivered to Mailpit.
 - `engine_jobs::run_pending` (every due job on the calling task),
   `engine_db::testing::TestDb::cleanup_blocking`,
   `engine_cli::fixtures::FixtureDb::fresh`.

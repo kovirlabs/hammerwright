@@ -4699,6 +4699,44 @@ Roadmap v0.8, "Developer experience": "a test client and factories".
   out), JavaScript (the browser checks cover pages in Chromium), events
   from other processes.
 
+### v0.8 acceptance (2026-11-28)
+Spec, v0.8: "A custom app with its own handler, job and mailer is
+scaffolded, tested and running on PostgreSQL alone (no Redis, no second
+store)".
+- **`scripts/check-app-acceptance.sh`** does it from nothing, in
+  `target/acceptance-work`: `engine new --preset app`, `engine generate
+  app` (this checkout, `app` features), `generate handler signup --method
+  post`, `generate job signup.welcome email:string`, `generate mailer
+  welcome`, `generate type note` and `generate form contact`; then wires
+  them (the handler queues the job, the job sends the mail: two small
+  edits the script makes, as a developer would) and adds a test of that
+  chain written with the test client. In the generated crate: `cargo fmt
+  --check`, `clippy -D warnings`, `cargo test` (every generated test plus
+  the chain's, on throwaway databases on `wrought-test-postgres`; a skipped
+  test fails the check). Then the crate's own binary migrates, builds and
+  serves on a throwaway database, a signup is posted over HTTP and the
+  welcome mail must reach Mailpit (`wrought-test-mailpit`; nothing leaves
+  the machine).
+- **"PostgreSQL alone" is checked three ways:** the crate's dependency
+  tree has no client of another store (Redis, Memcached, Kafka, AMQP,
+  MongoDB, SQLite, embedded key-value stores, search servers) and does
+  have `sqlx-postgres`; nothing in its configuration or code names one,
+  nor the environment; and while it serves, the process's only TCP
+  connections are to PostgreSQL and the SMTP sink (plus the check's own
+  request), and it listens on its port only.
+- **Where it runs:** host CI (`host.yml`, job `app-acceptance`): it builds
+  the app preset engine once more for the generated crate (its own target
+  folder, `target/acceptance`, kept between runs: about six minutes cold on
+  this 24-thread machine, under a minute warm) and needs Docker for
+  Mailpit, like the other host checks; too heavy for every pull request.
+- **What it found on the way:** a job's `cx.mailer` was decided when the
+  handlers were registered (`configured()` then), so the test client's
+  capture, set after, gave jobs no mailer; it is asked per job now (one
+  atomic read). And the generated sample payload for a field named
+  `email` is an address now (the job's own test failed once the job sent
+  mail to `"x"`).
+- **Result:** passes on this machine; the spec's checkbox is ticked.
+
 ### A shutdown that waited for the disk; doctests on a `noexec` /tmp (2026-11-28)
 - **`shutdown_finishes_or_releases_running_jobs` (engine-jobs) took over
   its 5 s bound once under full-suite load.** The bound is right: with a
