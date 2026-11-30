@@ -4937,3 +4937,37 @@ The owner offered a new repository for the load balancer.
 - **CDNs:** the v0.8 `CdnPurger` trait stays provider-neutral, and Bunny and Cloudflare become adapters behind it with setup, rules and analytics. v1.5's "several CDN providers" now points to v1.7.
 - **MCP:** the admin, CLI, API and MCP tools must be thin layers over the same operations, so an assistant can do nothing a person with the same role cannot. Approvals, the audit log (v0.9) and scoped tokens (v1.3) carry the safety. The instruction sets are tested on a local open-weight model as well as a hosted one, because the owner wants local models to work.
 - **Numbering:** added as v1.7 and v1.8 after the existing v1.1–v1.6 so earlier references stay valid; the section already says the order can change with demand. Later gateways moved to item 19.
+
+### More of the roadmap: suggested gaps and self-healing (owner, 2026-11-29)
+
+The owner accepted every gap suggested on 2026-11-29 ("I like all of these ideas... even if they go into v2.x") and asked what self-healing would include. Where each went:
+- **v0.9:** organisations and teams, account security (passkeys, credential-stuffing protection, breached-password refusal against a local hash list, a proof-of-work bot challenge), upload scanning and moderation, mail deliverability, notifications, and SEO and sharing. They come before v1.0 so the proving ground's members app can exercise them under load. v1.0 adds no features.
+- **v1.0:** energy per thousand requests is measured in the proving ground.
+- **v1.1:** self-healing. It extends what v0.8 already does on one host: database reconnects, the form spool, published fallbacks, start on demand and job release. It belongs with high availability because the same checks drive failover.
+  - **Rules:** every fix is audited, fixes are rate-limited, and the system escalates to a person when a fix fails. Fixes that could lose data need approval.
+- **v1.3:** an OAuth 2.1 authorisation server, which v1.8's remote MCP needs.
+- **v1.4:** search by meaning with pgvector, which keeps one database; AI help for editors, always accepted by a person; and real-user Core Web Vitals.
+- **v1.5:** status pages, energy and cost per site, and preview environments per change.
+- **v1.6:** full export in an open format, and opt-in crash reports.
+- **v2.x:** video streaming, and sales tax and VAT.
+
+### Compartments: a broken feature never takes the site down (owner, 2026-11-29)
+
+The owner wants the stack to work like the Apollo guidance software: "everything has a small compartmentalized job it does fast, super well, and predictably". Any feature that is not the heart of web serving should be able to fail while the engine still serves, without the WordPress failure where one fault stops PHP rendering the whole site. This is now a Goal.
+- The v0.9 "Compartments" block makes it concrete: per-feature fault isolation, bulkheads, circuit breakers, starting degraded, fixed priorities, and visible state.
+- It is checked by a CI fault-injection suite that breaks each feature in turn.
+- It is scheduled as the second v0.9 task, straight after the model lifecycle, so every later feature is built inside a compartment instead of being retrofitted.
+- v1.1 self-healing builds on it: the compartments contain faults, and self-healing repairs them.
+
+### The control room: admin access as the capsule (owner, 2026-11-29)
+
+The owner: the admin sign-in and admin panel "are like the space capsule". They must stay accessible while the system sheds low-priority work, so people can get in during a crisis or an attack and "make things whole again", with "levers that can manually control the ship" when self-healing is not enough.
+- **Priority:** the control room shares the top priority with published pages and has reserved capacity that is never shed.
+- **Content editing stays separate:** it is still a compartment with a lower priority. A struggling system keeps the controls even when it stops taking edits.
+- **Shell access:** `engine control` and a break-glass one-time link from a host shell work with the database down.
+- **The levers:** recorded in the v0.9 "Compartments" block. Those for later milestones join as they land.
+- **Manual over automatic:** operators can pause the automation, and automation never undoes an operator's change while it is paused.
+
+### Names and vocabulary: forged in a flight-grade craft (owner, 2026-11-29)
+
+The owner considered a space-themed name and decided to keep Hammerwright, with the space idea in the vocabulary instead. Hammerwright is "the place the web is forged, but it's done in a spaceship Ingotyard". The product is durable, and it is forged with and within a highly resilient and predictable craft. The spec's "Names and vocabulary" section sets the rule: forge words for making, flight words for running and safety, used only where the analogy is exact, each with its plain meaning first. Reasons for not renaming: crowded space names (Rocket, Apollo, Gemini, Artemis, Astro's "Houston"); a third rename after the repo and crates.io changes; and the reputation comes from behaviour, not the name.
