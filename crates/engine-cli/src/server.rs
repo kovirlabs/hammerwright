@@ -1303,18 +1303,22 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                                 crate::compartments::health_text(&reg, ok, detail),
                             );
                         }
-                        let (parts, all_up) = crate::compartments::health(&reg, detail);
+                        // Anyone else (a load balancer, a visitor) gets the
+                        // status alone: which features exist and which are
+                        // struggling is for the operators.
                         #[allow(unused_mut)]
                         let mut body = serde_json::json!({
                             "status": if ok { "ok" } else { "degraded" },
-                            "features": if all_up { "up" } else { "degraded" },
                         });
-                        if let Some(m) = parts.as_object() {
-                            for (k, v) in m {
-                                body[k] = v.clone();
-                            }
-                        }
                         if detail {
+                            let (parts, all_up) = crate::compartments::health(&reg);
+                            body["features"] =
+                                serde_json::json!(if all_up { "up" } else { "degraded" });
+                            if let Some(m) = parts.as_object() {
+                                for (k, v) in m {
+                                    body[k] = v.clone();
+                                }
+                            }
                             body["database"] = serde_json::json!({
                                 "up": st.up,
                                 "down_for_s": st.down_for.map(|d| d.as_secs_f64()),

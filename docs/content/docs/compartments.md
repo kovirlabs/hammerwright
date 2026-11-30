@@ -145,7 +145,8 @@ nothing.
 
 ## Seeing the state
 
-The health endpoint lists each compartment as `up`, `degraded` or `off`:
+For the operators, the health endpoint lists each compartment as `up`,
+`degraded` or `off`:
 
 ```sh
 curl -s http://127.0.0.1:4400/_engine/health
@@ -156,10 +157,13 @@ Its `status` still follows the database alone: a site with one feature
 off is a working site, so a load balancer should keep sending it
 traffic. `features` is `degraded` when any compartment is not up.
 
-Anyone gets the states. A caller on the same machine that did not come
-through a proxy, or one with the `ENGINE_HEALTH_TOKEN` bearer token,
-also gets each one's reason, shares, work in flight and the shedding
-readings.
+Only a caller on the same machine that did not come through a proxy, or
+one with the `ENGINE_HEALTH_TOKEN` bearer token, gets the compartments:
+their states, reasons, shares, work in flight and the shedding readings
+(and `features`). Anyone else, a load balancer included, gets the status
+alone (`{"status":"ok"}`), in JSON and in `?format=text`: which features
+a site has and which are struggling would tell an attacker where to
+push.
 
 Every state change is written to the audit log, with `engine` as the
 source and `compartment` as the type:

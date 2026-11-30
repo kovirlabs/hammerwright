@@ -5130,12 +5130,17 @@ wiring is `engine-cli/src/compartments.rs` and `server.rs`.
   such as the speed guard's 32 connections keeps a deep but draining
   queue, which is not overload. `Registry::set_shed_floor` is the manual
   lever. Shed pages with a published copy get the copy.
-- **Visible.** The health endpoint lists each compartment's state (for
-  anyone) and its reason, shares, work in flight and the shedding readings
-  (for the local or token caller); `?format=text` is a plain-text form.
-  Its `status` still follows the database alone: a site with one feature
-  off is working, and a load balancer must not pull it; `features` says
-  `degraded`. Each state change goes to the audit log (`engine` /
+- **Visible.** The health endpoint lists each compartment's state, its
+  reason, shares, work in flight and the shedding readings, and
+  `features` (`degraded` when one is not up), for a local caller or one
+  with the health token only; `?format=text` is a plain-text form, under
+  the same rule. Anyone else (a load balancer is one) gets `status`
+  alone, as before this task: the state of each feature would tell an
+  attacker which features exist and which are struggling (owner,
+  2026-11-30, after `tests/outage.rs` caught the first version, which
+  listed the states for anyone). `status` still follows the database
+  alone: a site with one feature off is working, and a load balancer must
+  not pull it. Each state change goes to the audit log (`engine` /
   `compartment`, actions `degrade`, `recover`, `switch_off`, the reason in
   the note; `audit::record_engine`, written off the request path) and to
   `.engine/compartments.json`, which `engine doctor` reads beside each

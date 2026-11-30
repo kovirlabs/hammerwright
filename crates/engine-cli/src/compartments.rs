@@ -163,42 +163,38 @@ pub(crate) fn migration_starter(db: &Db, site: &Path, c: Compartment) -> Starter
     })
 }
 
-/// The compartments in the health endpoint: each one's state for anyone,
-/// with the reasons, shares and shedding readings for callers allowed the
-/// detail.
-pub(crate) fn health(reg: &Registry, detail: bool) -> (Json, bool) {
+/// The compartments in the health endpoint, for a caller allowed the
+/// detail (local, or with the health token): each one's state, reason and
+/// shares, and the shedding readings. Anyone else gets the status alone.
+pub(crate) fn health(reg: &Registry) -> (Json, bool) {
     let snapshot = reg.snapshot();
     let all_up = snapshot
         .iter()
         .all(|s| s.state == engine_core::compartments::State::Up);
-    let body = if detail {
-        json!({
-            "compartments": snapshot,
-            "shedding": reg.pressure(),
-        })
-    } else {
-        let states: serde_json::Map<String, Json> = snapshot
-            .iter()
-            .map(|s| (s.name.to_string(), json!(s.state.name())))
-            .collect();
-        json!({ "compartments": states })
-    };
+    let body = json!({
+        "compartments": snapshot,
+        "shedding": reg.pressure(),
+    });
     (body, all_up)
 }
 
 /// The health report as plain text (`/_engine/health?format=text`): one
-/// line per compartment, for a terminal or a screen reader.
+/// line per compartment, for a terminal or a screen reader. Without the
+/// detail (not local, no token) only the status line.
 pub(crate) fn health_text(reg: &Registry, db_up: bool, detail: bool) -> String {
-    let mut out = format!(
-        "status: {}\ndatabase: {}\n",
-        if db_up { "ok" } else { "degraded" },
+    let mut out = format!("status: {}\n", if db_up { "ok" } else { "degraded" });
+    if !detail {
+        return out;
+    }
+    out.push_str(&format!(
+        "database: {}\n",
         if db_up { "up" } else { "unavailable" }
-    );
+    ));
     let p = reg.pressure();
     out.push_str(&format!("shedding level: {} of 4\n", p.level));
     for s in reg.snapshot() {
         out.push_str(&format!("{}: {}", s.name, s.state.name()));
-        if detail && let Some(r) = &s.reason {
+        if let Some(r) = &s.reason {
             out.push_str(&format!(" ({r})"));
         }
         out.push('\n');

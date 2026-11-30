@@ -30,7 +30,8 @@ change are in [DECISIONS.md](DECISIONS.md).
     pages rendered per request, then sign-in are refused; published files
     and health never are.
   - **Visible:** `/_engine/health` lists each compartment (`?format=text`
-    too), `engine doctor` prints their shares and last states, and each
+    too) for a local caller or one with the health token; anyone else
+    gets the status alone. `engine doctor` prints their shares and last states, and each
     change is in the audit log.
   - **Fault-injection suite:** `scripts/check-compartments.sh` (and a
     `host` CI job) breaks each compartment with a panic, a database error,
