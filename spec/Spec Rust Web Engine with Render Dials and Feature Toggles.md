@@ -10,6 +10,7 @@ One open source Rust engine serves both static sites and full web apps. Each rou
 - **Fast reads by default:** published pages are files on disk served by any web server; dynamic routes render in milliseconds.
 - **Community owned:** permissive licence, open governance, no required cloud service or vendor.
 - **Runs anywhere:** a single binary, plus PostgreSQL for the database features; fine on a Raspberry Pi or a Proxmox VM.
+- **Compartments: a broken feature never takes the site down, and people can always get in.** Modelled on the Apollo guidance computer, where every job was small, did one thing fast and predictably, and ran under a fixed priority. When the computer was overloaded during the landing (the 1202 alarms), it dropped low-priority work and kept flying. Serving published pages is the heart and depends on nothing else. Every other feature (sign-in, editing, forms, payments, search, live updates, mail, a single page's template) is a compartment that can fail on its own. While it is broken the rest of the site keeps serving, and that feature answers with a clear "temporarily unavailable". Unlike a PHP site, where one fatal error can blank every page, no single fault stops the site. The control room (admin sign-in and the operator controls) is the capsule: it has reserved capacity, is never shed, and lets people take manual control when automation is not enough. Decided 2026-11-29; the rules are under v0.9, "Compartments".
 
 Non-goals (for now): a JavaScript front-end framework, a freeform visual page builder (the visual editor below is block-based), multi-region clustering.
 
@@ -56,6 +57,28 @@ Features are Cargo features, and each one adds routes, tables and admin screens 
 | `realtime` | Live regions: server-sent events driven by the change feed and cache tags, NOTIFY between engine processes | `db` |
 
 Presets bundle common sets: `static` (core only), `cms` (content, publish, admin, workflow, media), `app` (cms plus auth, roles, forms, jobs, mail, api, realtime).
+
+## Names and vocabulary
+
+Decided 2026-11-29. Hammerwright is where the web is forged; Ingotyard is the craft it is forged in, a highly resilient and predictable one, like a spacecraft. The product is durable because it is made in, and run by, a system that behaves like flight software.
+
+- **Forge words for making:**
+  - Hammerwright (the engine) and its work: building, publishing, templates, components ("forged" output).
+  - The brand stays in this register; no space names for products or crates.
+- **Flight words for running and safety:**
+  - Ingotyard (the stack) and the operating side use them, where the analogy is exact:
+    - compartments (features that fail alone);
+    - the control room (operator sign-in and levers);
+    - manual override (pausing automation);
+    - break-glass (emergency access);
+    - preflight (the checks before a deploy: `engine doctor`, TagCheck, the speed guard);
+    - go/no-go (release gates);
+    - telemetry (health and metrics);
+    - the flight recorder (the audit log);
+    - abort modes (read-only and published-files-only).
+  - The docs page "Built like flight software" explains them.
+- **The picture:** a flying juggernaut, a heavy, iron, industrial craft. Its great bay is Ingotyard, where the web is forged. Its control room is a clean, orderly flight deck of gauges, status lights and graphs, like a foundry's control room. The brand art and docs follow the iron outside; the admin and control room follow the calm flight deck.
+- **Plain first:** every term is introduced with its plain meaning ("the control room, the admin's operator panel") and command names stay plain. Use a metaphor only where it explains; never rename a plain thing just to fit the theme.
 
 ## Architecture
 
@@ -235,15 +258,115 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
    - **Internationalisation:** translations, locale-aware dates and numbers, time zones, translated content and URLs.
    - **Model lifecycle:** validations, hooks/signals, data migrations, rollback, outbound webhooks, audit log.
    - **Contrib set:** RSS/Atom feeds, redirects manager, flash messages, admin list filters, bulk actions and inline editing, CSV import/export, object-level permissions.
+   - **Compartments (graceful degradation).** The owner's rule from the Goals, made concrete and tested. It is done early in v0.9 so every later feature is built inside it.
+     - **Isolation:**
+       - A panic, error or timeout in one feature's handler, hook, job or template ends that request or job only, never the process.
+       - A template that fails to render keeps its last good published copy and is reported; the rest of a build or publish carries on.
+     - **Bulkheads:**
+       - Each feature has its own share of the database pool, its own job workers and queue, and its own deadlines and memory caps.
+       - One feature that is slow or stuck cannot use up the connections, threads or memory others need.
+     - **Circuit breakers per feature:**
+       - Repeated failures mark a feature as degraded.
+       - Its routes then answer quickly with a styled "temporarily unavailable" page (or a JSON error) instead of piling up.
+       - It is probed and brought back automatically when it recovers.
+     - **Start degraded, not down:** a feature that cannot start (a missing payment key, a failing migration of its own, an unreachable service) is left switched off and reported by `engine doctor` and the health endpoint. The engine and every other feature still start.
+     - **Priorities like the guidance computer:** work has fixed priorities, in order:
+       1. published pages and the control room (below);
+       2. health;
+       3. sign-in for visitors;
+       4. pages rendered per request;
+       5. content editing;
+       6. background jobs.
+       Under overload the lowest priorities are shed first and the highest are always served.
+     - **The control room: the capsule.** Admin sign-in and the operator controls must stay reachable when everything else struggles: overload, a failing feature, or an attack. People can then get in and put things right by hand when self-healing does not. It is the Apollo P66 idea, where the crew took manual control of the landing.
+       - **An instrument panel, like a foundry's control room:**
+         - a status light for each compartment (up, degraded, off);
+         - gauges for the database pool, memory, disk, the job queue and the shedding level;
+         - live graphs of requests, latency and errors;
+         - the levers next to the readings they act on.
+         The look is clean, calm and spare, a bright, orderly flight deck inside the heavy industrial craft. Every reading is also available as text, for screen readers and small screens. It is built from Tag stack components with minimal custom CSS and JavaScript. Its live readings come from the real-time feed (v0.8), and the panel still works, refreshed on reload, when that feed is down.
+       - **Reserved capacity:** a few database connections, threads and memory are kept for the control room alone and are never shed. Its pages are small, rendered without any optional feature, and depend on no compartment but sign-in for operators.
+       - **Its own door:**
+         - Optionally on a separate management address or port, allow-listed or reached over a VPN, so a flood or attack on the public site does not reach it.
+         - It is never cached by a CDN.
+         - It is protected by passkeys or 2FA, short sessions and a re-check of credentials for each dangerous action.
+       - **Break-glass access:** from a shell on the host, `engine control` gives the same levers, and `engine admin break-glass` issues a one-time, short-lived sign-in link. Both work while the database is down, using a credential kept on the host. Their use is logged and alerted.
+       - **The levers:** manual controls over the whole ship, each one recorded in the audit log, with reverse and preview where possible:
+         - switch any compartment off or on;
+         - put a site into read-only or published-files-only mode;
+         - set the shedding level by hand;
+         - pause or resume job queues, publishing and editing;
+         - tighten rate limits;
+         - block addresses, networks or countries, or turn on an "under attack" challenge for every visitor;
+         - revoke every session and token;
+         - rotate secrets;
+         - roll back to the previous release;
+         - purge the CDN.
+         The levers for later milestones join as those land: database failover (v1.1), scaling pools (v1.7) and restoring a backup (v1.1).
+       - **Manual over automatic:** operators can pause self-healing (v1.1) or the scaler (v1.7) for a site or the host. Automation never undoes an operator's change while it is paused.
+       - **Two people for the most dangerous levers** (optional): restore, failover and revoke-all can require a second operator to approve.
+       - [ ] While the public site is flooded past capacity and two compartments are failing, an operator signs in within five seconds, switches the site to published-files-only, blocks the flood's source and brings the compartments back. A break-glass sign-in works with the database stopped.
+     - **Visible:** the health endpoint and the admin show each compartment as up, degraded or off, with the reason.
+     - [ ] A fault-injection suite in CI breaks each feature in turn (panic, database error, timeout, misconfiguration, exhausted pool). For each, published pages, the health endpoint and every other feature keep working, and the broken one answers "temporarily unavailable" and recovers on its own when the fault is removed.
+   - **SEO and sharing:**
+     - Open Graph and social-card images generated at publish from a template, as published files.
+     - Structured data (JSON-LD) from content types.
+     - Canonical URLs.
+     - `hreflang` alternates for translated pages, with internationalisation.
+     - Sitemaps and feeds kept in step.
+     Added 2026-11-29.
    - **Agency operations:** multi-tenancy (many client sites from one install), encrypted credentials, feature flags, health-check endpoint, structured logs and error-reporting hooks, OpenAPI docs for the API.
+   - **Organisations and teams:** accounts that belong to organisations, invitations by email, roles per organisation, an owner hand-over, and a personal or organisation subscription through `payments`. This is the base an app sells from, and it comes with the generators (`engine generate app --organisations`). Added 2026-11-29.
+   - **Account security:**
+     - Passkeys (WebAuthn) beside username and password and TOTP, with recovery codes.
+     - Protection against credential stuffing: per-account and per-network throttles, and lockout with notice to the owner.
+     - Refusal of known-breached passwords, checked against a downloaded hash list so no password or hash prefix leaves the server.
+     - A privacy-friendly bot challenge for forms and sign-ups: proof of work, with no third-party script.
+     Added 2026-11-29.
+   - **Uploads and user content:** malware scanning of uploads (ClamAV in the Ingotyard stack, optional), file-type checks by content not name, and a moderation queue for comments, reviews and other content visitors submit. Added 2026-11-29.
    - **Inbound email:** route received mail to handlers.
+   - **Mail deliverability:**
+     - `engine doctor` checks the sending domain's SPF, DKIM and DMARC records and says what to add.
+     - DKIM signing when the engine sends directly.
+     - Bounce and complaint webhooks from the mail provider feed a suppression list.
+     - Transactional and bulk mail go out as separate streams.
+     - Every mail is traceable from the admin.
+     Added 2026-11-29.
+   - **Notifications:**
+     - One API for email, in-app messages, browser push (Web Push, with keys generated per site) and SMS, behind a provider trait.
+     - Per-user preferences and quiet hours.
+     - Digests.
+     - Delivery through the job queue.
+     Added 2026-11-29.
    - **Payment gateways:** first-class Stripe (including ACH) and PayPal integrations behind the `payments` provider trait, for orders, donations, subscriptions and ticketing.
    - [ ] One install serves two client sites in two languages, each taking a payment through a different gateway
+   - [ ] A member of an organisation signs in with a passkey, invites a colleague, and gets a booking reminder by mail and browser push; a scripted credential-stuffing run is throttled without locking out the real user
 10. **v1.0, release:** everything through v0.9 finished, stable and documented. No new features.
     - The rename (engine: Hammerwright; serving stack: Ingotyard), crates and signed binaries published for x86-64 and `aarch64`.
     - A stability promise: semantic versioning, a documented upgrade path between releases, and database migrations that run forward without manual steps.
     - Benchmarks re-measured on the released binary and published with their method.
     - [ ] A new user installs from the published release and has a `cms` site live by following the docs alone
+    - **Proving ground.** Most of the v1.0 phase is testing, benchmarking and tuning against real sites. Four sites of the kinds Hammerwright is for run together on one Linux test host. All four are in Docker and deployed with Ingotyard. Visitors are simulated from several machines. Decided 2026-11-29.
+      - **Test host.** A Linux system container (LXD) on the development server, with Docker inside it, sized and limited like a small cloud server. It has its own network and its own Docker daemon, so it never shares containers, ports or volumes with anything else on the server. If nested Docker is not reliable, an LXD virtual machine is used instead (the server supports nested virtualisation), and failing that a VM on the hypervisor. The host is built and torn down by an Ingotyard rollout script, so a run can be repeated from nothing.
+      - **The four sites.**
+        - **Static:** a documentation and blog site from the `static` preset. No database.
+        - **CMS:** a `cms` site with several editors, scheduled posts, media and search.
+        - **Page editor:** a marketing site built and edited with the visual editor: blocks rearranged and published without touching a template.
+        - **Web app ("members and bookings"):** an `app` site and its own app crate. Visitors sign up and log in with a username and password. Mail verification and password reset go through a local mail catcher, and two-factor sign-in is optional. Members manage a profile, book places on events or classes with a fixed capacity, cancel, and join a waiting list that fills freed places in order. Seat counts update live on open pages. Reminder and confirmation emails go through the job queue. Paid places and donations go through Stripe and PayPal in their sandbox modes (the fake provider until the owner supplies sandbox webhooks). Staff manage events, members, bookings and refunds in the admin.
+      - **Admin that is easy to work with.** Each site's admin is reviewed and refined as its own task. Navigation starts from tasks ("write a post", "add an event", "refund a booking"), not tables. Lists filter and search, and forms validate inline. Errors say what to do next. It works at phone width and by keyboard. A set of common tasks is timed in walkthroughs before and after the refinements, and TagCheck and axe report no errors.
+      - **Light theme.** The four sites are styled with the Tag stack components and design tokens. Custom CSS and JavaScript are kept to what a site cannot do with components; each site's custom CSS and JS are measured (compressed bytes) and published with the results.
+      - **Addresses.** Each site has its own local name under `.test` (for example `blog.hammerwright.test`), served over HTTPS (HTTP/3 included) by the Ingotyard front door with Caddy's local certificate authority. Client machines get the names through a hosts-file entry or local DNS, and trust the local root certificate. No public domain, ACME or CDN.
+      - **Simulated traffic.** Load-generator containers play scripted visitors: readers browsing and searching, members signing up, logging in, booking and cancelling, editors editing and publishing, form senders, live-page subscribers, and payment flows against the sandbox or fake provider. Each container runs a share of the visitors, and several run at once. They run on the test host's machine and on a second machine on the local network (Windows with Docker Desktop, through an Ingotyard Windows rollout), so the traffic also crosses a real network. Runs include:
+        - a ramp to the point where latency or errors rise;
+        - a soak of at least 24 hours;
+        - a spike;
+        - wake-from-sleep, with start on demand and the sleeping database switched on for the static and cms sites.
+        Every run records p50, p95 and p99 latency, the error rate and throughput per scenario, and the CPU, memory, disk and database figures of the host, and the energy used, measured from the processor's energy counters (RAPL) where the host exposes them and by a wall meter where one is available, published as energy per thousand requests per site. A run is reproducible from one command, and the results are charted and published with their method.
+      - **Tuning.** The owner's 2026-11-27 rule of no tuning passes before v1.0 ends with this phase. Problems the proving ground shows are fixed and re-measured there: the published-file regression of 2026-11-28, the gaps to Loco, and anything new. Each fix keeps the speed guard green and may raise its floors.
+      - [ ] The four sites run on the test host from an Ingotyard rollout started from nothing, reachable by name over HTTPS from the second machine
+      - [ ] A member signs up, logs in, books a paid place through a sandbox gateway, gets the confirmation mail, and staff refund it from the admin
+      - [ ] Ramp, 24-hour soak, spike and wake-from-sleep runs from both machines are measured and published, with no errors below the stated capacity
+      - [ ] The timed admin walkthroughs improve, and every site has no TagCheck or axe errors
     - **Known performance gaps carried past v1.0.** Measured on the benchmark machine with isolated cores (DECISIONS.md, "Known performance gaps carried past v1.0"). The owner decided on 2026-11-27 that there are no further tuning passes before v1.0; the speed guard (`scripts/check-speed.sh`, CI) protects the current numbers from regressions.
       - Article rendered per request: 1,624 requests a second, against Loco's 1,766 (benchmark run of 2026-11-28; 1,360 to 1,670 in the runs of 2026-11-27).
       - Listing: 1,534 a second, against Loco's 2,781.
@@ -254,7 +377,7 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
 
 ### After v1.0: closing the gap to enterprise systems
 
-Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list what enterprise platforms (Adobe Experience Manager, Sitecore, Drupal with a CDN, WordPress VIP, headless CMS plus a front-end host) provide that Hammerwright and Ingotyard do not yet. The order is by how much each gap blocks a growing customer; it can change with demand. The small-host rule still applies to all of it: nothing here may make a single small install heavier or slower, so each item is a feature toggle or a separate Ingotyard component.
+Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the milestones below follow it. They list what enterprise platforms (Adobe Experience Manager, Sitecore, Drupal with a CDN, WordPress VIP, headless CMS plus a front-end host) provide that Hammerwright and Ingotyard do not yet. The order is by how much each gap blocks a growing customer; it can change with demand. The small-host rule still applies to all of it: nothing here may make a single small install heavier or slower, so each item is a feature toggle or a separate Ingotyard component.
 
 11. **v1.1, scale-out and high availability.** Gap: one engine process and one database per site; a failed machine means downtime.
     - **Several engine nodes:** any number of engine processes behind a load balancer, with sessions, jobs, locks and the fragment cache held in PostgreSQL or shared storage, never in one process's memory.
@@ -265,6 +388,23 @@ Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list 
     - **Multi-region delivery:** published files replicated to more than one region behind a CDN, with tag purge reaching all of them.
     - [ ] Under load, one engine node and then the primary database are killed; no published page fails, and editing resumes without manual steps
     - [ ] A restore from backup to an empty machine is run in CI and produces the same published output
+    - **Self-healing.** The stack notices known failures and fixes them without a person, on a single small host as well as in a fleet. It starts from what v0.8 already does: reconnecting to the database, spooling form posts, answering from published copies while the database is down, start on demand, and releasing stuck jobs. Every automatic fix is logged in the audit log (v0.9) and the health report. Fixes are rate-limited so the system cannot flap. When a fix fails or keeps recurring, the system stops and alerts a person. Anything that could lose data, such as failing over to a lagging replica or deleting files, needs a person's approval. Decided 2026-11-29.
+      - **Processes:** supervised restarts with backoff. A crash loop after a deploy or configuration change rolls back to the last version that passed its health check.
+      - **Health:** separate liveness (the process runs) and readiness (it can serve this site) checks. A node that fails readiness leaves the load-balancer pool (v1.7) and rejoins when it passes.
+      - **Dependencies:** circuit breakers around mail, payments, CDN, webhooks and object storage. Work for a failing service waits in the job queue instead of failing requests. Jobs that fail permanently go to a dead-letter list with one-click retry. Expired locks and jobs whose workers died are reclaimed.
+      - **Resources:**
+        - Disk watermarks: at the first, caches and old logs are cleared and heavy background work pauses. At the second, uploads and builds are refused with a clear message before the disk fills.
+        - Memory pressure sheds caches and then heavy work before the kernel would kill anything.
+        - Overload sheds the lowest-priority requests with `503` and `Retry-After`, never published pages.
+      - **Data integrity:**
+        - Published output is checked against its manifest (sizes and hashes) on a schedule and after a crash; missing or damaged files are rebuilt.
+        - The search and tag indexes are checked and rebuilt when they disagree with the database.
+        - `engine doctor --repair` runs the same checks on demand.
+        - PostgreSQL bloat, unused indexes, autovacuum and replication lag are watched. A failed primary is replaced by a caught-up replica (v1.1), and a new host replaces a failed one (v1.7).
+      - **Certificates and secrets:** expiring certificates are renewed with retries and alerted on well before expiry, and secrets close to rotation dates are flagged.
+      - **Security:** advisories for the dependencies are checked daily. A patched release reaches hosts through the staged fleet updates (v1.5), with rollback.
+      - **Diagnosis by an assistant:** for failures with no known fix, the v1.8 MCP tools let an assistant read health, logs and metrics and propose a fix that a person approves.
+    - [ ] In a soak run with injected faults (a full disk, the database killed, a crash-looping deploy, a corrupted published file, a dead mail server), every fault is healed or safely contained without a person, no published page fails, and each action is in the audit log
 12. **v1.2, editorial at scale.** Gap: the workflow is draft, review, published for one item at a time.
     - **Configurable approvals:** multi-step workflows per content type and section, with assignments, due dates, comments and notifications.
     - **Releases:** a set of changes across many items scheduled, previewed as a whole site, published together and rolled back together; scheduled unpublish and embargo.
@@ -276,6 +416,7 @@ Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list 
     - [ ] A twenty-page campaign in two languages is approved by two roles, previewed whole, published at a set time and rolled back in one action
 13. **v1.3, identity, governance and compliance.** Gap: OIDC sign-in and an audit log exist (v0.6, v0.9); enterprise buyers ask for much more on paper and in the product.
     - **Enterprise sign-in:** SAML alongside OIDC, SCIM user provisioning, group-to-role mapping, enforced 2FA and session policies.
+    - **Hammerwright as an OAuth 2.1 authorisation server:** a site can issue scoped tokens to other apps acting for a user, with PKCE, consent screens, token revocation and dynamic client registration. Remote MCP clients (v1.8) sign in this way, so v1.8 depends on it. Added 2026-11-29.
     - **Fine-grained permissions:** roles scoped per site, section, locale and workflow step.
     - **Audit and retention:** an append-only audit log that can be exported to a SIEM; retention rules, legal hold, and content archiving.
     - **Privacy tooling:** export and erasure of a person's data, consent records, data-residency controls.
@@ -287,7 +428,10 @@ Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list 
     - **Segments on pre-built pages:** variants built ahead per segment and chosen at the front door or CDN edge, plus small request-rendered fragments inside a published page, so personalisation does not turn every page into a request-rendered one.
     - **Experiments:** A/B and multivariate tests with variant assignment, results and a clean way to end a test.
     - **Analytics:** first-party, privacy-respecting page and conversion statistics in the admin, with no third-party script needed.
+    - **Real-user monitoring:** Core Web Vitals (LCP, INP, CLS) from real visitors, first-party and sampled, shown per page in the admin. A regression in the field is flagged the way the speed guard flags one in CI. Added 2026-11-29.
     - **Search at scale:** facets, synonyms, typo tolerance and relevance tuning; an optional external search engine behind the same interface.
+    - **Search by meaning, in the same database:** embeddings stored with pgvector beside the full-text index, with hybrid ranking. Embeddings are made by a local model by default or by a hosted one if configured, and are updated through the job queue on publish. Added 2026-11-29.
+    - **AI help for editors:** suggested alt text, summaries, titles and draft translations, always shown for a person to accept, working with local models as well as hosted ones, and marked in revisions. Added 2026-11-29.
     - **Marketing connections:** CRM, email-marketing and consent-platform integrations through the app crate API.
     - [ ] A page shows two variants to two segments while its unpersonalised parts are still served as files
 15. **v1.5, hosting platform (Ingotyard).** Gap: Ingotyard is a serving stack an administrator sets up by hand; hosting companies need a product they can run a fleet on. This list is drawn from comparison with commercial platforms and must be checked against the Ingotyard repository before work starts.
@@ -295,19 +439,76 @@ Decided 2026-11-27: v1.0 ships first; the milestones below follow it. They list 
     - **Tenant isolation:** per-site resource limits and quotas (CPU, memory, disk, bandwidth) enforced by the host, so one site cannot starve the rest.
     - **Metering and billing hooks:** usage per site exported for a host's billing system; white-label branding.
     - **Edge protection:** web application firewall rules, rate limiting, bot and denial-of-service controls in the shipped front door.
-    - **CDN integration:** tag purge wired to several CDN providers, not only one.
+    - **CDN integration:** tag purge wired to several CDN providers, not only one. Bunny and Cloudflare come first, as full integrations, in v1.7.
     - **Observability:** metrics, traces and logs in OpenTelemetry form, shipped dashboards and alerts, per-site health and uptime.
+    - **Status pages:** a public status page per site, and one for the host, fed by the health checks and by checks from outside, with incident notes. Added 2026-11-29.
+    - **Energy and cost per site:** energy used (from processor counters or the host's power meter) and resource cost per site and per thousand requests, shown in the admin and exported with metering, so hosts and owners can see and reduce it. Added 2026-11-29.
     - **Fleet updates:** staged rollouts of engine and stack updates with automatic rollback.
     - **Environments for customers:** one-step staging copies and push to live.
+    - **Preview environments per change:** each pull request (or each set of changes) gets a short-lived site at its own address, with seed or anonymised data, for a client to review, removed when the change is merged or closed. Added 2026-11-29.
     - **Deployment targets:** a Kubernetes operator or Helm chart and Terraform modules beside the Docker and dedicated-server setups.
     - [ ] A host creates one hundred sites through the API, updates them all in a staged rollout, and bills from the exported usage
 16. **v1.6, ecosystem and support.** Gap: enterprises buy the surrounding assurances as much as the software.
     - **Migration tools:** importers for WordPress and Drupal content, media, users and redirects, since moving an existing site is the main adoption cost.
+    - **Full export:** one command writes a site's content, media, users, settings and history in a documented open format that the import reads back, so leaving is as easy as arriving. The format is tested both ways in CI. Added 2026-11-29.
+    - **Opt-in crash and health reports:** off by default. When an owner turns them on, crash reports and anonymous health figures go to a collector they choose (the project's or their own), with the exact payload shown before anything is sent. Added 2026-11-29.
     - **Extension registry:** a public index of themes, components and app crates with versioning and security review. Open question: whether runtime extensions (for example WebAssembly) are needed alongside compile-time crates for hosts that cannot recompile per site.
     - **Release policy:** long-term-support releases, security backports, and a written deprecation policy.
     - **Commercial backing:** paid support with response-time commitments, a partner programme for agencies and hosts, and training material.
     - [ ] An existing WordPress site with a thousand posts is imported, published and passes a link check without hand editing
-17. **Later, more gateways:** Givebutter, Anedot and Donorbox (embed plus sync), then GoCardless, Square, Braintree and Authorize.net, as set out under "Payments and donations".
+17. **v1.7, traffic and edge: load balancer, cloud scale-out, first-class CDNs.** Gap: v1.1 runs several engine nodes behind "a load balancer", but the stack ships none and cannot add capacity by itself. Decided 2026-11-29. It is an Ingotyard component, off by default, not a separate product. It is built on the Caddy front door the stack already ships, so one small host still runs one Caddy and nothing more.
+    - **Load balancer:**
+      - Ingotyard can stand up a balancing tier in front of any number of hosts.
+      - It balances HTTP/1.1, HTTP/2 and HTTP/3 requests by least load or round robin, with active and passive health checks, retries of safe requests, connection draining and slow start for new hosts.
+      - It forwards TCP for services that need it.
+      - Sessions live in PostgreSQL (v1.1), so no sticky sessions are needed.
+      - Per-site and per-client rate limits and request queues stop one site or client from taking the whole tier.
+      - The balancer itself can run as an active pair with a shared address, so it is not a single point of failure.
+    - **Traffic management:**
+      - Weighted routing for canary and blue/green releases, tied to the v1.1 zero-downtime deploys.
+      - Sending a share of traffic to a new engine version, with automatic rollback when errors or latency rise.
+      - Mirroring a share of traffic to a staging host for testing.
+    - **Scale-out to the cloud:**
+      - A small control loop watches each pool: requests a second, p95 latency, CPU, memory and job-queue depth.
+      - It adds and removes hosts within limits the operator sets: minimum and maximum hosts, targets, cool-downs, and a spending cap per hour and per month.
+      - New hosts come from an image or template built by the release pipeline, join the pool only after their health check passes, and are drained before removal.
+      - Providers: AWS (EC2 launch templates and Auto Scaling groups) and Google Cloud (Compute Engine instance templates and managed instance groups) first, driving the cloud's own scaling groups where they exist; on-premises hypervisors (Proxmox) as a third target. A host on owned hardware can burst into a cloud and come back.
+      - Credentials come from the environment or the cloud's workload identity, never from configuration files.
+    - **First-class CDNs: Bunny and Cloudflare.** Beyond the v0.8 generic purge webhook, each gets a full integration:
+      - purge by tag (Cloudflare cache tags; Bunny tags), with the v0.8 surrogate keys;
+      - zone or pull-zone setup through the provider's API;
+      - origin shielding and cache rules that follow the engine's caching headers;
+      - TLS and DNS records for custom domains;
+      - edge rules for the v1.4 segment variants;
+      - each provider's analytics shown in the admin.
+      The engine's tag purge stays provider-neutral (`CdnPurger`); the providers are adapters behind it.
+    - [ ] Under a rising load from the v1.0 load generators, the tier adds two cloud hosts in each of AWS and Google Cloud within limits and spend caps, serves without errors through the change, and removes them again when the load falls
+    - [ ] A canary release takes 5 % of traffic, is rolled back automatically on an injected error, and no visitor sees an error
+    - [ ] An edit on a site behind Bunny and one behind Cloudflare is visible at the edge after one refresh, purged by tag
+18. **v1.8, run by people, developers and AI agents alike.** Gap: Hammerwright is driven by a developer's command line or an editor's admin. The goal is that a person working through an AI assistant, including a local model, can run the whole stack with the same safety. Decided 2026-11-29.
+    - **MCP servers:**
+      - `engine mcp` serves the Model Context Protocol for a site, over standard input and output for a local assistant and over streamable HTTP for a remote one.
+      - Ingotyard serves the same for the stack: sites, hosts, deploys, scaling, backups and logs.
+    - **Tools for the whole life of a site:**
+      - Content: list, read, draft, edit, schedule, publish and unpublish content and media, and arrange blocks in the visual editor.
+      - Checks: TagCheck, accessibility, links, SEO and the speed guard.
+      - Code: run `engine generate` scaffolds, run migrations, and build.
+      - Operations: deploy to staging, then production; scale a pool; read logs, health and benchmark results; run read-only SQL; restore from backup.
+      - Read-only resources describe the site to the assistant: content types, routes, components, design tokens, settings and the docs.
+    - **Instruction sets:** task guides shipped with the servers, such as "write and publish a post", "fix the accessibility report", "add a content type and its admin" and "deploy and verify". They are written so a small local model can follow them as well as a large hosted one. They are tested against both, with open-weight models run locally through an MCP-capable client.
+    - **The same rules as a person:**
+      - An assistant signs in with a scoped token tied to a user and role (v1.3 fine-grained permissions), and can do nothing that user cannot.
+      - Publishing, deploying, deleting, scaling and spending can be set to need a person's approval in the admin, with a preview or diff first.
+      - Every action is in the audit log (v0.9), marked as done by an assistant, with the client and model named.
+      - Tools never return secrets.
+      - Rate limits and a read-only mode apply.
+    - **One interface for everyone.** The command line, the admin, the API and the MCP tools are thin layers over the same operations, so a feature added once is available to all four and behaves the same.
+    - [ ] Given only the MCP servers and a request in plain language, an assistant on a local open-weight model drafts a post with an image, passes the checks, gets a person's approval, publishes it and deploys a template fix to staging and then production, and every step is in the audit log
+    - [ ] The same request succeeds with a hosted frontier model, and a request outside the token's role is refused
+19. **Later, more gateways:** Givebutter, Anedot and Donorbox (embed plus sync), then GoCardless, Square, Braintree and Authorize.net, as set out under "Payments and donations".
+20. **v2.x candidates.** Added 2026-11-29; to be ordered after v1.8.
+    - **Video:** uploads transcoded to adaptive streams (HLS) through the job queue, with poster images and captions, served as published files.
+    - **Sales tax and VAT:** tax calculation for shops and paid bookings, through the gateway's own tax service where one exists, with invoices that meet EU and US rules.
 
 ## Payments and donations
 
