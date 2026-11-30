@@ -114,3 +114,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.engine-media]
 opt-level = 3
+# Password hashing (Argon2id, 19 MiB, two passes) likewise: unoptimised, one
+# sign-in took seconds, longer than the sign-in compartment's deadline on a
+# busy machine (DECISIONS.md, "Compartments: the core").
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

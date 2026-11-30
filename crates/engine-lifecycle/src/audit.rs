@@ -131,6 +131,36 @@ pub async fn write(tx: &mut Tx, ev: &Event) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Record something the engine itself did (a compartment's state change)
+/// in a transaction of its own: `source` `engine`, actor `system` with
+/// `what` as its name, `changes` as given (no secrets: the caller's).
+pub async fn record_engine(
+    db: &Db,
+    what: &str,
+    action: &str,
+    object_type: &str,
+    object_id: &str,
+    changes: Map<String, Json>,
+    note: Option<&str>,
+) -> anyhow::Result<()> {
+    let actor = crate::Actor::system(what);
+    let mut tx = db.begin().await?;
+    sql::INSERT_AUDIT
+        .bind(actor.kind.as_str())
+        .bind(actor.name.as_deref())
+        .bind(None::<String>)
+        .bind(action)
+        .bind("engine")
+        .bind(object_type)
+        .bind(object_id)
+        .bind(Json::Object(changes))
+        .bind(note.map(|n| n.chars().take(MAX_VALUE_CHARS).collect::<String>()))
+        .execute(&mut tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// One row of the log.
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {

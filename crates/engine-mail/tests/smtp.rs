@@ -21,6 +21,7 @@ fn options() -> WorkerOptions {
         retry_max_seconds: 0.5,
         timeout: Duration::from_secs(30),
         schedules: Vec::new(),
+        compartments: None,
     }
 }
 

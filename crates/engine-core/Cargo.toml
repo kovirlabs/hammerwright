@@ -50,6 +50,10 @@ realtime = ["db-postgres"]
 # rights (see DECISIONS.md). `app`: cms plus forms, jobs, mail and `api`.
 cms = ["static", "db-postgres", "content", "publish", "auth", "roles", "admin", "workflow", "media", "search", "s3", "visual-editor"]
 app = ["cms", "forms", "jobs", "mail", "api", "realtime"]
+# The fault-injection suite's hooks (`compartments::Registry::inject`):
+# compiled in only with this feature and only in debug builds, so no
+# release binary can reach them.
+fault-injection = []
 
 [dependencies]
 anyhow.workspace = true

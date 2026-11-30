@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use engine_core::compartments::{self, Compartment, Outcome as Verdict, Registry, Ticket};
 use engine_db::Db;
 use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinSet};
@@ -29,6 +30,12 @@ pub struct WorkerOptions {
     pub retry_max_seconds: f64,
     pub timeout: Duration,
     pub schedules: Vec<Schedule>,
+    /// The server's compartments: each job runs in its kind's compartment
+    /// (`Compartment::for_job`), within that compartment's share of the
+    /// workers and of the pool; a degraded, off or shed compartment's jobs
+    /// wait in the queue (claimed again after its breaker's wait, one as
+    /// the trial). `None`: every job runs as it comes.
+    pub compartments: Option<Arc<Registry>>,
 }
 
 impl WorkerOptions {
@@ -43,6 +50,7 @@ impl WorkerOptions {
             retry_max_seconds: cfg.retry_max_seconds,
             timeout: Duration::from_secs_f64(cfg.timeout_seconds),
             schedules: cfg.schedules()?,
+            compartments: None,
         })
     }
 }
@@ -143,10 +151,18 @@ pub async fn run(
                     eprintln!("jobs: schedules: {e:#}");
                 }
             }
-            // Claim as many due jobs as there are free slots.
+            // Claim as many due jobs as there are free slots (of the
+            // kinds whose compartment takes work now).
             while let Ok(permit) = permits.clone().try_acquire_owned() {
-                match claim(&pool, &opts, &kinds).await {
+                let allowed = admitted_kinds(&opts, &kinds);
+                if allowed.is_empty() {
+                    break;
+                }
+                match claim(&pool, &opts, &allowed).await {
                     Ok(Some(job)) => {
+                        let Some(ticket) = admit(&pool, &opts, &job).await else {
+                            break;
+                        };
                         let (pool, opts, handlers, in_flight) = (
                             pool.clone(),
                             opts.clone(),
@@ -154,7 +170,7 @@ pub async fn run(
                             in_flight.clone(),
                         );
                         running.spawn(async move {
-                            run_one(&pool, &opts, &handlers, &in_flight, job).await;
+                            run_one(&pool, &opts, &handlers, &in_flight, job, ticket).await;
                             drop(permit);
                         });
                     }
@@ -222,6 +238,36 @@ pub async fn run(
     Ok(())
 }
 
+/// The kinds whose compartment would take a job now (all of them without
+/// compartments).
+fn admitted_kinds(opts: &WorkerOptions, kinds: &[String]) -> Vec<String> {
+    match &opts.compartments {
+        None => kinds.to_vec(),
+        Some(reg) => kinds
+            .iter()
+            .filter(|k| reg.would_admit(Compartment::for_job(k)))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Admission of a claimed job to its compartment; refused (it filled up
+/// or degraded since), the job goes back to the queue unchanged.
+async fn admit(pool: &Pool, opts: &WorkerOptions, job: &Claimed) -> Option<Option<Ticket>> {
+    let Some(reg) = &opts.compartments else {
+        return Some(None);
+    };
+    match reg.admit(Compartment::for_job(&job.kind)) {
+        Ok(t) => Some(Some(t)),
+        Err(_) => {
+            if let Err(e) = release(pool, &opts.id, job.id).await {
+                eprintln!("jobs: giving job {} back: {e:#}", job.id);
+            }
+            None
+        }
+    }
+}
+
 async fn claim(pool: &Pool, opts: &WorkerOptions, kinds: &[String]) -> Result<Option<Claimed>> {
     let mut tx = pool.begin_relaxed().await?;
     let job = sql::CLAIM
@@ -272,6 +318,7 @@ async fn run_one(
     handlers: &Handlers,
     in_flight: &InFlight,
     job: Claimed,
+    ticket: Option<Ticket>,
 ) -> Outcome {
     let _running = Running::start();
     let ctx = JobContext {
@@ -287,7 +334,37 @@ async fn run_one(
         let _ = fail(pool, opts, job.id, job.attempts, "no handler for this kind").await;
         return Outcome::Failed(job.id, job.kind, "no handler for this kind".into());
     };
-    let task = tokio::spawn(handler(ctx.clone()));
+    // In its compartment: its queries take that compartment's pool share.
+    let run = handler(ctx.clone());
+    let task = match &opts.compartments {
+        Some(reg) => {
+            let c = Compartment::for_job(&job.kind);
+            #[cfg(all(feature = "fault-injection", debug_assertions))]
+            let run = {
+                let fault = reg.fault(c);
+                let wait = opts.timeout * 2;
+                Box::pin(async move {
+                    use engine_core::compartments::Fault;
+                    match fault {
+                        Some(Fault::Panic) => panic!("injected panic in {c}"),
+                        Some(Fault::Timeout) => tokio::time::sleep(wait).await,
+                        _ => {}
+                    }
+                    let r = run.await;
+                    // Work that made no query: the fault reaches it at its
+                    // boundary, as the error it would have hit.
+                    match fault {
+                        Some(f @ (Fault::DbError | Fault::ExhaustPool)) if r.is_ok() => {
+                            Err(anyhow::anyhow!("{} (an injected fault)", f.name()))
+                        }
+                        _ => r,
+                    }
+                })
+            };
+            tokio::spawn(compartments::within(c, reg.clone(), run))
+        }
+        None => tokio::spawn(run),
+    };
     in_flight
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -315,21 +392,33 @@ async fn run_one(
         })
     });
 
+    let abort = task.abort_handle();
     let outcome = match tokio::time::timeout(opts.timeout, task).await {
         Ok(Ok(Ok(()))) => Ok(()),
         Ok(Ok(Err(e))) => Err(format!("{e:#}")),
         Ok(Err(join)) if join.is_panic() => Err("the handler panicked".to_string()),
         Ok(Err(_)) => Err("stopped".to_string()),
-        Err(_) => Err(format!(
-            "timed out after {:.0} s",
-            opts.timeout.as_secs_f64()
-        )),
+        Err(_) => {
+            // Ended, not left running on its own (DECISIONS.md,
+            // "Compartments: the core").
+            abort.abort();
+            Err(format!(
+                "timed out after {:.1} s",
+                opts.timeout.as_secs_f64()
+            ))
+        }
     };
     drop(_hb);
     in_flight
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&job.id);
+    if let Some(t) = ticket {
+        t.finish(match &outcome {
+            Ok(()) => Verdict::Success,
+            Err(m) => Verdict::Failure(m.clone()),
+        });
+    }
     let res = match &outcome {
         Ok(()) => finish(pool, &opts.id, job.id, ctx.scrubbed()).await,
         Err(msg) => {
@@ -378,8 +467,18 @@ pub async fn run_pending(db: &Db, handlers: &Handlers, opts: &WorkerOptions) -> 
     let kinds = handlers.kinds();
     let in_flight: InFlight = Arc::default();
     let mut ran = Ran::default();
-    while let Some(job) = claim(db, opts, &kinds).await? {
-        match run_one(db, opts, handlers, &in_flight, job).await {
+    loop {
+        let allowed = admitted_kinds(opts, &kinds);
+        if allowed.is_empty() {
+            break;
+        }
+        let Some(job) = claim(db, opts, &allowed).await? else {
+            break;
+        };
+        let Some(ticket) = admit(db, opts, &job).await else {
+            break;
+        };
+        match run_one(db, opts, handlers, &in_flight, job, ticket).await {
             Outcome::Done(id, kind) => ran.done.push((id, kind)),
             Outcome::Failed(id, kind, e) => ran.failed.push((id, kind, e)),
         }

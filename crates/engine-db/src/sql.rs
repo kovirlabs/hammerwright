@@ -264,8 +264,14 @@ pub trait Exec: Send {
 
 #[doc(hidden)]
 pub enum Ex<'a> {
-    /// The pool and the id of its [`Db`] (for [`Db::pinned`]).
-    Pool(&'a sqlx::PgPool, u64, &'a std::sync::Arc<crate::Health>),
+    /// The pool, the id of its [`Db`] (for [`Db::pinned`]), its health and
+    /// the compartments' shares.
+    Pool(
+        &'a sqlx::PgPool,
+        u64,
+        &'a std::sync::Arc<crate::Health>,
+        &'a crate::share::Shares,
+    ),
     /// A transaction's connection.
     Conn(
         &'a mut sqlx::PgConnection,
@@ -274,15 +280,16 @@ pub enum Ex<'a> {
     /// A held [`Conn`]: its connection (replaced when it breaks), pool
     /// and health.
     Held(
-        &'a mut Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+        &'a mut Option<crate::share::Checked>,
         &'a sqlx::PgPool,
         &'a std::sync::Arc<crate::Health>,
+        &'a crate::share::Shares,
     ),
 }
 
 impl Exec for &Db {
     fn ex(&mut self) -> Ex<'_> {
-        Ex::Pool(&self.pool, self.id, &self.health)
+        Ex::Pool(&self.pool, self.id, &self.health, &self.shares)
     }
 }
 
@@ -300,8 +307,10 @@ const SLOW_CHECKOUT: std::time::Duration = std::time::Duration::from_millis(500)
 pub(crate) async fn pg_checkout(
     p: &sqlx::PgPool,
     health: &std::sync::Arc<crate::Health>,
-) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, sqlx::Error> {
-    fail_fast(p, health, p.acquire()).await
+    shares: &crate::share::Shares,
+) -> Result<crate::share::Checked, sqlx::Error> {
+    let (c, share) = fail_fast(p, health, shares, p.acquire()).await?;
+    Ok(crate::share::Checked::new(c, share))
 }
 
 /// Whether a query may go ahead: the database is up, or it was asleep and
@@ -316,17 +325,28 @@ pub(crate) async fn usable(health: &std::sync::Arc<crate::Health>) -> bool {
 
 /// [`pg_checkout`] for anything that checks a connection out of `p` first
 /// (`p.begin()`).
+///
+/// Work in a compartment (`engine_core::compartments::current`) first takes
+/// a permit of its share of the pool ([`crate::share`]), returned with the
+/// result to be held as long as the connection.
 async fn fail_fast<T>(
     p: &sqlx::PgPool,
     health: &std::sync::Arc<crate::Health>,
+    shares: &crate::share::Shares,
     acquire: impl std::future::Future<Output = Result<T, sqlx::Error>>,
-) -> Result<T, sqlx::Error> {
+) -> Result<(T, Option<crate::share::Permit>), sqlx::Error> {
     const PROBE_AT_MOST: std::time::Duration = std::time::Duration::from_millis(250);
     // Asleep (the host's watchdog): a demand wakes it and waits, bounded;
     // background work does not ([`crate::sleep::quietly`]).
     if !usable(health).await {
         return Err(crate::health::unavailable());
     }
+    let scope = engine_core::compartments::current();
+    let started = scope.as_ref().map(|_| std::time::Instant::now());
+    let share = match &scope {
+        Some(s) => crate::share::take(shares, s).await?,
+        None => None,
+    };
     if health.counting() && !crate::sleep::is_quiet() {
         health.note_use();
     }
@@ -344,6 +364,9 @@ async fn fail_fast<T>(
             }
         }
     };
+    if let (Some(s), Some(t0)) = (&scope, started) {
+        s.registry.note_wait(t0.elapsed());
+    }
     match r {
         Err(e) if crate::health::is_unavailable(&e) => {
             if !health.check_recent(PROBE_AT_MOST).await {
@@ -351,7 +374,7 @@ async fn fail_fast<T>(
             }
             Err(e)
         }
-        r => r,
+        r => r.map(|t| (t, share)),
     }
 }
 
@@ -359,6 +382,9 @@ async fn fail_fast<T>(
 pub struct Tx {
     inner: sqlx::Transaction<'static, sqlx::Postgres>,
     db: Db,
+    /// Its compartment's share permit (after `inner`: given back once the
+    /// connection is).
+    _share: Option<crate::share::Permit>,
 }
 
 impl Tx {
@@ -370,7 +396,7 @@ impl Tx {
             if !usable(&db.health).await {
                 return Err(crate::health::unavailable());
             }
-            match fail_fast(&db.pool, &db.health, db.pool.begin()).await {
+            match fail_fast(&db.pool, &db.health, &db.shares, db.pool.begin()).await {
                 Ok(t) => break t,
                 Err(e) => {
                     if crate::health::disconnect(&e).is_none() {
@@ -386,9 +412,11 @@ impl Tx {
                 }
             }
         };
+        let (inner, share) = inner;
         Ok(Tx {
             inner,
             db: db.clone(),
+            _share: share,
         })
     }
 
@@ -413,9 +441,10 @@ impl Exec for &mut Tx {
 pub struct Conn {
     /// `Some` until given back (or closed after it broke; the next query
     /// takes a fresh one).
-    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+    conn: Option<crate::share::Checked>,
     pool: sqlx::PgPool,
     health: std::sync::Arc<crate::Health>,
+    shares: std::sync::Arc<crate::share::Shares>,
     /// Taken from [`Db::pinned`]'s slot (this `Db`'s id), given back on drop.
     pinned: Option<u64>,
 }
@@ -427,13 +456,17 @@ impl Conn {
         }
         let (c, pinned) = match crate::pin::take(db.id) {
             Some(Some(c)) => (c, Some(db.id)),
-            Some(None) => (pg_checkout(&db.pool, &db.health).await?, Some(db.id)),
-            None => (pg_checkout(&db.pool, &db.health).await?, None),
+            Some(None) => (
+                pg_checkout(&db.pool, &db.health, &db.shares).await?,
+                Some(db.id),
+            ),
+            None => (pg_checkout(&db.pool, &db.health, &db.shares).await?, None),
         };
         Ok(Conn {
             conn: Some(c),
             pool: db.pool.clone(),
             health: db.health.clone(),
+            shares: db.shares.clone(),
             pinned,
         })
     }
@@ -449,7 +482,7 @@ impl Drop for Conn {
 
 impl Exec for &mut Conn {
     fn ex(&mut self) -> Ex<'_> {
-        Ex::Held(&mut self.conn, &self.pool, &self.health)
+        Ex::Held(&mut self.conn, &self.pool, &self.health, &self.shares)
     }
 }
 
@@ -503,7 +536,7 @@ macro_rules! dispatch {
             // On the pool, a query whose connection turns out to be broken
             // (a database restart) runs again on a fresh one when that is
             // safe (`crate::health`).
-            Ex::Pool(p, id, health) => {
+            Ex::Pool(p, id, health, shares) => {
                 let mut tries = 0;
                 loop {
                     if !crate::sql::usable(health).await {
@@ -513,11 +546,11 @@ macro_rules! dispatch {
                     let r = match crate::pin::take(id) {
                         // A connection of its own for this query (as sqlx
                         // would take), so a stopped server fails fast.
-                        None => match pg_checkout(p, health).await {
+                        None => match pg_checkout(p, health, shares).await {
                             Err(e) => Err(e),
                             Ok(mut c) => {
                                 let r = {
-                                    let $x = &mut *c;
+                                    let $x = &mut **c;
                                     typed(async move { $body }).await
                                 };
                                 if r.as_ref()
@@ -532,13 +565,13 @@ macro_rules! dispatch {
                         Some(held) => {
                             let c = match held {
                                 Some(c) => Ok(c),
-                                None => pg_checkout(p, health).await,
+                                None => pg_checkout(p, health, shares).await,
                             };
                             match c {
                                 Err(e) => Err(e),
                                 Ok(mut c) => {
                                     let r = {
-                                        let $x = &mut *c;
+                                        let $x = &mut **c;
                                         typed(async move { $body }).await
                                     };
                                     if r.as_ref()
@@ -587,7 +620,7 @@ macro_rules! dispatch {
             }
             // A held connection that broke is closed and replaced, and the
             // query run again when that is safe (as on the pool).
-            Ex::Held(slot, pool, health) => {
+            Ex::Held(slot, pool, health, shares) => {
                 let mut tries = 0;
                 loop {
                     if !crate::sql::usable(health).await {
@@ -595,11 +628,11 @@ macro_rules! dispatch {
                     }
                     let $q = (sql_text(&text), pg_args(&args)?);
                     if slot.is_none() {
-                        *slot = Some(pg_checkout(pool, health).await?);
+                        *slot = Some(pg_checkout(pool, health, shares).await?);
                     }
                     let c = slot.as_mut().expect("just filled");
                     let r = {
-                        let $x = &mut **c;
+                        let $x = &mut ***c;
                         typed(async move { $body }).await
                     };
                     let kind = match &r {
@@ -735,12 +768,12 @@ pub async fn raw(ex: impl Exec, sql: &str) -> Result<(), sqlx::Error> {
             .execute(&mut *c)
             .await
             .map(|_| ()),
-        Ex::Held(slot, pool, health) => {
+        Ex::Held(slot, pool, health, shares) => {
             if slot.is_none() {
-                *slot = Some(pg_checkout(pool, health).await?);
+                *slot = Some(pg_checkout(pool, health, shares).await?);
             }
             sqlx::raw_sql(sql_text(sql))
-                .execute(&mut **slot.as_mut().expect("just filled"))
+                .execute(&mut ***slot.as_mut().expect("just filled"))
                 .await
                 .map(|_| ())
         }
@@ -786,9 +819,9 @@ pub async fn console(
 ) -> Result<Vec<Outcome>, sqlx::Error> {
     use sqlx::{Executor as _, Row as _, SqlSafeStr as _, ValueRef as _};
     if conn.conn.is_none() {
-        conn.conn = Some(pg_checkout(&conn.pool, &conn.health).await?);
+        conn.conn = Some(pg_checkout(&conn.pool, &conn.health, &conn.shares).await?);
     }
-    let c = &mut **conn.conn.as_mut().expect("just filled");
+    let c = &mut ***conn.conn.as_mut().expect("just filled");
     let text = sql.trim().trim_end_matches(';').trim();
     if read_only {
         c.prepare(sql_text(text).into_sql_str()).await?;

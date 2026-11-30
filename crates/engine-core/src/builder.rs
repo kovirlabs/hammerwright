@@ -669,7 +669,7 @@ pub fn build_site_with(
     }
     std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
 
-    let result = (|| -> Result<(Vec<RenderedRoute>, usize)> {
+    let result = (|| -> Result<(Vec<RenderedRoute>, usize, Vec<String>)> {
         let p = phase("static files");
         let static_files = copy_static(&site_dir.join("static"), &staging, &output)?;
         for (path, body) in renderer.ui_assets() {
@@ -687,7 +687,7 @@ pub fn build_site_with(
             .iter()
             .filter(|r| r.mode != RenderMode::Request)
             .collect();
-        let rendered = time("render and write pages", || {
+        let (rendered, failed) = time("render and write pages", || {
             render_parallel(&renderer, &todo, &staging, &output, build_jobs(opts))
         })?;
 
@@ -715,11 +715,11 @@ pub fn build_site_with(
             routes: &rendered,
         })?;
         std::fs::write(staging.join(MANIFEST), manifest)?;
-        Ok((rendered, static_files))
+        Ok((rendered, static_files, failed))
     })();
 
     time("release preload", || drop(bulk));
-    let (rendered, static_files) = match result {
+    let (rendered, static_files, failed) = match result {
         Ok(v) => v,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -727,6 +727,17 @@ pub fn build_site_with(
         }
     };
     time("swap into place", || swap_into_place(&staging, &output))?;
+    // Pages that failed kept their last good copy and the rest went out
+    // (DECISIONS.md, "Compartments: the core"); the build still fails, so
+    // a deploy or CI sees it.
+    if !failed.is_empty() {
+        anyhow::bail!(
+            "{} page(s) failed to render; the other pages were written and each failed page \
+             keeps its last good copy, if it had one:\n  {}",
+            failed.len(),
+            failed.join("\n  ")
+        );
+    }
 
     Ok(BuildReport {
         output,
@@ -738,14 +749,19 @@ pub fn build_site_with(
 }
 
 /// Render `routes` into `staging` on `jobs` threads and return them in
-/// route order (the manifest and sitemap stay deterministic).
+/// route order (the manifest and sitemap stay deterministic), with the
+/// pages that failed.
 ///
 /// Workers take the next route from a shared counter, so slow pages do not
 /// hold up a fixed share. Each render is independent: templates are shared
 /// read-only, cache tags are collected per thread, and data-backed template
 /// functions block on the runtime handle they hold (never on the worker's
-/// own runtime: these are plain threads). The first failure stops the
-/// others from taking more work.
+/// own runtime: these are plain threads).
+///
+/// A page whose template fails (an error or a panic) ends alone: its last
+/// good copy in `previous` is kept, with the tags it had, and the others
+/// carry on (DECISIONS.md, "Compartments: the core"). Failing to write a
+/// file is not a page's fault and stops the build.
 ///
 /// On hosts that boot with `isolcpus`, the kernel never moves threads
 /// between isolated CPUs, so every worker would share the CPU the process
@@ -757,19 +773,16 @@ fn render_parallel(
     staging: &Path,
     previous: &Path,
     jobs: usize,
-) -> Result<Vec<RenderedRoute>> {
+) -> Result<(Vec<RenderedRoute>, Vec<String>)> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     // `[cache.cdn]`: each page's surrogate keys beside it, for the front
     // door (crate::cdn).
     let cdn = &renderer.config().cache.cdn;
     let shared_cc = cdn.enabled.then(|| cdn.shared_cache_control());
-    let render_one = |route: &Route| -> Result<RenderedRoute> {
-        let (html, tags) = renderer
-            .render(route)
-            .with_context(|| format!("rendering {}", route.path))?;
-        write_published(staging, previous, &route.output, html.as_bytes())?;
-        let tags: Vec<String> = tags.into_iter().map(|t| t.to_string()).collect();
+    let old_tags = std::sync::OnceLock::new();
+    let write_one = |route: &Route, html: &[u8], tags: Vec<String>| -> Result<RenderedRoute> {
+        write_published(staging, previous, &route.output, html)?;
         if let Some(cc) = &shared_cc {
             let keys = crate::cdn::KeyHeaders::new(&cdn.page_keys(&tags), cc.clone());
             crate::cdn::write_marker(staging, &route.output, &keys)
@@ -781,53 +794,135 @@ fn render_parallel(
             template: route.template.clone(),
             mode: route.mode,
             tags,
-            sha256: sha256_hex(html.as_bytes()),
+            sha256: sha256_hex(html),
         })
     };
-    let jobs = jobs.min(routes.len()).max(1);
-    if jobs == 1 {
-        return routes.iter().map(|r| render_one(r)).collect();
-    }
-    let pin = std::env::var(PIN_ENV).is_ok_and(|v| v.trim() == "1");
-    let cpus = if pin {
-        affinity::allowed_cpus()
-    } else {
-        Vec::new()
+    // The page, and why it failed if it did (its last good copy kept when
+    // there is one).
+    let render_one = |route: &Route| -> Result<PageResult> {
+        let rendered =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(route)));
+        let failure = match rendered {
+            Ok(Ok((html, tags))) => {
+                let tags: Vec<String> = tags.into_iter().map(|t| t.to_string()).collect();
+                return write_one(route, html.as_bytes(), tags).map(|p| (Some(p), None));
+            }
+            Ok(Err(e)) => format!("{}: {e:#}", route.path),
+            Err(p) => format!(
+                "{}: the render panicked: {}",
+                route.path,
+                crate::compartments::panic_message(&*p)
+            ),
+        };
+        let old = previous.join(&route.output);
+        let Ok(body) = std::fs::read(&old) else {
+            return Ok((None, Some(format!("{failure} (no earlier copy)"))));
+        };
+        let tags = old_tags
+            .get_or_init(|| previous_tags(previous))
+            .get(&route.path)
+            .cloned()
+            .unwrap_or_default();
+        let kept = write_one(route, &body, tags)?;
+        Ok((
+            Some(kept),
+            Some(format!("{failure} (its last good copy is kept)")),
+        ))
     };
-    let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let mut results: Vec<(usize, Result<RenderedRoute>)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..jobs)
-            .map(|w| {
-                let (next, failed, render_one, cpus) = (&next, &failed, &render_one, &cpus);
-                std::thread::Builder::new()
-                    .name(format!("engine-build-{w}"))
-                    .spawn_scoped(scope, move || {
-                        if let Some(cpu) = cpus.get(w % cpus.len().max(1)) {
-                            affinity::pin_current_thread(*cpu);
-                        }
-                        let mut out = Vec::new();
-                        while !failed.load(Ordering::Relaxed) {
-                            let i = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(route) = routes.get(i) else { break };
-                            let r = render_one(route);
-                            if r.is_err() {
-                                failed.store(true, Ordering::Relaxed);
+    let jobs = jobs.min(routes.len()).max(1);
+    let results: Vec<(usize, Result<PageResult>)> = if jobs == 1 {
+        let mut out = Vec::new();
+        for (i, r) in routes.iter().enumerate() {
+            let x = render_one(r);
+            let stop = x.is_err();
+            out.push((i, x));
+            if stop {
+                break;
+            }
+        }
+        out
+    } else {
+        let pin = std::env::var(PIN_ENV).is_ok_and(|v| v.trim() == "1");
+        let cpus = if pin {
+            affinity::allowed_cpus()
+        } else {
+            Vec::new()
+        };
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let mut results: Vec<(usize, Result<PageResult>)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..jobs)
+                .map(|w| {
+                    let (next, failed, render_one, cpus) = (&next, &failed, &render_one, &cpus);
+                    std::thread::Builder::new()
+                        .name(format!("engine-build-{w}"))
+                        .spawn_scoped(scope, move || {
+                            if let Some(cpu) = cpus.get(w % cpus.len().max(1)) {
+                                affinity::pin_current_thread(*cpu);
                             }
-                            out.push((i, r));
-                        }
-                        out
-                    })
-                    .expect("spawning a build thread")
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|h| h.join().expect("a build thread panicked"))
-            .collect()
-    });
-    results.sort_by_key(|(i, _)| *i);
-    results.into_iter().map(|(_, r)| r).collect()
+                            let mut out = Vec::new();
+                            // Only a write error stops the others.
+                            while !failed.load(Ordering::Relaxed) {
+                                let i = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(route) = routes.get(i) else { break };
+                                let r = render_one(route);
+                                if r.is_err() {
+                                    failed.store(true, Ordering::Relaxed);
+                                }
+                                out.push((i, r));
+                            }
+                            out
+                        })
+                        .expect("spawning a build thread")
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|h| h.join().expect("a build thread panicked"))
+                .collect()
+        });
+        results.sort_by_key(|(i, _)| *i);
+        results
+    };
+    let mut done = Vec::with_capacity(results.len());
+    let mut failed = Vec::new();
+    for (_, r) in results {
+        let (page, why) = r?;
+        done.extend(page);
+        failed.extend(why);
+    }
+    Ok((done, failed))
+}
+
+/// One page of a build: what was written (if anything) and why it failed
+/// (if it did).
+type PageResult = (Option<RenderedRoute>, Option<String>);
+
+/// The cache tags each page had in the previous build's manifest.
+fn previous_tags(output: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    let Ok(text) = std::fs::read(output.join(MANIFEST)) else {
+        return Default::default();
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) else {
+        return Default::default();
+    };
+    v["routes"]
+        .as_array()
+        .map(|routes| {
+            routes
+                .iter()
+                .filter_map(|r| {
+                    let path = r["path"].as_str()?.to_string();
+                    let tags = r["tags"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect();
+                    Some((path, tags))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// CPU pinning for build threads (see [`render_parallel`]).
@@ -1457,6 +1552,40 @@ mod tests {
         );
         assert!(err.contains("missing.html"), "{err}");
         assert!(d.path().join("public/a/index.html").is_file());
+    }
+
+    #[test]
+    fn a_page_that_fails_keeps_its_last_good_copy_and_the_rest_carries_on() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "site.toml", "[site]\nname='x'\n");
+        write(d.path(), "content/a.md", "First A");
+        write(
+            d.path(),
+            "content/b.md",
+            "+++\ntemplate='b.html'\n+++\nFirst B",
+        );
+        write(d.path(), "templates/b.html", "<p>B: {{ page.content }}</p>");
+        build_site(d.path(), &BuildOptions::default()).unwrap();
+        let b = d.path().join("public/b/index.html");
+        assert!(std::fs::read_to_string(&b).unwrap().contains("First B"));
+        // b's template now fails at render time; a changed.
+        write(
+            d.path(),
+            "templates/b.html",
+            "<p>{{ no_such_function() }}</p>",
+        );
+        write(d.path(), "content/a.md", "Second A");
+        let err = format!(
+            "{:#}",
+            build_site(d.path(), &BuildOptions::default()).unwrap_err()
+        );
+        assert!(err.contains("1 page(s) failed"), "{err}");
+        assert!(err.contains("last good copy is kept"), "{err}");
+        let a = std::fs::read_to_string(d.path().join("public/a/index.html")).unwrap();
+        assert!(a.contains("Second A"), "the other pages went out: {a}");
+        assert!(std::fs::read_to_string(&b).unwrap().contains("First B"));
+        let manifest = std::fs::read_to_string(d.path().join("public").join(MANIFEST)).unwrap();
+        assert!(manifest.contains("\"/b/\""), "{manifest}");
     }
 
     #[test]

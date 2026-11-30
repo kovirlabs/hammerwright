@@ -130,9 +130,12 @@ pub fn content_type(path: &Path) -> &'static str {
 }
 
 /// Called with the URL path of a request that found no file. Returns
-/// whether it wrote the file (the server then serves it from disk).
-pub type MissHandler =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+/// whether it wrote the file (the server then serves it from disk), or an
+/// answer of its own (`Err`: "temporarily unavailable" while the
+/// publisher's compartment is degraded).
+pub type MissHandler = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<bool, Response>> + Send>> + Send + Sync,
+>;
 
 /// A GET or HEAD request as the per-request render hook sees it.
 #[derive(Debug, Clone)]
@@ -715,9 +718,12 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let mut resolved = resolve(&st.root, &path);
     if resolved == Resolved::NotFound
         && let Some(on_miss) = &st.on_miss
-        && on_miss(path.clone()).await
     {
-        resolved = resolve(&st.root, &path);
+        match on_miss(path.clone()).await {
+            Ok(true) => resolved = resolve(&st.root, &path),
+            Ok(false) => {}
+            Err(answer) => return answer,
+        }
     }
     match resolved {
         Resolved::File(f) if crate::precompress::is_sidecar(&f) => {
@@ -1266,11 +1272,11 @@ mod tests {
             let root = write_root.clone();
             Box::pin(async move {
                 if path != "/late/" {
-                    return false;
+                    return Ok(false);
                 }
                 std::fs::create_dir_all(root.join("late")).unwrap();
                 std::fs::write(root.join("late/index.html"), "rendered late").unwrap();
-                true
+                Ok(true)
             })
         });
         let app = router(ServeConfig {

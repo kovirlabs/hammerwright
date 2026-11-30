@@ -19,6 +19,7 @@ pub mod assets;
 pub mod background;
 pub mod builder;
 pub mod cdn;
+pub mod compartments;
 #[cfg(test)]
 mod component_tests;
 pub mod components;

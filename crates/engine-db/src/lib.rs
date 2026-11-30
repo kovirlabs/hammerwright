@@ -13,6 +13,8 @@
 pub mod config;
 pub mod health;
 pub mod migrate;
+#[doc(hidden)]
+pub mod share;
 pub mod sleep;
 pub mod sql;
 pub mod testing;
@@ -39,6 +41,8 @@ pub struct Db {
     /// What a feature crate attached to this pool for its life
     /// ([`Db::attach`]): the site's model lifecycle.
     ext: Arc<Extension>,
+    /// Each compartment's share of the pool ([`share`]).
+    pub(crate) shares: Arc<share::Shares>,
 }
 
 /// The slot behind [`Db::attach`].
@@ -141,6 +145,7 @@ impl Db {
             health,
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ext: Arc::default(),
+            shares: Arc::new(share::Shares::new(cfg.max_connections)),
         })
     }
 
@@ -166,6 +171,11 @@ impl Db {
     /// The most connections the pool opens.
     pub fn max_connections(&self) -> u32 {
         self.pool.options().get_max_connections()
+    }
+
+    /// Connections of compartment `c`'s share free now (`share`).
+    pub fn share_available(&self, c: engine_core::compartments::Compartment) -> usize {
+        self.shares.available(c)
     }
 
     /// The sqlx pool, for tests and tools that inspect it. Engine code runs
@@ -231,7 +241,7 @@ const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) mod pin {
     use std::cell::RefCell;
 
-    type PgConn = sqlx::pool::PoolConnection<sqlx::Postgres>;
+    type PgConn = crate::share::Checked;
 
     thread_local! {
         /// The pinned `Db`'s id and, between queries, its connection.

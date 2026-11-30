@@ -40,13 +40,18 @@ impl SearchExtension {
                     .or_else(|| p.as_str()?.parse().ok())
             })
             .unwrap_or(1);
-        let r: Results = self
-            .rt
-            .block_on(
-                self.index
-                    .search(&q, ty.as_deref(), limit.unwrap_or(10), page),
-            )
-            .map_err(|e| engine_core::templates::fn_error_in("search()", e))?;
+        // Its own compartment inside the page: a broken index makes the
+        // search page "temporarily unavailable", not every page.
+        let r: Results = engine_core::compartments::nested(
+            engine_core::compartments::Compartment::Search,
+            || {
+                self.rt.block_on(
+                    self.index
+                        .search(&q, ty.as_deref(), limit.unwrap_or(10), page),
+                )
+            },
+        )
+        .map_err(|e| engine_core::templates::fn_error_in("search()", e))?;
         let hits: Vec<Value> = r
             .hits
             .iter()

@@ -343,7 +343,7 @@ impl Publisher {
                     // The first pages are written at once; the rest are
                     // written (and compressed) several at a time.
                     let defer = (i >= n_first).then_some(&mut pending);
-                    let rendered = self.render_route_into(&route, defer, &mut marks);
+                    let rendered = caught(|| self.render_route_into(&route, defer, &mut marks));
                     if pending.len() >= FLUSH_EVERY {
                         self.flush(&mut pending)?;
                     }
@@ -463,7 +463,7 @@ impl Publisher {
         let mut marks = Vec::new();
         for route in &routes {
             live.insert(route.path.clone());
-            let rendered = self.render_route_into(route, Some(&mut pending), &mut marks);
+            let rendered = caught(|| self.render_route_into(route, Some(&mut pending), &mut marks));
             if pending.len() >= FLUSH_EVERY {
                 self.flush(&mut pending)?;
             }
@@ -518,7 +518,7 @@ impl Publisher {
             return Ok(true);
         }
         let started = Instant::now();
-        self.publish_route(&route)
+        caught(|| self.publish_route(&route))
             .with_context(|| format!("rendering {} on a miss", route.path))?;
         let report = PublishReport {
             reason: format!("miss {}", route.path),
@@ -528,6 +528,19 @@ impl Publisher {
         };
         self.emit(&report);
         Ok(true)
+    }
+}
+
+/// `f`, a page's render, with a panic turned into its error: the page
+/// fails alone (its old file is kept) and the batch carries on
+/// (DECISIONS.md, "Compartments: the core").
+fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(p) => Err(anyhow::anyhow!(
+            "the render panicked: {}",
+            engine_core::compartments::panic_message(&*p)
+        )),
     }
 }
 
