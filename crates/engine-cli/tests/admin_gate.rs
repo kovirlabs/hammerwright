@@ -26,8 +26,21 @@ const MEMBER_PW: &str = "member password, long enough";
 fn admin_routes() -> Vec<(String, String)> {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine-admin/src");
     let mut out = Vec::new();
-    for e in std::fs::read_dir(&src_dir).unwrap() {
-        let text = std::fs::read_to_string(e.unwrap().path()).unwrap();
+    // Every source file, in subfolders too (`contrib/`).
+    let mut files = Vec::new();
+    let mut dirs = vec![src_dir];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    for f in files {
+        let text = std::fs::read_to_string(f).unwrap();
         // `.route("/admin/...", get(x).post(y))`, possibly over several lines.
         let mut rest = text.as_str();
         while let Some(i) = rest.find(".route(") {
