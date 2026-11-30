@@ -121,6 +121,8 @@ pub struct TestApp {
 struct Shared {
     router: axum::Router,
     compartments: Arc<engine_core::compartments::Registry>,
+    #[cfg(feature = "admin")]
+    control: Option<Arc<crate::control::ControlRoom>>,
     /// `http://localhost` or the site's `base_url`.
     origin: String,
     host: String,
@@ -279,6 +281,13 @@ impl TestApp {
             s: self.s.clone(),
             jar: Arc::default(),
         }
+    }
+
+    /// The control room (with the admin): its levers, readings and
+    /// sessions (DECISIONS.md, "The control room").
+    #[cfg(feature = "admin")]
+    pub fn control(&self) -> Option<&Arc<crate::control::ControlRoom>> {
+        self.s.control.as_ref()
     }
 
     /// The server's compartments (DECISIONS.md, "Compartments: the
@@ -466,6 +475,8 @@ fn wire(
         offline_forms: None,
     })?;
     let compartments = w.compartments.clone();
+    #[cfg(feature = "admin")]
+    let control = w.control.clone();
     let router = engine_core::serve::router(w.config)?;
     #[cfg(feature = "jobs")]
     let jobs = match w.jobs_parts {
@@ -486,6 +497,8 @@ fn wire(
     let s = Shared {
         router,
         compartments,
+        #[cfg(feature = "admin")]
+        control,
         origin,
         host,
         db,

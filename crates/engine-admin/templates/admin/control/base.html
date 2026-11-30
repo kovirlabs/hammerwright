@@ -1,0 +1,29 @@
+{#- The control room's layout: the engine layout, no htmx, two small files of
+    its own (control-1.css, control-1.mjs). Every page works without
+    scripts; the script only swaps in new readings. -#}
+{% extends "engine/base.html" %}
+{% block head %}
+<link rel="stylesheet" href="/_engine/ui/control-1.css">
+<script type="module" src="/_engine/ui/control-1.mjs"></script>
+{% endblock %}
+{% block header %}
+<header>
+<nav aria-label="Control room">
+<ul>
+<li><a href="/admin/control/"><strong>{{ site_name }}</strong> control room</a></li>
+{% if op %}<li><a href="/admin/">Admin</a></li>{% endif %}
+</ul>
+{% if op %}
+<ul>
+<li>{{ op }}</li>
+<li>
+<form method="post" action="/admin/control/logout/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit">Sign out</button>
+</form>
+</li>
+</ul>
+{% endif %}
+</nav>
+</header>
+{% endblock %}

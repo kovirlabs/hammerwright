@@ -237,6 +237,10 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let (own, ext, current, app_cx) = (w.own, w.ext, w.current, w.app_cx);
     let reg = w.compartments;
     crate::compartments::record_state(&reg, &site);
+    #[cfg(feature = "admin")]
+    if let Some(c) = &w.control {
+        c.spawn()?;
+    }
     #[cfg(feature = "publish")]
     let publisher = w.publisher;
     #[cfg(feature = "search")]
@@ -623,6 +627,9 @@ pub(crate) struct Wired {
     pub config: ServeConfig,
     /// Its compartments: `serve` runs their monitor and supervisor.
     pub compartments: Arc<Registry>,
+    /// The control room (with the admin): `serve` starts its thread.
+    #[cfg(feature = "admin")]
+    pub control: Option<Arc<crate::control::ControlRoom>>,
     /// Tasks it started (the form spool's replay), for the test client to
     /// stop; `serve` lets them run until the process ends.
     #[allow(dead_code)]
@@ -702,6 +709,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let mut ext: Option<Arc<dyn SiteExtension>> = Extensions(extras.list.clone()).into_option();
     #[cfg(feature = "admin")]
     let mut admin_parts = None;
+    #[cfg(feature = "admin")]
+    let mut control: Option<Arc<crate::control::ControlRoom>> = None;
     #[cfg(feature = "api")]
     let mut api_parts: Option<(engine_content::Store, engine_content::ContentSite)> = None;
     #[cfg(feature = "publish")]
@@ -1057,6 +1066,29 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 Compartment::Editing,
             ));
             say!("Admin at http://{addr}/admin/");
+            // The control room: outside every compartment (the top
+            // priority), on the reserved pool, with the gate in front of
+            // every public request (DECISIONS.md, "The control room").
+            let c = crate::control::ControlRoom::new(crate::control::Parts {
+                site: site.clone(),
+                site_name: cfg.site.name.clone(),
+                public_url: public_url.clone(),
+                cfg: cfg.control.clone(),
+                reg: reg.clone(),
+                db: db.clone(),
+                secure_cookie: auth.config().cookie_secure,
+                behind_proxy: auth.config().behind_proxy,
+                auth_cfg: auth.config().clone(),
+                #[cfg(feature = "publish")]
+                publisher: publisher.clone(),
+                #[cfg(feature = "realtime")]
+                live: Some(live.clone()),
+                cdn: cfg.cache.cdn.clone(),
+            })?;
+            app = app.merge(crate::control::panel::router(c.clone()));
+            config.gate = Some(c.gate().clone());
+            say!("Control room at http://{addr}/admin/control/");
+            control = Some(c);
         }
         #[cfg(feature = "api")]
         if let Some((store, content)) = api_parts {
@@ -1255,6 +1287,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             .ok()
             .filter(|t| t.len() >= 16);
         let health_reg = reg.clone();
+        #[cfg(feature = "admin")]
+        let health_control = control.clone();
         let r = axum::Router::new().route(
             "/_engine/health",
             axum::routing::get(
@@ -1268,6 +1302,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                     let live = live.clone();
                     let token = token.clone();
                     let reg = health_reg.clone();
+                    #[cfg(feature = "admin")]
+                    let control = health_control.clone();
                     async move {
                         let params: Vec<&str> =
                             q.0.as_deref()
@@ -1338,6 +1374,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                             #[cfg(feature = "realtime")]
                             {
                                 body["live"] = serde_json::json!(live.stats());
+                            }
+                            #[cfg(feature = "admin")]
+                            if let Some(c) = &control {
+                                body["control"] = c.health();
                             }
                             #[cfg(feature = "forms")]
                             if let Some(s) = &spool {
@@ -1470,9 +1510,17 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             },
         ))
     });
+    // The levers an operator left set, now that every compartment is
+    // wired.
+    #[cfg(feature = "admin")]
+    if let Some(c) = &control {
+        c.restore();
+    }
     Ok(Wired {
         config,
         compartments: reg,
+        #[cfg(feature = "admin")]
+        control,
         background,
         own,
         ext,

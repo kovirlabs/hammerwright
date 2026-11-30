@@ -1,0 +1,15 @@
+{% extends "admin/control/base.html" %}
+{% block main %}
+<h1>Break-glass sign-in</h1>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+{% if token %}
+<p>This link from the host signs you in to the control room once. Its use is logged and alerted. Keep the confirmation code printed with it: dangerous levers ask for it.</p>
+<form method="post" action="/admin/control/break-glass/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="token" value="{{ token }}">
+<p><button type="submit">Sign in to the control room</button></p>
+</form>
+{% else %}
+<p>Run <code>engine admin break-glass</code> on the host for a new link.</p>
+{% endif %}
+{% endblock %}

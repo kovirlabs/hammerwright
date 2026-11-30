@@ -1,0 +1,28 @@
+{% extends "admin/control/base.html" %}
+{% block main %}
+<h1>{{ p.lever }}</h1>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<section aria-labelledby="effect">
+<h2 id="effect">What it does</h2>
+<p>{{ p.effect }}</p>
+{% for w in p.warnings %}<p role="note"><strong>Warning:</strong> {{ w }}</p>{% endfor %}
+<p>{% if p.reverse %}To undo it: {{ p.reverse }}.{% else %}It cannot be undone by another lever.{% endif %}</p>
+</section>
+{% if p.available %}
+<form method="post" action="/admin/control/lever/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% for f in hidden %}<input type="hidden" name="{{ f[0] }}" value="{{ f[1] }}">
+{% endfor %}
+{% if p.dangerous %}
+<p>
+<label for="confirm">{% if break_glass %}Confirmation code{% elif totp %}Your password or a two-factor code{% else %}Your password{% endif %}</label>
+<input id="confirm" name="confirm" type="password" autocomplete="{% if break_glass %}off{% else %}current-password{% endif %}" required aria-describedby="confirm-help">
+<small id="confirm-help">{% if break_glass %}The eight digits printed with the break-glass link.{% else %}Asked again before each lever that cuts service.{% endif %}</small>
+</p>
+{% endif %}
+<p><button type="submit" name="go" value="apply">Pull the lever</button> <a href="/admin/control/">Cancel</a></p>
+</form>
+{% else %}
+<p><strong>Not available.</strong> <a href="/admin/control/">Back to the control room</a></p>
+{% endif %}
+{% endblock %}

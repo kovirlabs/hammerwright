@@ -64,6 +64,10 @@ mod components;
     feature = "realtime"
 ))]
 mod console;
+/// The control room (DECISIONS.md, "The control room"): the operators'
+/// panel, levers, `engine control` and break-glass.
+#[cfg(feature = "admin")]
+pub mod control;
 #[cfg(any(
     feature = "content",
     feature = "auth",
@@ -481,6 +485,27 @@ enum Cmd {
         #[command(subcommand)]
         cmd: user::UserCmd,
     },
+    /// The control room's levers from a shell on the host (works while
+    /// the database is down): `engine control status`, `engine control
+    /// mode files-only`, `engine control block 203.0.113.0/24`...
+    #[cfg(feature = "admin")]
+    Control {
+        /// Site folder (the one holding site.toml).
+        #[arg(short, long, default_value = ".", global = true)]
+        site: PathBuf,
+        /// Say what the lever would do; change nothing.
+        #[arg(long, global = true)]
+        preview: bool,
+        #[command(subcommand)]
+        lever: control::cli::LeverCmd,
+    },
+    /// Operator access: `engine admin break-glass` prints a one-time
+    /// sign-in link to the control room.
+    #[cfg(feature = "admin")]
+    Admin {
+        #[command(subcommand)]
+        cmd: control::cli::AdminCmd,
+    },
     /// Background jobs: list, retry dead ones, run workers.
     #[cfg(feature = "jobs")]
     Jobs {
@@ -835,6 +860,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Rebuild { site, tags } => cms::rebuild(&site.site, &tags)?,
         #[cfg(feature = "auth")]
         Cmd::User { cmd } => user::user_cmd(cmd)?,
+        #[cfg(feature = "admin")]
+        Cmd::Control {
+            site,
+            preview,
+            lever,
+        } => control::cli::control_cmd(&site, preview, lever)?,
+        #[cfg(feature = "admin")]
+        Cmd::Admin { cmd } => control::cli::admin_cmd(cmd)?,
         #[cfg(feature = "jobs")]
         Cmd::Jobs { cmd } => jobs::jobs_cmd(cmd)?,
         #[cfg(feature = "media")]
