@@ -227,6 +227,25 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-compartments.sh
 
+  # The control room's acceptance (spec v0.9): with the public site flooded
+  # (wrk in a container on Docker's bridge) and two compartments failing,
+  # an operator signs in within 5 s, switches to published-files-only,
+  # blocks the flood's source and brings the compartments back; a
+  # break-glass sign-in works with the database stopped (a PostgreSQL
+  # container of its own, wrought-test-pgcontrol, removed afterwards)
+  # (scripts/check-control-room.sh; DECISIONS.md, "The control room").
+  control-room:
+    name: control room acceptance (flood, database stopped)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-control-room.sh
+
   queries:
     name: statement catalogue (PostgreSQL)
     needs: test-postgres

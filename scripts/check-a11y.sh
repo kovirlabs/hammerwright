@@ -181,9 +181,18 @@ check_site() {
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/admin-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
+    # The control room: its sign-in pages signed out, then its panel
+    # through a break-glass link (the admin session does not open it).
+    printf '/admin/control/login/\n/admin/control/break-glass/?token=x\n' > "$site/control-paths.txt"
+    node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/control-paths.txt" \
+      --save "$site/admin-html" || fail "$name: axe (control room sign-in)"
+    echo /admin/control/ >> "$site/admin-paths.txt"
+    LINK=$("$E" admin break-glass --site "$site" 2>/dev/null | head -1)
+    # The link names the site's public address: the same path here.
+    LINK="http://127.0.0.1:$PORT/admin/control/${LINK#*/admin/control/}"
     node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-paths.txt" \
-      --login a11y@example.org --password-env A11Y_PASSWORD --crawl /admin/ --max 60 \
-      --save "$site/admin-html" || fail "$name: axe (admin)"
+      --login a11y@example.org --password-env A11Y_PASSWORD --control-link "$LINK" \
+      --crawl /admin/ --max 60 --save "$site/admin-html" || fail "$name: axe (admin)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
   fi

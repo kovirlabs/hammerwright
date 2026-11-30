@@ -3,15 +3,18 @@
 // (installed by the script into its tools folder).
 //
 //   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
-//        [--login email --password-env VAR] [--crawl /admin/] [--save dir]
+//        [--login email --password-env VAR] [--control-link URL]
+//        [--crawl /admin/] [--save dir]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
 // A and AA. `--crawl` follows
 // same-origin links under that prefix from the paths given (signed in
 // first with `--login`). `--save` writes each page's server HTML (as
-// fetched, before scripts) under that folder, for TagCheck. Exit code 1
-// when axe finds violations.
+// fetched, before scripts) under that folder, for TagCheck.
+// `--control-link` signs in to the control room with a break-glass link
+// (`engine admin break-glass`) after `--login`. Exit code 1 when axe
+// finds violations.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
@@ -28,6 +31,7 @@ const pathsFile = opt("--paths");
 const login = opt("--login");
 const passwordEnv = opt("--password-env");
 const crawl = opt("--crawl");
+const controlLink = opt("--control-link");
 const save = opt("--save");
 const maxPages = Number(opt("--max") ?? 60);
 if (!base || !pathsFile) {
@@ -56,6 +60,17 @@ if (login) {
   await Promise.all([page.waitForLoadState("load"), page.click('button[type="submit"]')]);
   if (new URL(page.url()).pathname.startsWith("/account/login/")) {
     console.error(`axe-check: could not sign in as ${login}`);
+    process.exit(2);
+  }
+  await page.close();
+}
+
+if (controlLink) {
+  const page = await context.newPage();
+  await page.goto(controlLink);
+  await Promise.all([page.waitForLoadState("load"), page.click('form[action="/admin/control/break-glass/"] button[type="submit"]')]);
+  if (new URL(page.url()).pathname !== "/admin/control/") {
+    console.error(`axe-check: the break-glass link did not sign in (at ${page.url()})`);
     process.exit(2);
   }
   await page.close();
