@@ -112,7 +112,7 @@ fn maybe_request_route(r: &Renderer, path: &str) -> bool {
     }
     let normal = normalize_path(path);
     cfg.routes.iter().any(|rc| {
-        cfg.effective_mode(rc.mode) == RenderMode::Request
+        cfg.route_mode(rc) == RenderMode::Request
             && match rc.wildcard_prefix() {
                 Some(prefix) => path.starts_with(prefix),
                 None => normalize_path(&rc.path) == normal,
@@ -329,7 +329,9 @@ impl RequestMode {
                     Err(e) => return Outcome::Page(Err(e), false),
                 };
                 let rc = r.route_config(&route);
-                let always_static = rc.is_some_and(|c| c.always_static);
+                // A feed is the same file for everyone: never rendered per
+                // request (that would also answer it as HTML).
+                let always_static = rc.is_some_and(|c| c.always_static || c.feed.is_some());
                 let needs_user = rc.is_some_and(|c| c.requires_auth());
                 let per_request = route.mode == RenderMode::Request
                     || (!always_static && (signed_in || has_query));

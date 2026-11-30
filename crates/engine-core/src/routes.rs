@@ -294,7 +294,7 @@ pub fn build_routes(
             path: path.clone(),
             output: output_file(path),
             template,
-            mode: cfg.effective_mode(r.mode),
+            mode: cfg.route_mode(r),
             source: RouteSource::Explicit(*i),
             title: r.title.clone(),
             description: r.description.clone(),

@@ -445,6 +445,23 @@ impl SiteConfig {
         mode.unwrap_or(self.render.default)
     }
 
+    /// The mode of a `[[routes]]` entry: its own, else `[render] default`;
+    /// a feed without a mode of its own is a published file even when the
+    /// default is `request` (`publish`, or `build` without that feature).
+    pub fn route_mode(&self, rc: &RouteConfig) -> RenderMode {
+        match rc.mode {
+            Some(m) => m,
+            None if rc.feed.is_some() && self.render.default == RenderMode::Request => {
+                if features::has_feature("publish") {
+                    RenderMode::Publish
+                } else {
+                    RenderMode::Build
+                }
+            }
+            None => self.render.default,
+        }
+    }
+
     /// Check the config against this build. Returns warnings on success.
     pub fn validate(&self) -> Result<Vec<String>, ConfigError> {
         let mut warnings = Vec::new();
@@ -476,7 +493,7 @@ impl SiteConfig {
             if !seen.insert(crate::routes::normalize_path(&route.path)) {
                 return Err(ConfigError::Invalid(format!("{what} is declared twice")));
             }
-            let mode = self.effective_mode(route.mode);
+            let mode = self.route_mode(route);
             features::ensure_mode(&what, mode)?;
             if let Some(req) = &route.requires {
                 features::ensure_feature(&what, req)?;
@@ -716,6 +733,23 @@ fn validate_output(output: &Path) -> Result<(), ConfigError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_feed_never_inherits_the_request_default() {
+        let cfg: SiteConfig = toml::from_str(
+            "[site]\nname = \"x\"\n[render]\ndefault = \"request\"\n\
+             [[routes]]\npath = \"/feed.xml\"\n[routes.feed]\nquery = \"q\"\n\
+             [[routes]]\npath = \"/a/\"\ntemplate = \"a.html\"\n",
+        )
+        .unwrap();
+        let want = if features::has_feature("publish") {
+            RenderMode::Publish
+        } else {
+            RenderMode::Build
+        };
+        assert_eq!(cfg.route_mode(&cfg.routes[0]), want);
+        assert_eq!(cfg.route_mode(&cfg.routes[1]), RenderMode::Request);
+    }
     use super::*;
 
     const SPEC_EXAMPLE: &str = r#"
