@@ -9,6 +9,59 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- The model lifecycle (docs: "Model lifecycle"), one path for every save of
+  a content item or an app model, whether it comes from the admin, the API,
+  `engine console`, `engine content`, seeds, fixtures, factories or the site
+  crate's code. New crate `engine-lifecycle`.
+  - **Validation rules** in type files: `min_length`, `pattern` (with
+    `pattern_message`), `one_of`, `unique` (checked on save and backed by a
+    unique index that `engine types sync` writes), `sensitive`, and
+    `[[checks]]` across fields (`after`, `before`, `required_with`,
+    `required_when`); in Rust, `App::validate(type, f)`. Errors per field:
+    inline in the admin (`aria-invalid`, `aria-describedby`, a summary; `_`
+    for the whole record) and, from the API, `fields` plus a new `errors`
+    list of every message. Forms take `pattern` and `pattern_message`,
+    checked by the same code.
+  - **Hooks**: `App::before(type, actions, f)` inside the save's
+    transaction (change values with `Change::set`, refuse with
+    `Change::reject`), `App::after(type, actions, f)` after the commit, and
+    `App::after_job(type, actions, kind)`, a job queued in the save's own
+    transaction. Actions: create, update, delete, publish, unpublish (a
+    status change); `*` for every type. No cost for a type without hooks.
+  - **App models**: `App::model(Model::new(name, table).field(col,
+    Rules...))` and `cx.models().create/update/delete/get` in handlers,
+    jobs, seeds, factories and hooks: the rules, hooks, audit log and
+    webhooks of content items for the site's own tables.
+  - **Data migrations**: `-- migrate:data` and batched `-- migrate:batch
+    table=... key=... size=...` SQL migrations (each batch committed with
+    its progress; an interrupted run resumes), and Rust ones
+    (`App::data_migration`, `DataContext::tx`, `DataContext::batches`), in
+    the same numbered history; `engine migrate --status` shows the kind,
+    whether it can roll back and an interrupted run's progress.
+  - **Rollback**: `engine migrate rollback [--to <name>]` with `-- migrate:down`
+    parts and `App::data_migration_with_down`; refuses (changing nothing)
+    when a migration has no down step, and never rolls back the engine's
+    own. Content: `Store::restore`, used by the admin's *Restore*, and the
+    new `engine content restore <type> <key> --version N` (also
+    `\content restore` in the console).
+  - **Outbound webhooks** (`[[webhooks]]`, with `jobs`; new crate
+    `engine-webhooks`): endpoints with an event filter (`content.*`,
+    `model.signup.create`, `*.*.delete`) and a signing secret from the
+    environment. Each save writes a delivery and queues an `engine.webhook`
+    job in its own transaction; the job POSTs the JSON with
+    `Hammerwright-Signature: t=..,v1=<HMAC-SHA256>` (5-minute replay
+    window), `Hammerwright-Event` and `Hammerwright-Delivery`, retried with
+    the queue's backoff. Reuses the CDN webhook's URL checks (HTTPS or
+    loopback, no redirects, no query string in errors), refuses secrets in
+    site.toml by name; `engine doctor` lists the endpoints. Delivery log in
+    the admin (*Webhooks*); deliveries kept 30 days.
+  - **Audit log**: every change, written in its transaction, with the
+    actor (admin, api, console, cli, app, job, system), the action, the
+    object, the request id (`X-Request-Id` when sane), the time and the
+    changed fields before and after, secrets redacted. Append-only (a
+    trigger), *Audit log* in the admin for administrators (filters; a link
+    from each item), `engine audit list`, and `[audit] retention_days`
+    (default 365) applied by the hourly cleanup job or `engine audit prune`.
 - Surrogate keys and purge by tag (`[cache.cdn]`, off by default; docs:
   "Deployment", "Behind a CDN"). Shared pages (published, and `request`
   pages that are the same for every visitor) and their 304s carry their
@@ -330,6 +383,18 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- `engine_content::Store::create`, `update` and `delete` take an `&Actor`
+  (who makes the change) instead of an author string; a revision's author
+  is the actor's name (an admin's email as before; `name (kind)` for the
+  others, e.g. `seed (cli)`). `engine content --author` is optional (the
+  local user by default).
+- `engine_db::Migration` has a kind, an optional down step and batch, and
+  is no longer `derive`d (`Migration::new` keeps its signature; its
+  checksum ignores a `-- migrate:down` part).
+- The webhook signature module moved from `engine-payments` to
+  `engine-webhooks` (`engine_payments::signature` still names it).
+- An update locks and reads the item first (one more statement per save),
+  so the version check, the hooks and the audit log see the row as it was.
 - `examples/custom-app` is a library plus a thin binary (`src/lib.rs` has
   `app()`), so its tests reach the registrations; it registers a factory.
 - `engine serve`'s wiring is one function the test client shares

@@ -121,7 +121,16 @@ keep theirs. Deleting and restoring check versions the same way.
 Every save writes a revision with the whole item, who saved it and when.
 The item's **History** page lists them; open one to see its values and
 **Restore** it, which saves those values as a new version (slug and status
-stay as they are).
+stay as they are). Administrators also get the item's entries in the
+**Audit log**.
+
+### Validation
+
+A save that breaks a rule of the type file, a check across fields or one of
+the site crate's validators is not saved: each error is shown under its
+field (`aria-invalid` on the input, the message tied to it with
+`aria-describedby`), with a summary at the top. See
+[Model lifecycle](/docs/model-lifecycle/#validation-rules).
 
 ### Review before publishing
 
@@ -196,6 +205,16 @@ status, the queue filtered by status (dead jobs first), each job's attempts
 and last error, and buttons to *retry* a dead job (with a fresh set of
 attempts) or *delete* one that is not running. Payloads are not shown: a
 queued email holds a whole message, reset links included.
+
+## Audit log and webhooks
+
+Administrators get the **Audit log**: every change to content and to the
+site's own records, who made it and from where (the admin, the API, the
+console, the site's code, a job), the fields it changed (secrets as
+`[redacted]`), filtered by person, origin, action, type, id, request and
+dates. With `jobs`, **Webhooks** lists the deliveries of outbound webhooks
+with their status, attempts and last answer. See
+[Model lifecycle](/docs/model-lifecycle/).
 
 ## API tokens
 

@@ -1,6 +1,6 @@
 +++
 title = "Command line"
-description = "engine new, build, dev, serve, check, and the database commands: migrate, types, content, rebuild, user, jobs, media, search and api."
+description = "engine new, build, dev, serve, check, and the database commands: migrate, audit, types, content, rebuild, user, jobs, media, search and api."
 weight = 10
 +++
 
@@ -197,7 +197,10 @@ feature it needs). See [content types](/docs/content-types/),
 | --- | --- |
 | `engine types sync [--check] [--allow-drop] [--snapshot-only]` | write a migration (one per backend) for changes to `types/*.toml` |
 | `engine types list` | show types, fields, blocks and vocabularies |
-| `engine migrate [--status]` | apply pending engine and site migrations |
+| `engine migrate [--status]` | apply pending engine and site migrations, schema and data |
+| `engine migrate rollback [--to <name>]` | undo the last migration, or those after `<name>` ([rollback](/docs/model-lifecycle/#rollback)) |
+| `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
+| `engine audit prune` | remove entries older than `[audit] retention_days` |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
 | `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
 | `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
@@ -209,6 +212,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item |
 | `engine content delete <type> <id or slug> [--expect-version n]` | delete an item |
 | `engine content revisions <type> [<id or slug>]` | list revisions |
+| `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version |
 | `engine content terms <vocabulary>` | list terms |
 | `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |

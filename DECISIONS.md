@@ -4914,3 +4914,131 @@ store)".
   the branch that already forces `private`. `scripts/check-speed.sh` after
   the change: file 7,351, render 1,220, search 2,545 a second (the
   recorded means: 7,160, 1,220, 2,530).
+
+## v0.9 "agency" (2026-11-29)
+
+### Model lifecycle (2026-11-29)
+Roadmap v0.9: "Model lifecycle: validations, hooks/signals, data
+migrations, rollback, outbound webhooks, audit log."
+- **One path, inside the store.** The hook point the App crate API
+  deferred is in `engine_content::Store` (every content save: admin, API,
+  console, `engine content`, seeds, fixtures, factories) and in the new
+  `engine_lifecycle::model::Models` (the site crate's own tables). Both run
+  the same steps: field rules, a transaction that locks and reads the row,
+  before hooks, record checks (cross-field, `unique`, validators), the
+  write with its revision, audit row and sinks, commit, after hooks. A new
+  crate, `engine-lifecycle`, holds what both share (rules, actors, events,
+  hooks, the audit log, models) and depends only on `engine-db`, so a
+  `jobs`-only app has models and the audit log without `content`.
+- **Registrations reach every store through the pool.** Stores are made in
+  a dozen places (the admin, the API, `ContentApp`, fixtures, the test
+  client, the payments wiring); passing hooks to each would be easy to
+  miss in one. `engine_db::Db` gained a write-once slot (`Db::attach`, a
+  `OnceLock<Arc<dyn Any>>` shared by clones): `engine-cli` attaches the
+  site's `Lifecycle` (the App's validators, hooks and models plus the
+  site's sinks) wherever it makes a pool for a site (`db::connect`,
+  `connect_when_reachable`, `FixtureDb`). Per pool, not per process, so
+  test apps of different sites in one process each get theirs. Reading it
+  is one atomic load and a type check per save; a type with no hook for an
+  action does no other work (no clone of the change, no `Change` built).
+- **Order of checks.** Field rules run first (cheap, no connection), then
+  before hooks (so they see valid values and may normalise them; a value a
+  hook sets is validated again with its field's rule), then the record as
+  a whole. Rails validates before `before_save` and Django cleans before
+  `pre_save`; here record-level checks come after hooks because hooks may
+  fill fields those checks compare.
+- **Actions.** A content update that changes status is a `publish` or
+  `unpublish`, not an `update`, one action per save: a webhook filter or
+  an audit search for publishes then sees exactly those, and a hook names
+  every action it wants (`Action::SAVES`). Restore is an update with a
+  note in the audit log, not an action of its own.
+- **Before hooks own the transaction while they run.** A hook gets the
+  `Change` by value (values, the row before, the `Tx`) and returns it, so
+  hooks are plain `async move` closures with no borrowed lifetimes, can
+  run queries in the save's transaction, and an error drops the
+  transaction (rollback). After hooks run after the commit in the saving
+  process and cannot undo it; anything that must happen goes through
+  `after_job` (queued in the save's transaction) or a job queued by the
+  hook.
+- **Validation rules are one evaluator.** `engine_lifecycle::rules`
+  (`check_length`, `check_pattern`, `check_one_of`, `check_range`,
+  `Check`) serves type files, models and form fields, so a rule means the
+  same and reads the same everywhere. Patterns use the `regex` crate (new
+  dependency; lazy DFA, the fast matcher), compiled once when a definition
+  is read, anchored to the whole value, with a 1 MB compile limit. The
+  admin gets `minlength` as a browser hint but not `pattern`: JavaScript's
+  regex dialect differs, and a browser refusing what the server accepts
+  (or the reverse) is worse than one round trip.
+- **`unique` is checked and enforced.** The save checks it in its
+  transaction (a friendly field error) and `engine types sync` writes a
+  unique index (snapshot column `unique`), whose violation by a
+  concurrent save is turned into the same field error. Models check it the
+  same way and should have their own index (documented).
+- **App models are JSON over a table.** No derive and no code generation:
+  `Model::new(name, table)` with per-column `Rules`; values are a JSON
+  object, written with `jsonb_populate_record` and read back with
+  `to_jsonb`, so PostgreSQL converts every column type and the engine needs
+  no decoder (the same choice as named queries). Unknown keys are field
+  errors (`jsonb_populate_record` would ignore them silently): the
+  table's columns are read once per process. Keys are `bigint`. Model
+  names share the namespace of content types and are checked against them
+  at start.
+- **Data migrations share the schema history.** A separate history would
+  need its own ordering rules against schema changes; one numbered list
+  (`-- migrate:data`, `-- migrate:batch`, `App::data_migration`) keeps a
+  backfill exactly between the migration that adds a column and the one
+  that drops the old. Batched migrations commit each batch with a cursor in
+  `engine_migration_progress` under the runner's advisory lock (two
+  `migrate` processes cannot run one batch twice) and resume after a
+  crash; batches are found by key order (`OFFSET size-1 LIMIT 1`), so
+  sparse ids give full batches. Rust migrations are checksummed by name.
+  `engine_migrations` gained `kind` and `down` (added in place by the
+  runner, `IF NOT EXISTS`) and `applied_at` now uses `clock_timestamp()`.
+- **Rollback is all or nothing.** Every migration to undo is checked for a
+  down step before anything runs; one without (the engine's own never have
+  one) refuses the whole command. The down step is the part after `--
+  migrate:down` (outside the checksum, so it can be added later) and is
+  also recorded at apply time, so a migration whose file is gone can still
+  be undone. Each undo is one transaction with the removal of its record.
+  `types sync` does not write down steps yet (dropping a table is a
+  decision, not a default).
+- **Webhooks: an outbox in the save's transaction.** The sink writes a
+  delivery row (the exact body) and queues one `engine.webhook` job per
+  endpoint in the save's transaction: no committed change loses its
+  delivery, no rolled-back one sends anything, and saving never touches
+  the network. Each attempt signs the stored body with a fresh timestamp
+  (`t=..,v1=HMAC-SHA256("<t>.<body>")`, Stripe's scheme; the module moved
+  from `engine-payments` to `engine-webhooks` so inbound and outbound use
+  one implementation); a receiver refuses timestamps more than 300 s off
+  (the replay window) and drops duplicates by the delivery or event id.
+  The CDN purge webhook's checks are reused, now public in `engine-cdn`
+  (`check_outbound_url`, `outbound_client` without redirects,
+  `request_error` without the URL) and `engine_core::config::
+  refuse_secret_settings` (secrets refused by name, value never echoed).
+  An endpoint without its secret variable fails its attempts with that
+  reason instead of sending unsigned. Webhooks need `jobs`, like CDN purge;
+  no new spec feature.
+- **Audit log.** One row per save in the save's transaction (no change
+  without its record), `actor_kind` + `actor` + `request_id`, the action,
+  `source`/`object_type`/`object_id`, and `changes` as `{"field": {"from",
+  "to"}}` of the changed fields only (content: fields as save input, slug
+  and status; models: the row's columns). Secrets (declared `sensitive`,
+  or named `password`, `*_token`...) record that they changed, never the
+  value; long values are cut at 2,000 characters (revisions keep the
+  item). Append-only by a trigger that refuses `UPDATE`, `DELETE` and
+  `TRUNCATE` unless the transaction set `engine.audit_prune` (only the
+  retention prune does): it stops mistakes and application code, not a
+  database superuser (documented). Request ids are the client's
+  `X-Request-Id` when it is 1–64 safe characters, else random, made where
+  the actor is (admin and API handlers): no per-request middleware for
+  pages that never save. Retention runs in the hourly `engine.cleanup` job
+  (or `engine audit prune` without `jobs`).
+- **Cost.** A save without hooks pays: one atomic load, a locking read
+  before an update (the audit's "from" and the version check, one
+  statement), the audit insert, and for each matching webhook endpoint a
+  delivery insert and a job insert. `scripts/check-speed.sh` measures
+  serving, which no save is on.
+- **Not done here:** `types sync` writing down steps; auditing account,
+  role, form and media changes (they do not go through the content store;
+  `audit::write` is public for them); webhooks for form submissions;
+  showing a field's error for blocks inside a blocks field.

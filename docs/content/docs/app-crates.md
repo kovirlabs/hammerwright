@@ -87,6 +87,12 @@ stops the binary with a message before anything runs.
 | `route(path, handler)` | a database feature | an HTTP handler |
 | `query(name, sql, tags)` | a database feature | `query(name, ...)` in templates |
 | `migration(name, sql)` | a database feature | a migration embedded in the binary |
+| `data_migration(name, f)` | a database feature | a data migration in Rust ([Model lifecycle](/docs/model-lifecycle/)) |
+| `model(Model)` | a database feature | a table saved through the lifecycle |
+| `validate(type, f)` | a database feature | a validator of a content type or model |
+| `before(type, actions, f)` | a database feature | a hook before saves, in their transaction |
+| `after(type, actions, f)` | a database feature | a hook after saves were committed |
+| `after_job(type, actions, kind)` | `jobs` | a job queued in each save's transaction |
 | `job(kind, handler)` | `jobs` | a handler on the job queue |
 | `on_publish(hook)` | `publish` | a hook after each publish batch |
 | `on_form_submitted(hook)` | `forms` | a hook after an accepted form post |
@@ -235,8 +241,9 @@ pays nothing:
   written. An error is logged and does not change the visitor's answer.
   Delivery is at least once: put slow or retryable work in a job.
 
-Hooks before a save (validations, signals on content types) are part of
-the model lifecycle planned for v0.9.
+Hooks on saves of content items and app models (`validate`, `before`,
+`after`, `after_job`), app models and data migrations are described in
+[Model lifecycle](/docs/model-lifecycle/).
 
 ### Live updates
 
@@ -255,7 +262,9 @@ the binary, recorded as `app/0001_create_signups`. `migrate` applies the
 engine's migrations, then the app's, then the site folder's
 (`migrations/postgres/`, written by `types sync` or by hand), in one
 history with checksums, as before. Numbers are unique within the app's
-migrations.
+migrations, SQL and Rust ones (`data_migration`) alike, and they run in
+number order. A `-- migrate:down` part makes one undoable by `migrate
+rollback` ([Model lifecycle](/docs/model-lifecycle/#rollback)).
 
 ### Factories
 

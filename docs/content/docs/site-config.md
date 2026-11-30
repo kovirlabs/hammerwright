@@ -196,6 +196,14 @@ Background jobs (`jobs`) and email (`mail`), PostgreSQL only; see
 [jobs and mail](/docs/jobs-and-mail/). Forms are files in `forms/`, not
 `site.toml`; see [forms](/docs/forms/).
 
+## [audit] and [[webhooks]]
+
+`[audit] retention_days` (default 365, 0 keeps everything) is how long the
+audit log keeps its entries. Each `[[webhooks]]` table is an endpoint that
+receives signed content and model events (`name`, `url`, `events`,
+`secret_env`, `timeout_seconds`, `max_attempts`; the secret itself only in
+the environment). See [Model lifecycle](/docs/model-lifecycle/).
+
 ## [media], [search] and [api]
 
 Uploads ([media](/docs/media/): `dir`, `max_mb`, `max_megapixels`,
