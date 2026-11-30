@@ -608,7 +608,18 @@ impl Auth {
         code: &str,
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
-        let user = &session.user;
+        self.verify_totp(&session.user, code, ip).await
+    }
+
+    /// Check a TOTP code of `user` (sign-in's second step, and the
+    /// control room's re-check before a dangerous lever). Wrong codes count
+    /// as failed sign-ins; each code is accepted once.
+    pub async fn verify_totp(
+        &self,
+        user: &User,
+        code: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
         if self.login_limited(&user.email, ip).await? {
             return Ok(LoginResult::Limited);
         }
@@ -835,6 +846,12 @@ impl Auth {
             .execute(self.db())
             .await?;
         Ok(())
+    }
+
+    /// Sign every account out everywhere (the control room's "revoke
+    /// all" lever). Returns how many sessions ended.
+    pub async fn end_every_session(&self) -> anyhow::Result<u64> {
+        Ok(sql::DELETE_ALL_SESSIONS.q().execute(self.db()).await?)
     }
 
     // ----- password reset ----------------------------------------------------

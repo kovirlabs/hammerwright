@@ -32,7 +32,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
@@ -445,6 +445,9 @@ struct SlotInner {
     starter: Option<Starter>,
     next_start: Instant,
     start_tries: u32,
+    /// An operator asked for it to be tried now ([`Registry::bring_back`]),
+    /// whatever the hold says.
+    forced: bool,
     /// Times its breaker opened, and failures, since the start.
     trips: u64,
     failures_total: u64,
@@ -472,6 +475,7 @@ impl Slot {
                 starter: None,
                 next_start: now,
                 start_tries: 0,
+                forced: false,
                 trips: 0,
                 failures_total: 0,
             }),
@@ -563,6 +567,8 @@ pub struct Registry {
     pool: u32,
     requests: usize,
     workers: AtomicUsize,
+    /// The operators' hold ([`Registry::set_hold`]): no automatic recovery.
+    hold: AtomicBool,
 }
 
 impl std::fmt::Debug for Registry {
@@ -615,6 +621,7 @@ impl Registry {
             pool: pool.max(1),
             requests: requests.max(1),
             workers: AtomicUsize::new(workers.max(1)),
+            hold: AtomicBool::new(false),
         })
     }
 
@@ -867,7 +874,7 @@ impl Registry {
                 self.shed_level() < c.priority().shed_at()
                     && s.in_flight.load(Ordering::Relaxed) < self.work_share(c)
             }
-            OPEN => Instant::now() >= s.lock().open_until,
+            OPEN => !self.held() && Instant::now() >= s.lock().open_until,
             _ => false,
         }
     }
@@ -897,6 +904,10 @@ impl Registry {
                 let i = s.lock();
                 if now < i.open_until {
                     return refused(Refusal::Degraded, i.open_until - now);
+                }
+                // Held by the operators: no trial until they bring it back.
+                if self.held() {
+                    return refused(Refusal::Degraded, Duration::from_secs(5));
                 }
                 // The wait is over: this one is the trial.
                 if s.state
@@ -949,7 +960,7 @@ impl Registry {
         match outcome {
             Outcome::Success => {
                 if trial {
-                    self.close(c, "recovered: a trial request succeeded");
+                    self.close(c, &[TRIAL], "recovered: a trial request succeeded", false);
                 } else {
                     s.calls.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1061,10 +1072,20 @@ impl Registry {
         }
     }
 
-    fn close(&self, c: Compartment, why: &str) {
+    /// Close `c`'s breaker if it is in one of `from` (a compare-and-swap:
+    /// an operator's switch-off made meanwhile is never undone by a trial
+    /// that ends after it). `false` if it was not.
+    fn close(&self, c: Compartment, from: &[u8], why: &str, manual: bool) -> bool {
         let s = self.slot(c);
-        {
+        let was = {
             let mut i = s.lock();
+            let Some(was) = from.iter().copied().find(|f| {
+                s.state
+                    .compare_exchange(*f, UP, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            }) else {
+                return false;
+            };
             i.failures = 0;
             i.prev_failures = 0;
             i.prev_calls = 0;
@@ -1073,15 +1094,53 @@ impl Registry {
             i.reason = None;
             i.since = SystemTime::now();
             s.calls.store(0, Ordering::Relaxed);
-            s.state.store(UP, Ordering::Release);
-        }
+            was
+        };
         self.notify(Change {
             compartment: c,
-            from: State::Degraded,
+            from: public_state(was),
             to: State::Up,
             reason: why.to_string(),
-            manual: false,
+            manual,
         });
+        true
+    }
+
+    /// The operators' hold: while it is on, nothing comes back on its own
+    /// (no trial of a degraded compartment, no new start of one that could
+    /// not start); only an operator brings one back
+    /// ([`Registry::bring_back`], [`Registry::switch_on`]). A switch-off
+    /// is never undone automatically, hold or not.
+    pub fn set_hold(&self, on: bool) {
+        self.hold.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the operators' hold is on.
+    pub fn held(&self) -> bool {
+        self.hold.load(Ordering::Relaxed)
+    }
+
+    /// An operator brings `c` back now: switched on if they had switched it
+    /// off, its breaker closed if it is degraded, tried at once if it could
+    /// not start (even under the hold). `false` when it was up already.
+    pub fn bring_back(&self, c: Compartment, reason: impl Into<String>) -> bool {
+        let reason = reason.into();
+        let s = self.slot(c);
+        match s.state.load(Ordering::Acquire) {
+            OPEN | TRIAL => self.close(c, &[OPEN, TRIAL], &reason, true),
+            OFF => {
+                let manual = s.lock().manual;
+                if manual {
+                    self.switch_on(c, reason);
+                } else {
+                    let mut i = s.lock();
+                    i.forced = true;
+                    i.next_start = Instant::now();
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Every compartment in this server, with its state and reason.
@@ -1217,7 +1276,11 @@ impl Registry {
         let s = self.slot(c);
         let starter = {
             let i = s.lock();
-            if s.state.load(Ordering::Acquire) != OFF || i.manual || Instant::now() < i.next_start {
+            if s.state.load(Ordering::Acquire) != OFF
+                || i.manual
+                || Instant::now() < i.next_start
+                || (self.held() && !i.forced)
+            {
                 return;
             }
             match &i.starter {
@@ -1242,6 +1305,7 @@ impl Registry {
             if s.state.load(Ordering::Acquire) != OFF || i.manual {
                 return;
             }
+            i.forced = false;
             match r {
                 Ok(()) => {
                     i.reason = None;
@@ -1949,10 +2013,11 @@ mod tests {
         assert!(r.admit(Compartment::Forms).is_err());
         t.finish(Outcome::Failure("still".into()));
         assert_eq!(r.state(Compartment::Forms), Some(State::Degraded));
-        // The wait doubled.
-        std::thread::sleep(Duration::from_millis(30));
-        assert!(r.admit(Compartment::Forms).is_err());
-        std::thread::sleep(Duration::from_millis(40));
+        // The wait doubled (read from the refusal, not by sleeping half of
+        // it: a loaded machine oversleeps).
+        let e = r.admit(Compartment::Forms).err().unwrap();
+        assert!(e.retry_after > Duration::from_millis(30), "{e:?}");
+        std::thread::sleep(Duration::from_millis(70));
         r.admit(Compartment::Forms)
             .unwrap()
             .finish(Outcome::Success);
@@ -1993,6 +2058,68 @@ mod tests {
         assert!(t.is_trial());
         t.finish(Outcome::Success);
         assert_eq!(r.state(Compartment::Api), Some(State::Up));
+    }
+
+    #[test]
+    fn a_switch_off_during_a_trial_is_not_undone_by_it() {
+        let r = reg();
+        r.enable(Compartment::Api);
+        for _ in 0..3 {
+            r.admit(Compartment::Api)
+                .unwrap()
+                .finish(Outcome::Failure("x".into()));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        let t = r.admit(Compartment::Api).unwrap();
+        assert!(t.is_trial());
+        r.switch_off(Compartment::Api, "operator");
+        t.finish(Outcome::Success);
+        assert_eq!(r.state(Compartment::Api), Some(State::Off));
+    }
+
+    #[test]
+    fn the_hold_stops_automatic_recovery_and_operators_bring_it_back() {
+        let r = reg();
+        r.enable(Compartment::Api);
+        r.set_hold(true);
+        for _ in 0..3 {
+            r.admit(Compartment::Api)
+                .unwrap()
+                .finish(Outcome::Failure("x".into()));
+        }
+        assert_eq!(r.state(Compartment::Api), Some(State::Degraded));
+        std::thread::sleep(Duration::from_millis(60));
+        // The wait is over, but no trial while held.
+        assert!(!r.would_admit(Compartment::Api));
+        assert_eq!(
+            r.admit(Compartment::Api).err().unwrap().why,
+            Refusal::Degraded
+        );
+        // An operator brings it back.
+        assert!(r.bring_back(Compartment::Api, "operator"));
+        assert_eq!(r.state(Compartment::Api), Some(State::Up));
+        assert!(!r.bring_back(Compartment::Api, "again"), "already up");
+        // A switch-off is brought back too.
+        r.switch_off(Compartment::Api, "operator");
+        assert!(r.bring_back(Compartment::Api, "operator"));
+        assert_eq!(r.state(Compartment::Api), Some(State::Up));
+        r.set_hold(false);
+        assert!(!r.held());
+    }
+
+    #[tokio::test]
+    async fn the_hold_pauses_restarts_unless_an_operator_asks() {
+        let r = reg();
+        r.enable(Compartment::Forms);
+        r.set_hold(true);
+        r.start_failed(Compartment::Forms, "migrations");
+        r.set_starter(Compartment::Forms, Arc::new(|| Box::pin(async { Ok(()) })));
+        std::thread::sleep(Duration::from_millis(20));
+        r.try_start(Compartment::Forms).await;
+        assert_eq!(r.state(Compartment::Forms), Some(State::Off), "held");
+        assert!(r.bring_back(Compartment::Forms, "operator"));
+        r.try_start(Compartment::Forms).await;
+        assert_eq!(r.state(Compartment::Forms), Some(State::Up));
     }
 
     #[test]

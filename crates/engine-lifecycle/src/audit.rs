@@ -131,6 +131,58 @@ pub async fn write(tx: &mut Tx, ev: &Event) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Record an operator's lever (the control room, `engine control`,
+/// break-glass) in a transaction of its own: `source` `control`. `at`:
+/// when it happened, for entries replayed from the host's local log
+/// after the database was unavailable (else now).
+#[allow(clippy::too_many_arguments)]
+pub async fn record_operator(
+    db: &Db,
+    actor: &crate::Actor,
+    action: &str,
+    object_type: &str,
+    object_id: &str,
+    changes: Map<String, Json>,
+    note: Option<&str>,
+    at: Option<engine_db::Timestamp>,
+) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    let note = note.map(|n| n.chars().take(MAX_VALUE_CHARS).collect::<String>());
+    match at {
+        Some(at) => {
+            sql::INSERT_AUDIT_AT
+                .bind(actor.kind.as_str())
+                .bind(actor.name.as_deref())
+                .bind(actor.request_id.as_deref())
+                .bind(action)
+                .bind("control")
+                .bind(object_type)
+                .bind(object_id)
+                .bind(Json::Object(changes))
+                .bind(note)
+                .bind(at)
+                .execute(&mut tx)
+                .await?
+        }
+        None => {
+            sql::INSERT_AUDIT
+                .bind(actor.kind.as_str())
+                .bind(actor.name.as_deref())
+                .bind(actor.request_id.as_deref())
+                .bind(action)
+                .bind("control")
+                .bind(object_type)
+                .bind(object_id)
+                .bind(Json::Object(changes))
+                .bind(note)
+                .execute(&mut tx)
+                .await?
+        }
+    };
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Record something the engine itself did (a compartment's state change)
 /// in a transaction of its own: `source` `engine`, actor `system` with
 /// `what` as its name, `changes` as given (no secrets: the caller's).

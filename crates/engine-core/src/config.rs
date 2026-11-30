@@ -160,6 +160,10 @@ pub struct SiteConfig {
     /// `[[webhooks]]`: outbound webhooks, parsed by engine-webhooks (`jobs`).
     #[serde(default, skip_serializing)]
     pub webhooks: Vec<toml::Table>,
+    /// `[control]`: the control room (its own listener, allow-list,
+    /// sessions, two-person rule), parsed by engine-cli (`admin`).
+    #[serde(default, skip_serializing)]
+    pub control: Option<toml::Table>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

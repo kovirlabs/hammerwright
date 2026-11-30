@@ -107,6 +107,9 @@ pub struct Publisher {
     rt: tokio::runtime::Handle,
     lock: Mutex<()>,
     events: broadcast::Sender<PublishReport>,
+    /// Paused by an operator (the control room): changes wait in the
+    /// change log, the cursor stays, and they are published on resume.
+    paused: std::sync::atomic::AtomicBool,
 }
 
 impl Publisher {
@@ -126,6 +129,7 @@ impl Publisher {
             rt,
             lock: Mutex::new(()),
             events,
+            paused: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -382,8 +386,23 @@ impl Publisher {
         Ok(())
     }
 
-    /// Publish everything the change log holds past the cursor.
+    /// Pause or resume publishing (the control room's lever). While
+    /// paused, [`Publisher::process_pending`] publishes nothing and keeps
+    /// the cursor, so every change is published after the resume.
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Publish everything the change log holds past the cursor (nothing
+    /// while paused).
     pub fn process_pending(&self) -> Result<PublishReport> {
+        if self.paused() {
+            return Ok(PublishReport::default());
+        }
         let _g = self.guard();
         let started = Instant::now();
         let cursor = self.block_on(self.index.cursor())?;

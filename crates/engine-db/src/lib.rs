@@ -173,6 +173,13 @@ impl Db {
         self.pool.options().get_max_connections()
     }
 
+    /// Connections open now, and of those in use (for the control room's
+    /// gauges).
+    pub fn connections(&self) -> (u32, u32) {
+        let open = self.pool.size();
+        (open, open.saturating_sub(self.pool.num_idle() as u32))
+    }
+
     /// Connections of compartment `c`'s share free now (`share`).
     pub fn share_available(&self, c: engine_core::compartments::Compartment) -> usize {
         self.shares.available(c)
@@ -202,6 +209,31 @@ impl Db {
             .max_lifetime(None)
             .connect_lazy_with((*self.pool.connect_options()).clone());
         sqlx::postgres::PgListener::connect_with(&own).await
+    }
+
+    /// A pool of `n` connections of its own to the same database, kept
+    /// open (`min_connections`), for the control room alone
+    /// (DECISIONS.md, "The control room"): the site's pool can be
+    /// exhausted by a flood or a stuck feature, this one cannot. It shares
+    /// this pool's reachability ([`Db::health`]) and attachments; work on
+    /// it runs in no compartment, so it takes no share. Call it inside the
+    /// runtime that should drive its connections.
+    pub fn reserved(&self, n: u32) -> Db {
+        let n = n.max(1);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(n)
+            .min_connections(n)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .test_before_acquire(true)
+            .connect_lazy_with((*self.pool.connect_options()).clone());
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 32);
+        Db {
+            pool,
+            health: self.health.clone(),
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ext: self.ext.clone(),
+            shares: Arc::new(share::Shares::new(n)),
+        }
     }
 
     /// Start a transaction.

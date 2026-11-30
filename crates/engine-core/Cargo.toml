@@ -61,6 +61,8 @@ base64 = { version = "0.22", optional = true }
 getrandom = { version = "0.2", optional = true }
 moka = { version = "0.12", default-features = false, features = ["sync"], optional = true }
 sha2.workspace = true
+# The control room's "under attack" passes (already in the tree: engine-auth).
+hmac = "0.12"
 # Pre-compressed copies of published text files (`precompress`): written
 # with Google's Brotli and libdeflate (C, faster than the Rust ports on small
 # files, DECISIONS.md); read back (bucket targets) with the Rust decoders.

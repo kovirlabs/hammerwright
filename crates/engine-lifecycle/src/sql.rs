@@ -4,6 +4,9 @@ engine_db::statements! {
     INSERT_AUDIT = "INSERT INTO engine_audit
             (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+    INSERT_AUDIT_AT = "INSERT INTO engine_audit
+            (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note, at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
     COUNT_AUDIT = "SELECT count(*) FROM engine_audit
         WHERE ($1::text IS NULL OR actor_kind = $1)
           AND ($2::text IS NULL OR lower(actor) LIKE $2 ESCAPE '\\')

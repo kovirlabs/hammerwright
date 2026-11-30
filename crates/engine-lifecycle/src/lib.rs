@@ -116,6 +116,9 @@ pub enum ActorKind {
     Job,
     /// The engine itself (factories in tests, migrations).
     System,
+    /// An operator in the control room, or `engine control` and
+    /// break-glass from a shell on the host.
+    Operator,
 }
 
 impl ActorKind {
@@ -128,6 +131,7 @@ impl ActorKind {
             ActorKind::App => "app",
             ActorKind::Job => "job",
             ActorKind::System => "system",
+            ActorKind::Operator => "operator",
         }
     }
     pub const ALL: &'static [ActorKind] = &[
@@ -138,6 +142,7 @@ impl ActorKind {
         ActorKind::App,
         ActorKind::Job,
         ActorKind::System,
+        ActorKind::Operator,
     ];
 }
 

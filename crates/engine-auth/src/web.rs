@@ -171,6 +171,23 @@ impl Ui {
         }
     }
 
+    /// The response for the UI asset `name` (`/_engine/ui/{name}`), for a
+    /// router of its own (the control room's listener).
+    pub fn asset_response(&self, name: &str) -> Response {
+        match self.asset(name) {
+            Some(a) => (
+                [
+                    (header::CONTENT_TYPE, a.content_type),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                a.body,
+            )
+                .into_response(),
+            None => (StatusCode::NOT_FOUND, "Not found\n").into_response(),
+        }
+    }
+
     fn asset(&self, name: &str) -> Option<&UiAsset> {
         self.assets.iter().find(|a| a.name == name)
     }
@@ -378,18 +395,7 @@ async fn asset(
     State(web): State<Web>,
     axum::extract::Path(file): axum::extract::Path<String>,
 ) -> Response {
-    match web.ui.asset(&file) {
-        Some(a) => (
-            [
-                (header::CONTENT_TYPE, a.content_type),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            a.body,
-        )
-            .into_response(),
-        None => (StatusCode::NOT_FOUND, "Not found\n").into_response(),
-    }
+    web.ui.asset_response(&file)
 }
 
 fn login_form(

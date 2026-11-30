@@ -181,6 +181,9 @@ pub struct ServeConfig {
     /// `[cache.cdn] enabled`: published pages get the surrogate keys and
     /// shared-cache lifetime their markers hold ([`crate::cdn`]).
     pub cdn_markers: bool,
+    /// The control room's levers on every request ([`crate::control`]):
+    /// modes, blocks, the rate limit and the "under attack" check.
+    pub gate: Option<Arc<crate::control::Gate>>,
 }
 
 struct AppState {
@@ -201,6 +204,23 @@ catch(e){await new Promise(r=>setTimeout(r,1000))}}</script>";
 
 pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
     let root = cfg.root.canonicalize()?;
+    let gate = cfg.gate.clone();
+    if let Some(g) = &gate {
+        // Published files alone, for the files-only mode: no feature, no
+        // render on a miss, no request page.
+        g.set_files(
+            Router::new()
+                .fallback(handle)
+                .with_state(Arc::new(AppState {
+                    root: root.clone(),
+                    etags: EtagCache::new(),
+                    live_reload: None,
+                    on_miss: None,
+                    on_request: None,
+                    cdn_markers: cfg.cdn_markers,
+                })),
+        );
+    }
     let state = Arc::new(AppState {
         root,
         etags: EtagCache::new(),
@@ -218,13 +238,21 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         Some(outer) => outer(app),
         None => app,
     };
+    let app = app.layer(axum::middleware::from_fn(cache_safety));
+    let app = match gate {
+        Some(g) => app.layer(axum::middleware::from_fn_with_state(
+            g,
+            crate::control::layer,
+        )),
+        None => app,
+    };
     // Every request counts, so the allocator is tidied only when idle.
-    Ok(app
-        .layer(axum::middleware::from_fn(cache_safety))
-        .layer(axum::middleware::map_request(|req: Request| async move {
+    Ok(
+        app.layer(axum::middleware::map_request(|req: Request| async move {
             crate::memory::note_request();
             req
-        })))
+        })),
+    )
 }
 
 /// `Cache-Control: private, no-store` for every response that is personal

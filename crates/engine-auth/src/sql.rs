@@ -23,6 +23,7 @@ engine_db::statements! {
         WHERE id = $1 AND version = $2 RETURNING version";
     USER_VERSION = "SELECT version FROM engine_users WHERE id = $1";
     DELETE_SESSIONS_OF = "DELETE FROM engine_sessions WHERE user_id = $1";
+    DELETE_ALL_SESSIONS = "DELETE FROM engine_sessions";
     SET_PASSWORD = "UPDATE engine_users SET password_hash = $2, updated_at = $3 WHERE id = $1";
     DELETE_OTHER_SESSIONS = "DELETE FROM engine_sessions WHERE user_id = $1 AND token_hash <> $2";
     VOID_RESETS = "UPDATE engine_password_resets SET used_at = $2
