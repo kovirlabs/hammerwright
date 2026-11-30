@@ -4958,3 +4958,12 @@ The owner wants the stack to work like the Apollo guidance software: "everything
 - It is checked by a CI fault-injection suite that breaks each feature in turn.
 - It is scheduled as the second v0.9 task, straight after the model lifecycle, so every later feature is built inside a compartment instead of being retrofitted.
 - v1.1 self-healing builds on it: the compartments contain faults, and self-healing repairs them.
+
+### The control room: admin access as the capsule (owner, 2026-11-29)
+
+The owner: the admin sign-in and admin panel "are like the space capsule". They must stay accessible while the system sheds low-priority work, so people can get in during a crisis or an attack and "make things whole again", with "levers that can manually control the ship" when self-healing is not enough.
+- **Priority:** the control room shares the top priority with published pages and has reserved capacity that is never shed.
+- **Content editing stays separate:** it is still a compartment with a lower priority. A struggling system keeps the controls even when it stops taking edits.
+- **Shell access:** `engine control` and a break-glass one-time link from a host shell work with the database down.
+- **The levers:** recorded in the v0.9 "Compartments" block. Those for later milestones join as they land.
+- **Manual over automatic:** operators can pause the automation, and automation never undoes an operator's change while it is paused.

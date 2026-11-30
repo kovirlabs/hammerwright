@@ -10,7 +10,7 @@ One open source Rust engine serves both static sites and full web apps. Each rou
 - **Fast reads by default:** published pages are files on disk served by any web server; dynamic routes render in milliseconds.
 - **Community owned:** permissive licence, open governance, no required cloud service or vendor.
 - **Runs anywhere:** a single binary, plus PostgreSQL for the database features; fine on a Raspberry Pi or a Proxmox VM.
-- **Compartments: a broken feature never takes the site down.** Modelled on the Apollo guidance computer, where every job was small, did one thing fast and predictably, and ran under a fixed priority. When the computer was overloaded during the landing (the 1202 alarms), it dropped low-priority work and kept flying. Serving published pages is the heart and depends on nothing else. Every other feature (sign-in, editing, forms, payments, search, live updates, mail, a single page's template) is a compartment that can fail on its own. While it is broken the rest of the site keeps serving, and that feature answers with a clear "temporarily unavailable". Unlike a PHP site, where one fatal error can blank every page, no single fault stops the site. Decided 2026-11-29; the rules are under v0.9, "Compartments".
+- **Compartments: a broken feature never takes the site down, and people can always get in.** Modelled on the Apollo guidance computer, where every job was small, did one thing fast and predictably, and ran under a fixed priority. When the computer was overloaded during the landing (the 1202 alarms), it dropped low-priority work and kept flying. Serving published pages is the heart and depends on nothing else. Every other feature (sign-in, editing, forms, payments, search, live updates, mail, a single page's template) is a compartment that can fail on its own. While it is broken the rest of the site keeps serving, and that feature answers with a clear "temporarily unavailable". Unlike a PHP site, where one fatal error can blank every page, no single fault stops the site. The control room (admin sign-in and the operator controls) is the capsule: it has reserved capacity, is never shed, and lets people take manual control when automation is not enough. Decided 2026-11-29; the rules are under v0.9, "Compartments".
 
 Non-goals (for now): a JavaScript front-end framework, a freeform visual page builder (the visual editor below is block-based), multi-region clustering.
 
@@ -249,13 +249,35 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
        - It is probed and brought back automatically when it recovers.
      - **Start degraded, not down:** a feature that cannot start (a missing payment key, a failing migration of its own, an unreachable service) is left switched off and reported by `engine doctor` and the health endpoint. The engine and every other feature still start.
      - **Priorities like the guidance computer:** work has fixed priorities, in order:
-       1. published pages;
+       1. published pages and the control room (below);
        2. health;
-       3. sign-in;
+       3. sign-in for visitors;
        4. pages rendered per request;
-       5. editing;
+       5. content editing;
        6. background jobs.
        Under overload the lowest priorities are shed first and the highest are always served.
+     - **The control room: the capsule.** Admin sign-in and the operator controls must stay reachable when everything else struggles: overload, a failing feature, or an attack. People can then get in and put things right by hand when self-healing does not. It is the Apollo P66 idea, where the crew took manual control of the landing.
+       - **Reserved capacity:** a few database connections, threads and memory are kept for the control room alone and are never shed. Its pages are small, rendered without any optional feature, and depend on no compartment but sign-in for operators.
+       - **Its own door:**
+         - Optionally on a separate management address or port, allow-listed or reached over a VPN, so a flood or attack on the public site does not reach it.
+         - It is never cached by a CDN.
+         - It is protected by passkeys or 2FA, short sessions and a re-check of credentials for each dangerous action.
+       - **Break-glass access:** from a shell on the host, `engine control` gives the same levers, and `engine admin break-glass` issues a one-time, short-lived sign-in link. Both work while the database is down, using a credential kept on the host. Their use is logged and alerted.
+       - **The levers:** manual controls over the whole ship, each one recorded in the audit log, with reverse and preview where possible:
+         - switch any compartment off or on;
+         - put a site into read-only or published-files-only mode;
+         - set the shedding level by hand;
+         - pause or resume job queues, publishing and editing;
+         - tighten rate limits;
+         - block addresses, networks or countries, or turn on an "under attack" challenge for every visitor;
+         - revoke every session and token;
+         - rotate secrets;
+         - roll back to the previous release;
+         - purge the CDN.
+         The levers for later milestones join as those land: database failover (v1.1), scaling pools (v1.7) and restoring a backup (v1.1).
+       - **Manual over automatic:** operators can pause self-healing (v1.1) or the scaler (v1.7) for a site or the host. Automation never undoes an operator's change while it is paused.
+       - **Two people for the most dangerous levers** (optional): restore, failover and revoke-all can require a second operator to approve.
+       - [ ] While the public site is flooded past capacity and two compartments are failing, an operator signs in within five seconds, switches the site to published-files-only, blocks the flood's source and brings the compartments back. A break-glass sign-in works with the database stopped.
      - **Visible:** the health endpoint and the admin show each compartment as up, degraded or off, with the reason.
      - [ ] A fault-injection suite in CI breaks each feature in turn (panic, database error, timeout, misconfiguration, exhausted pool). For each, published pages, the health endpoint and every other feature keep working, and the broken one answers "temporarily unavailable" and recovers on its own when the fault is removed.
    - **SEO and sharing:**
