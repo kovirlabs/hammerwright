@@ -57,6 +57,7 @@ pub fn router(c: Arc<ControlRoom>) -> Router {
 pub fn own_listener(c: Arc<ControlRoom>) -> Router {
     let assets = c.clone();
     let allow = c.allow.clone();
+    let gate = c.gate.clone();
     router(c)
         .route("/", get(|| async { see_other("/admin/control/") }))
         .route(
@@ -68,13 +69,15 @@ pub fn own_listener(c: Arc<ControlRoom>) -> Router {
         )
         .layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
-                let allow = allow.clone();
+                let (allow, gate) = (allow.clone(), gate.clone());
                 async move {
+                    // The real peer, unless it is a trusted proxy: a
+                    // forged X-Forwarded-For never gets in.
                     let peer = req
                         .extensions()
                         .get::<ConnectInfo<SocketAddr>>()
                         .map(|c| c.0.ip());
-                    if !peer.is_some_and(|ip| allow.iter().any(|n| n.contains(ip))) {
+                    if !allowed(gate.trust(), &allow, req.headers(), peer) {
                         return (StatusCode::FORBIDDEN, "Not allowed from this address.\n")
                             .into_response();
                     }
@@ -82,6 +85,26 @@ pub fn own_listener(c: Arc<ControlRoom>) -> Router {
                 }
             },
         ))
+}
+
+/// Whether the control listener lets a request in: its client (the real
+/// peer, or behind a trusted proxy the address that proxy forwarded) is in
+/// `allow`. A request through a proxy whose client cannot be told is
+/// refused, never taken for the proxy itself.
+fn allowed(
+    trust: &engine_core::control::Trust,
+    allow: &[engine_core::control::Net],
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> bool {
+    let Some(peer) = peer else { return false };
+    let Some(client) = trust.client(headers, Some(peer)) else {
+        return false;
+    };
+    if trust.is_proxy(peer) && client == peer {
+        return false;
+    }
+    allow.iter().any(|n| n.contains(client))
 }
 
 async fn no_store(mut r: Response) -> Response {
@@ -106,8 +129,10 @@ fn session_of(c: &ControlRoom, headers: &HeaderMap) -> Option<OpSession> {
     c.session(&t)
 }
 
+/// The client: the same rule as the gate's (the peer, or behind a trusted
+/// proxy the address it forwarded).
 fn ip_of(c: &ControlRoom, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
-    engine_core::control::client_ip(headers, peer.map(|p| p.ip()), c.behind_proxy)
+    c.gate.trust().client(headers, peer.map(|p| p.ip()))
 }
 
 fn anon(c: &ControlRoom) -> AnonCsrf {
@@ -760,5 +785,60 @@ async fn approve(
     match c.approve(&by, form.get("id").unwrap_or("")).await {
         Ok(m) => see_other(&format!("/admin/control/?notice={}", url_encode(&m))),
         Err(e) => see_other(&format!("/admin/control/?error={}", url_encode(&e))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use engine_core::control::{Net, Trust};
+
+    fn allowed(trust: &Trust, allow: &[Net], peer: &str, xff: &[&str]) -> bool {
+        let mut h = axum::http::HeaderMap::new();
+        for v in xff {
+            h.append("x-forwarded-for", v.parse().unwrap());
+        }
+        super::allowed(trust, allow, &h, Some(peer.parse().unwrap()))
+    }
+
+    #[test]
+    fn a_forged_forwarded_address_never_satisfies_the_allow_list() {
+        let allow = vec![Net::parse("127.0.0.0/8").unwrap()];
+        let none = Trust::default();
+        // A stranger claiming to be local, in one line or two.
+        assert!(!allowed(&none, &allow, "203.0.113.9", &["127.0.0.1"]));
+        assert!(!allowed(
+            &none,
+            &allow,
+            "203.0.113.9",
+            &["10.0.0.1", "127.0.0.1"]
+        ));
+        assert!(allowed(&none, &allow, "127.0.0.1", &[]));
+        // Behind a trusted proxy on this host: the forwarded client counts,
+        // so a stranger is refused even though the proxy is local...
+        let proxy = Trust {
+            proxies: vec![Net::parse("127.0.0.0/8").unwrap()],
+            ..Trust::default()
+        };
+        assert!(!allowed(&proxy, &allow, "127.0.0.1", &["203.0.113.9"]));
+        // ...whatever the client put first, or in an extra line.
+        assert!(!allowed(
+            &proxy,
+            &allow,
+            "127.0.0.1",
+            &["127.0.0.1, 203.0.113.9"]
+        ));
+        assert!(!allowed(
+            &proxy,
+            &allow,
+            "127.0.0.1",
+            &["127.0.0.1", "203.0.113.9"]
+        ));
+        // A malformed header, or none, through the proxy: the client is
+        // unknown, so it is refused (never taken for the local proxy).
+        assert!(!allowed(&proxy, &allow, "127.0.0.1", &["127.0.0.1, junk"]));
+        assert!(!allowed(&proxy, &allow, "127.0.0.1", &[]));
+        // A real local client forwarded by the proxy is let in.
+        let wide = vec![Net::parse("10.8.0.0/24").unwrap()];
+        assert!(allowed(&proxy, &wide, "127.0.0.1", &["junk, 10.8.0.5"]));
     }
 }

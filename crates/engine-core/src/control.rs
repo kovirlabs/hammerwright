@@ -254,6 +254,82 @@ impl Stats {
     }
 }
 
+/// Who the client is behind a proxy, for every use of the client's
+/// address (blocks, the rate limit, the "under attack" pass, the audit
+/// log, the control listener's allow-list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trust {
+    /// Peers whose `X-Forwarded-For` is believed (the front door: Caddy
+    /// on this host is `127.0.0.0/8` and `::1`). Empty: never.
+    pub proxies: Vec<Net>,
+    /// How many trusted proxies append to `X-Forwarded-For`: the client is
+    /// the entry this many places from the right (1: the one the front
+    /// door added).
+    pub hops: usize,
+    /// IPv6 clients are counted by this prefix for the rate limit (one
+    /// subscriber usually holds a whole /64).
+    pub ipv6_prefix: u8,
+}
+
+impl Default for Trust {
+    fn default() -> Self {
+        Trust {
+            proxies: Vec::new(),
+            hops: 1,
+            ipv6_prefix: 64,
+        }
+    }
+}
+
+impl Trust {
+    /// The client's address: the peer, unless the peer is a trusted proxy,
+    /// then the entry `hops` places from the right of every
+    /// `X-Forwarded-For` line joined in order. A malformed or short header
+    /// gives the peer, never a value the client chose.
+    pub fn client(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<IpAddr> {
+        let peer = peer.map(canonical)?;
+        if self.hops == 0 || !self.proxies.iter().any(|n| n.contains(peer)) {
+            return Some(peer);
+        }
+        // Every line, in order, as one list. Only the entries the trusted
+        // proxies appended (the rightmost `hops`) are read: what the client
+        // wrote to their left is never parsed, so it can neither be taken
+        // nor force a fallback.
+        let mut entries: Vec<String> = Vec::new();
+        for v in headers.get_all("x-forwarded-for") {
+            let Ok(v) = v.to_str() else {
+                return Some(peer);
+            };
+            entries.extend(v.split(',').map(|e| e.trim().to_string()));
+        }
+        if entries.len() < self.hops {
+            return Some(peer);
+        }
+        let mine = &entries[entries.len() - self.hops..];
+        let mut parsed = Vec::with_capacity(mine.len());
+        for e in mine {
+            match e.parse::<IpAddr>() {
+                Ok(ip) => parsed.push(canonical(ip)),
+                Err(_) => return Some(peer),
+            }
+        }
+        Some(parsed[0])
+    }
+
+    /// Whether `peer` is one of the trusted proxies.
+    pub fn is_proxy(&self, peer: IpAddr) -> bool {
+        self.hops > 0 && self.proxies.iter().any(|n| n.contains(canonical(peer)))
+    }
+
+    /// The rate limit's key for `ip`: IPv6 masked to `ipv6_prefix`.
+    fn key(&self, ip: IpAddr) -> IpAddr {
+        match canonical(ip) {
+            IpAddr::V6(_) => mask(ip, self.ipv6_prefix.min(128)),
+            v4 => v4,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
     tokens: f64,
@@ -264,6 +340,8 @@ const SHARDS: usize = 16;
 /// Addresses remembered per shard of the rate limit before the shard is
 /// cleared (memory stays bounded under a flood of many addresses).
 const SHARD_CAP: usize = 4096;
+/// Entries looked at to pick one to forget when a shard is full.
+const EVICT_SAMPLE: usize = 16;
 
 /// The levers that act on every public request. Cheap to share
 /// (`Arc<Gate>`); every setter takes effect on the next request.
@@ -275,7 +353,7 @@ pub struct Gate {
     buckets: [Mutex<HashMap<IpAddr, Bucket>>; SHARDS],
     key: RwLock<[u8; 32]>,
     secure_cookie: bool,
-    behind_proxy: bool,
+    trust: Trust,
     files: OnceLock<Router>,
     pub stats: Stats,
 }
@@ -298,9 +376,8 @@ enum Verdict {
 
 impl Gate {
     /// `key` signs the "under attack" passes; `secure_cookie` marks them
-    /// `Secure`; `behind_proxy`: the client's address is the last
-    /// `X-Forwarded-For` entry (as for sign-in's rate limits).
-    pub fn new(key: [u8; 32], secure_cookie: bool, behind_proxy: bool) -> Arc<Gate> {
+    /// `Secure`; `trust` says who the client is behind a proxy.
+    pub fn new(key: [u8; 32], secure_cookie: bool, trust: Trust) -> Arc<Gate> {
         Arc::new(Gate {
             flags: AtomicU32::new(0),
             mode: AtomicU32::new(0),
@@ -309,7 +386,7 @@ impl Gate {
             buckets: std::array::from_fn(|_| Mutex::new(HashMap::new())),
             key: RwLock::new(key),
             secure_cookie,
-            behind_proxy,
+            trust,
             files: OnceLock::new(),
             stats: Stats::default(),
         })
@@ -406,7 +483,13 @@ impl Gate {
             .extensions()
             .get::<axum::extract::ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
-        client_ip(req.headers(), peer, self.behind_proxy)
+        self.trust.client(req.headers(), peer)
+    }
+
+    /// Who the client is behind a proxy (the control room uses the same
+    /// rule for its audit log and its listener's allow-list).
+    pub fn trust(&self) -> &Trust {
+        &self.trust
     }
 
     fn pass_mac(&self, ip: IpAddr, expires: u64) -> [u8; 16] {
@@ -461,6 +544,7 @@ impl Gate {
         if rate <= 0.0 {
             return true;
         }
+        let ip = self.trust.key(ip);
         let burst = (rate * 2.0).max(1.0);
         let shard = {
             use std::hash::{Hash, Hasher};
@@ -471,14 +555,25 @@ impl Gate {
         let mut m = self.buckets[shard]
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if m.len() >= SHARD_CAP && !m.contains_key(&ip) {
-            m.clear();
-        }
         let now = Instant::now();
-        let b = m.entry(ip).or_insert(Bucket {
-            tokens: burst,
-            at: now,
-        });
+        // A new address in a full shard: the least recently seen of a
+        // sample is forgotten (an approximate LRU: a flooder, seen
+        // constantly, is the last to go), and the newcomer starts with an
+        // empty bucket, never a full one. Spraying addresses can therefore
+        // neither wipe the buckets nor hand anyone a fresh burst.
+        let mut tokens = burst;
+        if m.len() >= SHARD_CAP && !m.contains_key(&ip) {
+            if let Some(old) = m
+                .iter()
+                .take(EVICT_SAMPLE)
+                .min_by_key(|(_, b)| b.at)
+                .map(|(k, _)| *k)
+            {
+                m.remove(&old);
+            }
+            tokens = 0.0;
+        }
+        let b = m.entry(ip).or_insert(Bucket { tokens, at: now });
         b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * rate).min(burst);
         b.at = now;
         if b.tokens >= 1.0 {
@@ -630,21 +725,6 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// The client's address: the peer, or behind a proxy the last
-/// `X-Forwarded-For` entry (the one the proxy added).
-pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, behind_proxy: bool) -> Option<IpAddr> {
-    if behind_proxy
-        && let Some(last) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|f| f.rsplit(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return Some(canonical(last));
-    }
-    peer.map(canonical)
-}
-
 /// The gate as a layer: [`crate::serve::router`] adds it when
 /// [`crate::serve::ServeConfig::gate`] is set.
 pub(crate) async fn layer(State(g): State<Arc<Gate>>, req: Request, next: Next) -> Response {
@@ -731,7 +811,7 @@ mod tests {
 
     #[test]
     fn passes_are_bound_to_the_address_and_expire() {
-        let g = Gate::new([7; 32], false, false);
+        let g = Gate::new([7; 32], false, Trust::default());
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let other: IpAddr = "192.0.2.2".parse().unwrap();
         let p = g.pass_for(ip, now_unix() + 60);
@@ -745,7 +825,7 @@ mod tests {
 
     #[test]
     fn the_rate_limit_is_a_bucket_per_address() {
-        let g = Gate::new([0; 32], false, false);
+        let g = Gate::new([0; 32], false, Trust::default());
         g.set_rate(2);
         let a: IpAddr = "192.0.2.1".parse().unwrap();
         let b: IpAddr = "192.0.2.2".parse().unwrap();
@@ -758,14 +838,84 @@ mod tests {
     }
 
     #[test]
-    fn behind_a_proxy_the_last_forwarded_address_counts() {
-        let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", "10.0.0.1, 203.0.113.4".parse().unwrap());
-        let peer = Some("127.0.0.1".parse().unwrap());
+    fn spraying_addresses_does_not_reset_a_flooders_limit() {
+        let g = Gate::new([0; 32], false, Trust::default());
+        g.set_rate(1);
+        let flooder: IpAddr = "198.51.100.9".parse().unwrap();
+        while g.allow_rate(flooder) {}
+        assert!(!g.allow_rate(flooder));
+        // Far more addresses than the shards hold, each asking once, with
+        // the flooder asking all along.
+        for i in 0..(SHARDS * SHARD_CAP * 2) as u32 {
+            let a = IpAddr::from((0x0a00_0000u32 + i).to_be_bytes());
+            let _ = g.allow_rate(a);
+            if i % 1024 == 0 {
+                assert!(!g.allow_rate(flooder), "reset after {i} sprayed addresses");
+            }
+        }
+        assert!(!g.allow_rate(flooder));
+        // Memory stays bounded.
+        let n: usize = g.buckets.iter().map(|b| b.lock().unwrap().len()).sum();
+        assert!(n <= SHARDS * SHARD_CAP, "{n}");
+    }
+
+    #[test]
+    fn ipv6_clients_share_a_bucket_per_64() {
+        let g = Gate::new([0; 32], false, Trust::default());
+        g.set_rate(1);
+        let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff::7".parse().unwrap();
+        assert!(g.allow_rate(a) && g.allow_rate(a));
+        assert!(!g.allow_rate(b), "same /64, same bucket");
+        assert!(g.allow_rate("2001:db8:1:3::1".parse().unwrap()));
+    }
+
+    fn trust() -> Trust {
+        Trust {
+            proxies: vec![Net::parse("127.0.0.0/8").unwrap()],
+            ..Trust::default()
+        }
+    }
+
+    #[test]
+    fn forwarded_addresses_count_only_from_a_trusted_proxy() {
+        let proxy = Some("127.0.0.1".parse().unwrap());
+        let stranger: Option<IpAddr> = Some("203.0.113.50".parse().unwrap());
+        let one = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", v.parse().unwrap());
+            h
+        };
+        let t = trust();
+        // One line: the entry the front door appended (the rightmost).
         assert_eq!(
-            client_ip(&h, peer, true),
+            t.client(&one("10.0.0.1, 203.0.113.4"), proxy),
             Some("203.0.113.4".parse().unwrap())
         );
-        assert_eq!(client_ip(&h, peer, false), peer);
+        // Two lines, joined in order: still the last one appended, not the
+        // last entry of the first line.
+        let mut two = HeaderMap::new();
+        two.append("x-forwarded-for", "198.51.100.66".parse().unwrap());
+        two.append("x-forwarded-for", "203.0.113.4".parse().unwrap());
+        assert_eq!(t.client(&two, proxy), Some("203.0.113.4".parse().unwrap()));
+        // Two hops: the second from the right.
+        let t2 = Trust { hops: 2, ..trust() };
+        assert_eq!(
+            t2.client(&two, proxy),
+            Some("198.51.100.66".parse().unwrap())
+        );
+        assert_eq!(t2.client(&one("203.0.113.4"), proxy), proxy, "too short");
+        // Not from a trusted proxy: the header is the client's own words.
+        assert_eq!(t.client(&one("127.0.0.1"), stranger), stranger);
+        // Malformed where the proxy wrote: the peer, never what the client
+        // wrote. Junk the client put to the left is not read at all.
+        assert_eq!(t.client(&one("203.0.113.4, not-an-ip"), proxy), proxy);
+        assert_eq!(
+            t.client(&one("not-an-ip, 203.0.113.4"), proxy),
+            Some("203.0.113.4".parse().unwrap())
+        );
+        assert_eq!(t.client(&one(""), proxy), proxy);
+        // No proxies trusted: always the peer.
+        assert_eq!(Trust::default().client(&one("10.0.0.1"), proxy), proxy);
     }
 }

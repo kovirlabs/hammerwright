@@ -82,6 +82,25 @@ pub struct ControlConfig {
     /// Database connections held for the control room alone.
     #[serde(default = "default_reserved")]
     pub reserved_connections: u32,
+    /// Peers whose `X-Forwarded-For` names the client (blocks, the rate
+    /// limit, the "under attack" pass, the audit log, the allow-list).
+    /// Default: this machine when `[auth] behind_proxy` is on (Caddy, the
+    /// front door, on the same host), else nobody.
+    #[serde(default)]
+    pub trusted_proxies: Option<Vec<String>>,
+    /// Trusted proxies that append to `X-Forwarded-For` in a row.
+    #[serde(default = "default_hops")]
+    pub proxy_hops: usize,
+    /// IPv6 clients share a rate-limit bucket per prefix of this length.
+    #[serde(default = "default_v6")]
+    pub ipv6_prefix: u8,
+}
+
+fn default_hops() -> usize {
+    1
+}
+fn default_v6() -> u8 {
+    64
 }
 
 fn default_allow() -> Vec<String> {
@@ -125,6 +144,12 @@ impl ControlConfig {
         }
         if c.reserved_connections == 0 || c.reserved_connections > 16 {
             anyhow::bail!("[control] reserved_connections must be 1 to 16");
+        }
+        if c.proxy_hops == 0 || c.proxy_hops > 8 {
+            anyhow::bail!("[control] proxy_hops must be 1 to 8");
+        }
+        if !(32..=128).contains(&c.ipv6_prefix) {
+            anyhow::bail!("[control] ipv6_prefix must be 32 to 128");
         }
         Ok((c, allow))
     }
@@ -391,7 +416,6 @@ pub struct ControlRoom {
     db: Db,
     reserved: OnceLock<Db>,
     pub(crate) secure_cookie: bool,
-    pub(crate) behind_proxy: bool,
     #[cfg(feature = "auth")]
     auth_cfg: engine_auth::AuthConfig,
     #[cfg(feature = "auth")]
@@ -435,7 +459,25 @@ impl ControlRoom {
     pub fn new(p: Parts) -> Result<Arc<ControlRoom>> {
         let (cfg, allow) = ControlConfig::from_site(p.cfg.as_ref())?;
         let key = HostKey::load_or_create(&p.site)?;
-        let gate = Gate::new(key.derive("pass"), p.secure_cookie, p.behind_proxy);
+        let proxies = match &cfg.trusted_proxies {
+            Some(v) => v
+                .iter()
+                .map(|a| {
+                    Net::parse(a).map_err(|e| anyhow::anyhow!("[control] trusted_proxies: {e}"))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            None if p.behind_proxy => vec![
+                Net::parse("127.0.0.0/8").expect("a network"),
+                Net::parse("::1").expect("an address"),
+            ],
+            None => Vec::new(),
+        };
+        let trust = engine_core::control::Trust {
+            proxies,
+            hops: cfg.proxy_hops,
+            ipv6_prefix: cfg.ipv6_prefix,
+        };
+        let gate = Gate::new(key.derive("pass"), p.secure_cookie, trust);
         let saved = Saved::load(&p.site);
         let used = load_used(&p.site);
         let c = Arc::new(ControlRoom {
@@ -449,7 +491,6 @@ impl ControlRoom {
             db: p.db,
             reserved: OnceLock::new(),
             secure_cookie: p.secure_cookie,
-            behind_proxy: p.behind_proxy,
             #[cfg(feature = "auth")]
             auth_cfg: p.auth_cfg,
             #[cfg(feature = "auth")]
