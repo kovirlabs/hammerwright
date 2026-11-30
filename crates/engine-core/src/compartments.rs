@@ -80,10 +80,14 @@ pub enum Compartment {
     Mail,
     /// Outbound webhooks (`engine.webhook` jobs).
     Webhooks,
+    /// Feeds, sitemaps and social-card images written beside the pages at
+    /// publish: one failing never stops a publish, and keeps its last good
+    /// copy.
+    Sharing,
 }
 
 /// How many compartments there are.
-pub const COUNT: usize = 14;
+pub const COUNT: usize = 15;
 
 impl Compartment {
     /// Every compartment, in a fixed order (by priority, then name).
@@ -102,6 +106,7 @@ impl Compartment {
         Compartment::Jobs,
         Compartment::Mail,
         Compartment::Webhooks,
+        Compartment::Sharing,
     ];
 
     fn index(self) -> usize {
@@ -125,6 +130,7 @@ impl Compartment {
             Compartment::Jobs => "jobs",
             Compartment::Mail => "mail",
             Compartment::Webhooks => "webhooks",
+            Compartment::Sharing => "sharing",
         }
     }
 
@@ -150,6 +156,7 @@ impl Compartment {
             Compartment::Jobs => "Background work",
             Compartment::Mail => "Sending email",
             Compartment::Webhooks => "Webhooks",
+            Compartment::Sharing => "Feeds and social cards",
         }
     }
 
@@ -167,7 +174,10 @@ impl Compartment {
             | Compartment::Api
             | Compartment::App => Priority::Pages,
             Compartment::Editing => Priority::Editing,
-            Compartment::Jobs | Compartment::Mail | Compartment::Webhooks => Priority::Background,
+            Compartment::Jobs
+            | Compartment::Mail
+            | Compartment::Webhooks
+            | Compartment::Sharing => Priority::Background,
         }
     }
 
@@ -1635,6 +1645,69 @@ pub fn nested<T>(c: Compartment, f: impl FnOnce() -> anyhow::Result<T>) -> anyho
         compartment: c,
         retry_after: Duration::from_secs(5),
     }))
+}
+
+/// Run `f`, background work of compartment `c` that is not a request or a
+/// job (the feeds, sitemap and social cards a publish writes beside its
+/// pages): admitted by `c`'s breaker when `reg` is given (a running
+/// server), its outcome counted for `c`, a panic caught and turned into
+/// its error. Without a registry (`engine build`, a command) `f` runs as
+/// it is, its panic caught all the same. Refused, it fails with
+/// [`Unavailable`] without running: the caller keeps what it had.
+pub fn isolated<T>(
+    reg: Option<&Arc<Registry>>,
+    c: Compartment,
+    f: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let Some(reg) = reg.filter(|r| r.present(c)) else {
+        return match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(r) => r,
+            Err(p) => Err(anyhow::anyhow!("{c} panicked: {}", panic_message(&*p))),
+        };
+    };
+    let ticket = match reg.admit(c) {
+        Ok(t) => t,
+        Err(r) => {
+            return Err(anyhow::Error::new(Unavailable {
+                compartment: c,
+                retry_after: r.retry_after,
+            }));
+        }
+    };
+    let scope = Scope::new(c, reg.clone());
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_thread(Some(scope), || -> anyhow::Result<T> {
+            #[cfg(all(feature = "fault-injection", debug_assertions))]
+            match reg.fault(c) {
+                Some(Fault::Panic) => panic!("injected panic in {c}"),
+                Some(Fault::DbError) | Some(Fault::ExhaustPool) => {
+                    anyhow::bail!("injected database error in {c}")
+                }
+                Some(Fault::Timeout) => anyhow::bail!("{c} timed out (an injected fault)"),
+                _ => {}
+            }
+            f()
+        })
+    }));
+    match ran {
+        Ok(Ok(v)) => {
+            ticket.finish(Outcome::Success);
+            Ok(v)
+        }
+        Ok(Err(e)) if is_unavailable_db(&e) => {
+            ticket.finish(Outcome::Neutral);
+            Err(e)
+        }
+        Ok(Err(e)) => {
+            ticket.finish(Outcome::Failure(format!("{e:#}")));
+            Err(e)
+        }
+        Err(p) => {
+            let msg = format!("{c} panicked: {}", panic_message(&*p));
+            ticket.finish(Outcome::Failure(msg.clone()));
+            Err(anyhow::anyhow!(msg))
+        }
+    }
 }
 
 /// Whether `e` says the database is unreachable (sqlx's pool timing out

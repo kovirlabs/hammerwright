@@ -393,7 +393,7 @@ async fn submit(
                 .await;
         }
         eprintln!("forms: `{name}` post from {key} refused (honeypot)");
-        return success_redirect(&def, &page);
+        return success_redirect(&def, &page, ctx.csrf.secure);
     }
     // Spam guard 2: the time trap.
     let fresh_stamp = ctx.forms.stamp(&name);
@@ -575,7 +575,16 @@ async fn submit(
     if let Some(spool) = ctx.forms.spool()
         && (!spool.is_empty() || db_down)
     {
-        return to_spool(&ctx.forms, spool, spooled(), &def, &page, &key).await;
+        return to_spool(
+            &ctx.forms,
+            spool,
+            spooled(),
+            &def,
+            &page,
+            &key,
+            ctx.csrf.secure,
+        )
+        .await;
     }
     let Some(store) = store else {
         return unavailable(30);
@@ -599,11 +608,20 @@ async fn submit(
                 let _ = store
                     .record_event(&name, "accepted", &key, Some("duplicate"))
                     .await;
-                return success_redirect(&def, &page);
+                return success_redirect(&def, &page, ctx.csrf.secure);
             }
             Err(e) if engine_db::health::is_unavailable_any(&e) && ctx.forms.spool().is_some() => {
                 let spool = ctx.forms.spool().expect("checked");
-                return to_spool(&ctx.forms, spool, spooled(), &def, &page, &key).await;
+                return to_spool(
+                    &ctx.forms,
+                    spool,
+                    spooled(),
+                    &def,
+                    &page,
+                    &key,
+                    ctx.csrf.secure,
+                )
+                .await;
             }
             Err(e) => {
                 return failed(
@@ -632,7 +650,7 @@ async fn submit(
     {
         eprintln!("forms: after `{name}` submission {}: {e:#}", sub.id);
     }
-    success_redirect(&def, &page)
+    success_redirect(&def, &page, ctx.csrf.secure)
 }
 
 /// A failure: `503` if its cause is that the database is unavailable (by
@@ -671,6 +689,7 @@ async fn to_spool(
     def: &FormDef,
     page: &str,
     client: &str,
+    secure: bool,
 ) -> Response {
     let form = post.form.clone();
     if !forms
@@ -695,7 +714,7 @@ async fn to_spool(
                 spool.len()
             );
             spool.kick();
-            success_redirect(def, page)
+            success_redirect(def, page, secure)
         }
         Ok(Err(e @ (SpoolError::Full { .. } | SpoolError::ClientFull { .. }))) => {
             eprintln!(
@@ -922,9 +941,25 @@ pub async fn replay_forever(forms: Forms, hooks: Arc<dyn Hooks>) {
     }
 }
 
-fn success_redirect(def: &FormDef, page: &str) -> Response {
+/// After a post: back to the form's page, which shows the success message
+/// (`?sent=<name>`), or to the form's `redirect`, carrying the message as
+/// a flash message (engine_core::flash) for a page rendered per request
+/// to show.
+fn success_redirect(def: &FormDef, page: &str, secure: bool) -> Response {
     match &def.redirect {
-        Some(r) => see_other(r),
+        Some(r) => {
+            let mut resp = see_other(r);
+            if !def.success.trim().is_empty() {
+                resp.headers_mut().append(
+                    header::SET_COOKIE,
+                    engine_core::flash::set_cookie(
+                        &engine_core::flash::Flash::success(def.success.trim()),
+                        secure,
+                    ),
+                );
+            }
+            resp
+        }
         None => see_other(&format!("{page}?sent={}", def.name)),
     }
 }

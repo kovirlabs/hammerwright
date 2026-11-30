@@ -189,6 +189,8 @@ pub struct ServeConfig {
 struct AppState {
     root: PathBuf,
     etags: EtagCache,
+    /// The redirects written into the output folder ([`crate::redirects`]).
+    redirects: Arc<crate::redirects::Table>,
     live_reload: Option<watch::Receiver<u64>>,
     on_miss: Option<MissHandler>,
     on_request: Option<RequestHandler>,
@@ -205,6 +207,7 @@ catch(e){await new Promise(r=>setTimeout(r,1000))}}</script>";
 pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
     let root = cfg.root.canonicalize()?;
     let gate = cfg.gate.clone();
+    let redirects = Arc::new(crate::redirects::Table::new(&root));
     if let Some(g) = &gate {
         // Published files alone, for the files-only mode: no feature, no
         // render on a miss, no request page.
@@ -214,6 +217,7 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
                 .with_state(Arc::new(AppState {
                     root: root.clone(),
                     etags: EtagCache::new(),
+                    redirects: redirects.clone(),
                     live_reload: None,
                     on_miss: None,
                     on_request: None,
@@ -224,6 +228,7 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
     let state = Arc::new(AppState {
         root,
         etags: EtagCache::new(),
+        redirects,
         live_reload: cfg.live_reload,
         on_miss: cfg.on_miss,
         on_request: cfg.on_request,
@@ -744,6 +749,13 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
     }
 
     let mut resolved = resolve(&st.root, &path);
+    // A path with no file: the redirects first (memory only, no
+    // database), then a page rendered on the miss.
+    if resolved == Resolved::NotFound
+        && let Some(found) = st.redirects.lookup(&path)
+    {
+        return redirect_response(&st, req.headers(), &found, req.uri().query()).await;
+    }
     if resolved == Resolved::NotFound
         && let Some(on_miss) = &st.on_miss
     {
@@ -772,6 +784,43 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
         Resolved::NotFound => not_found(&st, req.headers()).await,
         Resolved::Forbidden => (StatusCode::FORBIDDEN, "Forbidden\n").into_response(),
     }
+}
+
+/// A redirect of the redirects manager: `301`/`302` with `Location` (the
+/// request's query kept when the target has none), or `410 Gone` with the
+/// site's 404 page. A permanent one may be kept by browsers for an hour,
+/// so an editor's correction reaches them the same day.
+async fn redirect_response(
+    st: &AppState,
+    headers: &HeaderMap,
+    found: &crate::redirects::Found,
+    query: Option<&str>,
+) -> Response {
+    if found.status == 410 {
+        let page = st.root.join("404.html");
+        return if page.is_file() {
+            file_response(st, headers, &page, StatusCode::GONE).await
+        } else {
+            (StatusCode::GONE, "Gone\n").into_response()
+        };
+    }
+    let to = crate::redirects::location(&found.to, query);
+    let Ok(location) = HeaderValue::from_str(&to) else {
+        return not_found(st, headers).await;
+    };
+    let (status, cache) = if found.status == 301 {
+        (StatusCode::MOVED_PERMANENTLY, "public, max-age=3600")
+    } else {
+        (StatusCode::FOUND, "no-cache")
+    };
+    (
+        status,
+        [
+            (header::LOCATION, location),
+            (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+        ],
+    )
+        .into_response()
 }
 
 async fn not_found(st: &AppState, headers: &HeaderMap) -> Response {

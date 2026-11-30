@@ -195,6 +195,40 @@ struct TypeFile {
     /// Checks across fields (`[[checks]]`).
     #[serde(default)]
     checks: Vec<engine_lifecycle::Check>,
+    /// Structured data for search engines (`[jsonld]`).
+    #[serde(default)]
+    jsonld: Option<JsonLd>,
+    /// The admin's list of this type (`[admin]`).
+    #[serde(default)]
+    admin: Option<AdminFile>,
+}
+
+/// `[admin]` of a type file.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminFile {
+    /// Fields shown as columns of the admin's list, editable in place when
+    /// they are simple (text, number, true/false, a choice, a date, a
+    /// link).
+    #[serde(default)]
+    list: Vec<String>,
+}
+
+/// `[jsonld]` of a type file: the item's page carries a schema.org object
+/// of `type`, with the properties mapped from fields. `url`,
+/// `datePublished`, `dateModified` and (unless mapped) `headline` or
+/// `name` are added by the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonLd {
+    /// A schema.org type: `Article`, `BlogPosting`, `Product`, `Event`...
+    #[serde(rename = "type")]
+    pub schema_type: String,
+    /// schema.org property = field name (`headline = "title"`). A
+    /// relation gives the related item's title as a `name`; a media field
+    /// its file's address.
+    #[serde(default)]
+    pub properties: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -231,6 +265,10 @@ pub struct TypeDef {
     pub fields: Vec<FieldDef>,
     /// Checks across fields (`[[checks]]`), run on every save.
     pub checks: Vec<engine_lifecycle::Check>,
+    /// Structured data of its pages (`[jsonld]`).
+    pub jsonld: Option<JsonLd>,
+    /// Fields shown in the admin's list (`[admin] list`).
+    pub admin_list: Vec<String>,
     pub source: PathBuf,
 }
 
@@ -521,6 +559,8 @@ impl Registry {
                     title_field,
                     fields: f.fields,
                     checks: f.checks,
+                    jsonld: f.jsonld,
+                    admin_list: f.admin.map(|a| a.list).unwrap_or_default(),
                     source: p.strip_prefix(site_dir).unwrap_or(&p).to_path_buf(),
                     name,
                 },
@@ -575,6 +615,36 @@ impl Registry {
                         Some(_) => bail!("{what}: `{key}` must name a text field"),
                         None => bail!("{what}: `{key}` names no field `{name}`"),
                     }
+                }
+            }
+            if let Some(j) = &t.jsonld {
+                if j.schema_type.is_empty()
+                    || !j.schema_type.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    bail!("{what}: [jsonld] type must be a schema.org type like `Article`");
+                }
+                for (prop, field) in &j.properties {
+                    if prop.is_empty()
+                        || prop.starts_with('@')
+                        || !prop.bytes().all(|b| b.is_ascii_alphanumeric())
+                    {
+                        bail!("{what}: [jsonld.properties] `{prop}` is not a schema.org property");
+                    }
+                    match t.field(field) {
+                        Some(f) if f.kind != FieldKind::Blocks => {}
+                        Some(_) => bail!("{what}: [jsonld] `{prop}` cannot be a blocks field"),
+                        None => bail!("{what}: [jsonld] `{prop}` names no field `{field}`"),
+                    }
+                }
+            }
+            for name in &t.admin_list {
+                match t.field(name) {
+                    Some(f) if f.kind.has_column() && f.kind != FieldKind::Blocks => {}
+                    Some(_) => bail!(
+                        "{what}: [admin] list names `{name}`, which is not a plain value \
+                         (blocks, terms)"
+                    ),
+                    None => bail!("{what}: [admin] list names no field `{name}`"),
                 }
             }
             for c in &t.checks {

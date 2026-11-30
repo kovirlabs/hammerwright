@@ -282,7 +282,8 @@ pub fn build_routes(
         if r.is_dynamic() || r.is_wildcard() || content.by_url(path).is_some() {
             continue;
         }
-        let Some(template) = r.template.clone() else {
+        let feed_template = r.feed.as_ref().map(|f| f.format.template().to_string());
+        let Some(template) = r.template.clone().or(feed_template) else {
             bail!(
                 "route `{}` has no template and no content file at that path \
                  (add `template = \"...\"` or a file under content/)",

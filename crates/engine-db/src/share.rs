@@ -43,7 +43,7 @@ impl Shares {
     }
 }
 
-const _: () = assert!(COUNT == 14);
+const _: () = assert!(COUNT == 15);
 
 /// A share permit held by one piece of work (counted in its scope's
 /// `held` while it lives).

@@ -1,0 +1,38 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>Rights on this one {{ ty.label | lower }} item, on top of what roles give on every {{ ty.label | lower }} item. A permission here only adds rights; every right includes seeing the item.</p>
+{% if grants %}
+<table tabindex="0">
+<caption>Who has rights on this item</caption>
+<thead><tr><th scope="col">Who</th><th scope="col">Rights</th><th scope="col">Given by</th><th scope="col"><span class="visually-hidden">Remove</span></th></tr></thead>
+<tbody>
+{% for g in grants %}
+<tr>
+<th scope="row">{% if g.role %}Role <code>{{ g.role }}</code>{% else %}{{ g.email or ("account #" ~ g.user_id) }}{% endif %}</th>
+<td>{{ g.actions | join(", ") }}</td>
+<td>{{ g.created_by or "" }}</td>
+<td><form method="post" action="{{ action }}{{ g.id }}/delete/"><input type="hidden" name="_csrf" value="{{ csrf }}"><button type="submit">Remove<span class="visually-hidden"> the rights of {% if g.role %}role {{ g.role }}{% else %}{{ g.email }}{% endif %}</span></button></form></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>Only the roles decide who may work on this item.</p>
+{% endif %}
+<h2 id="give">Give rights</h2>
+<form method="post" action="{{ action }}" aria-labelledby="give">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="g-role">To a role</label>
+<select id="g-role" name="role"><option value="">(none)</option>{% for r in roles %}<option value="{{ r.name }}">{{ r.label }}</option>{% endfor %}</select></p>
+<p><label for="g-email">Or to one account (email)</label> <input id="g-email" name="email" type="email" autocomplete="off"></p>
+<fieldset>
+<legend>Rights</legend>
+<p><input id="g-view" name="view" type="checkbox" value="1" checked> <label for="g-view">See it</label></p>
+<p><input id="g-edit" name="edit" type="checkbox" value="1"> <label for="g-edit">Edit it</label></p>
+<p><input id="g-publish" name="publish" type="checkbox" value="1"> <label for="g-publish">Publish and unpublish it</label></p>
+<p><input id="g-delete" name="delete" type="checkbox" value="1"> <label for="g-delete">Delete it</label></p>
+</fieldset>
+<p><button type="submit">Give these rights</button> <a href="{{ edit }}">Back to the item</a></p>
+</form>
+{% endblock %}

@@ -85,9 +85,12 @@ pub(crate) async fn access_for(db: &Db, user_id: i64) -> Result<Access> {
             Ok((name, is_admin, g))
         })
         .collect::<Result<_>>()?;
-    Ok(Access::from_roles(
-        parsed.iter().map(|(n, a, g)| (n.as_str(), *a, g)),
-    ))
+    let mut acc = Access::from_roles(parsed.iter().map(|(n, a, g)| (n.as_str(), *a, g)));
+    acc.user_id = Some(user_id);
+    if !acc.is_admin() {
+        acc.objects = crate::objects::summary(db, user_id, &acc.roles).await?;
+    }
+    Ok(acc)
 }
 
 impl Auth {

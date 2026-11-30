@@ -104,4 +104,41 @@ engine_db::statements! {
             updated_at = $5
         WHERE name = $1 AND version = $2 AND NOT is_admin RETURNING version";
     DELETE_ROLE = "DELETE FROM engine_roles WHERE name = $1 AND version = $2 AND NOT is_admin";
+    // ----- object grants (roles: crate::objects) -----
+    USER_IS_ACTIVE = "SELECT active FROM engine_users WHERE id = $1";
+    OBJECT_SUMMARY = "SELECT content_type, bool_or(can_view), bool_or(can_edit),
+            bool_or(can_publish), bool_or(can_delete)
+        FROM engine_object_grants
+        WHERE user_id = $1 OR role = ANY($2::text[])
+        GROUP BY content_type";
+    OBJECT_ACTIONS = "SELECT item_id, bool_or(can_view), bool_or(can_edit),
+            bool_or(can_publish), bool_or(can_delete)
+        FROM engine_object_grants
+        WHERE content_type = $1 AND item_id = ANY($2::bigint[])
+          AND (user_id = $3 OR role = ANY($4::text[]))
+        GROUP BY item_id";
+    OBJECT_GRANTS_ON = "SELECT g.id, g.role, g.user_id, u.email, g.can_view, g.can_edit,
+            g.can_publish, g.can_delete, g.created_by, g.created_at
+        FROM engine_object_grants g LEFT JOIN engine_users u ON u.id = g.user_id
+        WHERE g.content_type = $1 AND g.item_id = $2
+        ORDER BY g.role NULLS LAST, u.email, g.id";
+    UPSERT_ROLE_GRANT = "INSERT INTO engine_object_grants
+            (content_type, item_id, role, can_view, can_edit, can_publish, can_delete, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (content_type, item_id, role) WHERE role IS NOT NULL DO UPDATE
+        SET can_view = EXCLUDED.can_view, can_edit = EXCLUDED.can_edit,
+            can_publish = EXCLUDED.can_publish, can_delete = EXCLUDED.can_delete,
+            created_by = EXCLUDED.created_by
+        RETURNING id";
+    UPSERT_USER_GRANT = "INSERT INTO engine_object_grants
+            (content_type, item_id, user_id, can_view, can_edit, can_publish, can_delete, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (content_type, item_id, user_id) WHERE user_id IS NOT NULL DO UPDATE
+        SET can_view = EXCLUDED.can_view, can_edit = EXCLUDED.can_edit,
+            can_publish = EXCLUDED.can_publish, can_delete = EXCLUDED.can_delete,
+            created_by = EXCLUDED.created_by
+        RETURNING id";
+    DELETE_OBJECT_GRANT = "DELETE FROM engine_object_grants
+        WHERE id = $1 AND content_type = $2 AND item_id = $3";
+    DELETE_ITEM_GRANTS = "DELETE FROM engine_object_grants WHERE content_type = $1 AND item_id = $2";
 }

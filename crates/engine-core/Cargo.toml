@@ -17,7 +17,11 @@ default = ["static"]
 static = []
 db-postgres = []
 content = []
-publish = ["content", "targets"]
+publish = ["content", "targets", "cards"]
+# Not a marker: social-card images drawn at publish (`cards`): a bundled
+# font (DejaVu Sans Bold, gzip) rasterised by fontdue, written as PNG.
+# Switched on by `publish`.
+cards = ["dep:fontdue", "dep:png"]
 # `request` render mode: pages rendered per request, fragments cached in
 # memory (moka). Brings the HTTP helpers form posts need (`web`) and the App
 # UI components. `auth` and `forms` switch it on.
@@ -71,6 +75,10 @@ brotlic = "0.8.4"
 flate2 = "1.1"
 libdeflater = "1.26"
 subtle = { version = "2", optional = true }
+# Social cards (`cards`): a small pure-Rust glyph rasteriser and the PNG
+# encoder already in the tree (image's).
+fontdue = { version = "0.9", optional = true }
+png = { version = "0.18", optional = true }
 axum.workspace = true
 include_dir.workspace = true
 minijinja.workspace = true

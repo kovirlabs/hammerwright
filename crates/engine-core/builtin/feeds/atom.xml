@@ -1,0 +1,30 @@
+{#- The built-in Atom feed (RFC 4287) of a route with [routes.feed]: the
+    newest items of a content type, or a named query's rows. Copy it to the
+    site's templates/feeds/atom.xml to change it. -#}
+<?xml version="1.0" encoding="utf-8"?>
+{% set f = feed_entries(feed) %}
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>{{ page.title or site.name }}</title>
+{% if page.description or site.description %}<subtitle>{{ page.description or site.description }}</subtitle>
+{% endif %}
+<id>{{ page.url | absolute_url }}</id>
+<link rel="self" href="{{ page.url | absolute_url }}"/>
+<link rel="alternate" type="text/html" href="{{ '/' | absolute_url }}"/>
+<updated>{{ f.updated }}</updated>
+<author><name>{{ site.author or site.name }}</name></author>
+<generator uri="https://github.com/kovirlabs/hammerwright">Hammerwright</generator>
+{% for e in f.entries %}
+<entry>
+<title>{{ e.title }}</title>
+<link rel="alternate" type="text/html" href="{{ e.url }}"/>
+<id>{{ e.id }}</id>
+<updated>{{ e.updated }}</updated>
+{% if e.published %}<published>{{ e.published }}</published>
+{% endif %}
+{% if e.summary %}<summary type="html">{{ e.summary }}</summary>
+{% endif %}
+{% if e.content %}<content type="html">{{ e.content }}</content>
+{% endif %}
+</entry>
+{% endfor %}
+</feed>

@@ -20,6 +20,7 @@ mod apitokens;
 mod audit;
 mod blocksapi;
 mod content;
+mod contrib;
 pub mod design;
 #[cfg(feature = "visual-editor")]
 mod editor;
@@ -145,6 +146,8 @@ struct Inner {
     #[cfg(feature = "payments")]
     orders: Option<engine_payments::OrderStore>,
     design: Option<design::Design>,
+    /// The site's output folder (the redirect file is written there).
+    output: Option<std::path::PathBuf>,
 }
 
 /// The `workflow` feature's schema.
@@ -181,8 +184,20 @@ impl Admin {
                 #[cfg(feature = "payments")]
                 orders: None,
                 design: None,
+                output: None,
             }),
         }
+    }
+
+    /// The site's output folder, where the redirects manager writes the
+    /// redirect file as soon as a redirect changes.
+    pub fn with_output(mut self, dir: std::path::PathBuf) -> Self {
+        self.inner_mut().output = Some(dir);
+        self
+    }
+
+    pub(crate) fn output(&self) -> Option<&std::path::Path> {
+        self.inner.output.as_deref()
     }
 
     fn inner_mut(&mut self) -> &mut Inner {
@@ -380,11 +395,13 @@ impl Admin {
         let reg = self.store().registry();
         let types: Vec<Value> = reg
             .types()
-            .filter(|t| a.can(&t.name, Action::View))
+            .filter(|t| a.can_some(&t.name, Action::View))
             .map(|t| context! { name => t.name, label => t.label })
             .collect();
         context! {
             title => title,
+            // A message from the action before (engine_core::flash).
+            flash => engine_core::flash::take(),
             user => context! { name => s.user.display_name(), email => s.user.email, roles => s.access.roles },
             csrf => s.csrf,
             nav => context! {
@@ -399,6 +416,8 @@ impl Admin {
                 webhooks => self.has_jobs() && a.is_admin(),
                 audit => a.is_admin(),
                 control => a.is_admin(),
+                redirects => a.is_admin(),
+                models => a.is_admin() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
                 orders => self.has_orders() && a.is_admin(),
                 api => self.has_api(),
             },
@@ -512,6 +531,17 @@ impl Admin {
             "Something went wrong",
             "The server could not finish this request. Nothing was changed if the page did not say so.",
         )
+    }
+
+    /// A redirect to `to` that carries a flash message to the next page
+    /// (engine_core::flash: shown once, in a polite live region).
+    pub(crate) fn flash_to(&self, to: &str, f: engine_core::flash::Flash) -> Response {
+        let mut r = see_other(to);
+        r.headers_mut().append(
+            axum::http::header::SET_COOKIE,
+            engine_core::flash::set_cookie(&f, self.auth().config().cookie_secure),
+        );
+        r
     }
 
     /// Who a change is made by: the signed-in user, with the request's id
@@ -685,5 +715,7 @@ pub fn router(admin: Admin) -> Router {
     };
     #[cfg(feature = "visual-editor")]
     let r = editor::routes(r);
+    let r = contrib::routes(r);
     r.with_state(admin)
+        .layer(axum::middleware::from_fn(engine_core::flash::layer))
 }

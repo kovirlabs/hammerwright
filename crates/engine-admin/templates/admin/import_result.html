@@ -1,0 +1,16 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p role="status"><strong>{{ summary }}</strong></p>
+<table tabindex="0">
+<caption>Each row of the file{% if dry_run %} (dry run: nothing was saved){% endif %}</caption>
+<thead><tr><th scope="col">Line</th><th scope="col">Row</th><th scope="col">Result</th><th scope="col">Why</th></tr></thead>
+<tbody>
+{% for r in results %}
+<tr><td>{{ r.line }}</td><th scope="row">{{ r.label }}</th><td>{{ r.outcome }}</td><td>{{ r.why or "" }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% if batch %}<p>Every row was saved on its own, with its own audit entry; they share the batch <code>{{ batch }}</code>.{% if nav.audit %} <a href="{{ audit }}">See this batch in the audit log</a>.{% endif %}</p>{% endif %}
+<p><a href="{{ again }}">Import {% if dry_run %}for real{% else %}another file{% endif %}</a> · <a href="{{ back }}">Back</a></p>
+{% endblock %}

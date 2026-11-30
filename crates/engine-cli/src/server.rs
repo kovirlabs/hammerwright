@@ -800,8 +800,15 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let mut app_router: Option<axum::Router> = None;
 
     #[cfg(feature = "publish")]
-    if publisher.is_some() {
+    if let Some(p) = &publisher {
         reg.enable(Compartment::Publish);
+        // Feeds, the sitemap, social cards and the redirect file: their
+        // own compartment, so one failing never stops a publish.
+        reg.enable(Compartment::Sharing);
+        p.set_compartments(reg.clone());
+        if let Err(e) = p.write_redirects() {
+            eprintln!("redirects: writing the redirect file: {e:#}");
+        }
     }
     #[cfg(feature = "publish")]
     if let Some(p) = publisher.as_ref().filter(|p| p.renders_on_miss()) {
@@ -1026,12 +1033,12 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         #[cfg(feature = "admin")]
         if let Some((store, content)) = admin_parts {
             #[allow(unused_mut)]
-            let mut admin = engine_admin::Admin::new(web, store, content.clone()).with_design(
-                engine_admin::design::Design {
+            let mut admin = engine_admin::Admin::new(web, store, content.clone())
+                .with_output(output.clone())
+                .with_design(engine_admin::design::Design {
                     components: crate::components::catalogue(&site)?.to_json(),
                     tokens: crate::components::tokens(&site)?,
-                },
-            );
+                });
             #[cfg(feature = "forms")]
             if let Some(f) = &extras.forms {
                 admin = admin.with_forms(f.clone());

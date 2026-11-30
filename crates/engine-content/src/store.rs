@@ -144,6 +144,34 @@ pub struct ListQuery {
     pub term: Option<String>,
     /// Only items whose title (or slug) contains this text, ignoring case.
     pub search: Option<String>,
+    /// Only items whose fields match ([`FieldFilter`]).
+    pub filters: Vec<FieldFilter>,
+    /// Only items created by this author (their first revision's author:
+    /// an account's email for the admin).
+    pub author: Option<String>,
+    /// Only these items.
+    pub ids: Option<Vec<i64>>,
+    /// Only items an object grant (`roles`: `engine_object_grants`) lets
+    /// this account see: for an account whose roles do not let it see the
+    /// whole type. Filtered in SQL, so a list costs no query per item.
+    pub granted: Option<Granted>,
+}
+
+/// One field condition of a list: text fields contain the value (ignoring
+/// case), every other kind equals it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldFilter {
+    pub field: String,
+    pub value: String,
+}
+
+/// Who an object-grant filter is for: the account and its roles, and the
+/// action (`view`, `edit`, `publish`, `delete`) the grant must give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Granted {
+    pub user_id: i64,
+    pub roles: Vec<String>,
+    pub action: &'static str,
 }
 
 impl Default for ListQuery {
@@ -155,6 +183,10 @@ impl Default for ListQuery {
             order: "newest".into(),
             term: None,
             search: None,
+            filters: Vec::new(),
+            author: None,
+            ids: None,
+            granted: None,
         }
     }
 }
@@ -518,6 +550,16 @@ impl Store {
         Ok(())
     }
 
+    /// Who created items of a type (their first revisions' authors), by
+    /// name, at most 200: the choices of a list's author filter.
+    pub async fn creators(&self, type_name: &str) -> anyhow::Result<Vec<String>> {
+        self.reg.require(type_name)?;
+        Ok(crate::sql::CREATORS
+            .bind(type_name)
+            .scalars(&self.db)
+            .await?)
+    }
+
     /// Revisions of an item, newest first.
     pub async fn revisions(&self, type_name: &str, id: i64) -> anyhow::Result<Vec<Revision>> {
         self.reg.require(type_name)?;
@@ -808,6 +850,99 @@ mod imp {
                 )),
                 None => sql.push_str(&format!(" AND slug LIKE {p} ESCAPE '\\'")),
             }
+        }
+        for ff in &q.filters {
+            let Some(f) = t.field(&ff.field).filter(|f| {
+                f.kind.has_column() && !matches!(f.kind, FieldKind::Blocks | FieldKind::Terms)
+            }) else {
+                bail!("`{}` has no field `{}` to filter by", t.name, ff.field);
+            };
+            let name = &f.name;
+            let v = ff.value.trim().to_string();
+            match f.kind {
+                FieldKind::Text | FieldKind::Markdown | FieldKind::Url => {
+                    let pattern = format!(
+                        "%{}%",
+                        v.to_lowercase()
+                            .replace('\\', "\\\\")
+                            .replace('%', "\\%")
+                            .replace('_', "\\_")
+                    );
+                    let p = param(&mut binds, pattern);
+                    sql.push_str(&format!(" AND lower(\"{name}\") LIKE {p} ESCAPE '\\'"));
+                }
+                FieldKind::Integer | FieldKind::Relation | FieldKind::Media => {
+                    let n: i64 = v
+                        .trim_start_matches('#')
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("`{name}` is filtered by a number"))?;
+                    let p = param(&mut binds, n.to_string());
+                    sql.push_str(&format!(" AND \"{name}\" = {p}::bigint"));
+                }
+                FieldKind::Boolean => {
+                    let b = match v.to_ascii_lowercase().as_str() {
+                        "true" | "yes" | "1" | "on" => "true",
+                        "false" | "no" | "0" | "off" => "false",
+                        _ => bail!("`{name}` is filtered by true or false"),
+                    };
+                    sql.push_str(&format!(" AND \"{name}\" IS {b}"));
+                }
+                FieldKind::Date => {
+                    if !crate::value::valid_date(&v) {
+                        bail!("`{name}` is filtered by a date like 2026-11-20");
+                    }
+                    let p = param(&mut binds, v);
+                    sql.push_str(&format!(" AND \"{name}\" = {p}::date"));
+                }
+                _ => {
+                    let p = param(&mut binds, v);
+                    sql.push_str(&format!(" AND \"{name}\" = {p}"));
+                }
+            }
+        }
+        if let Some(author) = q.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+            let a = param(&mut binds, t.name.clone());
+            let b = param(&mut binds, author.to_string());
+            // The first revision names who created the item (one index
+            // lookup per row checked: (content_type, item_id, version)).
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM engine_revisions r WHERE r.content_type = {a} \
+                 AND r.item_id = {}.id AND r.version = 1 AND r.author = {b})",
+                t.table()
+            ));
+        }
+        if let Some(ids) = &q.ids {
+            let list = format!(
+                "{{{}}}",
+                ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+            );
+            let p = param(&mut binds, list);
+            sql.push_str(&format!(" AND id = ANY({p}::bigint[])"));
+        }
+        if let Some(g) = &q.granted {
+            let action = match g.action {
+                "view" | "edit" | "publish" | "delete" => g.action,
+                other => bail!("no object grant action `{other}`"),
+            };
+            let a = param(&mut binds, t.name.clone());
+            let u = param(&mut binds, g.user_id.to_string());
+            // Role names are `[a-z][a-z0-9_]*` (checked when made), so the
+            // array literal needs no quoting.
+            let roles: Vec<&str> = g
+                .roles
+                .iter()
+                .map(String::as_str)
+                .filter(|r| {
+                    r.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                })
+                .collect();
+            let r = param(&mut binds, format!("{{{}}}", roles.join(",")));
+            sql.push_str(&format!(
+                " AND id IN (SELECT g.item_id FROM engine_object_grants g \
+                 WHERE g.content_type = {a} AND g.can_{action} \
+                 AND (g.user_id = {u}::bigint OR g.role = ANY({r}::text[])))"
+            ));
         }
         Ok((sql, binds))
     }

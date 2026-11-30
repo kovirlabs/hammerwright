@@ -25,6 +25,8 @@
 {% if nav.media %}<li><a href="/admin/media/">Media</a></li>{% endif %}
 {% if nav.jobs %}<li><a href="/admin/jobs/">Jobs</a></li>{% endif %}
 {% if nav.webhooks %}<li><a href="/admin/webhooks/">Webhooks</a></li>{% endif %}
+{% if nav.redirects %}<li><a href="/admin/redirects/">Redirects</a></li>{% endif %}
+{% if nav.models %}<li><a href="/admin/models/">App models</a></li>{% endif %}
 {% if nav.audit %}<li><a href="/admin/audit/">Audit log</a></li>{% endif %}
 {% if nav.control %}<li><a href="/admin/control/" hx-boost="false">Control room</a></li>{% endif %}
 {% if nav.orders %}<li><a href="/admin/orders/">Orders</a></li>{% endif %}
@@ -66,6 +68,12 @@
   "submission-deleted": "Submission deleted.",
   "token-revoked": "Token revoked: requests with it are refused from now on.",
 } %}
-{% if notice and notices[notice] %}<p role="status"><strong>{{ notices[notice] }}</strong></p>{% endif %}
+{#- Messages after an action: a polite live region (role="status") that is
+    always in the page, so a message swapped into it by htmx is read out
+    too; nothing moves the focus. -#}
+<div id="flash" role="status">
+{% if flash %}<p class="flash flash-{{ flash.kind }}"><strong>{{ flash.text }}</strong></p>{% endif %}
+{% if notice and notices[notice] %}<p><strong>{{ notices[notice] }}</strong></p>{% endif %}
+</div>
 {% block content %}{% endblock %}
 {% endblock %}

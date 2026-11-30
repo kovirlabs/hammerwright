@@ -38,3 +38,18 @@ name = "sections"
 type = "blocks"
 blocks = ["text", "quote", "callout", "panel"]
 help = "Optional blocks shown after the body."
+
+# Structured data for search engines: each article's page carries a
+# schema.org BlogPosting (headline, dates and address are added).
+[jsonld]
+type = "BlogPosting"
+
+[jsonld.properties]
+description = "summary"
+author = "author"
+image = "cover"
+keywords = "topics"
+
+# The admin's list shows the summary, editable in place.
+[admin]
+list = ["summary"]

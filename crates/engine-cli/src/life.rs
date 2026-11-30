@@ -25,6 +25,12 @@ pub(crate) fn attach(site: &Path, cfg: &SiteConfig, db: &Db) -> Result<()> {
         let reg = engine_content::Registry::load(site)?;
         let types: Vec<&str> = reg.types().map(|t| t.name.as_str()).collect();
         engine_lifecycle::model::check_models(&life, &types).map_err(anyhow::Error::msg)?;
+        // A published item whose slug changes keeps its old address: a
+        // redirect, in the save's own transaction (the contrib set).
+        let routes = engine_content::redirects::item_routes(cfg);
+        if !routes.is_empty() {
+            life.sink(engine_content::redirects::slug_sink(routes));
+        }
     }
     #[cfg(not(feature = "content"))]
     engine_lifecycle::model::check_models(&life, &[]).map_err(anyhow::Error::msg)?;

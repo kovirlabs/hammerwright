@@ -1,0 +1,284 @@
+//! Bulk actions on a list's selected items: publish, unpublish, delete,
+//! set a field. Each item goes through the content store on its own
+//! (validation, hooks, its audit row and its webhook events), with one
+//! batch id shared by all of them; one item's failure never stops the
+//! others, and the result screen lists what failed and why.
+
+use axum::Form;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::Response;
+use engine_auth::web::FormData;
+use engine_auth::{Action, FieldAccess};
+use engine_content::store::{Changes, ListQuery, SaveError, Status};
+use minijinja::context;
+use serde_json::Value as Json;
+
+use crate::Admin;
+use crate::content::title_of;
+
+/// The most items one bulk action takes.
+pub(crate) const MAX_ITEMS: usize = 500;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Publish,
+    Unpublish,
+    Delete,
+    Set,
+}
+
+impl Op {
+    fn parse(s: &str) -> Option<Op> {
+        Some(match s {
+            "publish" => Op::Publish,
+            "unpublish" => Op::Unpublish,
+            "delete" => Op::Delete,
+            "set" => Op::Set,
+            _ => return None,
+        })
+    }
+    fn right(self) -> Action {
+        match self {
+            Op::Publish | Op::Unpublish => Action::Publish,
+            Op::Delete => Action::Delete,
+            Op::Set => Action::Edit,
+        }
+    }
+    fn done(self) -> &'static str {
+        match self {
+            Op::Publish => "published",
+            Op::Unpublish => "unpublished",
+            Op::Delete => "deleted",
+            Op::Set => "changed",
+        }
+    }
+}
+
+pub(crate) async fn run(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(ty): Path<String>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let Some(t) = a.store().registry().get(&ty).cloned() else {
+        return a.not_found(&s);
+    };
+    if !s.access.can_some(&t.name, Action::View) {
+        return a.not_found(&s);
+    }
+    let list_url = super::back_to(form.get("back"), &format!("/admin/content/{ty}/"));
+    let Some(op) = form.get("action").and_then(Op::parse) else {
+        return a.flash_to(
+            &list_url,
+            engine_core::flash::Flash::warning("Choose what to do with the selected items."),
+        );
+    };
+    let mut ids: Vec<i64> = form
+        .0
+        .iter()
+        .filter(|(k, _)| k == "ids")
+        .filter_map(|(_, v)| v.parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return a.flash_to(
+            &list_url,
+            engine_core::flash::Flash::warning("Select at least one item first."),
+        );
+    }
+    if ids.len() > MAX_ITEMS {
+        return a.message(
+            &s,
+            StatusCode::BAD_REQUEST,
+            "Too many items",
+            &format!("A bulk action takes at most {MAX_ITEMS} items at once."),
+        );
+    }
+    if !s.access.can_some(&t.name, op.right()) {
+        return a.forbidden(&s, &format!("{} {} items", op.right().as_str(), t.name));
+    }
+    // "Set": the field and its value, checked like any save below.
+    let set = if op == Op::Set {
+        let field = form.get("field").unwrap_or("").to_string();
+        match t.field(&field) {
+            Some(fd) if super::inline_kind(fd.kind) => {
+                Some((field, form.get("value").unwrap_or("").to_string()))
+            }
+            _ => {
+                return a.flash_to(
+                    &list_url,
+                    engine_core::flash::Flash::warning("Choose a field to set."),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    // The items, in one query, and their object grants, in another.
+    let items = match a
+        .store()
+        .list(
+            &t.name,
+            &ListQuery {
+                status: None,
+                ids: Some(ids.clone()),
+                order: "updated".into(),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => return a.error(&s, e),
+    };
+    // Deleting needs a second, deliberate step.
+    if op == Op::Delete && form.get("confirm") != Some("yes") {
+        let rows: Vec<_> = items
+            .iter()
+            .map(|i| context! { id => i.id, title => title_of(&t, i), status => i.status.as_str() })
+            .collect();
+        return a.page(
+            StatusCode::OK,
+            "admin/bulk_confirm.html",
+            a.base(&s, &format!("Delete {} items", rows.len())),
+            context! { ty => context! { name => t.name, label => t.label }, rows, back => list_url },
+        );
+    }
+    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
+        Ok(g) => g,
+        Err(e) => return a.error(&s, e),
+    };
+    let batch = engine_content::lifecycle::new_batch();
+    let actor = Admin::actor(&s, &headers).with_batch(batch.clone());
+    let mut done = Vec::new();
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+    for id in &ids {
+        let Some(item) = items.iter().find(|i| i.id == *id) else {
+            failed.push(context! { title => format!("#{id}"), why => "It was deleted meanwhile." });
+            continue;
+        };
+        let title = title_of(&t, item);
+        let acc = s
+            .access
+            .for_item(&t.name, grants.get(id).copied().unwrap_or_default());
+        if !acc.can(&t.name, Action::View) || !acc.can(&t.name, op.right()) {
+            failed.push(context! { title, why => format!("Your roles do not allow you to {} it.", op.right().as_str()) });
+            continue;
+        }
+        let r = match op {
+            Op::Publish | Op::Unpublish => {
+                let want = if op == Op::Publish {
+                    Status::Published
+                } else {
+                    Status::Draft
+                };
+                if item.status == want {
+                    skipped.push(
+                        context! { title, why => format!("It was already {}.", want.as_str()) },
+                    );
+                    continue;
+                }
+                a.store()
+                    .update(
+                        &t.name,
+                        item.id,
+                        item.version,
+                        &Changes::default().status(want),
+                        &actor,
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            Op::Delete => {
+                let r = a
+                    .store()
+                    .delete(&t.name, item.id, Some(item.version), &actor)
+                    .await;
+                if r.is_ok() {
+                    super::forget_grants(&a, &t.name, item.id).await;
+                }
+                r
+            }
+            Op::Set => {
+                let (field, value) = set.clone().expect("set has its field");
+                if acc.field(&t.name, &field, Action::Edit) != FieldAccess::Write {
+                    failed.push(context! { title, why => format!("Your roles do not allow you to change `{field}`.") });
+                    continue;
+                }
+                a.store()
+                    .update(
+                        &t.name,
+                        item.id,
+                        item.version,
+                        &Changes::default().set(&field, Json::String(value)),
+                        &actor,
+                    )
+                    .await
+                    .map(|_| ())
+            }
+        };
+        match r {
+            Ok(()) => done.push(context! { title }),
+            Err(e) => failed.push(context! { title, why => why(e) }),
+        }
+    }
+    let summary = format!(
+        "{} item{} {}{}{}.",
+        done.len(),
+        if done.len() == 1 { "" } else { "s" },
+        op.done(),
+        if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(", {} left as they were", skipped.len())
+        },
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(", {} failed", failed.len())
+        },
+    );
+    let status = if failed.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    a.page(
+        status,
+        "admin/bulk_result.html",
+        a.base(&s, "Bulk action"),
+        context! {
+            ty => context! { name => t.name, label => t.label },
+            summary, done, skipped, failed, batch,
+            audit => format!("/admin/audit/?batch={batch}"),
+            back => list_url,
+        },
+    )
+}
+
+/// Why one item's save failed, for the result screen.
+pub(crate) fn why(e: SaveError) -> String {
+    match e {
+        SaveError::Invalid(v) => format!("Not valid: {v}."),
+        SaveError::Conflict { .. } => {
+            "Someone changed it meanwhile; it was left as they saved it.".into()
+        }
+        SaveError::NotFound { .. } => "It was deleted meanwhile.".into(),
+        SaveError::Other(e) => {
+            eprintln!("admin: bulk action: {e:#}");
+            if engine_db::health::is_unavailable_any(&e) {
+                "The database could not be reached; it was not changed.".into()
+            } else {
+                "The server could not save it; it was not changed.".into()
+            }
+        }
+    }
+}

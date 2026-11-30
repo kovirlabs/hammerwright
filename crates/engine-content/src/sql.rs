@@ -33,4 +33,51 @@ engine_db::statements! {
     SHARING_TERMS = "SELECT item_id, count(*) AS shared FROM engine_item_terms
             WHERE term_id = ANY($1) AND content_type = $2 AND item_id <> $3
             GROUP BY item_id ORDER BY shared DESC, item_id DESC LIMIT $4";
+
+    // The accounts (or commands) that created items of a type: the admin
+    // list's author filter.
+    CREATORS = "SELECT DISTINCT author FROM engine_revisions
+        WHERE content_type = $1 AND version = 1 AND author IS NOT NULL
+        ORDER BY author LIMIT 200";
+    // ----- redirects (crate::redirects) -----
+    LOCK_REDIRECTS = "SELECT pg_advisory_xact_lock(hashtext('engine_redirects'))::text";
+    REDIRECT_PAIRS = "SELECT from_path, to_url FROM engine_redirects";
+    COUNT_REDIRECTS = "SELECT count(*) FROM engine_redirects
+        WHERE $1::text IS NULL OR lower(from_path) LIKE $1 ESCAPE '\\'
+           OR lower(to_url) LIKE $1 ESCAPE '\\'";
+    LIST_REDIRECTS = "SELECT id, from_path, to_url, status, note, auto, version, updated_at
+        FROM engine_redirects
+        WHERE $1::text IS NULL OR lower(from_path) LIKE $1 ESCAPE '\\'
+           OR lower(to_url) LIKE $1 ESCAPE '\\'
+        ORDER BY updated_at DESC, id DESC LIMIT $2 OFFSET $3";
+    ALL_REDIRECTS = "SELECT id, from_path, to_url, status, note, auto, version, updated_at
+        FROM engine_redirects ORDER BY from_path";
+    GET_REDIRECT = "SELECT id, from_path, to_url, status, note, auto, version, updated_at
+        FROM engine_redirects WHERE id = $1";
+    LOCK_REDIRECT = "SELECT id, from_path, to_url, status, note, auto, version, updated_at
+        FROM engine_redirects WHERE id = $1 FOR UPDATE";
+    REDIRECT_ID_OF = "SELECT id FROM engine_redirects WHERE from_path = $1";
+    INSERT_REDIRECT = "INSERT INTO engine_redirects
+            (from_path, to_url, status, note, auto, created_at, updated_at)
+        VALUES ($1, $2, $3::integer, $4, $5, $6, $6)
+        RETURNING id, from_path, to_url, status, note, auto, version, updated_at";
+    UPDATE_REDIRECT = "UPDATE engine_redirects
+        SET from_path = $2, to_url = $3, status = $4::integer, note = $5, auto = false,
+            version = version + 1, updated_at = $6
+        WHERE id = $1
+        RETURNING id, from_path, to_url, status, note, auto, version, updated_at";
+    DELETE_REDIRECT = "DELETE FROM engine_redirects WHERE id = $1";
+    DELETE_REDIRECT_FROM = "DELETE FROM engine_redirects WHERE from_path = ANY($1)";
+    REPOINT_REDIRECTS = "UPDATE engine_redirects
+        SET to_url = $2, version = version + 1, updated_at = $3
+        WHERE to_url = $1 AND from_path <> $2";
+    UPSERT_AUTO_REDIRECT = "INSERT INTO engine_redirects
+            (from_path, to_url, status, note, auto, created_at, updated_at)
+        VALUES ($1, $2, 301, 'the item moved', true, $3, $3)
+        ON CONFLICT (from_path) DO UPDATE
+        SET to_url = EXCLUDED.to_url, status = 301, version = engine_redirects.version + 1,
+            updated_at = EXCLUDED.updated_at";
+    SAVEPOINT = "SAVEPOINT engine_row";
+    RELEASE_SAVEPOINT = "RELEASE SAVEPOINT engine_row";
+    ROLLBACK_SAVEPOINT = "ROLLBACK TO SAVEPOINT engine_row";
 }

@@ -164,6 +164,10 @@ pub struct SiteConfig {
     /// sessions, two-person rule), parsed by engine-cli (`admin`).
     #[serde(default, skip_serializing)]
     pub control: Option<toml::Table>,
+    /// `[seo]`: social cards and the defaults of link previews
+    /// ([`crate::seo`]).
+    #[serde(default, skip_serializing)]
+    pub seo: crate::seo::SeoConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -245,6 +249,66 @@ pub struct RouteConfig {
     /// path is page 1, then `page/2/`, `page/3/`... Templates get `listing`.
     #[serde(default)]
     pub list: Option<ListConfig>,
+    /// An Atom or RSS feed of a content type or a named query, at a file
+    /// path such as `/articles/feed.xml`. Published like a page, so it is
+    /// rewritten whenever what it lists changes. Templates get `feed`.
+    #[serde(default)]
+    pub feed: Option<FeedConfig>,
+}
+
+/// `[routes.feed]`: a feed of the newest items of a type or the rows of a
+/// named query.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FeedConfig {
+    /// Content type to list (`content` feature).
+    #[serde(default, rename = "type")]
+    pub content_type: Option<String>,
+    /// A named query of the site's app crate (its rows need `title` and
+    /// `url`; `updated_at`, `published_at`, `summary` and `content` are
+    /// used when present).
+    #[serde(default)]
+    pub query: Option<String>,
+    /// `atom` (the default) or `rss`.
+    #[serde(default)]
+    pub format: FeedFormat,
+    /// Entries in the feed.
+    #[serde(default = "default_feed_limit")]
+    pub limit: usize,
+    /// Only items with this term (as for lists).
+    #[serde(default)]
+    pub term: Option<String>,
+    /// The field shown as an entry's summary (default `summary`, else
+    /// `description`).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The field shown as an entry's full content (default `content`, else
+    /// `body`).
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// A feed's format.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedFormat {
+    #[default]
+    Atom,
+    Rss,
+}
+
+impl FeedFormat {
+    /// The built-in template of this format.
+    pub fn template(self) -> &'static str {
+        match self {
+            FeedFormat::Atom => "feeds/atom.xml",
+            FeedFormat::Rss => "feeds/rss.xml",
+        }
+    }
+}
+
+fn default_feed_limit() -> usize {
+    20
 }
 
 /// `[routes.list]`: a paginated list of published items.
@@ -444,6 +508,48 @@ impl SiteConfig {
                     .map_err(|e| ConfigError::Invalid(format!("{what}: {e}")))?;
                 continue;
             }
+            if let Some(feed) = &route.feed {
+                if route.is_dynamic() {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: `feed` cannot be combined with `type`, `taxonomy` or `list`"
+                    )));
+                }
+                if mode == RenderMode::Request {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: a feed is a published file: use `mode = \"publish\"` or \
+                         `\"build\"`"
+                    )));
+                }
+                if normal.ends_with('/')
+                    || ![".xml", ".atom", ".rss"]
+                        .iter()
+                        .any(|e| normal.ends_with(e))
+                {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: a feed's path is a file ending in .xml, .atom or .rss, like \
+                         `/articles/feed.xml`"
+                    )));
+                }
+                match (&feed.content_type, &feed.query) {
+                    (Some(_), None) => features::ensure_feature(&what, "content")?,
+                    (None, Some(_)) => {}
+                    _ => {
+                        return Err(ConfigError::Invalid(format!(
+                            "{what}: a feed lists a content `type` or a named `query`, one of them"
+                        )));
+                    }
+                }
+                if !(1..=500).contains(&feed.limit) {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: `feed.limit` must be between 1 and 500"
+                    )));
+                }
+                if self.site.base_url.is_empty() {
+                    warnings.push(format!(
+                        "{what}: feeds need absolute links; set [site] base_url"
+                    ));
+                }
+            }
             if let Some(list) = &route.list {
                 features::ensure_feature(&what, "content")?;
                 if route.is_pattern() {
@@ -496,6 +602,13 @@ impl SiteConfig {
         }
 
         crate::ui::UiProviders::from_config(&self.ui)?;
+        self.seo.validate().map_err(ConfigError::Invalid)?;
+        if self.seo.cards && !crate::cards::available() {
+            warnings.push(
+                "[seo] cards: this build draws no social cards (they come with `publish`)"
+                    .to_string(),
+            );
+        }
 
         if self.database.is_some() && !features::has_feature("db") {
             warnings.push(

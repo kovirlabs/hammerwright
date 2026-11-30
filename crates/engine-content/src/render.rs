@@ -832,6 +832,7 @@ impl ContentSite {
             order: order.unwrap_or_else(|| "newest".into()),
             term,
             search: None,
+            ..Default::default()
         };
         let items = self
             .list_any(&t, &q)
@@ -843,6 +844,109 @@ impl ContentSite {
                 .map(|i| self.cached_value(snap.as_deref(), &t, i))
                 .collect::<Vec<_>>(),
         ))
+    }
+
+    /// `jsonld(page)` for an item whose type declares `[jsonld]`: the
+    /// schema.org object with the mapped properties, the page's address
+    /// and dates. `None` for anything else.
+    fn jsonld_fn(&self, state: &State, page: &Value) -> Result<Option<Value>, Error> {
+        let get = |v: &Value, k: &str| -> Option<Value> {
+            v.get_attr(k)
+                .ok()
+                .filter(|x| !x.is_undefined() && !x.is_none())
+        };
+        let Some(ty) = get(page, "type").and_then(|v| v.as_str().map(str::to_string)) else {
+            return Ok(None);
+        };
+        let Some(t) = self.registry().get(&ty).cloned() else {
+            return Ok(None);
+        };
+        let Some(j) = t.jsonld.clone() else {
+            return Ok(None);
+        };
+        let base = state
+            .lookup("site")
+            .and_then(|s| get(&s, "base_url"))
+            .and_then(|b| b.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let text = |v: &Value| -> Option<Json> {
+            match v.as_str() {
+                Some(s) if !s.trim().is_empty() => Some(Json::String(s.to_string())),
+                Some(_) => None,
+                None => serde_json::to_value(v).ok().filter(|j| !j.is_null()),
+            }
+        };
+        let mut m = serde_json::Map::new();
+        m.insert("@context".into(), "https://schema.org".into());
+        m.insert("@type".into(), j.schema_type.clone().into());
+        for (prop, field) in &j.properties {
+            let Some(raw) = get(page, field) else {
+                continue;
+            };
+            let Some(f) = t.field(field) else { continue };
+            let v = match f.kind {
+                FieldKind::Relation => {
+                    let to = f.to.clone().unwrap_or_default();
+                    let related = self.item_fn(&to, &raw)?;
+                    get(&related, "title")
+                        .and_then(|n| text(&n))
+                        .map(|name| serde_json::json!({ "@type": "Thing", "name": name }))
+                }
+                FieldKind::Media => {
+                    let media = state.lookup("media").filter(|f| !f.is_undefined());
+                    match media {
+                        Some(mf) => {
+                            let d = mf.call(state, &[raw])?;
+                            get(&d, "url")
+                                .and_then(|u| u.as_str().map(str::to_string))
+                                .map(|u| Json::String(engine_core::seo::absolute(&base, &u)))
+                        }
+                        None => None,
+                    }
+                }
+                FieldKind::Terms => {
+                    let names: Vec<Json> = raw
+                        .try_iter()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| get(&t, "name").and_then(|n| text(&n)))
+                        .collect();
+                    (!names.is_empty()).then_some(Json::Array(names))
+                }
+                // Markdown arrives as HTML: its text, without tags.
+                FieldKind::Markdown => raw.as_str().map(|h| Json::String(strip_tags(h))),
+                FieldKind::Url => raw
+                    .as_str()
+                    .map(|u| Json::String(engine_core::seo::absolute(&base, u))),
+                _ => text(&raw),
+            };
+            if let Some(v) = v {
+                m.insert(prop.clone(), v);
+            }
+        }
+        if !m.contains_key("headline") && !m.contains_key("name") {
+            let key = if matches!(
+                j.schema_type.as_str(),
+                "Article" | "BlogPosting" | "NewsArticle" | "TechArticle" | "Report"
+            ) {
+                "headline"
+            } else {
+                "name"
+            };
+            if let Some(title) = get(page, "title").and_then(|v| text(&v)) {
+                m.insert(key.into(), title);
+            }
+        }
+        if let Some(u) = get(page, "url").and_then(|u| u.as_str().map(str::to_string)) {
+            m.insert("url".into(), engine_core::seo::absolute(&base, &u).into());
+        }
+        if let Some(d) = get(page, "published_at").and_then(|v| text(&v)) {
+            m.entry("datePublished").or_insert(d);
+        }
+        if let Some(d) = get(page, "updated_at").and_then(|v| text(&v)) {
+            m.entry("dateModified").or_insert(d);
+        }
+        Ok(Some(engine_core::seo::script(&Json::Object(m))))
     }
 
     fn item_fn(&self, type_name: &str, key: &Value) -> Result<Value, Error> {
@@ -1111,6 +1215,22 @@ impl SiteExtension for ContentSite {
         env.add_function("render_block", move |state: &State, b: Value| {
             block_fn(state, b, &components, &token_blocks)
         });
+        // Structured data of items whose type declares `[jsonld]`; every
+        // other page keeps core's (`engine_core::seo`).
+        let core_jsonld = env.globals().find(|(n, _)| *n == "jsonld").map(|(_, v)| v);
+        let s = self.clone();
+        env.add_function(
+            "jsonld",
+            move |state: &State, page: Value| -> Result<Value, Error> {
+                if let Some(v) = s.jsonld_fn(state, &page)? {
+                    return Ok(v);
+                }
+                match &core_jsonld {
+                    Some(f) => f.call(state, &[page]),
+                    None => Ok(Value::from_safe_string(String::new())),
+                }
+            },
+        );
     }
 
     fn template_dirs(&self) -> Vec<&'static include_dir::Dir<'static>> {
@@ -1239,6 +1359,31 @@ impl SiteExtension for ContentSite {
         }
         Ok(None)
     }
+}
+
+/// The text of sanitised HTML (a Markdown field), for structured data:
+/// tags dropped, the common entities decoded, spaces collapsed.
+fn strip_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

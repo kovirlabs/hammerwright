@@ -1,0 +1,14 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if error %}<p role="alert"><strong>Not imported: {{ error }}</strong></p>{% endif %}
+<p>A CSV file with the column names on its first line{% if columns %}: <code>{{ columns | join(", ") }}</code>{% endif %}. Each row is checked with the same rules as a save. A dry run checks every row and saves nothing; run it first, then import for real.</p>
+<p><small>Up to {{ max_kib }} KiB and {{ max_rows }} rows per import on this server. Cells that started with <code>=</code>, <code>+</code>, <code>-</code> or <code>@</code> in an export carry a <code>'</code> in front (so spreadsheets do not run them as formulas); it is taken off again here.</small></p>
+<form method="post" action="{{ action }}" enctype="multipart/form-data" hx-boost="false">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="import-file">CSV file</label> <input id="import-file" name="file" type="file" accept=".csv,text/csv"></p>
+<p><label for="import-text">Or paste the CSV</label><br><textarea id="import-text" name="text" rows="8" cols="80"></textarea></p>
+<p><input id="import-dry" name="dry_run" type="checkbox" value="1"{% if dry_run %} checked{% endif %}> <label for="import-dry">Dry run: check every row, save nothing</label></p>
+<p><button type="submit">Check and import</button> <a href="{{ back }}">Back</a></p>
+</form>
+{% endblock %}

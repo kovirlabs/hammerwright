@@ -83,6 +83,8 @@ pub struct Rendered {
     /// Surrogate keys and the shared caches' lifetime (`[cache.cdn]`), for
     /// pages with an ETag only.
     pub keys: Option<engine_core::cdn::KeyHeaders>,
+    /// Clears the flash message this page showed.
+    pub clear_flash: Option<HeaderValue>,
 }
 
 /// The CDN headers of a shared page that recorded `tags`, when
@@ -271,7 +273,10 @@ impl RequestMode {
                 bool,
             ),
         }
-        let personal = session.is_some();
+        // A flash message after a form action (engine_core::flash): shown
+        // once, and the page that shows it is the visitor's own.
+        let flash = engine_core::flash::read(&req.headers);
+        let personal = session.is_some() || flash.is_some();
         // A signed-out visitor revalidating a page whose ETag is known and
         // whose data has not changed since: 304, no render, no database.
         let key = match &req.query {
@@ -293,7 +298,7 @@ impl RequestMode {
             &csrf,
             &req.path,
             req.query.as_deref(),
-            Value::UNDEFINED,
+            flash_value(flash.as_ref()),
         );
         let signed_in = session.is_some();
         let has_query = req.query.is_some();
@@ -372,6 +377,9 @@ impl RequestMode {
                         personal,
                         etag,
                         keys,
+                        clear_flash: flash
+                            .as_ref()
+                            .map(|(_, secure)| engine_core::flash::clear_cookie(*secure)),
                     },
                     needs_user,
                 ))
@@ -460,6 +468,8 @@ impl RequestMode {
     ) -> anyhow::Result<Rendered> {
         let (csrf, new_cookie) = self.visitor_csrf(session.as_ref(), headers);
         let personal = session.is_some();
+        let flash = engine_core::flash::read(headers);
+        let extra = merge(flash_value(flash.as_ref()), extra);
         let ctx = Self::context(session.as_ref(), &csrf, path, query, extra);
         let db = self.db.clone();
         let waited = std::time::Instant::now();
@@ -479,6 +489,9 @@ impl RequestMode {
             personal,
             etag: None,
             keys: None,
+            clear_flash: flash
+                .as_ref()
+                .map(|(_, secure)| engine_core::flash::clear_cookie(*secure)),
         })
     }
 
@@ -608,7 +621,18 @@ pub fn page_response(status: StatusCode, p: Rendered, needs_user: bool) -> Respo
     if let Some(c) = p.set_cookie {
         h.append(header::SET_COOKIE, c);
     }
+    if let Some(c) = p.clear_flash {
+        h.append(header::SET_COOKIE, c);
+    }
     resp
+}
+
+/// `flash` for a page's context (nothing when there is none).
+fn flash_value(f: Option<&(engine_core::flash::Flash, bool)>) -> Value {
+    match f {
+        Some((f, _)) => context! { flash => Value::from_serialize(f) },
+        None => Value::UNDEFINED,
+    }
 }
 
 /// Whether a failed render failed because the database is unavailable:

@@ -1,0 +1,33 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if errors %}<p role="alert"><strong>Not saved: please check the {{ errors | length }} field{% if errors | length > 1 %}s{% endif %} marked below.</strong></p>{% endif %}
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if row %}<input type="hidden" name="_version" value="{{ row.version }}">{% endif %}
+<p><label for="r-from">From (a path on this site)</label><br>
+<input id="r-from" name="from" value="{{ input.from }}" required aria-describedby="r-from-help{% if errors.from %} r-from-error{% endif %}"{% if errors.from %} aria-invalid="true"{% endif %}>
+<small id="r-from-help">Like <code>/old-page/</code>. Not the home page or the engine's own paths.</small>
+{% if errors.from %}<br><strong id="r-from-error">From {{ errors.from }}.</strong>{% endif %}</p>
+<p><label for="r-status">Status</label><br>
+<select id="r-status" name="status">
+<option value="301"{% if input.status == "301" %} selected{% endif %}>301: moved for good</option>
+<option value="302"{% if input.status == "302" %} selected{% endif %}>302: moved for now</option>
+<option value="410"{% if input.status == "410" %} selected{% endif %}>410: gone, no new address</option>
+</select>
+{% if errors.status %}<br><strong>Status {{ errors.status }}.</strong>{% endif %}</p>
+<p><label for="r-to">To (a path here, or an http(s) address)</label><br>
+<input id="r-to" name="to" value="{{ input.to }}" aria-describedby="r-to-help{% if errors.to %} r-to-error{% endif %}"{% if errors.to %} aria-invalid="true"{% endif %}>
+<small id="r-to-help">Like <code>/new-page/</code> or <code>https://example.org/page/</code>. Empty for 410.</small>
+{% if errors.to %}<br><strong id="r-to-error">To {{ errors.to }}.</strong>{% endif %}</p>
+<p><label for="r-note">Note</label><br><input id="r-note" name="note" value="{{ input.note }}" maxlength="500"></p>
+<p><button type="submit">Save</button> <a href="/admin/redirects/">Back to the redirects</a></p>
+</form>
+{% if row %}
+<form method="post" action="/admin/redirects/{{ row.id }}/delete/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ row.version }}">
+<p><button type="submit">Delete this redirect</button></p>
+</form>
+{% endif %}
+{% endblock %}

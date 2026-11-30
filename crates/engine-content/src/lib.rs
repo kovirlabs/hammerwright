@@ -14,6 +14,9 @@
 //! * [`seed`]: `seed/*.toml` files;
 //! * [`site`]: opening a site against its database.
 
+pub mod csv;
+pub mod exchange;
+pub mod redirects;
 pub mod render;
 pub mod sanitize;
 pub mod schema;
@@ -50,6 +53,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "content/0002_term_index",
             include_str!("../migrations/postgres/0002_term_index.sql"),
+        ),
+        Migration::new(
+            "content/0003_redirects",
+            include_str!("../migrations/postgres/0003_redirects.sql"),
         ),
     ]);
     all

@@ -36,6 +36,8 @@
 pub mod access;
 mod accounts;
 pub mod notify;
+#[cfg(feature = "roles")]
+pub mod objects;
 pub mod oidc;
 pub mod password;
 #[cfg(feature = "roles")]
@@ -70,6 +72,11 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0002_verification", "0002_verification.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
+    #[cfg(feature = "roles")]
+    v.push(m!(
+        "roles/0002_object_grants",
+        "roles_0002_object_grants.sql"
+    ));
     v
 }
 

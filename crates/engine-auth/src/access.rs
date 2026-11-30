@@ -172,6 +172,67 @@ impl Grants {
     }
 }
 
+/// Rights an object grant gives on one item (or, summed up, on some
+/// items of a type): a small set of [`Action`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ObjectActions(u8);
+
+impl ObjectActions {
+    pub const NONE: ObjectActions = ObjectActions(0);
+
+    fn bit(a: Action) -> u8 {
+        match a {
+            Action::View => 1,
+            Action::Edit => 2,
+            Action::Publish => 4,
+            Action::Delete => 8,
+            // Creating is a right on the type, never on one item.
+            Action::Create => 0,
+        }
+    }
+
+    /// From the four flags of a grant row; any right implies `view`.
+    pub fn from_flags(view: bool, edit: bool, publish: bool, delete: bool) -> ObjectActions {
+        let mut b = 0;
+        for (on, a) in [
+            (view, Action::View),
+            (edit, Action::Edit),
+            (publish, Action::Publish),
+            (delete, Action::Delete),
+        ] {
+            if on {
+                b |= Self::bit(a);
+            }
+        }
+        if b != 0 {
+            b |= 1;
+        }
+        ObjectActions(b)
+    }
+
+    pub fn has(self, a: Action) -> bool {
+        let b = Self::bit(a);
+        b != 0 && self.0 & b == b
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn union(self, other: ObjectActions) -> ObjectActions {
+        ObjectActions(self.0 | other.0)
+    }
+
+    /// The actions' names (`view`, `edit`...).
+    pub fn names(self) -> Vec<&'static str> {
+        [Action::View, Action::Edit, Action::Publish, Action::Delete]
+            .into_iter()
+            .filter(|a| self.has(*a))
+            .map(Action::as_str)
+            .collect()
+    }
+}
+
 /// The effective rights of one user.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Access {
@@ -179,6 +240,12 @@ pub struct Access {
     grants: Grants,
     /// Names of the roles this came from (for display).
     pub roles: Vec<String>,
+    /// The account (object grants name accounts as well as roles).
+    pub user_id: Option<i64>,
+    /// For each type, what object grants give this user on *some* of its
+    /// items (`roles` feature; see `engine_auth::objects`): which types
+    /// the admin shows them, and whether a list must be filtered.
+    pub objects: BTreeMap<String, ObjectActions>,
 }
 
 impl Access {
@@ -188,6 +255,8 @@ impl Access {
             admin: true,
             grants: Grants::default(),
             roles: vec!["admin".into()],
+            user_id: None,
+            objects: BTreeMap::new(),
         }
     }
 
@@ -251,6 +320,46 @@ impl Access {
         self.admin
     }
 
+    /// Whether `a` is allowed on some item of the type: by a role, or by
+    /// an object grant on at least one item.
+    pub fn can_some(&self, type_name: &str, a: Action) -> bool {
+        self.can(type_name, a)
+            || self
+                .objects
+                .get(type_name)
+                .is_some_and(|o| o.has(a) && o.has(Action::View))
+    }
+
+    /// Whether `a` is allowed on one item that the user's object grants
+    /// give `item` on.
+    pub fn can_item(&self, type_name: &str, a: Action, item: ObjectActions) -> bool {
+        self.can(type_name, a) || (item.has(a) && item.has(Action::View))
+    }
+
+    /// Whether a list of the type must be limited to the items object
+    /// grants open (the roles do not let the user see the whole type).
+    pub fn needs_item_filter(&self, type_name: &str) -> bool {
+        !self.can(type_name, Action::View)
+    }
+
+    /// These rights for one item: the type's rights plus what the user's
+    /// object grants give on it (`item`). With a grant to edit, every
+    /// field the type's rights do not restrict is writable.
+    pub fn for_item(&self, type_name: &str, item: ObjectActions) -> Access {
+        if self.admin || item.is_empty() {
+            return self.clone();
+        }
+        let mut acc = self.clone();
+        let mut g = self.grants.for_type(type_name).cloned().unwrap_or_default();
+        for a in [Action::View, Action::Edit, Action::Publish, Action::Delete] {
+            if item.has(a) {
+                g.set(a, true);
+            }
+        }
+        acc.grants.types.insert(type_name.to_string(), g);
+        acc
+    }
+
     fn grant(&self, type_name: &str) -> Option<&TypeGrant> {
         self.grants.for_type(type_name)
     }
@@ -310,6 +419,7 @@ impl Access {
             || self.grants.users
             || self.grants.forms
             || self.grants.types.values().any(|g| g.view)
+            || self.objects.values().any(|o| o.has(Action::View))
     }
 }
 

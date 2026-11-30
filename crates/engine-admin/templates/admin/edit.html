@@ -89,6 +89,7 @@
 {% if visual_editor %}<a href="/admin/editor/{{ ty.name }}/{{ item.id }}/" hx-boost="false">Open in the visual editor</a> · {% endif %}
 <a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">History</a>{% if nav.audit %} · <a href="/admin/audit/?object_type={{ ty.name }}&amp;object_id={{ item.id }}">Audit log</a>{% endif %}
 {% if can_delete %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">Delete</a>{% endif %}
+{% if nav.users and nav.roles %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/permissions/">Who may work on it</a>{% endif %}
 · <small>Version {{ item.version }}, {{ item.status }}, updated <time datetime="{{ item.updated_at }}">{{ item.updated_at | date }}</time></small>
 </p>
 {% endif %}

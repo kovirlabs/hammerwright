@@ -64,6 +64,8 @@ mod components;
     feature = "realtime"
 ))]
 mod console;
+#[cfg(feature = "content")]
+mod contrib;
 /// The control room (DECISIONS.md, "The control room"): the operators'
 /// panel, levers, `engine control` and break-glass.
 #[cfg(feature = "admin")]
@@ -230,6 +232,7 @@ const FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("user", "auth"),
     ("types", "content"),
     ("content", "content"),
+    ("redirects", "content"),
     ("rebuild", "publish"),
     ("jobs", "jobs"),
     ("media", "media"),
@@ -443,6 +446,11 @@ enum Cmd {
         /// transaction, content changes are refused.
         #[arg(long)]
         read_only: bool,
+        /// Act as this account (`roles`): every content command is checked
+        /// against its roles and object grants, and raw SQL and named
+        /// queries are refused (they would bypass both).
+        #[arg(long = "as", value_name = "EMAIL")]
+        as_user: Option<String>,
     },
     /// Development and test data: `seed`, `fixtures load|list`.
     #[cfg(any(
@@ -468,6 +476,12 @@ enum Cmd {
     Content {
         #[command(subcommand)]
         cmd: cms::ContentCmd,
+    },
+    /// The redirects manager: list, set, remove, export and import.
+    #[cfg(feature = "content")]
+    Redirects {
+        #[command(subcommand)]
+        cmd: contrib::RedirectsCmd,
     },
     /// Re-render every page in place, or only pages carrying a cache tag.
     #[cfg(feature = "publish")]
@@ -834,12 +848,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             site,
             commands,
             read_only,
+            as_user,
         } => {
             return console::run(
                 &site.site,
                 console::ConsoleOptions {
                     commands,
                     read_only,
+                    as_user,
                 },
             );
         }
@@ -856,6 +872,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Types { cmd } => return cms::types_cmd(cmd),
         #[cfg(feature = "content")]
         Cmd::Content { cmd } => cms::content_cmd(cmd)?,
+        #[cfg(feature = "content")]
+        Cmd::Redirects { cmd } => contrib::redirects_cmd(cmd)?,
         #[cfg(feature = "publish")]
         Cmd::Rebuild { site, tags } => cms::rebuild(&site.site, &tags)?,
         #[cfg(feature = "auth")]

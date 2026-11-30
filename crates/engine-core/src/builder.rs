@@ -341,6 +341,7 @@ impl Renderer {
                     .map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e))
             },
         );
+        crate::seo::register(&mut env, &cfg);
         #[cfg(feature = "request")]
         crate::appui::register(&mut env);
         if let Some(ext) = &ext {
@@ -560,6 +561,17 @@ impl Renderer {
                 .iter()
                 .find(|r| routes::normalize_path(&r.path) == route.path),
         }
+    }
+
+    /// Render one route to be written (a build, a publish): the HTML, its
+    /// cache tags and the social cards it asked for ([`crate::cards`]).
+    pub fn render_for_publish(
+        &self,
+        route: &Route,
+    ) -> Result<(String, Vec<CacheTag>, Vec<crate::cards::Request>)> {
+        let (r, cards) = crate::cards::collect(|| self.render(route));
+        let (html, tags) = r?;
+        Ok((html, tags, cards))
     }
 
     /// Render one route. Returns the HTML and the cache tags it recorded.
@@ -800,12 +812,17 @@ fn render_parallel(
     // The page, and why it failed if it did (its last good copy kept when
     // there is one).
     let render_one = |route: &Route| -> Result<PageResult> {
-        let rendered =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(route)));
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            renderer.render_for_publish(route)
+        }));
         let failure = match rendered {
-            Ok(Ok((html, tags))) => {
+            Ok(Ok((html, tags, cards))) => {
                 let tags: Vec<String> = tags.into_iter().map(|t| t.to_string()).collect();
-                return write_one(route, html.as_bytes(), tags).map(|p| (Some(p), None));
+                let page = write_one(route, html.as_bytes(), tags)?;
+                for card in &cards {
+                    build_card(staging, previous, card);
+                }
+                return Ok((Some(page), None));
             }
             Ok(Err(e)) => format!("{}: {e:#}", route.path),
             Err(p) => format!(
@@ -824,6 +841,10 @@ fn render_parallel(
             .cloned()
             .unwrap_or_default();
         let kept = write_one(route, &body, tags)?;
+        // Its card too, if it had one.
+        if let Some((_, rel)) = crate::cards::location(&route.path) {
+            let _ = copy_previous(staging, previous, &rel);
+        }
         Ok((
             Some(kept),
             Some(format!("{failure} (its last good copy is kept)")),
@@ -1133,6 +1154,10 @@ fn render_route(
             RouteSource::Dynamic { listing, .. } => listing.clone(),
             _ => None,
         });
+        let feed = match &route.source {
+            RouteSource::Explicit(i) => cfg.routes.get(*i).and_then(|r| r.feed.as_ref()),
+            _ => None,
+        };
         let ctx = context! {
             site => g.site.clone(),
             ui => g.ui.clone(),
@@ -1140,6 +1165,7 @@ fn render_route(
             page => page,
             breadcrumbs => breadcrumbs,
             listing => listing,
+            feed => feed.map(Value::from_serialize),
             route => context! {
                 path => route.path,
                 mode => route.mode.as_str(),
@@ -1172,18 +1198,79 @@ fn merge(base: Value, extra: Value) -> Value {
     Value::from(m)
 }
 
+/// Copy the file `rel` of the previous output into `staging` (a hard link
+/// when it can). `false` when there was none.
+fn copy_previous(staging: &Path, previous: &Path, rel: &Path) -> bool {
+    let old = previous.join(rel);
+    if !old.is_file() {
+        return false;
+    }
+    let new = staging.join(rel);
+    if let Some(dir) = new.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
+        return false;
+    }
+    std::fs::hard_link(&old, &new).is_ok() || std::fs::copy(&old, &new).is_ok()
+}
+
+/// A page's social card in a build: the previous build's copy when it
+/// shows the same (its hash), else drawn now. A card that fails keeps its
+/// last good copy and is reported; it never fails the build (the
+/// `sharing` compartment's rule).
+fn build_card(staging: &Path, previous: &Path, card: &crate::cards::Request) {
+    let old = previous.join(&card.rel);
+    let same = std::fs::File::open(&old).ok().and_then(|mut f| {
+        use std::io::Read;
+        let mut head = vec![0u8; crate::cards::HEAD_BYTES];
+        let n = f.read(&mut head).ok()?;
+        crate::cards::hash_in(&head[..n])
+    });
+    if same.as_deref() == Some(card.hash.as_str()) && copy_previous(staging, previous, &card.rel) {
+        return;
+    }
+    let drawn =
+        crate::compartments::isolated(None, crate::compartments::Compartment::Sharing, || {
+            crate::cards::draw(card)
+        })
+        .and_then(|png| write_new(staging, &card.rel, &png));
+    if let Err(e) = drawn {
+        let kept = copy_previous(staging, previous, &card.rel);
+        eprintln!(
+            "warning: social card {}: {e:#}{}",
+            card.rel.display(),
+            if kept {
+                " (its last good copy is kept)"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
 fn sitemap(base_url: &str, routes: &[RenderedRoute]) -> String {
+    sitemap_xml(base_url, routes.iter().map(|r| r.path.as_str()))
+}
+
+/// `sitemap.xml` for the pages at `paths` (only page paths, ending in
+/// `/`, are listed; feeds and files are not pages), sorted, so the same
+/// pages always give the same bytes. Written by `engine build` and again
+/// by the publisher whenever a page appears or goes.
+pub fn sitemap_xml<'a>(base_url: &str, paths: impl Iterator<Item = &'a str>) -> String {
+    let mut list: Vec<&str> = paths.filter(|p| p.ends_with('/')).collect();
+    list.sort_unstable();
+    list.dedup();
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    for r in routes.iter().filter(|r| r.path.ends_with('/')) {
+    for p in list {
         // Paths are restricted to URL-safe characters by routes::check_route_path
         // and content::slug_segment, so no XML escaping is needed beyond `&`.
         s.push_str(&format!(
             "  <url><loc>{}{}</loc></url>\n",
-            base_url,
-            r.path.replace('&', "&amp;")
+            base_url.trim_end_matches('/'),
+            p.replace('&', "&amp;")
         ));
     }
     s.push_str("</urlset>\n");

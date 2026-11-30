@@ -5,7 +5,7 @@
 //! `engine content` goes through the same store (validation, optimistic
 //! locking, revisions) as the admin, for scripts and quick edits.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
@@ -181,6 +181,35 @@ pub enum ContentCmd {
         site: SiteArg,
         #[arg(long, default_value = "seed")]
         author: String,
+    },
+    /// Write a type's items as CSV (formula-safe for spreadsheets).
+    Export {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        /// Only published items.
+        #[arg(long)]
+        published: bool,
+        /// Write to this file (default: standard output).
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Create or change items from a CSV file (an `id` column updates
+    /// that item). Every row is checked first; each is saved through the
+    /// store, audited with one batch id.
+    Import {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Check every row and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        author: Option<String>,
     },
 }
 
@@ -372,7 +401,27 @@ impl ContentCmd {
             | ContentCmd::Revisions { site, .. }
             | ContentCmd::Restore { site, .. }
             | ContentCmd::Terms { site, .. }
+            | ContentCmd::Export { site, .. }
+            | ContentCmd::Import { site, .. }
             | ContentCmd::Seed { site, .. } => &site.site,
+        }
+    }
+
+    /// Record changes as `who` unless the command names its own author
+    /// (the console's `--as`).
+    #[cfg(feature = "roles")]
+    pub(crate) fn act_as(&mut self, who: &str) {
+        match self {
+            ContentCmd::Create { author, .. }
+            | ContentCmd::Set { author, .. }
+            | ContentCmd::Publish { author, .. }
+            | ContentCmd::Unpublish { author, .. }
+            | ContentCmd::Delete { author, .. }
+            | ContentCmd::Restore { author, .. }
+            | ContentCmd::Import { author, .. } => {
+                *author = Some(who.to_string());
+            }
+            _ => {}
         }
     }
 
@@ -387,7 +436,7 @@ impl ContentCmd {
                 | ContentCmd::Delete { .. }
                 | ContentCmd::Restore { .. }
                 | ContentCmd::Seed { .. }
-        )
+        ) || matches!(self, ContentCmd::Import { dry_run: false, .. })
     }
 }
 
@@ -616,6 +665,19 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 println!("{:>5}  {:<24} {}", t.id, t.slug, t.name);
             }
         }
+        ContentCmd::Export {
+            type_name,
+            published,
+            out,
+            ..
+        } => crate::contrib::export_content(app, &type_name, published, out.as_deref())?,
+        ContentCmd::Import {
+            type_name,
+            file,
+            dry_run,
+            author,
+            ..
+        } => crate::contrib::import_content(app, &type_name, &file, dry_run, &actor(author))?,
         ContentCmd::Seed { author, .. } => {
             let report = rt.block_on(engine_content::seed::seed_dir(
                 store,

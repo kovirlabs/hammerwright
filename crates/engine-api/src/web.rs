@@ -183,6 +183,45 @@ impl Caller {
         tokens::can(&self.access, &self.token, ty, a)
     }
 
+    /// The token allows `a` on the type and the account may do it on some
+    /// item (a role, or an object grant on at least one).
+    fn can_some(&self, ty: &str, a: Action) -> bool {
+        self.token.allows(ty, a) && self.access.can_some(ty, a)
+    }
+
+    /// The caller's rights on one item: the account's object grants on it
+    /// added (one query; none when the roles allow the whole type).
+    async fn for_item(self, api: &Api, ty: &str, id: i64) -> Result<Caller, ApiError> {
+        #[cfg(feature = "roles")]
+        if !self.access.is_admin() && self.access.objects.contains_key(ty) {
+            let g =
+                engine_auth::objects::actions_on_one(api.inner.store.db(), &self.access, ty, id)
+                    .await
+                    .map_err(ApiError::internal)?;
+            let mut c = self;
+            c.access = c.access.for_item(ty, g);
+            return Ok(c);
+        }
+        #[cfg(not(feature = "roles"))]
+        let _ = (api, ty, id);
+        Ok(self)
+    }
+
+    /// Refuse `a` on the item this caller was narrowed to
+    /// ([`Self::for_item`]): not found if it may not even see it.
+    fn check_item(&self, ty: &str, a: Action) -> Result<(), ApiError> {
+        if !self.can(ty, Action::View) {
+            return Err(ApiError::not_found());
+        }
+        if !self.can(ty, a) {
+            return Err(ApiError::forbidden(&format!(
+                "{} this `{ty}` item",
+                a.as_str()
+            )));
+        }
+        Ok(())
+    }
+
     /// Who a change is made by (the audit log's actor, the revision's
     /// author), with the request's id.
     fn actor(&self, headers: &HeaderMap) -> engine_content::store::Actor {
@@ -262,15 +301,22 @@ fn type_of<'a>(api: &'a Api, c: &Caller, ty: &str, a: Action) -> Result<&'a Type
             format!("There is no content type `{ty}`."),
         ));
     };
-    // A type the caller may not even view does not exist for them.
-    if !c.can(&t.name, Action::View) {
+    // A type the caller may not even view does not exist for them. Object
+    // grants count: an item the account was given opens its type, and
+    // each item is checked again on its own.
+    if !c.can_some(&t.name, Action::View) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "unknown_type",
             format!("There is no content type `{ty}`."),
         ));
     }
-    if !c.can(&t.name, a) {
+    let allowed = if a == Action::Create {
+        c.can(&t.name, a)
+    } else {
+        c.can_some(&t.name, a)
+    };
+    if !allowed {
         let what = match a {
             Action::Create => "create",
             Action::Edit => "change",
@@ -321,7 +367,7 @@ async fn index(State(api): State<Api>, headers: HeaderMap, client: Client) -> Ap
         .store
         .registry()
         .types()
-        .filter(|t| c.can(&t.name, Action::View))
+        .filter(|t| c.can_some(&t.name, Action::View))
         .map(|t| {
             json!({
                 "name": t.name, "label": t.label, "singleton": t.singleton,
@@ -393,7 +439,17 @@ async fn list(
         order: q.order.clone().unwrap_or_else(|| "newest".into()),
         term: q.term.clone(),
         search: q.q.clone(),
+        ..Default::default()
     };
+    // Only the items object grants open, when the roles do not open the
+    // type (filtered in SQL).
+    if c.access.needs_item_filter(&t.name) {
+        lq.granted = Some(engine_content::store::Granted {
+            user_id: c.access.user_id.unwrap_or(0),
+            roles: c.access.roles.clone(),
+            action: "view",
+        });
+    }
     let store = &api.inner.store;
     let total = store.count(&t.name, &lq).await.map_err(ApiError::query)?;
     let pages = ((total + per_page - 1) / per_page).max(1);
@@ -450,6 +506,8 @@ async fn get_one(
     let c = caller(&api, &headers, &client).await?;
     let t = type_of(&api, &c, &ty, Action::View)?.clone();
     let item = find(&api, &t, &key).await?;
+    let c = c.for_item(&api, &t.name, item.id).await?;
+    c.check_item(&t.name, Action::View)?;
     Ok(with_etag(
         json_response(StatusCode::OK, &item_json(&api, &c, &t, &item)),
         item.version,
@@ -639,6 +697,8 @@ async fn update(
     let b = parse_body(&body)?;
     let expected = expected_version(&headers, b.version)?;
     let item = find(&api, &t, &key).await?;
+    let c = c.for_item(&api, &t.name, item.id).await?;
+    c.check_item(&t.name, Action::Edit)?;
     let ch = changes(&c, &t, b, Action::Edit)?;
     let saved = api
         .inner
@@ -668,6 +728,8 @@ async fn delete(
     let t = type_of(&api, &c, &ty, Action::Delete)?.clone();
     let expected = expected_version(&headers, q.version)?;
     let item = find(&api, &t, &key).await?;
+    let c = c.for_item(&api, &t.name, item.id).await?;
+    c.check_item(&t.name, Action::Delete)?;
     api.inner
         .store
         .delete(&t.name, item.id, Some(expected), &c.actor(&headers))

@@ -268,7 +268,7 @@ pub fn compiled() -> Vec<Compartment> {
     #[cfg(feature = "auth")]
     v.push(Compartment::SignIn);
     #[cfg(feature = "publish")]
-    v.push(Compartment::Publish);
+    v.extend([Compartment::Publish, Compartment::Sharing]);
     #[cfg(feature = "forms")]
     v.push(Compartment::Forms);
     #[cfg(feature = "payments")]
