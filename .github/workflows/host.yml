@@ -209,6 +209,24 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-app-acceptance.sh
 
+  # Compartments: every feature broken in turn with a panic, a database
+  # error, a timeout, a misconfiguration and a used-up pool share; published
+  # pages, health and the other features keep working, the broken one
+  # answers "temporarily unavailable" and recovers on its own
+  # (scripts/check-compartments.sh; DECISIONS.md, "Compartments: the
+  # core"). The fault hooks exist only in this debug test build.
+  compartments:
+    name: fault injection (compartments, PostgreSQL)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-compartments.sh
+
   queries:
     name: statement catalogue (PostgreSQL)
     needs: test-postgres
