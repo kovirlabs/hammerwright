@@ -126,6 +126,7 @@ pub async fn write(tx: &mut Tx, ev: &Event) -> anyhow::Result<()> {
         .bind(ev.object_id.as_str())
         .bind(Json::Object(ev.changes()))
         .bind(ev.note.as_deref())
+        .bind(ev.actor.batch.as_deref())
         .execute(&mut *tx)
         .await?;
     Ok(())
@@ -175,6 +176,7 @@ pub async fn record_operator(
                 .bind(object_id)
                 .bind(Json::Object(changes))
                 .bind(note)
+                .bind(actor.batch.as_deref())
                 .execute(&mut tx)
                 .await?
         }
@@ -207,6 +209,7 @@ pub async fn record_engine(
         .bind(object_id)
         .bind(Json::Object(changes))
         .bind(note.map(|n| n.chars().take(MAX_VALUE_CHARS).collect::<String>()))
+        .bind(None::<String>)
         .execute(&mut tx)
         .await?;
     tx.commit().await?;
@@ -227,6 +230,9 @@ pub struct Entry {
     pub object_id: String,
     pub changes: Json,
     pub note: Option<String>,
+    /// The bulk action or import this change was one of: every item of
+    /// one batch shares it.
+    pub batch: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -242,6 +248,7 @@ struct EntryRow {
     object_id: String,
     changes: sqlx::types::Json<Json>,
     note: Option<String>,
+    batch: Option<String>,
 }
 
 /// What to show of the log; empty filters match everything.
@@ -267,6 +274,9 @@ pub struct Filter {
     /// Up to this day, inclusive.
     #[serde(default)]
     pub until: Option<String>,
+    /// One bulk action or import.
+    #[serde(default)]
+    pub batch: Option<String>,
 }
 
 impl Filter {
@@ -321,7 +331,8 @@ pub async fn list(
             .bind(Filter::clean(&f.object_id))
             .bind(Filter::clean(&f.request_id))
             .bind(Filter::day(&f.since)?)
-            .bind(Filter::day(&f.until)?))
+            .bind(Filter::day(&f.until)?)
+            .bind(Filter::clean(&f.batch)))
     };
     let total: i64 = args(&sql::COUNT_AUDIT)?.scalar(db).await?;
     let rows: Vec<EntryRow> = args(&sql::LIST_AUDIT)?
@@ -343,6 +354,7 @@ pub async fn list(
                 object_id: r.object_id,
                 changes: r.changes.0,
                 note: r.note,
+                batch: r.batch,
             })
             .collect(),
         total,

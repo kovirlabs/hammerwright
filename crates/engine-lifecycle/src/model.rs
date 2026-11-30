@@ -142,6 +142,35 @@ fn columns_cache() -> &'static Mutex<HashMap<String, Arc<Vec<String>>>> {
     C.get_or_init(Default::default)
 }
 
+/// The checks a save makes before it touches the database: every key a
+/// column (the key itself never changed), and each column's rules.
+fn precheck(m: &Model, cols: &[String], given: &Map<String, Json>, updating: bool) -> FieldErrors {
+    let mut errs = FieldErrors::default();
+    for k in given.keys() {
+        if !cols.iter().any(|c| c == k) {
+            errs.push(k, format!("is not a column of `{}`", m.table));
+        } else if k == &m.key && updating {
+            errs.push(k, "is the key; it cannot change");
+        }
+    }
+    for (f, r) in &m.fields {
+        match given.get(f) {
+            Some(v) => {
+                if let Err(e) = r.check(Some(v)) {
+                    errs.push(f, e);
+                }
+            }
+            None if !updating => {
+                if let Err(e) = r.check(None) {
+                    errs.push(f, e);
+                }
+            }
+            None => {}
+        }
+    }
+    errs
+}
+
 /// Saves rows of the app's models (see the module).
 #[derive(Clone)]
 pub struct Models {
@@ -178,6 +207,48 @@ impl Models {
             .unwrap()
             .insert(m.table.clone(), cols.clone());
         Ok(cols)
+    }
+
+    /// The model's table columns, in order.
+    pub async fn columns_of(&self, name: &str) -> Result<Vec<String>, SaveError> {
+        let m = self.model(name)?;
+        Ok(self.columns(&m).await?.as_ref().clone())
+    }
+
+    /// Rows `offset..offset+limit` by key, as JSON.
+    pub async fn list(
+        &self,
+        name: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Map<String, Json>>, SaveError> {
+        let m = self.model(name)?;
+        let sql = format!(
+            "SELECT to_jsonb(m) FROM {} m ORDER BY m.{} LIMIT $1 OFFSET $2",
+            m.table, m.key
+        );
+        let rows: Vec<Json> = query(sql)
+            .bind(limit.max(0))
+            .bind(offset.max(0))
+            .scalars(&self.db)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.as_object().cloned())
+            .collect())
+    }
+
+    /// The checks a save of `values` makes before the database (columns,
+    /// each column's rules), without saving: an import's dry run.
+    pub async fn check_values(
+        &self,
+        name: &str,
+        values: &Map<String, Json>,
+        updating: bool,
+    ) -> Result<FieldErrors, SaveError> {
+        let m = self.model(name)?;
+        let cols = self.columns(&m).await?;
+        Ok(precheck(&m, &cols, values, updating))
     }
 
     /// One row as JSON.
@@ -233,29 +304,7 @@ impl Models {
             )));
         };
         let cols = self.columns(&m).await?;
-        let mut errs = FieldErrors::default();
-        for k in given.keys() {
-            if !cols.iter().any(|c| c == k) {
-                errs.push(k, format!("is not a column of `{}`", m.table));
-            } else if k == &m.key && id.is_some() {
-                errs.push(k, "is the key; it cannot change");
-            }
-        }
-        for (f, r) in &m.fields {
-            match given.get(f) {
-                Some(v) => {
-                    if let Err(e) = r.check(Some(v)) {
-                        errs.push(f, e);
-                    }
-                }
-                None if id.is_none() => {
-                    if let Err(e) = r.check(None) {
-                        errs.push(f, e);
-                    }
-                }
-                None => {}
-            }
-        }
+        let errs = precheck(&m, &cols, &given, id.is_some());
         if !errs.is_empty() {
             return Err(SaveError::Invalid(errs));
         }

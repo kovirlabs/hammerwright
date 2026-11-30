@@ -2,8 +2,9 @@
 
 engine_db::statements! {
     INSERT_AUDIT = "INSERT INTO engine_audit
-            (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+            (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note,
+             batch)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
     INSERT_AUDIT_AT = "INSERT INTO engine_audit
             (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note, at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
@@ -15,9 +16,10 @@ engine_db::statements! {
           AND ($5::text IS NULL OR object_id = $5)
           AND ($6::text IS NULL OR request_id = $6)
           AND ($7::text IS NULL OR at >= ($7::text)::date)
-          AND ($8::text IS NULL OR at < ($8::text)::date + 1)";
+          AND ($8::text IS NULL OR at < ($8::text)::date + 1)
+          AND ($9::text IS NULL OR batch = $9)";
     LIST_AUDIT = "SELECT id, at, actor_kind, actor, request_id, action, source, object_type,
-            object_id, changes, note
+            object_id, changes, note, batch
         FROM engine_audit
         WHERE ($1::text IS NULL OR actor_kind = $1)
           AND ($2::text IS NULL OR lower(actor) LIKE $2 ESCAPE '\\')
@@ -27,7 +29,8 @@ engine_db::statements! {
           AND ($6::text IS NULL OR request_id = $6)
           AND ($7::text IS NULL OR at >= ($7::text)::date)
           AND ($8::text IS NULL OR at < ($8::text)::date + 1)
-        ORDER BY id DESC LIMIT $9 OFFSET $10";
+          AND ($9::text IS NULL OR batch = $9)
+        ORDER BY id DESC LIMIT $10 OFFSET $11";
     PRUNE_AUDIT = "DELETE FROM engine_audit WHERE at < now() - make_interval(days => $1::int)";
     COLUMNS = "SELECT column_name::text FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position";

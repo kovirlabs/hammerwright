@@ -40,10 +40,16 @@ pub use rules::{Check, FieldErrors, Pattern, Rules};
 
 /// This crate's tables: the audit log.
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "lifecycle/0001_audit",
-        include_str!("../migrations/0001_audit.sql"),
-    )]
+    vec![
+        Migration::new(
+            "lifecycle/0001_audit",
+            include_str!("../migrations/0001_audit.sql"),
+        ),
+        Migration::new(
+            "lifecycle/0002_batch",
+            include_str!("../migrations/0002_batch.sql"),
+        ),
+    ]
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -157,6 +163,11 @@ pub struct Actor {
     /// The HTTP request it came with (admin and API: the client's
     /// `X-Request-Id` when it is a sane one, else made up).
     pub request_id: Option<String>,
+    /// The bulk action or import this change is one item of: each item
+    /// is audited and sent to webhooks on its own, and they all share
+    /// this id ([`new_batch`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 impl Actor {
@@ -165,6 +176,7 @@ impl Actor {
             kind,
             name,
             request_id: None,
+            batch: None,
         }
     }
     pub fn admin(email: &str, request_id: String) -> Actor {
@@ -192,6 +204,12 @@ impl Actor {
     }
     pub fn with_request(mut self, id: String) -> Actor {
         self.request_id = Some(id);
+        self
+    }
+    /// The same actor, as one item of the batch `id` (a bulk action, an
+    /// import).
+    pub fn with_batch(mut self, id: String) -> Actor {
+        self.batch = Some(id);
         self
     }
     /// The name a content revision is attributed to.
@@ -224,6 +242,12 @@ pub fn request_id(header: Option<&str>) -> String {
         }
         _ => random_hex(8),
     }
+}
+
+/// A new batch id for a bulk action or an import: `b-` and 12 random hex
+/// digits.
+pub fn new_batch() -> String {
+    format!("b-{}", random_hex(6))
 }
 
 /// `n` random bytes as hex.

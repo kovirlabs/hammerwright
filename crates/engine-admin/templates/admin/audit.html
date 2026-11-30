@@ -13,6 +13,7 @@
 <p><label for="f-request">Request</label> <input id="f-request" name="request_id" value="{{ f.request_id or '' }}"></p>
 <p><label for="f-since">From day</label> <input id="f-since" name="since" type="date" value="{{ f.since or '' }}"></p>
 <p><label for="f-until">To day</label> <input id="f-until" name="until" type="date" value="{{ f.until or '' }}"></p>
+<p><label for="f-batch">Batch</label> <input id="f-batch" name="batch" value="{{ f.batch or '' }}" aria-describedby="f-batch-help"> <small id="f-batch-help">One bulk action or import (its result screen links here).</small></p>
 <p><button type="submit">Show</button>{% if filtered %} <a href="/admin/audit/">Clear the filter</a>{% endif %}</p>
 </fieldset>
 </form>
@@ -31,6 +32,7 @@ by {{ e.actor or "unknown" }} <small>({{ e.actor_kind }})</small>,
 </ul>
 {% endif %}
 {% if e.request_id %}<p><small>Request <a href="/admin/audit/?request_id={{ e.request_id | urlencode }}">{{ e.request_id }}</a></small></p>{% endif %}
+{% if e.batch %}<p><small>Batch <a href="/admin/audit/?batch={{ e.batch | urlencode }}">{{ e.batch }}</a></small></p>{% endif %}
 </li>
 {% else %}
 <li>No entries{% if filtered %} match this filter{% endif %}.</li>

@@ -49,6 +49,7 @@ fn query_string(f: &Filter) -> String {
         ("request_id", &f.request_id),
         ("since", &f.since),
         ("until", &f.until),
+        ("batch", &f.batch),
     ] {
         if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
             parts.push(format!(
@@ -121,7 +122,7 @@ pub(crate) async fn list(
                 id => e.id, at => e.at, actor_kind => e.actor_kind, actor => e.actor,
                 request_id => e.request_id, action => e.action, source => e.source,
                 object_type => e.object_type, object_id => e.object_id, note => e.note,
-                changes, href,
+                batch => e.batch, changes, href,
             }
         })
         .collect();
@@ -139,6 +140,7 @@ pub(crate) async fn list(
                 actor_kind => f.actor_kind, actor => f.actor, action => f.action,
                 object_type => f.object_type, object_id => f.object_id,
                 request_id => f.request_id, since => f.since, until => f.until,
+                batch => f.batch,
             },
         },
     )
