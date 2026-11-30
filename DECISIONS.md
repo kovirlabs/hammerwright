@@ -4937,3 +4937,16 @@ The owner offered a new repository for the load balancer.
 - **CDNs:** the v0.8 `CdnPurger` trait stays provider-neutral, and Bunny and Cloudflare become adapters behind it with setup, rules and analytics. v1.5's "several CDN providers" now points to v1.7.
 - **MCP:** the admin, CLI, API and MCP tools must be thin layers over the same operations, so an assistant can do nothing a person with the same role cannot. Approvals, the audit log (v0.9) and scoped tokens (v1.3) carry the safety. The instruction sets are tested on a local open-weight model as well as a hosted one, because the owner wants local models to work.
 - **Numbering:** added as v1.7 and v1.8 after the existing v1.1–v1.6 so earlier references stay valid; the section already says the order can change with demand. Later gateways moved to item 19.
+
+### More of the roadmap: suggested gaps and self-healing (owner, 2026-11-29)
+
+The owner accepted every gap suggested on 2026-11-29 ("I like all of these ideas... even if they go into v2.x") and asked what self-healing would include. Where each went:
+- **v0.9:** organisations and teams, account security (passkeys, credential-stuffing protection, breached-password refusal against a local hash list, a proof-of-work bot challenge), upload scanning and moderation, mail deliverability, notifications, and SEO and sharing. They come before v1.0 so the proving ground's members app can exercise them under load. v1.0 adds no features.
+- **v1.0:** energy per thousand requests is measured in the proving ground.
+- **v1.1:** self-healing. It extends what v0.8 already does on one host: database reconnects, the form spool, published fallbacks, start on demand and job release. It belongs with high availability because the same checks drive failover.
+  - **Rules:** every fix is audited, fixes are rate-limited, and the system escalates to a person when a fix fails. Fixes that could lose data need approval.
+- **v1.3:** an OAuth 2.1 authorisation server, which v1.8's remote MCP needs.
+- **v1.4:** search by meaning with pgvector, which keeps one database; AI help for editors, always accepted by a person; and real-user Core Web Vitals.
+- **v1.5:** status pages, energy and cost per site, and preview environments per change.
+- **v1.6:** full export in an open format, and opt-in crash reports.
+- **v2.x:** video streaming, and sales tax and VAT.

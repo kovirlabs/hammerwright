@@ -235,10 +235,39 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
    - **Internationalisation:** translations, locale-aware dates and numbers, time zones, translated content and URLs.
    - **Model lifecycle:** validations, hooks/signals, data migrations, rollback, outbound webhooks, audit log.
    - **Contrib set:** RSS/Atom feeds, redirects manager, flash messages, admin list filters, bulk actions and inline editing, CSV import/export, object-level permissions.
+   - **SEO and sharing:**
+     - Open Graph and social-card images generated at publish from a template, as published files.
+     - Structured data (JSON-LD) from content types.
+     - Canonical URLs.
+     - `hreflang` alternates for translated pages, with internationalisation.
+     - Sitemaps and feeds kept in step.
+     Added 2026-11-29.
    - **Agency operations:** multi-tenancy (many client sites from one install), encrypted credentials, feature flags, health-check endpoint, structured logs and error-reporting hooks, OpenAPI docs for the API.
+   - **Organisations and teams:** accounts that belong to organisations, invitations by email, roles per organisation, an owner hand-over, and a personal or organisation subscription through `payments`. This is the base an app sells from, and it comes with the generators (`engine generate app --organisations`). Added 2026-11-29.
+   - **Account security:**
+     - Passkeys (WebAuthn) beside username and password and TOTP, with recovery codes.
+     - Protection against credential stuffing: per-account and per-network throttles, and lockout with notice to the owner.
+     - Refusal of known-breached passwords, checked against a downloaded hash list so no password or hash prefix leaves the server.
+     - A privacy-friendly bot challenge for forms and sign-ups: proof of work, with no third-party script.
+     Added 2026-11-29.
+   - **Uploads and user content:** malware scanning of uploads (ClamAV in the Ingotyard stack, optional), file-type checks by content not name, and a moderation queue for comments, reviews and other content visitors submit. Added 2026-11-29.
    - **Inbound email:** route received mail to handlers.
+   - **Mail deliverability:**
+     - `engine doctor` checks the sending domain's SPF, DKIM and DMARC records and says what to add.
+     - DKIM signing when the engine sends directly.
+     - Bounce and complaint webhooks from the mail provider feed a suppression list.
+     - Transactional and bulk mail go out as separate streams.
+     - Every mail is traceable from the admin.
+     Added 2026-11-29.
+   - **Notifications:**
+     - One API for email, in-app messages, browser push (Web Push, with keys generated per site) and SMS, behind a provider trait.
+     - Per-user preferences and quiet hours.
+     - Digests.
+     - Delivery through the job queue.
+     Added 2026-11-29.
    - **Payment gateways:** first-class Stripe (including ACH) and PayPal integrations behind the `payments` provider trait, for orders, donations, subscriptions and ticketing.
    - [ ] One install serves two client sites in two languages, each taking a payment through a different gateway
+   - [ ] A member of an organisation signs in with a passkey, invites a colleague, and gets a booking reminder by mail and browser push; a scripted credential-stuffing run is throttled without locking out the real user
 10. **v1.0, release:** everything through v0.9 finished, stable and documented. No new features.
     - The rename (engine: Hammerwright; serving stack: Ingotyard), crates and signed binaries published for x86-64 and `aarch64`.
     - A stability promise: semantic versioning, a documented upgrade path between releases, and database migrations that run forward without manual steps.
@@ -259,7 +288,7 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
         - a soak of at least 24 hours;
         - a spike;
         - wake-from-sleep, with start on demand and the sleeping database switched on for the static and cms sites.
-        Every run records p50, p95 and p99 latency, the error rate and throughput per scenario, and the CPU, memory, disk and database figures of the host. A run is reproducible from one command, and the results are charted and published with their method.
+        Every run records p50, p95 and p99 latency, the error rate and throughput per scenario, and the CPU, memory, disk and database figures of the host, and the energy used, measured from the processor's energy counters (RAPL) where the host exposes them and by a wall meter where one is available, published as energy per thousand requests per site. A run is reproducible from one command, and the results are charted and published with their method.
       - **Tuning.** The owner's 2026-11-27 rule of no tuning passes before v1.0 ends with this phase. Problems the proving ground shows are fixed and re-measured there: the published-file regression of 2026-11-28, the gaps to Loco, and anything new. Each fix keeps the speed guard green and may raise its floors.
       - [ ] The four sites run on the test host from an Ingotyard rollout started from nothing, reachable by name over HTTPS from the second machine
       - [ ] A member signs up, logs in, books a paid place through a sandbox gateway, gets the confirmation mail, and staff refund it from the admin
@@ -286,6 +315,23 @@ Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the miles
     - **Multi-region delivery:** published files replicated to more than one region behind a CDN, with tag purge reaching all of them.
     - [ ] Under load, one engine node and then the primary database are killed; no published page fails, and editing resumes without manual steps
     - [ ] A restore from backup to an empty machine is run in CI and produces the same published output
+    - **Self-healing.** The stack notices known failures and fixes them without a person, on a single small host as well as in a fleet. It starts from what v0.8 already does: reconnecting to the database, spooling form posts, answering from published copies while the database is down, start on demand, and releasing stuck jobs. Every automatic fix is logged in the audit log (v0.9) and the health report. Fixes are rate-limited so the system cannot flap. When a fix fails or keeps recurring, the system stops and alerts a person. Anything that could lose data, such as failing over to a lagging replica or deleting files, needs a person's approval. Decided 2026-11-29.
+      - **Processes:** supervised restarts with backoff. A crash loop after a deploy or configuration change rolls back to the last version that passed its health check.
+      - **Health:** separate liveness (the process runs) and readiness (it can serve this site) checks. A node that fails readiness leaves the load-balancer pool (v1.7) and rejoins when it passes.
+      - **Dependencies:** circuit breakers around mail, payments, CDN, webhooks and object storage. Work for a failing service waits in the job queue instead of failing requests. Jobs that fail permanently go to a dead-letter list with one-click retry. Expired locks and jobs whose workers died are reclaimed.
+      - **Resources:**
+        - Disk watermarks: at the first, caches and old logs are cleared and heavy background work pauses. At the second, uploads and builds are refused with a clear message before the disk fills.
+        - Memory pressure sheds caches and then heavy work before the kernel would kill anything.
+        - Overload sheds the lowest-priority requests with `503` and `Retry-After`, never published pages.
+      - **Data integrity:**
+        - Published output is checked against its manifest (sizes and hashes) on a schedule and after a crash; missing or damaged files are rebuilt.
+        - The search and tag indexes are checked and rebuilt when they disagree with the database.
+        - `engine doctor --repair` runs the same checks on demand.
+        - PostgreSQL bloat, unused indexes, autovacuum and replication lag are watched. A failed primary is replaced by a caught-up replica (v1.1), and a new host replaces a failed one (v1.7).
+      - **Certificates and secrets:** expiring certificates are renewed with retries and alerted on well before expiry, and secrets close to rotation dates are flagged.
+      - **Security:** advisories for the dependencies are checked daily. A patched release reaches hosts through the staged fleet updates (v1.5), with rollback.
+      - **Diagnosis by an assistant:** for failures with no known fix, the v1.8 MCP tools let an assistant read health, logs and metrics and propose a fix that a person approves.
+    - [ ] In a soak run with injected faults (a full disk, the database killed, a crash-looping deploy, a corrupted published file, a dead mail server), every fault is healed or safely contained without a person, no published page fails, and each action is in the audit log
 12. **v1.2, editorial at scale.** Gap: the workflow is draft, review, published for one item at a time.
     - **Configurable approvals:** multi-step workflows per content type and section, with assignments, due dates, comments and notifications.
     - **Releases:** a set of changes across many items scheduled, previewed as a whole site, published together and rolled back together; scheduled unpublish and embargo.
@@ -297,6 +343,7 @@ Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the miles
     - [ ] A twenty-page campaign in two languages is approved by two roles, previewed whole, published at a set time and rolled back in one action
 13. **v1.3, identity, governance and compliance.** Gap: OIDC sign-in and an audit log exist (v0.6, v0.9); enterprise buyers ask for much more on paper and in the product.
     - **Enterprise sign-in:** SAML alongside OIDC, SCIM user provisioning, group-to-role mapping, enforced 2FA and session policies.
+    - **Hammerwright as an OAuth 2.1 authorisation server:** a site can issue scoped tokens to other apps acting for a user, with PKCE, consent screens, token revocation and dynamic client registration. Remote MCP clients (v1.8) sign in this way, so v1.8 depends on it. Added 2026-11-29.
     - **Fine-grained permissions:** roles scoped per site, section, locale and workflow step.
     - **Audit and retention:** an append-only audit log that can be exported to a SIEM; retention rules, legal hold, and content archiving.
     - **Privacy tooling:** export and erasure of a person's data, consent records, data-residency controls.
@@ -308,7 +355,10 @@ Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the miles
     - **Segments on pre-built pages:** variants built ahead per segment and chosen at the front door or CDN edge, plus small request-rendered fragments inside a published page, so personalisation does not turn every page into a request-rendered one.
     - **Experiments:** A/B and multivariate tests with variant assignment, results and a clean way to end a test.
     - **Analytics:** first-party, privacy-respecting page and conversion statistics in the admin, with no third-party script needed.
+    - **Real-user monitoring:** Core Web Vitals (LCP, INP, CLS) from real visitors, first-party and sampled, shown per page in the admin. A regression in the field is flagged the way the speed guard flags one in CI. Added 2026-11-29.
     - **Search at scale:** facets, synonyms, typo tolerance and relevance tuning; an optional external search engine behind the same interface.
+    - **Search by meaning, in the same database:** embeddings stored with pgvector beside the full-text index, with hybrid ranking. Embeddings are made by a local model by default or by a hosted one if configured, and are updated through the job queue on publish. Added 2026-11-29.
+    - **AI help for editors:** suggested alt text, summaries, titles and draft translations, always shown for a person to accept, working with local models as well as hosted ones, and marked in revisions. Added 2026-11-29.
     - **Marketing connections:** CRM, email-marketing and consent-platform integrations through the app crate API.
     - [ ] A page shows two variants to two segments while its unpersonalised parts are still served as files
 15. **v1.5, hosting platform (Ingotyard).** Gap: Ingotyard is a serving stack an administrator sets up by hand; hosting companies need a product they can run a fleet on. This list is drawn from comparison with commercial platforms and must be checked against the Ingotyard repository before work starts.
@@ -318,12 +368,17 @@ Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the miles
     - **Edge protection:** web application firewall rules, rate limiting, bot and denial-of-service controls in the shipped front door.
     - **CDN integration:** tag purge wired to several CDN providers, not only one. Bunny and Cloudflare come first, as full integrations, in v1.7.
     - **Observability:** metrics, traces and logs in OpenTelemetry form, shipped dashboards and alerts, per-site health and uptime.
+    - **Status pages:** a public status page per site, and one for the host, fed by the health checks and by checks from outside, with incident notes. Added 2026-11-29.
+    - **Energy and cost per site:** energy used (from processor counters or the host's power meter) and resource cost per site and per thousand requests, shown in the admin and exported with metering, so hosts and owners can see and reduce it. Added 2026-11-29.
     - **Fleet updates:** staged rollouts of engine and stack updates with automatic rollback.
     - **Environments for customers:** one-step staging copies and push to live.
+    - **Preview environments per change:** each pull request (or each set of changes) gets a short-lived site at its own address, with seed or anonymised data, for a client to review, removed when the change is merged or closed. Added 2026-11-29.
     - **Deployment targets:** a Kubernetes operator or Helm chart and Terraform modules beside the Docker and dedicated-server setups.
     - [ ] A host creates one hundred sites through the API, updates them all in a staged rollout, and bills from the exported usage
 16. **v1.6, ecosystem and support.** Gap: enterprises buy the surrounding assurances as much as the software.
     - **Migration tools:** importers for WordPress and Drupal content, media, users and redirects, since moving an existing site is the main adoption cost.
+    - **Full export:** one command writes a site's content, media, users, settings and history in a documented open format that the import reads back, so leaving is as easy as arriving. The format is tested both ways in CI. Added 2026-11-29.
+    - **Opt-in crash and health reports:** off by default. When an owner turns them on, crash reports and anonymous health figures go to a collector they choose (the project's or their own), with the exact payload shown before anything is sent. Added 2026-11-29.
     - **Extension registry:** a public index of themes, components and app crates with versioning and security review. Open question: whether runtime extensions (for example WebAssembly) are needed alongside compile-time crates for hosts that cannot recompile per site.
     - **Release policy:** long-term-support releases, security backports, and a written deprecation policy.
     - **Commercial backing:** paid support with response-time commitments, a partner programme for agencies and hosts, and training material.
@@ -378,6 +433,9 @@ Decided 2026-11-27 (v1.7 and v1.8 added 2026-11-29): v1.0 ships first; the miles
     - [ ] Given only the MCP servers and a request in plain language, an assistant on a local open-weight model drafts a post with an image, passes the checks, gets a person's approval, publishes it and deploys a template fix to staging and then production, and every step is in the audit log
     - [ ] The same request succeeds with a hosted frontier model, and a request outside the token's role is refused
 19. **Later, more gateways:** Givebutter, Anedot and Donorbox (embed plus sync), then GoCardless, Square, Braintree and Authorize.net, as set out under "Payments and donations".
+20. **v2.x candidates.** Added 2026-11-29; to be ordered after v1.8.
+    - **Video:** uploads transcoded to adaptive streams (HLS) through the job queue, with poster images and captions, served as published files.
+    - **Sales tax and VAT:** tax calculation for shops and paid bookings, through the gateway's own tax service where one exists, with invoices that meet EU and US rules.
 
 ## Payments and donations
 
