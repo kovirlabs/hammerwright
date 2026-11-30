@@ -272,10 +272,21 @@ fn run(db: &str, site: &Path, m: &Minio, s3: &S3) {
     wait_for("the edit to be published", || cdn_batches(site).len() == 2);
     let after = objects(&rt, s3);
     let page = format!("articles/{ARTICLE}/index.html");
+    // The articles' feed lists the edited body too (its social card and
+    // every other page are unchanged, so not uploaded).
+    let feed = "articles/feed.xml".to_string();
     assert_eq!(
         changed(&before, &after),
-        [page.clone(), format!("{page}.br"), format!("{page}.gz")],
-        "only the edited page (with its pre-compressed copies) was uploaded\n{}",
+        [
+            feed.clone(),
+            format!("{feed}.br"),
+            format!("{feed}.gz"),
+            page.clone(),
+            format!("{page}.br"),
+            format!("{page}.gz")
+        ],
+        "only the edited page and the feed listing it (with their pre-compressed copies) \
+         were uploaded\n{}",
         server.log()
     );
     assert_eq!(

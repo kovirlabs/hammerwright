@@ -845,15 +845,28 @@ mod tests {
         while g.allow_rate(flooder) {}
         assert!(!g.allow_rate(flooder));
         // Far more addresses than the shards hold, each asking once, with
-        // the flooder asking all along.
+        // the flooder asking all along. Its bucket refills one token a
+        // second (on a slow machine the loop takes longer than that): a
+        // token after a second is the refill, one sooner would be a reset.
+        let mut drained = std::time::Instant::now();
+        let mut flooder_limited = |i: u32| {
+            if g.allow_rate(flooder) {
+                assert!(
+                    drained.elapsed() >= std::time::Duration::from_millis(900),
+                    "reset after {i} sprayed addresses"
+                );
+                while g.allow_rate(flooder) {}
+                drained = std::time::Instant::now();
+            }
+        };
         for i in 0..(SHARDS * SHARD_CAP * 2) as u32 {
             let a = IpAddr::from((0x0a00_0000u32 + i).to_be_bytes());
             let _ = g.allow_rate(a);
             if i % 1024 == 0 {
-                assert!(!g.allow_rate(flooder), "reset after {i} sprayed addresses");
+                flooder_limited(i);
             }
         }
-        assert!(!g.allow_rate(flooder));
+        flooder_limited(u32::MAX);
         // Memory stays bounded.
         let n: usize = g.buckets.iter().map(|b| b.lock().unwrap().len()).sum();
         assert!(n <= SHARDS * SHARD_CAP, "{n}");
