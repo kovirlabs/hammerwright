@@ -77,6 +77,7 @@ Decided 2026-11-29. Hammerwright is where the web is forged; Ingotyard is the cr
     - the flight recorder (the audit log);
     - abort modes (read-only and published-files-only).
   - The docs page "Built like flight software" explains them.
+- **The picture:** a flying juggernaut, a heavy, iron, industrial craft. Its great bay is Ingotyard, where the web is forged. Its control room is a clean, orderly flight deck of gauges, status lights and graphs, like a foundry's control room. The brand art and docs follow the iron outside; the admin and control room follow the calm flight deck.
 - **Plain first:** every term is introduced with its plain meaning ("the control room, the admin's operator panel") and command names stay plain. Use a metaphor only where it explains; never rename a plain thing just to fit the theme.
 
 ## Architecture
@@ -278,6 +279,12 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
        6. background jobs.
        Under overload the lowest priorities are shed first and the highest are always served.
      - **The control room: the capsule.** Admin sign-in and the operator controls must stay reachable when everything else struggles: overload, a failing feature, or an attack. People can then get in and put things right by hand when self-healing does not. It is the Apollo P66 idea, where the crew took manual control of the landing.
+       - **An instrument panel, like a foundry's control room:**
+         - a status light for each compartment (up, degraded, off);
+         - gauges for the database pool, memory, disk, the job queue and the shedding level;
+         - live graphs of requests, latency and errors;
+         - the levers next to the readings they act on.
+         The look is clean, calm and spare, a bright, orderly flight deck inside the heavy industrial craft. Every reading is also available as text, for screen readers and small screens. It is built from Tag stack components with minimal custom CSS and JavaScript. Its live readings come from the real-time feed (v0.8), and the panel still works, refreshed on reload, when that feed is down.
        - **Reserved capacity:** a few database connections, threads and memory are kept for the control room alone and are never shed. Its pages are small, rendered without any optional feature, and depend on no compartment but sign-in for operators.
        - **Its own door:**
          - Optionally on a separate management address or port, allow-listed or reached over a VPN, so a flood or attack on the public site does not reach it.
