@@ -88,7 +88,10 @@ pub(crate) struct ListFilters {
 }
 
 impl ListFilters {
-    pub fn from_pairs(t: &TypeDef, pairs: &[(String, String)]) -> ListFilters {
+    /// The filters of a list's query string. A field `access` may not see
+    /// (on the type) is never a filter: trying values and watching which
+    /// rows come back would read it.
+    pub fn from_pairs(t: &TypeDef, pairs: &[(String, String)], access: &Access) -> ListFilters {
         let get = |k: &str| {
             pairs
                 .iter()
@@ -101,6 +104,7 @@ impl ListFilters {
         for (k, v) in pairs {
             if let Some(name) = k.strip_prefix("f.")
                 && filterable(t, name)
+                && may_see(t, access, name)
                 && !v.trim().is_empty()
             {
                 fields.retain(|(n, _)| n != name);
@@ -128,11 +132,16 @@ impl ListFilters {
     pub fn query(&self, t: &TypeDef, access: &Access) -> ListQuery {
         ListQuery {
             status: self.status,
-            search: self.search.clone(),
+            search: self.search.clone().filter(|_| {
+                t.title_field
+                    .as_deref()
+                    .is_none_or(|f| may_see(t, access, f))
+            }),
             author: self.author.clone(),
             filters: self
                 .fields
                 .iter()
+                .filter(|(field, _)| may_see(t, access, field))
                 .map(|(field, value)| FieldFilter {
                     field: field.clone(),
                     value: value.clone(),
@@ -182,6 +191,12 @@ pub(crate) fn granted(t: &TypeDef, access: &Access, action: &'static str) -> Opt
         roles: access.roles.clone(),
         action,
     })
+}
+
+/// Whether `access` may see field `name` of the type (by its roles; an
+/// object grant never opens a field the type's rights hide).
+pub(crate) fn may_see(t: &TypeDef, access: &Access, name: &str) -> bool {
+    access.field(&t.name, name, Action::View) != FieldAccess::None
 }
 
 /// Whether a list can filter by field `name`: a plain value, not blocks
@@ -239,9 +254,7 @@ pub(crate) async fn filter_fields(
         if !(listed || choice) || !filterable(t, &fd.name) {
             continue;
         }
-        if access.field(&t.name, &fd.name, Action::View) == FieldAccess::None
-            && access.objects.is_empty()
-        {
+        if !may_see(t, access, &fd.name) {
             continue;
         }
         let current = f

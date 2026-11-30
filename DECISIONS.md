@@ -5515,6 +5515,25 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
     import checks each row; `engine console --as EMAIL` checks each
     content command and refuses raw SQL and named queries, which would
     bypass both. Without `--as` the console stays the owner at a shell.
+- **Security review, same day: nothing the user may not see leaks.**
+  - *Bulk actions* checked only at the action; the delete confirmation
+    listed the title and status of every selected id. Now every item's
+    grants are read first and an item the user may not see, or may not
+    do the action on, is never named on any screen (confirmation or
+    result): it is "not permitted (or no such item)" by number, and the
+    two cases are not told apart.
+  - *CSV* widened the columns to every field when only object grants
+    opened the type. Now the columns are the fields the user may see on
+    some exported item, with each item's rights the type's rights
+    narrowed by its grants (`Access::for_item`, which never opens a field
+    the type's grant hides), and a cell the user may not see on its item
+    is empty. An import row is checked field by field against its own
+    item's rights and refused with the fields it may not change.
+  - *Filters* on a hidden field (`f.<field>`), a title search when the
+    title is hidden, and sorting by a hidden field would let anyone read
+    it by trying values. The admin drops such filters and searches; the
+    API refuses them (`400`), and so does the console's `--as` (and its
+    export, unless every field is readable).
 - **Accessibility check of posted pages.** Bulk results, the delete
   confirmation and import reports answer posts, so the crawler never
   reaches them; `axe-check.mjs --posts` posts with the page's CSRF token

@@ -52,6 +52,17 @@ pub fn cell(kind: FieldKind, v: &Json) -> String {
 
 /// `items` as CSV with `columns` (from [`columns`]).
 pub fn to_csv(t: &TypeDef, items: &[Item], columns: &[String]) -> String {
+    to_csv_with(t, items, columns, |_, _| true)
+}
+
+/// [`to_csv`], with the cells of fields `visible` says no to for their
+/// item left empty (field rights narrowed per item).
+pub fn to_csv_with(
+    t: &TypeDef,
+    items: &[Item],
+    columns: &[String],
+    visible: impl Fn(&Item, &str) -> bool,
+) -> String {
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
     let mut w = Writer::new(&names);
     for it in items {
@@ -61,6 +72,7 @@ pub fn to_csv(t: &TypeDef, items: &[Item], columns: &[String]) -> String {
                 "id" => it.id.to_string(),
                 "slug" => it.slug.clone(),
                 "status" => it.status.as_str().to_string(),
+                f if !visible(it, f) => String::new(),
                 f => t
                     .field(f)
                     .map(|fd| cell(fd.kind, it.fields.get(f).unwrap_or(&Json::Null)))

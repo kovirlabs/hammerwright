@@ -384,6 +384,34 @@ impl ActingAs {
                 if !self.access.can_some(type_name, Action::View) {
                     return Err(deny(&format!("see {type_name} items")));
                 }
+                // Ordering by a field it may not read would leak it; an
+                // export holds every field.
+                let t = app.store.registry().require(type_name)?;
+                let hidden: Vec<&str> = t
+                    .fields
+                    .iter()
+                    .filter(|f| {
+                        self.access.field(type_name, &f.name, Action::View) == FieldAccess::None
+                    })
+                    .map(|f| f.name.as_str())
+                    .collect();
+                if let C::List { order, .. } = cmd {
+                    let name = order.strip_prefix('-').unwrap_or(order);
+                    let name = if name == "title" {
+                        t.title_field.as_deref().unwrap_or("")
+                    } else {
+                        name
+                    };
+                    if hidden.contains(&name) {
+                        return Err(deny(&format!("order {type_name} items by `{name}`")));
+                    }
+                }
+                if matches!(cmd, C::Export { .. }) && !hidden.is_empty() {
+                    return Err(deny(&format!(
+                        "export {type_name} items (it may not read {})",
+                        hidden.join(", ")
+                    )));
+                }
                 if self.access.needs_item_filter(type_name) {
                     if matches!(cmd, C::Export { .. }) {
                         return Err(deny(&format!(

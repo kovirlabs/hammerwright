@@ -35,16 +35,9 @@ pub(crate) async fn export(
     if !s.access.can_some(&t.name, Action::View) {
         return a.not_found(&s);
     }
-    let f = super::ListFilters::from_pairs(&t, &pairs);
+    let f = super::ListFilters::from_pairs(&t, &pairs, &s.access);
     let mut lq: ListQuery = f.query(&t, &s.access);
     lq.order = "oldest".into();
-    // Object grants open whole items, not hidden fields: the columns are
-    // the fields the roles let the user see (every field when only grants
-    // open the type).
-    let cols = exchange::columns(&t, |n| {
-        s.access.field(&t.name, n, Action::View) != FieldAccess::None
-            || s.access.needs_item_filter(&t.name)
-    });
     let max = engine_content::csv::Limits::for_machine().max_rows;
     let mut items = Vec::new();
     loop {
@@ -61,7 +54,32 @@ pub(crate) async fn export(
         }
     }
     items.truncate(max);
-    super::csv_response(&t.name, exchange::to_csv(&t, &items, &cols))
+    // Field rights: the roles' on the type, narrowed for each item by its
+    // object grants (which open the item, never a field the type's rights
+    // hide). A column is there when the user may see that field on some
+    // exported item; a cell the user may not see on its item is empty.
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
+        Ok(g) => g,
+        Err(e) => return a.error(&s, e),
+    };
+    let per_item: std::collections::HashMap<i64, engine_auth::Access> = items
+        .iter()
+        .map(|i| {
+            let g = grants.get(&i.id).copied().unwrap_or_default();
+            (i.id, s.access.for_item(&t.name, g))
+        })
+        .collect();
+    let sees = |acc: &engine_auth::Access, n: &str| {
+        acc.field(&t.name, n, Action::View) != FieldAccess::None
+    };
+    let cols = exchange::columns(&t, |n| {
+        sees(&s.access, n) || per_item.values().any(|acc| sees(acc, n))
+    });
+    let csv = exchange::to_csv_with(&t, &items, &cols, |item, field| {
+        per_item.get(&item.id).is_some_and(|acc| sees(acc, field))
+    });
+    super::csv_response(&t.name, csv)
 }
 
 pub(crate) async fn import_form(
@@ -145,9 +163,12 @@ pub(crate) async fn import(
         };
     // Field rights: the roles' (an object grant to edit opens every field
     // of that item, checked per row below).
+    // A column the user can write nowhere is refused for the whole file;
+    // each row is then checked against its own item's rights below.
     let writable = |n: &str| {
         s.access.field(&t.name, n, Action::Edit) == FieldAccess::Write
-            || s.access.needs_item_filter(&t.name)
+            || s.access.field(&t.name, n, Action::Create) == FieldAccess::Write
+            || s.access.objects.contains_key(&t.name)
     };
     let mut rows = match exchange::check(a.store(), &t, &table, writable) {
         Ok(r) => r,
@@ -174,6 +195,27 @@ pub(crate) async fn import(
             r.errors.push((
                 "_".into(),
                 format!("your roles do not allow you to {word} it"),
+            ));
+        }
+        // Every field the row changes, against that item's field rights.
+        let blocked: Vec<String> = r
+            .changes
+            .fields
+            .iter()
+            .map(|(f, _)| f.clone())
+            .filter(|f| acc.field(&t.name, f, right) != FieldAccess::Write)
+            .collect();
+        if !blocked.is_empty() {
+            r.errors.push((
+                "_".into(),
+                format!(
+                    "your roles do not allow you to change {} of this item",
+                    blocked
+                        .iter()
+                        .map(|f| format!("`{f}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             ));
         }
         if r.changes.status.is_some() && !acc.can(&t.name, Action::Publish) {

@@ -432,6 +432,45 @@ async fn list(
             ));
         }
     };
+    // Sorting, searching or filtering by a field the caller may not read
+    // would leak it (try values, watch the order or the rows): refused.
+    let hidden = |f: &str| c.access.field(&t.name, f, Action::View) == FieldAccess::None;
+    if let Some(o) = q.order.as_deref() {
+        let name = o.strip_prefix('-').unwrap_or(o);
+        let field = if name == "title" {
+            t.title_field.as_deref()
+        } else {
+            t.field(name).map(|f| f.name.as_str())
+        };
+        if field.is_some_and(hidden) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_query",
+                format!("cannot order by `{name}`: this account may not read it"),
+            ));
+        }
+    }
+    if q.q.as_deref().is_some_and(|x| !x.trim().is_empty())
+        && t.title_field.as_deref().is_some_and(hidden)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_query",
+            "cannot search titles: this account may not read them",
+        ));
+    }
+    if q.term.is_some()
+        && t.fields
+            .iter()
+            .filter(|f| f.kind == engine_content::types::FieldKind::Terms)
+            .any(|f| hidden(&f.name))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_query",
+            "cannot filter by term: this account may not read the terms",
+        ));
+    }
     let mut lq = ListQuery {
         status,
         limit: Some(per_page),

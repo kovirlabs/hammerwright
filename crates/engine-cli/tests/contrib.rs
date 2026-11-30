@@ -352,7 +352,7 @@ async fn contrib_set_and_seo() {
     for d in &drafts {
         form.push(("ids", d.to_string()));
     }
-    // An item deleted meanwhile fails alone.
+    // An item that is not there (or not visible) fails alone.
     form.push(("ids", "999999".into()));
     let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bulk = admin
@@ -362,7 +362,7 @@ async fn contrib_set_and_seo() {
     bulk.assert_status(422)
         .assert_contains("3 items published")
         .assert_contains("1 failed")
-        .assert_contains("deleted meanwhile");
+        .assert_contains("Not permitted (or no such item).");
     let batches = engine_cli::engine_db::testing::query_text(
         app.db(),
         "SELECT count(*)::text || ' ' || count(DISTINCT batch)::text FROM engine_audit \
@@ -566,7 +566,7 @@ async fn contrib_set_and_seo() {
     gbulk
         .assert_status(422)
         .assert_contains("1 item changed")
-        .assert_contains("do not allow");
+        .assert_contains("Not permitted (or no such item).");
     // No right to publish it: the bulk publish fails for it.
     let gpub = guest
         .post("/admin/content/article/bulk/")
@@ -604,6 +604,122 @@ async fn contrib_set_and_seo() {
     .assert_status(404);
     api.get(&format!("/api/v1/content/article/{id}"))
         .header("authorization", &format!("Bearer {}", token.secret))
+        .await
+        .assert_status(200);
+
+    // ----- security review: no item or field the user may not see leaks ---
+    // (1) Bulk actions: an item the user may not see is never named, not
+    // even on the delete confirmation; it is "not permitted" by number.
+    let two_id = two["id"].as_i64().unwrap();
+    assert!(
+        !gbulk.text().contains("Drawing out a taper"),
+        "a bulk result names an item the user may not see"
+    );
+    admin
+        .post(&format!("/admin/content/article/{id}/permissions/"))
+        .form(&[
+            ("_csrf", &csrf_of(&admin.get("/admin/").await)),
+            ("email", "guest@example.org"),
+            ("view", "1"),
+            ("edit", "1"),
+            ("delete", "1"),
+        ])
+        .await
+        .assert_status(200);
+    let gconfirm = guest
+        .post("/admin/content/article/bulk/")
+        .form(&[
+            ("_csrf", &gtoken),
+            ("action", "delete"),
+            ("ids", &id.to_string()),
+            ("ids", &two_id.to_string()),
+        ])
+        .await;
+    gconfirm
+        .assert_status(200)
+        .assert_contains("Forging a hook")
+        .assert_contains("1 other selected item is not permitted")
+        .assert_not_contains("Drawing out a taper");
+
+    // A role that sees articles but not their summary, and may edit one
+    // article through an object grant.
+    let partial: engine_cli::engine_auth::Grants = serde_json::from_value(serde_json::json!({
+        "types": { "article": { "view": true, "fields": { "summary": "none" } } }
+    }))
+    .unwrap();
+    app.context()
+        .auth()
+        .create_role("partial", "Partial", &partial)
+        .await
+        .unwrap();
+    let puser = app.create_user("partial@example.org", &["partial"]).await;
+    let atoken = csrf_of(&admin.get("/admin/").await);
+    admin
+        .post(&format!("/admin/content/article/{id}/permissions/"))
+        .form(&[
+            ("_csrf", &atoken),
+            ("email", "partial@example.org"),
+            ("view", "1"),
+            ("edit", "1"),
+        ])
+        .await
+        .assert_status(200);
+    let pc = app.client();
+    pc.login("partial@example.org", engine_cli::testing::PASSWORD)
+        .await;
+    // (2) CSV: no column, no cell of the hidden field, whatever grants
+    // open; an import row that changes it is refused with the reason.
+    let pexport = pc.get("/admin/content/article/export.csv").await;
+    pexport.assert_status(200);
+    let header = pexport.text().lines().next().unwrap().to_string();
+    assert!(!header.contains("summary"), "{header}");
+    assert!(!pexport.text().contains("HYPERLINK"), "{}", pexport.text());
+    assert!(!pexport.text().contains("Set in bulk."));
+    let plist = pc.get("/admin/content/article/").await;
+    plist.assert_status(200);
+    let ptoken = csrf_of(&plist);
+    let csv = format!("id,summary,title\n{id},Sneaky,Forging a hook\n");
+    let (body, ct) = multipart(&[("_csrf", &ptoken)], Some(&csv));
+    let pimport = pc
+        .post("/admin/content/article/import/")
+        .body(body, &ct)
+        .await;
+    pimport
+        .assert_status(422)
+        .assert_contains("change `summary` of this item");
+    assert_eq!(
+        engine_cli::engine_db::testing::query_i64(
+            app.db(),
+            "SELECT count(*) FROM content_article WHERE summary = 'Sneaky'"
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    // (3) Filters and sorting by a hidden field are ignored (admin) or
+    // refused (API): trying values would read it.
+    let probe = pc
+        .get("/admin/content/article/?f.summary=zzz-matches-nothing")
+        .await;
+    probe
+        .assert_status(200)
+        .assert_contains("Draft two")
+        .assert_not_contains("Clear the filter");
+    let ptok = engine_api::TokenStore::new(app.db().clone())
+        .create(
+            puser.id,
+            "p",
+            &[engine_api::tokens::Scope::parse("read").unwrap()],
+            None,
+        )
+        .await
+        .unwrap();
+    api.get("/api/v1/content/article/?order=-summary")
+        .header("authorization", &format!("Bearer {}", ptok.secret))
+        .await
+        .assert_status(400);
+    api.get("/api/v1/content/article/?order=-title")
+        .header("authorization", &format!("Bearer {}", ptok.secret))
         .await
         .assert_status(200);
 

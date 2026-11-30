@@ -176,7 +176,7 @@ pub(crate) async fn list(
             Err(e) => a.error(&s, e),
         };
     }
-    let f = crate::contrib::ListFilters::from_pairs(&t, &pairs);
+    let f = crate::contrib::ListFilters::from_pairs(&t, &pairs, &s.access);
     let mut lq = f.query(&t, &s.access);
     lq.order = "updated".into();
     let total = match a.store().count(&t.name, &lq).await {
@@ -208,9 +208,15 @@ pub(crate) async fn list(
                 .admin_list
                 .iter()
                 .filter_map(|n| t.field(n))
-                .filter(|fd| acc.field(&t.name, &fd.name, Action::View) != FieldAccess::None)
+                .filter(|fd| crate::contrib::may_see(&t, &s.access, &fd.name))
                 .map(|fd| {
-                    let v = values.get(&fd.name).unwrap_or(&Json::Null);
+                    // The roles decide the columns; a cell this item's
+                    // rights do not show stays empty.
+                    let v = if acc.field(&t.name, &fd.name, Action::View) == FieldAccess::None {
+                        &Json::Null
+                    } else {
+                        values.get(&fd.name).unwrap_or(&Json::Null)
+                    };
                     let editable = acc.can(&t.name, Action::Edit)
                         && acc.field(&t.name, &fd.name, Action::Edit) == FieldAccess::Write
                         && crate::contrib::inline_kind(fd.kind);
@@ -233,10 +239,7 @@ pub(crate) async fn list(
         .admin_list
         .iter()
         .filter_map(|n| t.field(n))
-        .filter(|fd| {
-            s.access.field(&t.name, &fd.name, Action::View) != FieldAccess::None
-                || !s.access.objects.is_empty()
-        })
+        .filter(|fd| crate::contrib::may_see(&t, &s.access, &fd.name))
         .map(|fd| context! { name => fd.name, label => forms::label_of(fd) })
         .collect();
     let authors = a.store().creators(&t.name).await.unwrap_or_default();

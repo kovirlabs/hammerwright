@@ -138,41 +138,44 @@ pub(crate) async fn run(
         Ok(i) => i,
         Err(e) => return a.error(&s, e),
     };
+    // Each item's rights before anything is shown or done: an item the
+    // user may not see, or may not act on, is never listed by its title
+    // or status (not even on the confirmation page), only counted as not
+    // permitted by its number.
+    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
+        Ok(g) => g,
+        Err(e) => return a.error(&s, e),
+    };
+    let (permitted, refused) =
+        split_permitted(&s.access, &t.name, op.right(), &ids, &items, &grants);
+    let refused_rows: Vec<_> = refused
+        .iter()
+        .map(|id| context! { title => format!("#{id}"), why => NOT_PERMITTED })
+        .collect();
     // Deleting needs a second, deliberate step.
     if op == Op::Delete && form.get("confirm") != Some("yes") {
-        let rows: Vec<_> = items
+        let rows: Vec<_> = permitted
             .iter()
-            .map(|i| context! { id => i.id, title => title_of(&t, i), status => i.status.as_str() })
+            .map(|(i, _)| context! { id => i.id, title => title_of(&t, i), status => i.status.as_str() })
             .collect();
         return a.page(
             StatusCode::OK,
             "admin/bulk_confirm.html",
             a.base(&s, &format!("Delete {} items", rows.len())),
-            context! { ty => context! { name => t.name, label => t.label }, rows, back => list_url },
+            context! {
+                ty => context! { name => t.name, label => t.label }, rows,
+                refused => refused.len(), back => list_url,
+            },
         );
     }
-    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
-        Ok(g) => g,
-        Err(e) => return a.error(&s, e),
-    };
     let batch = engine_content::lifecycle::new_batch();
     let actor = Admin::actor(&s, &headers).with_batch(batch.clone());
     let mut done = Vec::new();
     let mut skipped = Vec::new();
-    let mut failed = Vec::new();
-    for id in &ids {
-        let Some(item) = items.iter().find(|i| i.id == *id) else {
-            failed.push(context! { title => format!("#{id}"), why => "It was deleted meanwhile." });
-            continue;
-        };
+    let mut failed = refused_rows;
+    for (item, acc) in &permitted {
+        let item = *item;
         let title = title_of(&t, item);
-        let acc = s
-            .access
-            .for_item(&t.name, grants.get(id).copied().unwrap_or_default());
-        if !acc.can(&t.name, Action::View) || !acc.can(&t.name, op.right()) {
-            failed.push(context! { title, why => format!("Your roles do not allow you to {} it.", op.right().as_str()) });
-            continue;
-        }
         let r = match op {
             Op::Publish | Op::Unpublish => {
                 let want = if op == Op::Publish {
@@ -262,6 +265,36 @@ pub(crate) async fn run(
             back => list_url,
         },
     )
+}
+
+/// What the result screen says of an item the user may not see or act on
+/// (or that does not exist: the two are not told apart).
+pub(crate) const NOT_PERMITTED: &str = "Not permitted (or no such item).";
+
+/// The selected items the user may see and do `right` on, with their
+/// rights; the numbers of the others (not found, not visible, not
+/// allowed), which are never shown by title.
+pub(crate) fn split_permitted<'a>(
+    access: &engine_auth::Access,
+    ty: &str,
+    right: Action,
+    ids: &[i64],
+    items: &'a [engine_content::store::Item],
+    grants: &std::collections::HashMap<i64, engine_auth::access::ObjectActions>,
+) -> (
+    Vec<(&'a engine_content::store::Item, engine_auth::Access)>,
+    Vec<i64>,
+) {
+    let mut ok = Vec::new();
+    let mut refused = Vec::new();
+    for id in ids {
+        let acc = access.for_item(ty, grants.get(id).copied().unwrap_or_default());
+        match items.iter().find(|i| i.id == *id) {
+            Some(item) if acc.can(ty, Action::View) && acc.can(ty, right) => ok.push((item, acc)),
+            _ => refused.push(*id),
+        }
+    }
+    (ok, refused)
 }
 
 /// Why one item's save failed, for the result screen.
