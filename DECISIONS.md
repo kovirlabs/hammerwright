@@ -5043,6 +5043,135 @@ migrations, rollback, outbound webhooks, audit log."
   `audit::write` is public for them); webhooks for form submissions;
   showing a field's error for blocks inside a blocks field.
 
+### Compartments: the core (2026-11-30)
+Roadmap v0.9, "Compartments (graceful degradation)": isolation, bulkheads,
+circuit breakers, starting degraded, priorities and shedding, visible
+state and the fault-injection suite. The control room (its panel, reserved
+capacity, door, break-glass, levers and two-person rule) is the next task;
+this one builds what it sits on. Module `engine_core::compartments`; the
+wiring is `engine-cli/src/compartments.rs` and `server.rs`.
+- **The compartment list.** health; sign-in (`/account/`); pages
+  (per-request renders); publish (the publisher and render-on-miss);
+  forms; payments (cart, checkout, provider webhooks, `payments.*` jobs);
+  search (`search()`, a compartment inside a page); realtime
+  (`/_engine/live`); api; app (the site crate's handlers); editing
+  (`/admin/`); jobs; mail (`mail.*` jobs); webhooks (`engine.webhook`).
+  Published files, `/media/` files and `/_engine/ui/` assets are in no
+  compartment: they never pass through a guard, so the file path is
+  unchanged (the guard is a layer on the feature routers only; the files
+  fallback is added after it). Only compiled features have compartments.
+- **Priorities** are fixed: 1 published files and the control room
+  (`Priority::Top`, reserved now, nothing else uses it), 2 health, 3
+  sign-in, 4 pages and the features visitors use on them (publish, forms,
+  payments, search, realtime, api, app), 5 editing, 6 background jobs.
+- **Shares are fractions of the machine-sized limits**, like the other
+  limits: no compartment may hold more than its fraction of the database
+  pool (pages and app three quarters, health an eighth, the rest a quarter;
+  rounded up, at least one), of the requests in flight (the same
+  fractions of one request per 256 KiB of memory, 256 to 65,536: a
+  waiting request is a task, not a thread, and a share of the threads
+  (16 on one CPU) would refuse half of the speed guard's 32 connections)
+  and, for jobs, of `[jobs] workers`. Shares
+  overlap (they add up to more than the whole): a fixed partition would
+  leave connections idle on a quiet feature while a busy one waits. The
+  point is that one stuck feature cannot take what the others need. The
+  pool share is a semaphore per compartment on each `Db`, taken in
+  engine-db's checkout (`fail_fast`) when the work runs in a compartment
+  (a task-local, carried to blocking renders by `dev::carry`) and held with
+  the connection (`share::Checked`, and in `Tx`); work outside any
+  compartment (start-up, the publisher's batches, commands, the audit
+  write of a state change) takes no permit. Waiting longer than 2 s for a
+  share fails with `PoolTimedOut` and counts as the compartment's failure.
+  "Memory caps" are those bounds: in-flight requests times each route's
+  body limit, plus the caches' existing limits; per-allocation accounting
+  was not added (no allocator hook that stays cheap).
+- **Deadlines:** 5 s health, 10 s search and live streams (until the
+  response starts), 15 s sign-in, 120 s editing (uploads), 30 s the rest;
+  jobs keep `[jobs] timeout_seconds` (a job past it is now aborted: it
+  used to run on, detached, after its attempt was recorded as failed). A
+  request past its deadline, or one
+  that panics (caught with `catch_unwind` around the handler's future),
+  gets the "temporarily unavailable" answer and counts as a failure.
+- **Breaker thresholds:** open when the last two 10 s windows hold at
+  least 5 failures that are at least half of the calls; then refused at
+  once (`503`, `Retry-After`, the styled page or JSON) for 5 s, then one
+  trial request or job (a compare-and-swap; the others are still refused);
+  success closes it, failure doubles the wait up to 60 s. A trial whose
+  client went away is neither. Failures are panics, deadlines, `5xx` other
+  than `503` and exhausted shares; a `503` from the database's outage
+  handling is the database's (engine-db's health already covers it) and
+  does not count; a `4xx` is the feature working (a wrong request) and
+  counts as a success, so a trial answered `400` closes the breaker. Admission is one atomic load on the
+  fast path; successes are one atomic add (the mutex is taken only on a
+  failure or a state change).
+- **Nested compartments.** `search()` runs inside a page:
+  `compartments::nested` admits it with search's breaker, runs its queries
+  on search's share and counts its outcome for search only; a failure or a
+  refusal reaches the page as `compartments::Unavailable` in the error
+  chain, and the page answers "temporarily unavailable" for search (its
+  published copy if it has one) without counting against pages.
+- **Start degraded.** A feature that cannot start is `off` with its reason
+  and a `Starter` the supervisor retries (5 s, doubling to 60 s). Done for:
+  the shop (provider key or fake provider not allowed; its routes are
+  mounted at once on a `Late` slot under `/_engine/shop/` and
+  `/_engine/payments/` and filled when it starts), the API (settings it
+  cannot use: off until the next start), and a feature whose *own*
+  migrations are pending (forms, payments, search, api, webhooks: up once
+  `engine migrate` has run). The engine's core tables and the site's own
+  still stop the start, as before: nothing works without them. OIDC
+  provider set-up errors still stop the start (deferred).
+- **Shedding signals.** CoDel's idea: the *shortest* wait for a database
+  connection or a render slot over each 500 ms (a standing queue: even
+  the luckiest request waited) of 250 ms or more raises the level by one,
+  up to 4 (background, editing, pages, sign-in); a starved runtime (the
+  monitor's 100 ms tick 250 ms late three times running) raises it to 1
+  only, since a busy machine is not the engine's queue; 2 s without either
+  lowers it by one. In-flight counts were not used: a closed-loop load
+  such as the speed guard's 32 connections keeps a deep but draining
+  queue, which is not overload. `Registry::set_shed_floor` is the manual
+  lever. Shed pages with a published copy get the copy.
+- **Visible.** The health endpoint lists each compartment's state (for
+  anyone) and its reason, shares, work in flight and the shedding readings
+  (for the local or token caller); `?format=text` is a plain-text form.
+  Its `status` still follows the database alone: a site with one feature
+  off is working, and a load balancer must not pull it; `features` says
+  `degraded`. Each state change goes to the audit log (`engine` /
+  `compartment`, actions `degrade`, `recover`, `switch_off`, the reason in
+  the note; `audit::record_engine`, written off the request path) and to
+  `.engine/compartments.json`, which `engine doctor` reads beside each
+  compartment's shares on this machine.
+- **Builds and publishes.** A page whose template fails (an error or a
+  panic) keeps its last good copy with its old tags and the rest is
+  written; `engine build` swaps the new output in and still exits with an
+  error listing the failed pages, so CI and deploys notice. A write error
+  still stops the build. The publisher already kept old files; it now
+  catches panics too, and its errors are reported on `publish` without
+  counting against its breaker (one bad template is not a broken
+  publisher).
+- **Fault injection** (`fault-injection` Cargo feature, and only in debug
+  builds: `cfg(all(feature, debug_assertions))`, so a release binary never
+  has it, whatever its features). Faults enter where the real ones would:
+  a panic inside the handler, the job or the render; database errors and an
+  exhausted share in engine-db's checkout; a timeout as a hang past the
+  deadline; a misconfiguration as a failed start check. Work that makes no
+  query (a live stream, an SMTP send, a static handler) gets the database
+  faults at its boundary as the error it would have hit.
+  `tests/compartments.rs` breaks 12 compartments with 5 faults each in one
+  test-client app on PostgreSQL and checks published pages, health, every
+  other feature, the `503`, the recovery and the audit rows;
+  `tests/compartments_start.rs` starts the shop without its provider;
+  `engine-db/tests/shares.rs` holds a compartment's share with stuck
+  queries and checks another still gets connections at once. Search and
+  forms are not exercised while `pages` is broken (their own pages are
+  request pages). Webhooks is not in the matrix: it would need an outbound
+  endpoint, and it runs on the same job path as jobs and mail.
+- **Deferred:** the control room itself; reserved connections and threads
+  for it (`Priority::Top` is reserved, nothing is held back yet); OIDC
+  starting degraded; a starter for the API (its settings are re-read at
+  the next start); per-allocation memory caps; active probes for a
+  degraded compartment with no traffic (it is tried with the next request
+  or job after the wait; health shows when); webhooks in the fault matrix.
+
 ### v1.0 proving ground (owner, 2026-11-29)
 
 The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:

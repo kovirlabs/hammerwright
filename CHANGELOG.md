@@ -9,6 +9,33 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- Compartments (docs: "Compartments"): a broken feature fails on its own
+  while published pages and every other feature keep serving.
+  - **Isolation:** a panic, error or deadline in a feature's handler, job
+    or template ends that request or job only; a page that fails in a
+    build or a publish keeps its last good copy and the rest goes out.
+  - **Shares:** each compartment (health, sign-in, pages, publish, forms,
+    payments, search, realtime, api, app, editing, jobs, mail, webhooks)
+    has its own share of the database pool, of requests in flight and of
+    job workers, and its own deadline, sized from the machine.
+  - **Circuit breakers:** repeated failures mark a compartment degraded;
+    its routes answer at once with a styled, accessible "temporarily
+    unavailable" page (JSON for the API) and `Retry-After`, and one trial
+    request brings it back.
+  - **Start degraded:** a shop without its payment key, an API whose
+    settings it cannot use, or a feature whose own migrations are not
+    applied is left off and retried; the engine and the other features
+    start.
+  - **Shedding:** under overload, background jobs, then editing, then
+    pages rendered per request, then sign-in are refused; published files
+    and health never are.
+  - **Visible:** `/_engine/health` lists each compartment (`?format=text`
+    too), `engine doctor` prints their shares and last states, and each
+    change is in the audit log.
+  - **Fault-injection suite:** `scripts/check-compartments.sh` (and a
+    `host` CI job) breaks each compartment with a panic, a database error,
+    a timeout, a misconfiguration and an exhausted pool share. The hooks
+    exist only with the `fault-injection` feature in a debug build.
 - The model lifecycle (docs: "Model lifecycle"), one path for every save of
   a content item or an app model, whether it comes from the admin, the API,
   `engine console`, `engine content`, seeds, fixtures, factories or the site
@@ -383,6 +410,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- `engine build` writes the pages that rendered when some fail (those keep
+  their last good copy) and still exits with an error naming them.
+- A page rendered when its file is missing answers "temporarily
+  unavailable" (`503`) when its template fails, instead of `404`.
+- `engine_jobs::WorkerOptions` has a `compartments` field (`None` keeps the
+  old behaviour); `engine_core::serve::MissHandler` returns
+  `Result<bool, Response>`.
 - `engine_content::Store::create`, `update` and `delete` take an `&Actor`
   (who makes the change) instead of an author string; a revision's author
   is the actor's name (an admin's email as before; `name (kind)` for the
