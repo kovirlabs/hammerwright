@@ -120,6 +120,7 @@ pub struct TestApp {
 
 struct Shared {
     router: axum::Router,
+    compartments: Arc<engine_core::compartments::Registry>,
     /// `http://localhost` or the site's `base_url`.
     origin: String,
     host: String,
@@ -235,6 +236,10 @@ impl TestApp {
         #[allow(unused_mut)]
         let mut tasks: Vec<tokio::task::AbortHandle> =
             background.iter().map(|t| t.abort_handle()).collect();
+        // Compartments that could not start are tried again, as by
+        // `serve` (the shedding monitor is left out: a test machine's load
+        // is not the app's).
+        tasks.push(s.compartments.spawn_supervisor().abort_handle());
         // What `serve` runs beside the publish path: the batch reports'
         // evictions and live events, and the site's publish hooks.
         #[cfg(feature = "publish")]
@@ -249,6 +254,7 @@ impl TestApp {
             };
             let h = crate::server::spawn_reports(
                 p,
+                s.compartments.clone(),
                 current,
                 #[cfg(feature = "search")]
                 None,
@@ -273,6 +279,13 @@ impl TestApp {
             s: self.s.clone(),
             jar: Arc::default(),
         }
+    }
+
+    /// The server's compartments (DECISIONS.md, "Compartments: the
+    /// core"): their states, and with the `fault-injection` feature the
+    /// faults to put into them.
+    pub fn compartments(&self) -> &Arc<engine_core::compartments::Registry> {
+        &self.s.compartments
     }
 
     /// The test database (migrations applied, fixture loaded).
@@ -452,11 +465,13 @@ fn wire(
         #[cfg(feature = "forms")]
         offline_forms: None,
     })?;
+    let compartments = w.compartments.clone();
     let router = engine_core::serve::router(w.config)?;
     #[cfg(feature = "jobs")]
     let jobs = match w.jobs_parts {
         Some(p) => {
-            let opts = engine_jobs::WorkerOptions::from_config(&p.config)?;
+            let mut opts = engine_jobs::WorkerOptions::from_config(&p.config)?;
+            opts.compartments = Some(w.compartments.clone());
             Some((p.handlers, opts))
         }
         None => None,
@@ -470,6 +485,7 @@ fn wire(
     };
     let s = Shared {
         router,
+        compartments,
         origin,
         host,
         db,

@@ -190,11 +190,15 @@ pub fn connect_when_reachable(
                     Err(e) if engine_db::health::is_unavailable_any(&e) => return Ok(None),
                     Err(e) => return Err(e),
                 };
-                if !pending.is_empty() {
+                // A feature at the edge whose own migrations are pending
+                // starts off and the rest starts (`crate::compartments`);
+                // the core's and the site's are still needed.
+                let (core, _) = crate::compartments::split_pending(&pending);
+                if !core.is_empty() {
                     anyhow::bail!(
                         "the database is missing {} migration(s) ({}); run `engine migrate`",
-                        pending.len(),
-                        pending.join(", ")
+                        core.len(),
+                        core.join(", ")
                     );
                 }
                 Ok(Some(db))

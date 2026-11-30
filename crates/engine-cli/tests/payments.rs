@@ -111,18 +111,25 @@ fn scenario(db: &str) {
         Some(&format!("{PW}\n")),
     );
 
-    // Without ENGINE_PAYMENTS_FAKE the fake provider refuses to start.
-    let out = std::process::Command::new(ENGINE)
-        .args(["serve", "--site", s, "--port", &free_port().to_string()])
-        .env("ENGINE_DATABASE_URL", db)
-        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "2")
-        .env("ENGINE_SECRET_KEY", SITE_KEY)
-        .env_remove("ENGINE_PAYMENTS_FAKE")
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("ENGINE_PAYMENTS_FAKE=1"), "{err}");
+    // Without ENGINE_PAYMENTS_FAKE the fake provider refuses to start: the
+    // shop is left off and reported, and the rest of the site starts
+    // (DECISIONS.md, "Compartments: the core").
+    if std::env::var_os("ENGINE_PAYMENTS_FAKE").is_none() {
+        let log0 = dir.path().join("serve-without-fake.log");
+        let (server, port0) = serve(db, &site, &log0, &[]);
+        let mut b = Browser::new(port0);
+        let health = b.get("/_engine/health?format=text");
+        assert_eq!(health.status, 200, "{}", health.body);
+        assert!(health.body.contains("payments: off"), "{}", health.body);
+        assert!(
+            health.body.contains("ENGINE_PAYMENTS_FAKE=1"),
+            "{}",
+            health.body
+        );
+        assert_eq!(b.get("/shop/").status, 200);
+        assert!(server.log().contains("ENGINE_PAYMENTS_FAKE=1"));
+        drop(server);
+    }
 
     let log = dir.path().join("serve.log");
     let (server, port) = serve(db, &site, &log, &[("ENGINE_PAYMENTS_FAKE", "1")]);

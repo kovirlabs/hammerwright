@@ -209,6 +209,14 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
             let p = parts(&site.site, &cfg, &c.db, &public_url)?;
             let mut wo = engine_jobs::WorkerOptions::from_config(&p.config)?;
             wo.schedules.extend(engine_schedules());
+            // Each kind's compartment: its share of these workers and of
+            // the pool, its breaker (DECISIONS.md, "Compartments: the core").
+            let reg = crate::compartments::registry(&c.db, &site.site, c.rt.handle(), true);
+            reg.set_workers(wo.concurrency);
+            for k in p.handlers.kinds() {
+                reg.enable(engine_core::compartments::Compartment::for_job(&k));
+            }
+            wo.compartments = Some(reg);
             println!(
                 "Job workers: {} at a time, kinds: {} (Ctrl+C to stop)",
                 wo.concurrency,

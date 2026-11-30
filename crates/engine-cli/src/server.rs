@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use engine_core::builder::{self, BuildOptions, Extensions, Renderer, SiteExtension};
+use engine_core::compartments::{self as cm, Compartment, Registry};
 use engine_core::serve::{self, ServeConfig};
 use notify::{RecursiveMode, Watcher};
 
@@ -234,6 +235,8 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     #[allow(unused_mut)]
     let mut config = w.config;
     let (own, ext, current, app_cx) = (w.own, w.ext, w.current, w.app_cx);
+    let reg = w.compartments;
+    crate::compartments::record_state(&reg, &site);
     #[cfg(feature = "publish")]
     let publisher = w.publisher;
     #[cfg(feature = "search")]
@@ -426,6 +429,10 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     }
     conn.rt.block_on(async move {
         let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        // Shedding under overload, and compartments that could not start
+        // tried again.
+        let _monitor = reg.spawn_monitor();
+        let _supervisor = reg.spawn_supervisor();
         // A new database (or one restored without its index) gets its
         // search index built once; later the change feed keeps it current.
         // Checked beside serving, not before it (a cold start answers
@@ -468,6 +475,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             // Runs until the publisher's reports end (the process does).
             drop(spawn_reports(
                 &p,
+                reg.clone(),
                 evict_current.clone(),
                 #[cfg(feature = "search")]
                 search.clone(),
@@ -498,6 +506,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             let wo = engine_jobs::WorkerOptions::from_config(&jobs_cfg)?;
             let mut wo = wo;
             wo.schedules.extend(crate::jobs::engine_schedules());
+            wo.compartments = Some(reg.clone());
             println!(
                 "Job workers: {} ({} kinds)",
                 wo.concurrency,
@@ -612,6 +621,8 @@ pub(crate) struct Wire<'a> {
 /// tasks need.
 pub(crate) struct Wired {
     pub config: ServeConfig,
+    /// Its compartments: `serve` runs their monitor and supervisor.
+    pub compartments: Arc<Registry>,
     /// Tasks it started (the form spool's replay), for the test client to
     /// stop; `serve` lets them run until the process ends.
     #[allow(dead_code)]
@@ -672,6 +683,19 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let mut background: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     #[allow(unused_variables)]
     let extras = crate::wiring::extras(&site, cfg, Some(&db), rt)?;
+    // The compartments (DECISIONS.md, "Compartments: the core"): every
+    // feature below is wired inside one, and a feature whose own
+    // migrations are not applied starts off (the others start).
+    let reg = crate::compartments::registry(&db, &site, rt, quiet);
+    {
+        let all = crate::db::migrations_for(&site)?;
+        let pending = rt.block_on(engine_db::migrate::pending(&db, &all))?;
+        let (_, by) = crate::compartments::split_pending(&pending);
+        for (c, ids) in by {
+            reg.start_failed(c, crate::compartments::pending_reason(&ids));
+            reg.set_starter(c, crate::compartments::migration_starter(&db, &site, c));
+        }
+    }
 
     // Content: the template extension, the store, the publisher.
     #[allow(unused_mut)]
@@ -689,7 +713,12 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let mut live_content: Option<engine_content::ContentSite> = None;
     #[cfg(feature = "content")]
     if has_content {
-        let migrations = crate::db::migrations_for(&site)?;
+        // The edge features' own migrations are checked by their
+        // compartments (above): one pending leaves that feature off.
+        let migrations: Vec<_> = crate::db::migrations_for(&site)?
+            .into_iter()
+            .filter(|m| crate::compartments::migration_owner(&m.id).is_none())
+            .collect();
         let mut app = rt.block_on(engine_content::ContentApp::open(
             &site,
             db.clone(),
@@ -702,6 +731,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         #[cfg(feature = "search")]
         {
             search = Some(crate::wiring::search_index(cfg, &db, &app.content)?);
+            reg.enable(Compartment::Search);
         }
         ext = Some(app.extension());
         #[cfg(feature = "realtime")]
@@ -761,25 +791,79 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let mut app_router: Option<axum::Router> = None;
 
     #[cfg(feature = "publish")]
+    if publisher.is_some() {
+        reg.enable(Compartment::Publish);
+    }
+    #[cfg(feature = "publish")]
     if let Some(p) = publisher.as_ref().filter(|p| p.renders_on_miss()) {
-        let p = p.clone();
+        let (p, reg) = (p.clone(), reg.clone());
+        // In the publisher's compartment: refused while it is degraded
+        // ("temporarily unavailable", not a 404), its failures counted.
         config.on_miss = Some(Arc::new(move |path: String| {
-            let p = p.clone();
+            let (p, reg) = (p.clone(), reg.clone());
             Box::pin(async move {
+                const C: Compartment = Compartment::Publish;
+                let ticket = reg.admit(C).map_err(|r| cm::refused_response(&r, false))?;
                 let shown = path.clone();
-                match tokio::task::spawn_blocking(engine_core::dev::carry(move || {
-                    p.render_missing(&path)
-                }))
-                .await
-                {
-                    Ok(Ok(found)) => found,
+                let deadline = reg.deadline(C);
+                #[cfg(all(feature = "fault-injection", debug_assertions))]
+                let fault = reg.fault(C);
+                let ran = tokio::time::timeout(
+                    deadline,
+                    cm::within(C, reg.clone(), async move {
+                        tokio::task::spawn_blocking(engine_core::dev::carry(move || {
+                            #[cfg(all(feature = "fault-injection", debug_assertions))]
+                            match fault {
+                                Some(cm::Fault::Panic) => panic!("injected panic in publish"),
+                                Some(cm::Fault::Timeout) => std::thread::sleep(deadline * 2),
+                                _ => {}
+                            }
+                            p.render_missing(&path)
+                        }))
+                        .await
+                    }),
+                )
+                .await;
+                let unavailable = || cm::unavailable_response(C, Duration::from_secs(5), false);
+                let Ok(ran) = ran else {
+                    eprintln!(
+                        "render on miss {shown}: timed out after {:.1} s",
+                        deadline.as_secs_f64()
+                    );
+                    ticket.finish(cm::Outcome::Failure(format!(
+                        "rendering {shown} on a miss timed out after {:.1} s",
+                        deadline.as_secs_f64()
+                    )));
+                    return Err(unavailable());
+                };
+                #[cfg(all(feature = "fault-injection", debug_assertions))]
+                let ran = match (fault, ran) {
+                    // A page that made no query: the fault reaches it at
+                    // its boundary, as the error it would have hit.
+                    (Some(cm::Fault::DbError | cm::Fault::ExhaustPool), Ok(Ok(true))) => {
+                        Ok(Err(anyhow::anyhow!("an injected database fault")))
+                    }
+                    (_, r) => r,
+                };
+                match ran {
+                    Ok(Ok(found)) => {
+                        ticket.finish(cm::Outcome::Success);
+                        Ok(found)
+                    }
+                    Ok(Err(e)) if engine_db::health::is_unavailable_any(&e) => {
+                        eprintln!("render on miss {shown}: {e:#}");
+                        ticket.finish(cm::Outcome::Neutral);
+                        Ok(false)
+                    }
                     Ok(Err(e)) => {
                         eprintln!("render on miss {shown}: {e:#}");
-                        false
+                        ticket.finish(cm::Outcome::Failure(format!("{e:#}")));
+                        Err(unavailable())
                     }
                     Err(e) => {
                         eprintln!("render on miss {shown}: {e}");
-                        false
+                        ticket.finish(cm::Outcome::Failure(format!("{e}")));
+                        Err(unavailable())
                     }
                 }
             })
@@ -789,6 +873,15 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // Jobs and mail.
     #[cfg(feature = "jobs")]
     let jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    #[cfg(feature = "jobs")]
+    if let Some(p) = &jobs_parts {
+        reg.set_workers(p.config.workers);
+        reg.enable(Compartment::Jobs);
+        let kinds = p.handlers.kinds();
+        for k in &kinds {
+            reg.enable(Compartment::for_job(k));
+        }
+    }
     // `engine dev`: mail is kept and shown, never sent.
     #[cfg(feature = "mail")]
     if let (Some(d), Some(p)) = (&dev, &jobs_parts) {
@@ -863,13 +956,18 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         current: current.clone(),
         csrf: anon,
         db: db.clone(),
+        // As many as the pages' share of the pool (each render holds a
+        // connection): the others wait here, as tasks, not on a thread.
         renders: Arc::new(tokio::sync::Semaphore::new(
-            db.max_connections().max(1) as usize
+            Compartment::Pages.pool_share(db.max_connections()) as usize,
         )),
         published: output.clone(),
         #[cfg(feature = "auth")]
         auth: Some(auth.clone()),
+        compartments: reg.clone(),
     };
+    #[cfg(any(feature = "auth", feature = "forms"))]
+    reg.enable(Compartment::Pages);
     #[cfg(feature = "auth")]
     {
         #[cfg(feature = "admin")]
@@ -893,12 +991,22 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             ui,
             home: home.into(),
         };
+        // Visitors' sign-in (its UI files are served whatever its state).
         #[allow(unused_mut)]
-        let mut app = engine_auth::web::router(web.clone());
+        let mut app = cm::guard_except(
+            engine_auth::web::router(web.clone()),
+            &reg,
+            Compartment::SignIn,
+            &["/_engine/ui/"],
+        );
         #[cfg(feature = "oidc")]
         if !auth.oidc_providers().is_empty() {
             let oidc = engine_auth::oidc::Oidc::new(auth.oidc_providers())?;
-            app = app.merge(engine_auth::oidc::router(web.clone(), oidc));
+            app = app.merge(cm::guard(
+                engine_auth::oidc::router(web.clone(), oidc),
+                &reg,
+                Compartment::SignIn,
+            ));
             let names: Vec<&str> = auth
                 .oidc_providers()
                 .iter()
@@ -943,53 +1051,136 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                     public_url: public_url.clone(),
                 }));
             }
-            app = app.merge(engine_admin::router(admin));
+            app = app.merge(cm::guard(
+                engine_admin::router(admin),
+                &reg,
+                Compartment::Editing,
+            ));
             say!("Admin at http://{addr}/admin/");
         }
         #[cfg(feature = "api")]
         if let Some((store, content)) = api_parts {
-            let api = engine_api::web::Api::new(
-                auth.clone(),
-                store,
-                content,
-                engine_api::ApiConfig::from_site(cfg.api.as_ref())?,
-            );
-            app = app.merge(engine_api::web::router(api));
-            say!("JSON API at http://{addr}/api/v1/");
+            // A configuration it cannot use leaves the API off (the rest
+            // starts): `[api]` is read again at the next start.
+            match engine_api::ApiConfig::from_site(cfg.api.as_ref()) {
+                Ok(api_cfg) => {
+                    let api = engine_api::web::Api::new(auth.clone(), store, content, api_cfg);
+                    app = app.merge(cm::guard(
+                        engine_api::web::router(api),
+                        &reg,
+                        Compartment::Api,
+                    ));
+                    say!("JSON API at http://{addr}/api/v1/");
+                }
+                Err(e) => {
+                    eprintln!("the JSON API did not start: {e:#}");
+                    reg.start_failed(Compartment::Api, format!("{e:#}"));
+                    app = app.merge(cm::guard(
+                        cm::Late::default().router(Compartment::Api, &["/api/"]),
+                        &reg,
+                        Compartment::Api,
+                    ));
+                }
+            }
         }
         #[cfg(feature = "payments")]
         if let Some(shop) = &extras.shop {
-            let provider = engine_payments::provider(&shop.config)?;
-            let payments = engine_payments::Payments::new(
-                db.clone(),
-                provider,
-                shop.catalogue.clone(),
-                shop.config.clone(),
-                &public_url,
-            )?;
-            let name = payments.provider().name();
-            app = app.merge(engine_payments::web::router(
-                payments,
-                auth.clone(),
-                anon,
-                &cfg.site.name,
+            // A shop that cannot start (no provider key, a provider that
+            // refuses its settings) is off and tried again; the rest of the
+            // site starts (DECISIONS.md, "Compartments: the core").
+            let late = cm::Late::default();
+            let start = {
+                let (db, shop, auth, site_name, public_url, late) = (
+                    db.clone(),
+                    shop.clone(),
+                    auth.clone(),
+                    cfg.site.name.clone(),
+                    public_url.clone(),
+                    late.clone(),
+                );
+                move || -> anyhow::Result<&'static str> {
+                    let provider = engine_payments::provider(&shop.config)?;
+                    let payments = engine_payments::Payments::new(
+                        db.clone(),
+                        provider,
+                        shop.catalogue.clone(),
+                        shop.config.clone(),
+                        &public_url,
+                    )?;
+                    let name = payments.provider().name();
+                    if !late.is_set() {
+                        late.set(engine_payments::web::router(
+                            payments,
+                            auth.clone(),
+                            anon,
+                            &site_name,
+                        ));
+                    }
+                    Ok(name)
+                }
+            };
+            app = app.merge(cm::guard(
+                late.router(
+                    Compartment::Payments,
+                    &["/_engine/shop/", "/_engine/payments/"],
+                ),
+                &reg,
+                Compartment::Payments,
             ));
-            say!(
-                "Payments: provider `{name}`, webhooks to {}/_engine/payments/webhook/{name}/",
-                public_url.trim_end_matches('/')
-            );
-            if name == "fake" {
-                eprintln!(
-                    "warning: the FAKE payment provider is on ({}=1): no money moves and every \
+            let started = if reg.state(Compartment::Payments) == Some(cm::State::Off) {
+                // Its migrations are pending: started once they are applied.
+                let migrated =
+                    crate::compartments::migration_starter(&db, &site, Compartment::Payments);
+                let start = Arc::new(start.clone());
+                reg.set_starter(
+                    Compartment::Payments,
+                    Arc::new(move || {
+                        let (migrated, start) = (migrated.clone(), start.clone());
+                        Box::pin(async move {
+                            migrated().await?;
+                            start().map(|_| ()).map_err(|e| format!("{e:#}"))
+                        })
+                    }),
+                );
+                None
+            } else {
+                match start() {
+                    Ok(name) => Some(name),
+                    Err(e) => {
+                        eprintln!("the shop did not start: {e:#}");
+                        reg.start_failed(Compartment::Payments, format!("{e:#}"));
+                        let start = Arc::new(start);
+                        reg.set_starter(
+                            Compartment::Payments,
+                            Arc::new(move || {
+                                let start = start.clone();
+                                Box::pin(async move {
+                                    start().map(|_| ()).map_err(|e| format!("{e:#}"))
+                                })
+                            }),
+                        );
+                        None
+                    }
+                }
+            };
+            if let Some(name) = started {
+                say!(
+                    "Payments: provider `{name}`, webhooks to {}/_engine/payments/webhook/{name}/",
+                    public_url.trim_end_matches('/')
+                );
+                if name == "fake" {
+                    eprintln!(
+                        "warning: the FAKE payment provider is on ({}=1): no money moves and every \
                      payment succeeds when asked to. Never use it for a live shop.",
-                    engine_payments::FAKE_ENV
-                );
-            }
-            if !workers && !quiet {
-                eprintln!(
-                    "note: payment events are applied to orders by job workers; with \
+                        engine_payments::FAKE_ENV
+                    );
+                }
+                if !workers && !quiet {
+                    eprintln!(
+                        "note: payment events are applied to orders by job workers; with \
                      --no-workers, run `engine jobs work` alongside"
-                );
+                    );
+                }
             }
         }
         if rt.block_on(auth.user_count())? == 0 {
@@ -1027,7 +1218,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             forms.clone(),
             hooks.clone(),
         )));
-        let r = engine_forms::web::router(forms.clone(), hooks, anon, behind_proxy);
+        let r = cm::guard(
+            engine_forms::web::router(forms.clone(), hooks, anon, behind_proxy),
+            &reg,
+            Compartment::Forms,
+        );
         app_router = Some(match app_router {
             Some(a) => a.merge(r),
             None => r,
@@ -1059,6 +1254,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         let token = std::env::var(HEALTH_TOKEN_ENV)
             .ok()
             .filter(|t| t.len() >= 16);
+        let health_reg = reg.clone();
         let r = axum::Router::new().route(
             "/_engine/health",
             axum::routing::get(
@@ -1071,22 +1267,54 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                     #[cfg(feature = "realtime")]
                     let live = live.clone();
                     let token = token.clone();
+                    let reg = health_reg.clone();
                     async move {
-                        if q.0
-                            .as_deref()
-                            .is_some_and(|q| q.split('&').any(|p| p == "check"))
-                        {
+                        let params: Vec<&str> =
+                            q.0.as_deref()
+                                .map(|q| q.split('&').collect())
+                                .unwrap_or_default();
+                        if params.contains(&"check") {
                             db.health().check_recent(HEALTH_PROBE_EVERY).await;
                         }
                         let st = db.health().status();
                         // Asleep is a normal state, not a failure (and this
                         // never wakes it).
                         let ok = st.up || st.asleep;
+                        let detail = health_detail(peer.0, &headers, token.as_deref());
+                        // The status follows the database: a compartment
+                        // that is off is the site still working without
+                        // that feature, not a reason to take it out of a
+                        // load balancer. Each one's state is listed.
+                        if params.contains(&"format=text") {
+                            let code = if ok {
+                                axum::http::StatusCode::OK
+                            } else {
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE
+                            };
+                            return (
+                                code,
+                                [
+                                    (axum::http::header::CACHE_CONTROL, "no-store"),
+                                    (
+                                        axum::http::header::CONTENT_TYPE,
+                                        "text/plain; charset=utf-8",
+                                    ),
+                                ],
+                                crate::compartments::health_text(&reg, ok, detail),
+                            );
+                        }
+                        let (parts, all_up) = crate::compartments::health(&reg, detail);
                         #[allow(unused_mut)]
                         let mut body = serde_json::json!({
                             "status": if ok { "ok" } else { "degraded" },
+                            "features": if all_up { "up" } else { "degraded" },
                         });
-                        if health_detail(peer.0, &headers, token.as_deref()) {
+                        if let Some(m) = parts.as_object() {
+                            for (k, v) in m {
+                                body[k] = v.clone();
+                            }
+                        }
+                        if detail {
                             body["database"] = serde_json::json!({
                                 "up": st.up,
                                 "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
@@ -1132,6 +1360,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 },
             ),
         );
+        let r = cm::guard(r, &reg, Compartment::Health);
         app_router = Some(match app_router {
             Some(a) => a.merge(r),
             None => r,
@@ -1168,7 +1397,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         if let Some(d) = &dev {
             d.tools.set_live_public(public.clone());
         }
-        let r = engine_realtime::router(live.clone(), public);
+        let r = cm::guard(
+            engine_realtime::router(live.clone(), public),
+            &reg,
+            Compartment::Realtime,
+        );
         app_router = Some(match app_router {
             Some(a) => a.merge(r),
             None => r,
@@ -1187,6 +1420,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // The site crate's handlers, beside the engine's routes (resolved now:
     // nothing is looked up per request that axum's router does not).
     if let Some(r) = crate::app::router(&app_cx) {
+        let r = cm::guard(r, &reg, Compartment::App);
         say!(
             "Site handlers: {}",
             crate::app::registry().server.routes.len()
@@ -1234,6 +1468,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     });
     Ok(Wired {
         config,
+        compartments: reg,
         background,
         own,
         ext,
@@ -1260,6 +1495,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
 #[cfg(feature = "publish")]
 pub(crate) fn spawn_reports(
     p: &engine_publish::Publisher,
+    reg: Arc<Registry>,
     cur: CurrentRenderer,
     #[cfg(feature = "search")] search: Option<engine_search::SearchIndex>,
     #[cfg(feature = "realtime")] live: engine_realtime::Hub,
@@ -1272,6 +1508,11 @@ pub(crate) fn spawn_reports(
     let live_db = db;
     tokio::spawn(async move {
         while let Ok(r) = reports.recv().await {
+            // A page that failed kept its old file: reported, not counted
+            // against the publisher (the other pages went out).
+            for e in &r.errors {
+                reg.report(Compartment::Publish, e.clone());
+            }
             #[allow(unused_mut)]
             let mut changed = r.tags.clone();
             // The search index follows the same change feed.

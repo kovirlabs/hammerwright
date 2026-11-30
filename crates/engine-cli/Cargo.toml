@@ -76,6 +76,12 @@ realtime = ["db-postgres", "dep:engine-realtime", "engine-core/realtime"]
 # `[dev-dependencies]` only: production binaries never carry it. Needs a
 # database feature to do anything.
 testing = ["db-postgres", "dep:tower"]
+# The fault-injection suite (tests/compartments.rs,
+# scripts/check-compartments.sh): hooks that put a panic, a database error,
+# a timeout, a misconfiguration or a used-up pool share into one
+# compartment. Compiled in only with this feature and only in debug
+# builds: a release binary never has them.
+fault-injection = ["engine-core/fault-injection", "engine-jobs?/fault-injection"]
 # Presets. `cms` is the spec's cms preset (content, publish, admin,
 # workflow, media) plus roles so several editors can have different
 # rights, search, the visual editor and `s3` (the Ingotyard bucket option),

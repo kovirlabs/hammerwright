@@ -34,6 +34,7 @@ pub fn run(site: &Path) -> Result<()> {
     }
     if loaded.is_some() {
         print!("{}", database(site));
+        print!("{}", compartments(site));
     }
     Ok(())
 }
@@ -310,6 +311,36 @@ fn live_report(limit: usize) -> String {
     feature = "realtime"
 )))]
 fn database(_site: &Path) -> String {
+    String::new()
+}
+
+/// Each compartment's priority, shares and deadline, and the states the
+/// running server last recorded (`.engine/compartments.json`).
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn compartments(site: &Path) -> String {
+    let pool = match crate::db::db_config(site) {
+        Ok(Some(c)) => c.max_connections,
+        _ => limits::current().db_connections,
+    };
+    crate::compartments::doctor_report(site, pool)
+}
+
+#[cfg(not(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+)))]
+fn compartments(_site: &Path) -> String {
     String::new()
 }
 

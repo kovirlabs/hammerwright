@@ -42,6 +42,18 @@ mod api;
 mod check;
 #[cfg(feature = "content")]
 mod cms;
+/// The compartments of a site's server (features that fail alone):
+/// `engine_core::compartments` wired to the site, its audit log and its
+/// health endpoint.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+pub mod compartments;
 mod components;
 #[cfg(any(
     feature = "content",

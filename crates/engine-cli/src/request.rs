@@ -21,10 +21,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use engine_core::builder::Renderer;
+use engine_core::compartments::{self, Compartment, Outcome, Registry};
 use engine_core::config::RenderMode;
 use engine_core::fragments::{self, RenderStats};
 use engine_core::routes::normalize_path;
@@ -48,8 +50,9 @@ pub struct RequestMode {
     /// The site's database: a page's queries share one connection
     /// ([`engine_db::Db::pinned`]).
     pub db: engine_db::Db,
-    /// Renders running at once: as many as the database pool has
-    /// connections (each render holds one), so requests beyond that wait
+    /// Renders running at once: as many as the pages' share of the
+    /// database pool (each render holds a connection), so requests beyond
+    /// that wait
     /// here, without a thread or memory of their own, instead of each
     /// taking a blocking thread to wait for a connection.
     pub renders: Arc<tokio::sync::Semaphore>,
@@ -58,7 +61,15 @@ pub struct RequestMode {
     pub published: std::path::PathBuf,
     #[cfg(feature = "auth")]
     pub auth: Option<engine_auth::Auth>,
+    /// The server's compartments: renders run in `pages` (DECISIONS.md,
+    /// "Compartments: the core").
+    pub compartments: Arc<Registry>,
 }
+
+/// Why a render failed, kept on its `500` for the compartment's breaker
+/// (an extension: never sent).
+#[derive(Clone, Debug)]
+struct FailureNote(String);
 
 /// One rendered page.
 pub struct Rendered {
@@ -176,9 +187,70 @@ impl RequestMode {
                 if session.is_none() && req.query.is_none() && !maybe_request_route(&r, &req.path) {
                     return None;
                 }
-                me.serve(r, req, session).await
+                me.in_compartment(r, req, session).await
             })
         })
+    }
+
+    /// [`RequestMode::serve`] in the `pages` compartment: refused while it
+    /// is degraded, off or shed (the published copy, if the page has one,
+    /// else "temporarily unavailable"), ended at its deadline, its outcome
+    /// counted.
+    async fn in_compartment(
+        &self,
+        r: Arc<Renderer>,
+        req: PageRequest,
+        session: Option<Session>,
+    ) -> Option<Response> {
+        const C: Compartment = Compartment::Pages;
+        let reg = self.compartments.clone();
+        let ticket = match reg.admit(C) {
+            Ok(t) => t,
+            Err(refused) => {
+                return unavailable_answer(&self.published, &req.path)
+                    .map(|_| compartments::refused_response(&refused, false));
+            }
+        };
+        let path = req.path.clone();
+        let deadline = reg.deadline(C);
+        let ran = tokio::time::timeout(
+            deadline,
+            compartments::within(C, reg.clone(), self.serve(r, req, session)),
+        )
+        .await;
+        let Ok(resp) = ran else {
+            ticket.finish(Outcome::Failure(format!(
+                "timed out after {:.1} s",
+                deadline.as_secs_f64()
+            )));
+            return unavailable_answer(&self.published, &path)
+                .map(|_| compartments::unavailable_response(C, Duration::from_secs(5), false));
+        };
+        #[allow(unused_mut)]
+        let mut resp = resp;
+        #[cfg(all(feature = "fault-injection", debug_assertions))]
+        if matches!(
+            reg.fault(C),
+            Some(compartments::Fault::DbError) | Some(compartments::Fault::ExhaustPool)
+        ) && resp.as_ref().is_some_and(|r| !r.status().is_server_error())
+        {
+            // A page that made no query: the fault reaches it at its
+            // boundary, as the error it would have hit.
+            resp = Some(failed(&path, anyhow::anyhow!("an injected database fault")));
+        }
+        let outcome = match &resp {
+            None => Outcome::Neutral,
+            Some(r) if r.status() == StatusCode::SERVICE_UNAVAILABLE => Outcome::Neutral,
+            Some(r) if r.status().is_server_error() => Outcome::Failure(
+                r.extensions()
+                    .get::<FailureNote>()
+                    .map(|n| n.0.clone())
+                    .unwrap_or_else(|| format!("answered {}", r.status().as_u16())),
+            ),
+            Some(_) => Outcome::Success,
+        };
+        ticket.finish(outcome);
+        resp
     }
 
     /// Resolve and render one request. `None`: not a page (serve files).
@@ -228,10 +300,23 @@ impl RequestMode {
         let path = req.path.clone();
         let db = self.db.clone();
         let rr = r.clone();
+        let waited = std::time::Instant::now();
         let Ok(_permit) = self.renders.acquire().await else {
             return Some(failed(&req.path, anyhow::anyhow!("shutting down")));
         };
+        note_wait(waited);
+        #[cfg(all(feature = "fault-injection", debug_assertions))]
+        let fault = (
+            self.compartments.fault(Compartment::Pages),
+            self.compartments.deadline(Compartment::Pages) * 2,
+        );
         let outcome = tokio::task::spawn_blocking(engine_core::dev::carry(move || {
+            #[cfg(all(feature = "fault-injection", debug_assertions))]
+            match fault {
+                (Some(compartments::Fault::Panic), _) => panic!("injected panic in pages"),
+                (Some(compartments::Fault::Timeout), wait) => std::thread::sleep(wait),
+                _ => {}
+            }
             db.pinned(|| {
                 let route = match r.resolve_path(&path) {
                     Ok(Some(route)) => route,
@@ -290,6 +375,14 @@ impl RequestMode {
                     },
                     needs_user,
                 ))
+            }
+            // A compartment inside the page (search) refused: the page is
+            // "temporarily unavailable" for it (its published copy, if any).
+            Ok(Outcome::Page(Err(e), _)) if compartments::unavailable_in(e.as_ref()).is_some() => {
+                let u = compartments::unavailable_in(e.as_ref()).expect("just found");
+                unavailable_answer(&self.published, &req.path).map(|_| {
+                    compartments::unavailable_response(u.compartment, u.retry_after, false)
+                })
             }
             // By the error's chain: the health flag alone is not enough,
             // the database can be back by the time the render has failed.
@@ -369,7 +462,9 @@ impl RequestMode {
         let personal = session.is_some();
         let ctx = Self::context(session.as_ref(), &csrf, path, query, extra);
         let db = self.db.clone();
+        let waited = std::time::Instant::now();
         let _permit = self.renders.acquire().await?;
+        note_wait(waited);
         let result = tokio::task::spawn_blocking(engine_core::dev::carry(move || {
             db.pinned(|| fragments::track(|| r.render_with(&route, &ctx)))
         }))
@@ -539,14 +634,24 @@ fn unavailable_answer(published: &std::path::Path, path: &str) -> Option<Respons
     ))
 }
 
+/// Record how long a render waited for its slot, for the shedding monitor
+/// (the compartment it runs in: pages, or forms re-rendering a page).
+fn note_wait(since: std::time::Instant) {
+    if let Some(s) = compartments::current() {
+        s.registry.note_wait(since.elapsed());
+    }
+}
+
 fn failed(path: &str, e: anyhow::Error) -> Response {
     eprintln!("request render {path}: {e:#}");
+    let note = FailureNote(format!("{e:#}"));
     let mut r = (
         StatusCode::INTERNAL_SERVER_ERROR,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
         "This page could not be rendered.\n",
     )
         .into_response();
+    r.extensions_mut().insert(note);
     // For `engine dev`'s error page only (never sent; nothing kept under
     // `engine serve`).
     engine_core::dev::attach_error(&mut r, e);
