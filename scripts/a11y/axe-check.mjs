@@ -103,6 +103,18 @@ while (queue.length && checked < maxPages) {
     if (await page.$("#hammerwright-editor")) {
       await page.waitForSelector("#hammerwright-editor[data-ready]", { timeout: 15000 });
     }
+    // The control room's panel must really be the panel (its session is
+    // its own), not its sign-in page.
+    if (controlLink && path === "/admin/control/") {
+      const at = new URL(page.url()).pathname;
+      const lights = (await page.$$("[data-l]")).length;
+      if (at !== "/admin/control/" || lights === 0) {
+        console.log(`${path} [${view.name}] not signed in to the control room (at ${at})`);
+        failures++;
+      } else if (view === VIEWS[0]) {
+        console.log(`axe-check: the control room panel, ${lights} compartment lights`);
+      }
+    }
     // Let TagAction finish and transitions settle.
     await page.waitForTimeout(150);
     const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
