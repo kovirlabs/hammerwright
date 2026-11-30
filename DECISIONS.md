@@ -5177,6 +5177,198 @@ wiring is `engine-cli/src/compartments.rs` and `server.rs`.
   degraded compartment with no traffic (it is tried with the next request
   or job after the wait; health shows when); webhooks in the fault matrix.
 
+### The control room (2026-11-30)
+Roadmap v0.9, "The control room: the capsule": the operators' panel,
+reserved capacity, its own door, break-glass, the levers, manual over
+automatic and the two-person rule, on top of the compartments core.
+Modules `engine_core::control` (the gate) and `engine-cli/src/control/`
+(the room, levers, socket, panel, commands); templates and two small
+assets in engine-admin.
+- **It comes with `admin`.** Operator sign-in needs accounts and the
+  panel uses the admin's UI; `engine control` and break-glass talk to a
+  server that has it. A build without the admin has no control room.
+- **Reserved capacity, concretely.** A thread of its own with a
+  current-thread runtime (the control listener, the control socket, the
+  once-a-second sampler, the replay of the host's audit log): a flood
+  that keeps the site's runtime busy is scheduled against it by the
+  kernel, not ahead of it. A database pool of its own
+  (`Db::reserved`, `[control] reserved_connections`, 2, held open with
+  `min_connections`, made inside that runtime) for sign-in, re-checks,
+  the audit log and job counts. Its routes are outside every compartment
+  (`Priority::Top`: no breaker, share or shedding level refuses them)
+  and render the engine UI's templates directly, with no render slot.
+  "Memory headroom" is bounded, preallocated state (a 300-sample ring,
+  at most 64 sessions, 4,096 blocks, 16 × 4,096 rate-limit buckets),
+  not a held-back allocation: there is no allocator hook that would let
+  a reservation be handed to one part of the process.
+- **The panel reads memory only.** Compartments, the gate, samples, the
+  last job counts (read every 5 s while the database answers) and
+  sessions are in memory, so it renders with the database down. Live
+  updates: each second the sampler delivers a message for
+  `s:engine-control` to the local hub only (`Hub::deliver`, no NOTIFY:
+  readings are per process and must not cost a database round trip);
+  the panel's stream (`/admin/control/live`, signed-in operators, not the
+  public endpoint) wakes a 60-line module that fetches
+  `/admin/control/readings.json` and swaps text, meters, lights and
+  graph lines in place, never the forms. The JSON is the same flat map
+  the template renders from, so both always agree. Without `realtime`, or
+  with that compartment off, the page is read on reload.
+- **The gate on every public request.** Modes (read-only, files-only),
+  blocks, the per-address rate limit and the "under attack" check are a
+  layer outside everything in `serve::router`. At rest it costs one
+  relaxed atomic load plus the request counters the graphs need (two
+  clock reads, three relaxed adds); measured by the speed guard below.
+  Files-only sends the request to a second files router built with no
+  request handler and no render-on-miss. The control room's paths,
+  `/_engine/ui/` and health are exempt from modes, rate limit and check
+  (an operator can always undo a lever); blocks apply to everything on
+  the public listener, and the block preview warns when the operator's
+  own address is inside.
+- **The "under attack" check is a cookie check, not proof of work.** A
+  plain HTML page (503, `Retry-After: 1`, `no-store`) sets a pass,
+  `HMAC-SHA256(key, address | expiry)` truncated to 128 bits, valid an
+  hour, and continues by `<meta http-equiv=refresh>` or a link. No
+  script: it works with assistive technology and with scripts off.
+  Floods that keep no cookies (wrk, most bots) never pass; a client that
+  keeps cookies does, by design. A proof-of-work challenge is already on
+  the roadmap with account security, where it protects sign-up and
+  sign-in. The key derives from the host credential and rotates with it.
+- **Its own door.** `[control] listen` adds a listener on the control
+  thread, answering only `allow` (default: this machine). Sessions are
+  in memory (a restart signs operators out; they are short anyway: 30
+  minutes, 10 idle), a `__Host-` cookie with `SameSite=Strict`. Sign-in
+  is the account's password plus its TOTP code when it has one, and
+  administrators only; `require_2fa` refuses accounts without two-factor
+  sign-in. Every lever that cuts service shows its preview, then asks
+  for the password or a TOTP code again (`ControlRoom::recheck`, the
+  seam where passkeys go next). Restoring levers (bring back, resume,
+  unblock, normal mode, check or limit off, no shedding, the hold) need
+  no re-check: undoing must never be harder than breaking.
+  `Cache-Control: no-store` and no CDN header on every answer.
+- **Break-glass: a socket, and links signed on the host.** The host
+  credential is `.engine/control.key` (32 random bytes, 0600 in the 0700
+  `.engine/` with its `.gitignore`; refused when others can read it).
+  `engine control` uses a Unix socket rather than a file the server
+  watches: an answer comes back at once (applied, refused and why), the
+  kernel names the caller (`SO_PEERCRED`, checked against the key file's
+  owner), and nothing polls. Three checks: the socket file's mode, the
+  caller's uid, the credential in the request. A path too long for a
+  socket name uses `$XDG_RUNTIME_DIR`. With no server running, levers
+  with state are saved for its next start. `engine admin break-glass`
+  signs a token on the host (`HMAC(key, nonce | expiry)`, at most 15
+  minutes), so the server needs nothing but the key to check it; each
+  nonce is taken once (memory plus `.engine/break-glass-used`, so a
+  restart cannot replay one). The link opens a page whose button signs
+  in (a POST: a link previewer cannot use it up). Dangerous levers then
+  ask for an eight-digit code derived from the nonce and printed beside
+  the link, never in it.
+- **Logged and alerted.** Every lever, sign-in, approval and
+  break-glass issue and use is in the audit log (`source` `control`, the
+  new `actor_kind` `operator`), written on the reserved pool. While the
+  database is down (or the write fails within 3 s) the entry is
+  appended to `.engine/control-audit.jsonl` (0600) and replayed with its
+  original time (`INSERT_AUDIT_AT`) once the database answers; the file
+  is renamed before replay so new entries never mix in. The engine has
+  no alerting yet, so an alert is an `error: ALERT: control room:` line
+  in the server's log plus counts in the health endpoint's detail
+  (`control.break_glass`, `audit_waiting_on_host`); mail and
+  notifications join when the notifications feature lands.
+- **The levers.** Switch off and bring back (`Registry::bring_back`:
+  switched on, breaker closed, or a start tried now); modes; the shed
+  floor; pause and resume of jobs (the jobs, mail and webhooks
+  compartments switched off: jobs wait), publishing (a flag in the
+  publisher: changes wait in the change log with the cursor kept) and
+  editing; the rate limit; blocks; the check; the hold; revoke-all
+  (`engine_sessions` emptied, every API token revoked, every other
+  control session ended); rotate secrets (the engine's own: the host
+  credential and the pass key; `ENGINE_SECRET_KEY` and database
+  credentials come from the environment and are the host's to rotate);
+  purge the CDN through the site's `CdnPurger` directly (works with the
+  database down; tests use the recording purger).
+- **Deferred, with reasons.** Roll back: the engine keeps no previous
+  release or previous publish (`engine build` replaces the output, the
+  publisher rewrites in place); content keeps revisions. Releases come
+  with Ingotyard and backups with v1.1. Country blocks: they need a
+  GeoIP database, and no MMDB reader is in the tree; adding one without
+  a database to test against would ship untested code, so countries are
+  left for v1.7's edge work. Mail or webhook alerts: no notification
+  system yet.
+- **Manual over automatic.** The compartments' trial now closes a
+  breaker with a compare-and-swap (`TRIAL` to `UP`), so an operator's
+  switch-off made while a trial was out is no longer undone by it (it
+  could be before). The hold (`Registry::set_hold`) stops trials and
+  restarts until an operator brings a compartment back or releases it;
+  self-healing (v1.1) and the scaler (v1.7) will read the same flag. The
+  levers' state is kept in `.engine/control.json` and put back at start,
+  with a line saying so.
+- **Two people.** `[control] two_person = true` makes revoke-all wait
+  for a second operator: a different account (not the same name or user
+  id, never a break-glass session), with its own re-check, within an
+  hour. Restore and failover join when they exist.
+- **Who the client is (security review, same day).** One rule,
+  `engine_core::control::Trust::client`, serves blocks, the rate limit,
+  the pass, the audit log and the control listener's allow-list:
+  - the peer, unless the peer is a trusted proxy (`[control]
+    trusted_proxies`; default this machine when `[auth] behind_proxy` is
+    on, since Caddy on the same host is the shipped front door, else
+    nobody);
+  - then every `X-Forwarded-For` line joined in order (`get_all`), and
+    the entry `proxy_hops` from the right; only those rightmost entries
+    are parsed, so what the client wrote to their left can neither be
+    taken nor force a fallback;
+  - if they are malformed, the peer. The allow-list refuses a request
+    whose client resolves to a trusted proxy itself (a client it cannot
+    name is never "local").
+
+  The first version read only the first header line, took its last
+  entry, and trusted it from any peer when `behind_proxy` was set: a
+  client could send its own line, or a second one, and a forged
+  `127.0.0.1` could have satisfied the allow-list. Sign-in's own rate
+  limit (`engine_core::web::Client::ip`) still uses the older
+  last-entry rule; moving it to `Trust` is left to account security.
+- **The rate limit cannot be reset by spraying addresses.** A full shard
+  (4,096 addresses) used to be cleared, so an attacker spraying
+  addresses (cheap with IPv6) could wipe real flooders' buckets. Now:
+  - one entry of a 16-entry sample, the least recently seen, is
+    forgotten (an approximate LRU; a flooder, seen constantly, goes
+    last);
+  - a new address arriving at a full shard starts with an empty bucket,
+    never a full one;
+  - IPv6 clients are keyed by their `/64` (`[control] ipv6_prefix`).
+
+  A test sprays twice the table's size while a limited flooder keeps
+  asking: it stays limited.
+- **Acceptance** (`scripts/check-control-room.sh`, a `host` job). The
+  cms example on the app preset, debug with `fault-injection`, the
+  engine pinned to one CPU, on a PostgreSQL container of its own. The
+  flood is wrk at 512 connections on pages rendered per request; it
+  goes through a small TCP relay that connects from 127.0.0.3, because
+  wrk cannot choose a source address and Docker's bridge cannot reach
+  this host through its firewall. Search and the API are broken with
+  injected panics.
+  - Last run under that flood, with a per-request page taking 2.5 s
+    against 19 ms unloaded: sign-in on the control listener 0.73 s,
+    files-only 0.33 s, block 0.14 s (7,083 requests turned away in the
+    next 1.5 s), both compartments back 0.03 s; 1.25 s for the four
+    steps (5 s budget for sign-in and each lever).
+  - An earlier run took 1.40, 0.83, 3.00 and 3.43 s on a busier
+    machine: one audit write hit its 3 s timeout and was kept on the
+    host, then replayed. Slow levers and audit writes are now logged.
+  - With the database container stopped: the password sign-in is
+    refused with a pointer to break-glass; the break-glass sign-in and
+    the panel took 0.01 s; the link works once; a lever confirmed with
+    the code is kept on the host; `engine control status` answers. With
+    the database back, the five host entries were in the audit log
+    within 2 s.
+  - Observed, not changed: under this flood the shedding level stayed
+    0. The engine is CPU-bound on one core, so no request waits for a
+    connection or a render slot, and the starved-runtime signal never
+    held for three ticks running. Whether CPU saturation should raise
+    shedding is a question for the proving ground's tuning.
+- **Fault injection over the socket.** `engine control fault <c> <fault
+  | clear>` exists only in debug builds with `fault-injection`, like the
+  hooks it reaches; the acceptance script uses it on a running server.
+
 ### v1.0 proving ground (owner, 2026-11-29)
 
 The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:

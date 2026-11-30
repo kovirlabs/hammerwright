@@ -40,8 +40,8 @@ Each one, with what it covers and its priority (1 is the highest):
 - **mail**: sending email (`mail.send` jobs). Priority 6.
 - **webhooks**: outbound webhooks (`engine.webhook` jobs). Priority 6.
 
-Priority 1 is published files and, from the next release, the control
-room (the operators' panel). Nothing else may use it. Only the
+Priority 1 is published files and [the control room](/docs/control-room/)
+(the operators' panel). Nothing else may use it. Only the
 compartments of features compiled into the binary exist.
 
 ## What a compartment gets

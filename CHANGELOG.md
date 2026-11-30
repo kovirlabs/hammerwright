@@ -9,6 +9,40 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- The control room (docs: "The control room"): the operators' panel at
+  `/admin/control/`, reachable when everything else struggles.
+  - **Panel:** a status light per compartment with its reason; gauges
+    for the database pool and its shares, memory, disk, the job queue and
+    the shedding level; live graphs of requests, latency and errors (five
+    minutes in memory); every reading also as text; live through the
+    real-time feed, current on reload without it.
+  - **Reserved capacity:** its own thread and runtime, its own small
+    database pool, no compartment, no render slot.
+  - **Its own door:** an optional listener with an allow-list (`[control]
+    listen`, `allow`), short in-memory sessions, the password or a
+    two-factor code again before each lever that cuts service, `no-store`
+    and no CDN header.
+  - **Levers**, each audited, previewed and reversible where possible:
+    switch a compartment off or bring it back; read-only and
+    published-files-only modes; the shedding level; pause and resume job
+    queues, publishing and editing; a rate limit per address; blocks of
+    addresses and networks; an "under attack" cookie check for every
+    visitor; revoke every session and API token (optionally needing a
+    second operator); rotate the engine's own secrets; purge the CDN.
+    Roll back and country blocks are not available yet.
+  - **Manual over automatic:** an operator's switch-off is never undone
+    by automation; a hold stops automatic recovery; the levers' state
+    survives a restart (`.engine/control.json`).
+  - **Break-glass:** `engine control <lever>` and `engine admin
+    break-glass` (a one-time sign-in link and a confirmation code) work
+    with the database down, through the host credential
+    (`.engine/control.key`, 0600) and an owner-only control socket. Each
+    use is logged (on the host while the database is down, replayed into
+    the audit log later) and alerted (an error-level `ALERT` line and the
+    health endpoint's detail).
+  - `scripts/check-control-room.sh` (and a `host` CI job) runs the spec's
+    two acceptance tests: a flooded site with two failing compartments
+    put right by an operator, and break-glass with the database stopped.
 - Compartments (docs: "Compartments"): a broken feature fails on its own
   while published pages and every other feature keep serving.
   - **Isolation:** a panic, error or deadline in a feature's handler, job
