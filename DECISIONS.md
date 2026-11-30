@@ -5539,6 +5539,42 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
   reaches them; `axe-check.mjs --posts` posts with the page's CSRF token
   and checks the answer (and TagCheck its saved HTML). The posts the a11y
   run makes change nothing (already published items, dry runs).
+- **Speed note (same day): pages rendered per request lost a third.**
+  `scripts/check-speed.sh` on the benchmark machine went from 1193 render
+  / 2495 search req/s (`9534570`) to 793 / 1918 after this set, above the
+  floors, so nothing failed. Measured, not guessed (statements per
+  request with the test client; instructions per request with `perf
+  stat` on the engine, old and new binaries side by side; an empty
+  `seo.html` brought the new engine to the old one's count exactly):
+  - *Two statements twice.* `jsonld(page)` in the `<head>` read the
+    article's author (`get_item`) and cover (`media`), which the template
+    then read again: 6 statements where the page needs 4. Both functions
+    now keep what they found in the render's temporaries (minijinja's
+    `State::set_temp`), so a render asks once and still records its cache
+    tag on every call; nothing outlives the render.
+  - *A social card resolved on every request.* `social_card(page)` parsed
+    the card's TOML, rendered its seven strings as templates and hashed
+    the spec, then dropped the result: outside a publish nothing is
+    collected. It now returns the address before that work unless
+    `cards::collecting()`. `feeds()` and the home page's `WebSite` are
+    built once at start, and `jsonld` no longer clones the type.
+  - *Bytes.* The page grew by about 1.1 KB (Open Graph, feeds, JSON-LD),
+    and every byte of a page rendered for a signed-out visitor is hashed
+    for its ETag: SHA-256 without SHA instructions (the benchmark's Xeon
+    4214 has none) was about 33 instructions a byte, a sixth of the
+    search page's work before this set. The request ETag is now 128 bits
+    of BLAKE2b (`request::etag_hash`; already in the tree through argon2),
+    still a cryptographic hash, at about a third of the cost. The ETag's
+    shape (`"r` + 32 hex) is unchanged, so browsers revalidate once.
+    Published files keep SHA-256 ETags (hashed once per file, cached).
+  - Instructions per request (user), `9534570` / with the first two
+    fixes / with BLAKE2b too: render 775k / 929k / 785k, search 473k /
+    551k / 457k. `tests/request_queries.rs`
+    pins the statements: 4 for the article rendered per request, 1 for
+    search. `scripts/check-speed.sh` on the same machine, before the fix
+    800 / 1855 (file 6567); after, two runs back to back: file 7360 /
+    7499, render 1075 / 1188, search 2352 / 2321 req/s. Idle memory
+    (`scripts/check-memory.sh`) 26,456 KiB, from 28,572.
 - **Not done here:** CSV of app models from the command line (the admin
   has it); a card for pages that are only rendered per request; feeds of
   Markdown sections (types and named queries only); redirects as bucket

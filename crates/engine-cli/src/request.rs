@@ -555,8 +555,24 @@ fn shared_etag(personal: bool, csrf: &str, html: &str) -> Option<Arc<str>> {
     if personal || (!csrf.is_empty() && html.contains(csrf)) {
         return None;
     }
-    let h = engine_core::builder::sha256_hex(html.as_bytes());
-    Some(format!("\"r{}\"", &h[..32]).into())
+    Some(format!("\"r{}\"", etag_hash(html.as_bytes())).into())
+}
+
+/// 128 bits of BLAKE2b of `body`, in lower-case hex (32 characters). The
+/// page is hashed on every request rendered for a signed-out visitor, so
+/// the hash's cost is paid per byte of every such page: BLAKE2b is a
+/// cryptographic hash like the SHA-256 it replaces, at about a third of
+/// its instructions on CPUs without SHA extensions (DECISIONS.md,
+/// "Contrib set and SEO", the speed note).
+fn etag_hash(body: &[u8]) -> String {
+    use blake2::Digest as _;
+    use std::fmt::Write as _;
+    let d = blake2::Blake2b::<blake2::digest::consts::U16>::digest(body);
+    let mut s = String::with_capacity(32);
+    for b in d {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 /// `304 Not Modified` for a page whose ETag the browser already has.

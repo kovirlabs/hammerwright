@@ -858,10 +858,10 @@ impl ContentSite {
         let Some(ty) = get(page, "type").and_then(|v| v.as_str().map(str::to_string)) else {
             return Ok(None);
         };
-        let Some(t) = self.registry().get(&ty).cloned() else {
+        let Some(t) = self.registry().get(&ty) else {
             return Ok(None);
         };
-        let Some(j) = t.jsonld.clone() else {
+        let Some(j) = t.jsonld.as_ref() else {
             return Ok(None);
         };
         let base = state
@@ -887,7 +887,7 @@ impl ContentSite {
             let v = match f.kind {
                 FieldKind::Relation => {
                     let to = f.to.clone().unwrap_or_default();
-                    let related = self.item_fn(&to, &raw)?;
+                    let related = self.item_once(state, &to, &raw)?;
                     get(&related, "title")
                         .and_then(|n| text(&n))
                         .map(|name| serde_json::json!({ "@type": "Thing", "name": name }))
@@ -949,18 +949,50 @@ impl ContentSite {
         Ok(Some(engine_core::seo::script(&Json::Object(m))))
     }
 
-    fn item_fn(&self, type_name: &str, key: &Value) -> Result<Value, Error> {
+    /// `get_item(type, key)`, asked once per render: `jsonld(page)` in the
+    /// `<head>` and the page's own `get_item` want the same related item,
+    /// and a page rendered per request would otherwise query it twice
+    /// (DECISIONS.md, "Contrib set and SEO", the speed note). Kept in the
+    /// render's temporaries, so it lives exactly as long as the render;
+    /// the cache tag is recorded again on every call.
+    fn item_once(&self, state: &State, type_name: &str, key: &Value) -> Result<Value, Error> {
+        let memo = format!("\0get_item\0{type_name}\0{key:?}");
+        if let Some(hit) = state.get_temp(&memo) {
+            let tag = hit.get_item_by_index(1).ok();
+            if let Some(tag) = tag.as_ref().and_then(|t| t.as_str())
+                && let Ok(tag) = tag.parse::<CacheTag>()
+            {
+                tags::record(tag);
+            }
+            return Ok(hit.get_item_by_index(0).unwrap_or_default());
+        }
+        let (v, tag) = self.item_tagged(type_name, key)?;
+        if let Some(tag) = tag {
+            state.set_temp(
+                &memo,
+                Value::from(vec![v.clone(), Value::from(tag.to_string())]),
+            );
+        }
+        Ok(v)
+    }
+
+    /// The item and the cache tag recorded for it (`None`: no lookup, as
+    /// for an empty key).
+    fn item_tagged(
+        &self,
+        type_name: &str,
+        key: &Value,
+    ) -> Result<(Value, Option<CacheTag>), Error> {
         let t = self
             .registry()
             .require(type_name)
-            .map_err(engine_core::templates::fn_error)?
-            .clone();
+            .map_err(engine_core::templates::fn_error)?;
         let key = if let Some(i) = key.as_i64() {
             Key::Id(i)
         } else if let Some(s) = key.as_str() {
             Key::parse(s)
         } else if key.is_undefined() || key.is_none() {
-            return Ok(Value::UNDEFINED);
+            return Ok((Value::UNDEFINED, None));
         } else {
             return Err(mj_err("get_item(type, key): key must be an id or a slug"));
         };
@@ -976,13 +1008,15 @@ impl ContentSite {
         };
         match found {
             Some(i) => {
-                tags::record(CacheTag::item(&t.name, i.id.to_string()));
-                Ok(self.cached_value(snap.as_deref(), &t, &i))
+                let tag = CacheTag::item(&t.name, i.id.to_string());
+                tags::record(tag.clone());
+                Ok((self.cached_value(snap.as_deref(), t, &i), Some(tag)))
             }
             None => {
                 // Publishing a matching item changes the collection.
-                tags::record(CacheTag::collection(&t.name));
-                Ok(Value::UNDEFINED)
+                let tag = CacheTag::collection(&t.name);
+                tags::record(tag.clone());
+                Ok((Value::UNDEFINED, Some(tag)))
             }
         }
     }
@@ -1171,9 +1205,12 @@ impl SiteExtension for ContentSite {
             s.items_fn(&type_name, &kwargs)
         });
         let s = self.clone();
-        env.add_function("get_item", move |type_name: String, key: Value| {
-            s.item_fn(&type_name, &key)
-        });
+        env.add_function(
+            "get_item",
+            move |state: &State, type_name: String, key: Value| {
+                s.item_once(state, &type_name, &key)
+            },
+        );
         let s = self.clone();
         env.add_function("get_singleton", move |type_name: String| {
             s.singleton_fn(&type_name)

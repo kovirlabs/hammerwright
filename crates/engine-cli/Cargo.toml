@@ -31,7 +31,7 @@ content = ["db-postgres", "dep:engine-content", "engine-core/content"]
 publish = ["content", "dep:engine-publish", "engine-core/publish"]
 # The `request` render mode: per-request pages with the fragment cache.
 # Switched on by the features that need it (auth, forms).
-request = ["engine-core/request"]
+request = ["engine-core/request", "dep:blake2"]
 auth = ["db-postgres", "dep:engine-auth", "engine-core/auth", "request", "engine-mail?/auth"]
 roles = ["auth", "engine-auth/roles", "engine-core/roles", "engine-admin?/roles", "engine-api?/roles"]
 admin = ["auth", "content", "dep:engine-admin", "engine-core/admin"]
@@ -121,6 +121,10 @@ subtle = "2"
 # already in the tree through engine-auth).
 hmac = "0.12"
 sha2.workspace = true
+# The ETag of a page rendered per request: BLAKE2b, a cryptographic hash a
+# few times faster than SHA-256 on CPUs without SHA instructions (already
+# in the tree through argon2; DECISIONS.md, "Contrib set and SEO").
+blake2 = { version = "0.10", optional = true }
 include_dir.workspace = true
 minijinja.workspace = true
 notify.workspace = true

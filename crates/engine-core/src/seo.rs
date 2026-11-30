@@ -229,10 +229,11 @@ pub fn register(env: &mut minijinja::Environment<'static>, cfg: &SiteConfig) {
         Value::from_serialize(alternates(&c, &url))
     });
 
-    let c = cfg.clone();
+    // Built once: the site's settings do not change while it runs.
+    let home = script(&website(&cfg));
     env.add_function("jsonld", move |page: Value| -> Value {
         if attr_str(&page, "url").as_deref() == Some("/") {
-            script(&website(&c))
+            home.clone()
         } else {
             Value::from_safe_string(String::new())
         }
@@ -246,22 +247,20 @@ pub fn register(env: &mut minijinja::Environment<'static>, cfg: &SiteConfig) {
         },
     );
 
-    let c = cfg.clone();
-    env.add_function("feeds", move || -> Value {
-        let list: Vec<Value> = c
-            .routes
-            .iter()
-            .filter_map(|r| {
-                let f = r.feed.as_ref()?;
-                Some(minijinja::context! {
-                    url => absolute(&c.site.base_url, &r.path),
-                    title => r.title.clone().unwrap_or_else(|| c.site.name.clone()),
-                    mime => f.format.mime(),
-                })
+    let feeds: Vec<Value> = cfg
+        .routes
+        .iter()
+        .filter_map(|r| {
+            let f = r.feed.as_ref()?;
+            Some(minijinja::context! {
+                url => absolute(&cfg.site.base_url, &r.path),
+                title => r.title.clone().unwrap_or_else(|| cfg.site.name.clone()),
+                mime => f.format.mime(),
             })
-            .collect();
-        Value::from(list)
-    });
+        })
+        .collect();
+    let feeds = Value::from(feeds);
+    env.add_function("feeds", move || -> Value { feeds.clone() });
 
     let c = cfg;
     env.add_function(
@@ -306,6 +305,15 @@ fn social_card(
     {
         return Err(err(format!("social_card: bad template name `{name}`")));
     }
+    let card = Value::from(absolute(&cfg.site.base_url, &card_url));
+    // A page rendered per request records no card (it was drawn when the
+    // page was published): its address is all it needs. Parsing the card
+    // template and rendering its strings on every request cost a page
+    // rendered per request a quarter of its speed (DECISIONS.md, "Contrib
+    // set and SEO", the speed note).
+    if !crate::cards::collecting() {
+        return Ok(card);
+    }
     let tmpl = state.env().get_template(&format!("cards/{name}.toml"))?;
     let parsed = crate::cards::Template::parse(tmpl.source())
         .map_err(|e| err(format!("cards/{name}.toml: {e}")))?;
@@ -336,7 +344,7 @@ fn social_card(
         .map_err(|e| err(format!("cards/{name}.toml: {e}")))?;
     let hash = spec.hash();
     crate::cards::record(crate::cards::Request { rel, spec, hash });
-    Ok(Value::from(absolute(&cfg.site.base_url, &card_url)))
+    Ok(card)
 }
 
 /// One entry of a feed, from an item (`list_items`) or a named query's

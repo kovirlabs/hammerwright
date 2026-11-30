@@ -806,6 +806,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
+ "blake2",
  "clap",
  "engine-admin",
  "engine-api",

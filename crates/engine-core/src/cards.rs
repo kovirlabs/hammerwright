@@ -294,6 +294,12 @@ pub fn collect<R>(f: impl FnOnce() -> R) -> (R, Vec<Request>) {
 
 /// Record a card for the render in progress (a no-op outside
 /// [`collect`]).
+/// Whether a render is collecting cards (one being written): outside
+/// [`collect`], `social_card` needs only the card's address.
+pub fn collecting() -> bool {
+    COLLECTED.with(|c| c.borrow().is_some())
+}
+
 pub fn record(req: Request) {
     COLLECTED.with(|c| {
         if let Some(list) = c.borrow_mut().as_mut()
