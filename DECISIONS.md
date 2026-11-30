@@ -5575,6 +5575,13 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
     800 / 1855 (file 6567); after, two runs back to back: file 7360 /
     7499, render 1075 / 1188, search 2352 / 2321 req/s. Idle memory
     (`scripts/check-memory.sh`) 26,456 KiB, from 28,572.
+- **ttf-parser unmaintained (2026-11-30, owner).** RUSTSEC-2026-0192
+  (informational, no vulnerability, no fixed release) reaches the cards
+  through fontdue. Ignored in `.cargo/audit.toml` and `deny.toml` because
+  the only font ever parsed is the DejaVu file built into the binary: no
+  setting, card template, content or upload can name another font. The
+  follow-up, before v1.0, is to move the card rasteriser to a maintained
+  font stack (`skrifa`/fontations).
 - **Not done here:** CSV of app models from the command line (the admin
   has it); a card for pages that are only rendered per request; feeds of
   Markdown sections (types and named queries only); redirects as bucket

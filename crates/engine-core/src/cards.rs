@@ -344,6 +344,10 @@ mod draw {
     use super::*;
     use std::sync::OnceLock;
 
+    // The only font cards ever parse: built into the binary. No card
+    // setting, template, content or upload can name another font file;
+    // keep it so (RUSTSEC-2026-0192: ttf-parser, under fontdue, is
+    // unmaintained, and is accepted only because its input is this file).
     static FONT_GZ: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf.gz");
 
     fn font() -> Result<&'static fontdue::Font, String> {
