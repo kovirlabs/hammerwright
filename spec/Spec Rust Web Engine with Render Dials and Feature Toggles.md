@@ -10,6 +10,7 @@ One open source Rust engine serves both static sites and full web apps. Each rou
 - **Fast reads by default:** published pages are files on disk served by any web server; dynamic routes render in milliseconds.
 - **Community owned:** permissive licence, open governance, no required cloud service or vendor.
 - **Runs anywhere:** a single binary, plus PostgreSQL for the database features; fine on a Raspberry Pi or a Proxmox VM.
+- **Compartments: a broken feature never takes the site down.** Modelled on the Apollo guidance computer, where every job was small, did one thing fast and predictably, and ran under a fixed priority. When the computer was overloaded during the landing (the 1202 alarms), it dropped low-priority work and kept flying. Serving published pages is the heart and depends on nothing else. Every other feature (sign-in, editing, forms, payments, search, live updates, mail, a single page's template) is a compartment that can fail on its own. While it is broken the rest of the site keeps serving, and that feature answers with a clear "temporarily unavailable". Unlike a PHP site, where one fatal error can blank every page, no single fault stops the site. Decided 2026-11-29; the rules are under v0.9, "Compartments".
 
 Non-goals (for now): a JavaScript front-end framework, a freeform visual page builder (the visual editor below is block-based), multi-region clustering.
 
@@ -235,6 +236,28 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
    - **Internationalisation:** translations, locale-aware dates and numbers, time zones, translated content and URLs.
    - **Model lifecycle:** validations, hooks/signals, data migrations, rollback, outbound webhooks, audit log.
    - **Contrib set:** RSS/Atom feeds, redirects manager, flash messages, admin list filters, bulk actions and inline editing, CSV import/export, object-level permissions.
+   - **Compartments (graceful degradation).** The owner's rule from the Goals, made concrete and tested. It is done early in v0.9 so every later feature is built inside it.
+     - **Isolation:**
+       - A panic, error or timeout in one feature's handler, hook, job or template ends that request or job only, never the process.
+       - A template that fails to render keeps its last good published copy and is reported; the rest of a build or publish carries on.
+     - **Bulkheads:**
+       - Each feature has its own share of the database pool, its own job workers and queue, and its own deadlines and memory caps.
+       - One feature that is slow or stuck cannot use up the connections, threads or memory others need.
+     - **Circuit breakers per feature:**
+       - Repeated failures mark a feature as degraded.
+       - Its routes then answer quickly with a styled "temporarily unavailable" page (or a JSON error) instead of piling up.
+       - It is probed and brought back automatically when it recovers.
+     - **Start degraded, not down:** a feature that cannot start (a missing payment key, a failing migration of its own, an unreachable service) is left switched off and reported by `engine doctor` and the health endpoint. The engine and every other feature still start.
+     - **Priorities like the guidance computer:** work has fixed priorities, in order:
+       1. published pages;
+       2. health;
+       3. sign-in;
+       4. pages rendered per request;
+       5. editing;
+       6. background jobs.
+       Under overload the lowest priorities are shed first and the highest are always served.
+     - **Visible:** the health endpoint and the admin show each compartment as up, degraded or off, with the reason.
+     - [ ] A fault-injection suite in CI breaks each feature in turn (panic, database error, timeout, misconfiguration, exhausted pool). For each, published pages, the health endpoint and every other feature keep working, and the broken one answers "temporarily unavailable" and recovers on its own when the fault is removed.
    - **SEO and sharing:**
      - Open Graph and social-card images generated at publish from a template, as published files.
      - Structured data (JSON-LD) from content types.

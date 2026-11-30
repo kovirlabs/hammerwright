@@ -4950,3 +4950,11 @@ The owner accepted every gap suggested on 2026-11-29 ("I like all of these ideas
 - **v1.5:** status pages, energy and cost per site, and preview environments per change.
 - **v1.6:** full export in an open format, and opt-in crash reports.
 - **v2.x:** video streaming, and sales tax and VAT.
+
+### Compartments: a broken feature never takes the site down (owner, 2026-11-29)
+
+The owner wants the stack to work like the Apollo guidance software: "everything has a small compartmentalized job it does fast, super well, and predictably". Any feature that is not the heart of web serving should be able to fail while the engine still serves, without the WordPress failure where one fault stops PHP rendering the whole site. This is now a Goal.
+- The v0.9 "Compartments" block makes it concrete: per-feature fault isolation, bulkheads, circuit breakers, starting degraded, fixed priorities, and visible state.
+- It is checked by a CI fault-injection suite that breaks each feature in turn.
+- It is scheduled as the second v0.9 task, straight after the model lifecycle, so every later feature is built inside a compartment instead of being retrofitted.
+- v1.1 self-healing builds on it: the compartments contain faults, and self-healing repairs them.
