@@ -291,8 +291,12 @@ fn run(db: &str, site: &Path, m: &Minio, s3: &S3) {
     );
     assert_eq!(
         cdn_batches(site)[1],
-        [format!("/articles/{ARTICLE}/"), format!("/{page}")],
-        "exactly the edited page was invalidated"
+        [
+            format!("/articles/{ARTICLE}/"),
+            format!("/{page}"),
+            format!("/{feed}")
+        ],
+        "exactly the edited page and the feed listing it were invalidated"
     );
     // The report line is printed after the batch has invalidated the CDN
     // (a subscriber prints it), so wait for it rather than read it at once.

@@ -120,6 +120,9 @@ pub struct Publisher {
     /// Cards drawn (or found current) by this process, by file: a target
     /// that cannot read back (a bucket) draws each card once.
     cards: Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+    /// URL paths of files written beside the pages during a batch (cards),
+    /// for the batch's CDN invalidation.
+    extra_changed: Mutex<Vec<String>>,
 }
 
 impl Publisher {
@@ -143,6 +146,7 @@ impl Publisher {
             compartments: RwLock::new(None),
             local_output: RwLock::new(None),
             cards: Mutex::new(std::collections::HashMap::new()),
+            extra_changed: Mutex::new(Vec::new()),
         }
     }
 
@@ -194,6 +198,12 @@ impl Publisher {
                     let png = engine_core::cards::draw(card)?;
                     self.target.put(&card.rel, &png)
                 });
+                if drawn.is_ok() {
+                    self.extra_changed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(format!("/{}", card.rel.to_string_lossy()));
+                }
                 if let Err(e) = drawn {
                     errors.push(format!(
                         "{}: {e:#} (its last good copy is kept)",
@@ -211,20 +221,25 @@ impl Publisher {
     }
 
     /// Write `sitemap.xml` for the pages now published: the tag index's
-    /// pages and the `build` routes. Called when a batch added or removed
-    /// a page.
-    fn write_sitemap(&self) -> Result<()> {
+    /// pages (with `add` and without `gone`, a batch not yet recorded) and
+    /// the `build` routes. Called when a batch added or removed a page,
+    /// before its CDN invalidation; `true` when the file changed.
+    fn write_sitemap(&self, add: &[PageEntry], gone: &[String]) -> Result<bool> {
         let renderer = self.renderer();
         let base = renderer.config().site.base_url.clone();
         if base.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.sharing(|| {
-            let mut paths: Vec<String> = self
+            let mut paths: BTreeSet<String> = self
                 .block_on(self.index.all())?
                 .into_iter()
                 .map(|(p, _)| p)
                 .collect();
+            for g in gone {
+                paths.remove(g);
+            }
+            paths.extend(add.iter().map(|e| e.path.clone()));
             paths.extend(
                 renderer
                     .static_routes()?
@@ -234,11 +249,23 @@ impl Publisher {
             );
             let xml = engine_core::builder::sitemap_xml(&base, paths.iter().map(String::as_str));
             let rel = Path::new("sitemap.xml");
-            if !self.target.is_current(rel, xml.as_bytes()) {
-                self.target.put(rel, xml.as_bytes())?;
+            if self.target.is_current(rel, xml.as_bytes()) {
+                return Ok(false);
             }
-            Ok(())
+            self.target.put(rel, xml.as_bytes())?;
+            Ok(true)
         })
+    }
+
+    /// The batch's changed paths plus what was written beside its pages.
+    fn with_extras(&self, mut changed: Vec<String>) -> Vec<String> {
+        changed.extend(
+            self.extra_changed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .drain(..),
+        );
+        changed
     }
 
     /// Write the redirect file from the database (a change to the
@@ -519,19 +546,22 @@ impl Publisher {
         };
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
+        if new_pages > 0 {
+            match self.write_sitemap(&entries, &report.deleted) {
+                Ok(true) => changed.push("/sitemap.xml".into()),
+                Ok(false) => {}
+                Err(e) => report
+                    .errors
+                    .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
+            }
+        }
+        let changed = self.with_extras(changed);
         self.target.finish_batch(&changed)?;
         // The batch's index entries and, for a batch of changes, the
         // cursor past them: one transaction, one disk sync. After the
         // target's batch end (a CDN invalidation): if that fails, nothing
         // is recorded and the changes are published again.
         self.block_on(self.index.record_many_and_advance(&entries, advance))?;
-        if new_pages > 0
-            && let Err(e) = self.write_sitemap()
-        {
-            report
-                .errors
-                .push(format!("sitemap.xml: {e:#} (its last copy is kept)"));
-        }
         Ok(())
     }
 
@@ -682,13 +712,16 @@ impl Publisher {
         }
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
+        match self.write_sitemap(&[], &[]) {
+            Ok(true) => changed.push("/sitemap.xml".into()),
+            Ok(false) => {}
+            Err(e) => report
+                .errors
+                .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
+        }
+        let changed = self.with_extras(changed);
         self.target.finish_batch(&changed)?;
         self.block_on(self.index.advance(cursor))?;
-        if let Err(e) = self.write_sitemap() {
-            report
-                .errors
-                .push(format!("sitemap.xml: {e:#} (its last copy is kept)"));
-        }
         if let Err(e) = self.write_redirects() {
             report.errors.push(format!(
                 "{}: {e:#} (the redirects it had stay)",
