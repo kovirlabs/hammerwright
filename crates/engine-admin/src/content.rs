@@ -430,7 +430,7 @@ pub(crate) async fn create(
     }
     match a
         .store()
-        .create(&t.name, &p.changes, Some(&Admin::author(&s)))
+        .create(&t.name, &p.changes, &Admin::actor(&s, &headers))
         .await
     {
         Ok(item) => see_other(&format!("{}?notice=created", edit_url(&ty, item.id))),
@@ -590,7 +590,7 @@ pub(crate) async fn save(
     }
     match a
         .store()
-        .update(&t.name, id, version, &p.changes, Some(&Admin::author(&s)))
+        .update(&t.name, id, version, &p.changes, &Admin::actor(&s, &headers))
         .await
     {
         Ok(_) => see_other(&format!("{}?notice=saved", edit_url(&ty, id))),
@@ -759,7 +759,7 @@ pub(crate) async fn delete(
     };
     match a
         .store()
-        .delete(&t.name, id, Some(version), Some(&Admin::author(&s)))
+        .delete(&t.name, id, Some(version), &Admin::actor(&s, &headers))
         .await
     {
         Ok(()) | Err(SaveError::NotFound { .. }) => {
@@ -919,27 +919,18 @@ pub(crate) async fn restore(
             "The form did not say which version it replaces.",
         );
     };
-    let rev = match a.store().revision(&t.name, id, version).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return a.not_found(&s),
-        Err(e) => return a.error(&s, e),
-    };
-    let Ok(old) = serde_json::from_value::<Item>(rev.data) else {
-        return a.error(
-            &s,
-            anyhow::anyhow!("revision data does not match the item format"),
-        );
-    };
     // Only fields the user may write come back; the rest stay as they are.
-    let mut ch = engine_content::store::Changes::default();
-    for (name, v) in old.input_fields(&t) {
-        if s.access.field(&t.name, &name, Action::Edit) == FieldAccess::Write {
-            ch.fields.push((name, v));
-        }
-    }
+    let access = &s.access;
     match a
         .store()
-        .update(&t.name, id, expected, &ch, Some(&Admin::author(&s)))
+        .restore(
+            &t.name,
+            id,
+            version,
+            expected,
+            |name| access.field(&t.name, name, Action::Edit) == FieldAccess::Write,
+            &Admin::actor(&s, &headers),
+        )
         .await
     {
         Ok(_) => see_other(&format!("{}?notice=restored", edit_url(&ty, id))),
@@ -958,6 +949,7 @@ pub(crate) async fn restore(
             "Not restored",
             &format!("Version {version} is no longer valid for this type: {e}"),
         ),
+        Err(SaveError::NotFound { .. }) => a.not_found(&s),
         Err(e) => a.error(&s, e),
     }
 }

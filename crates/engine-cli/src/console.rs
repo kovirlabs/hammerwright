@@ -368,7 +368,9 @@ impl Shell {
         }
         let log = RequestLog::new();
         let started = Instant::now();
-        engine_core::dev::on_thread(log.clone(), || crate::cms::content_with(app, parsed))?;
+        engine_core::dev::on_thread(log.clone(), || {
+            crate::cms::content_with(app, parsed, engine_content::store::ActorKind::Console)
+        })?;
         self.footer("done", started.elapsed(), &log);
         Ok(())
     }

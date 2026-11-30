@@ -366,7 +366,7 @@ pub(crate) async fn review(
                         id,
                         version,
                         &Changes::default().status(Status::Published),
-                        Some(&Admin::author(&s)),
+                        &Admin::actor(&s, &headers),
                     )
                     .await
                 {

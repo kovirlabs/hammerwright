@@ -131,6 +131,30 @@ pub struct FieldDef {
     /// Text, markdown and url: maximum length in characters.
     #[serde(default)]
     pub max_length: Option<usize>,
+    /// Text, markdown and url: minimum length in characters (when given;
+    /// `required` decides whether it must be).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+    /// Text and url: a regular expression the whole value must match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<engine_lifecycle::Pattern>,
+    /// The message when `pattern` does not match (default: "must match
+    /// the pattern ...").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_message: Option<String>,
+    /// Text, url and integer: the allowed values (a select field has
+    /// `options` for its menu).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_of: Vec<String>,
+    /// No other item of the type has the same value (text, url, integer,
+    /// date, select): checked on save, guaranteed by a unique index that
+    /// `engine types sync` adds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique: bool,
+    /// Kept out of the audit log and webhooks (`[redacted]`). Fields named
+    /// like secrets (`password`, `api_token`...) are redacted anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
     /// Integer bounds.
     #[serde(default)]
     pub min: Option<i64>,
@@ -168,6 +192,9 @@ struct TypeFile {
     slug_from: Option<String>,
     #[serde(default)]
     fields: Vec<FieldDef>,
+    /// Checks across fields (`[[checks]]`).
+    #[serde(default)]
+    checks: Vec<engine_lifecycle::Check>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,6 +229,8 @@ pub struct TypeDef {
     /// The text field new slugs are made from.
     pub slug_from: Option<String>,
     pub fields: Vec<FieldDef>,
+    /// Checks across fields (`[[checks]]`), run on every save.
+    pub checks: Vec<engine_lifecycle::Check>,
     pub source: PathBuf,
 }
 
@@ -426,6 +455,12 @@ pub fn fields_from_manifest(
             help: a.help.clone(),
             required: a.required,
             max_length: None,
+            min_length: None,
+            pattern: None,
+            pattern_message: None,
+            one_of: Vec::new(),
+            unique: false,
+            sensitive: false,
             min: None,
             max: None,
             options: a.options.clone(),
@@ -485,6 +520,7 @@ impl Registry {
                     slug_from: f.slug_from.or_else(|| title_field.clone()),
                     title_field,
                     fields: f.fields,
+                    checks: f.checks,
                     source: p.strip_prefix(site_dir).unwrap_or(&p).to_path_buf(),
                     name,
                 },
@@ -538,6 +574,20 @@ impl Registry {
                         Some(f) if f.kind == FieldKind::Text => {}
                         Some(_) => bail!("{what}: `{key}` must name a text field"),
                         None => bail!("{what}: `{key}` names no field `{name}`"),
+                    }
+                }
+            }
+            for c in &t.checks {
+                c.well_formed()
+                    .map_err(|e| anyhow::anyhow!("{what}: {e}"))?;
+                for name in c.fields() {
+                    match t.field(name) {
+                        Some(f) if f.kind.has_column() && f.kind != FieldKind::Blocks => {}
+                        Some(_) => bail!(
+                            "{what}: a check names `{name}`, which is not a plain value \
+                             (blocks, terms)"
+                        ),
+                        None => bail!("{what}: a check names no field `{name}`"),
                     }
                 }
             }
@@ -699,6 +749,45 @@ fn check_fields(what: &str, fields: &[FieldDef]) -> Result<()> {
             && !matches!(k, FieldKind::Text | FieldKind::Markdown | FieldKind::Url)
         {
             bail!("{what}: field `{fname}`: `max_length` only applies to text, markdown and url");
+        }
+        if f.min_length.is_some()
+            && !matches!(k, FieldKind::Text | FieldKind::Markdown | FieldKind::Url)
+        {
+            bail!("{what}: field `{fname}`: `min_length` only applies to text, markdown and url");
+        }
+        if let (Some(a), Some(b)) = (f.min_length, f.max_length)
+            && a > b
+        {
+            bail!("{what}: field `{fname}`: `min_length` is larger than `max_length`");
+        }
+        if f.pattern.is_some() && !matches!(k, FieldKind::Text | FieldKind::Url) {
+            bail!("{what}: field `{fname}`: `pattern` only applies to text and url");
+        }
+        if f.pattern_message.is_some() && f.pattern.is_none() {
+            bail!("{what}: field `{fname}`: `pattern_message` needs `pattern`");
+        }
+        if !f.one_of.is_empty()
+            && !matches!(k, FieldKind::Text | FieldKind::Url | FieldKind::Integer)
+        {
+            bail!(
+                "{what}: field `{fname}`: `one_of` only applies to text, url and integer (a \
+                 select has `options`)"
+            );
+        }
+        if f.unique
+            && !matches!(
+                k,
+                FieldKind::Text
+                    | FieldKind::Url
+                    | FieldKind::Integer
+                    | FieldKind::Date
+                    | FieldKind::Select
+            )
+        {
+            bail!(
+                "{what}: field `{fname}`: `unique` only applies to text, url, integer, date and \
+                 select"
+            );
         }
         if (f.min.is_some() || f.max.is_some()) && k != FieldKind::Integer {
             bail!("{what}: field `{fname}`: `min`/`max` only apply to integer fields");

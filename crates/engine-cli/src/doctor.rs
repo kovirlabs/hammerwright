@@ -7,11 +7,11 @@ use anyhow::Result;
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
 
 pub fn run(site: &Path) -> Result<()> {
-    let (loaded, cdn) = if site.join("site.toml").is_file() {
+    let (loaded, cdn, hooks) = if site.join("site.toml").is_file() {
         let (cfg, _) = engine_core::builder::load_config(site)?;
-        (Some(cfg.site.name), Some(cfg.cache.cdn))
+        (Some(cfg.site.name), Some(cfg.cache.cdn), Some(cfg.webhooks))
     } else {
-        (None, None)
+        (None, None, None)
     };
     let (cfg, sections) = limits::overrides();
     let (cpus, memory) = engine_core::resources::describe();
@@ -26,6 +26,9 @@ pub fn run(site: &Path) -> Result<()> {
             &sections
         )
     );
+    if let Some(hooks) = hooks.as_ref().filter(|h| !h.is_empty()) {
+        print!("{}", webhooks_report(hooks));
+    }
     if let Some(cdn) = &cdn {
         print!("{}", cdn_report(cdn));
     }
@@ -47,6 +50,42 @@ fn redact_url(url: &str) -> String {
     } else {
         base.to_string()
     }
+}
+
+/// `[[webhooks]]`: where events go (URLs without their query string) and
+/// whether each signing secret is set (never its value).
+fn webhooks_report(tables: &[toml::Table]) -> String {
+    let mut out = String::from("\nOutbound webhooks ([[webhooks]])\n");
+    for (i, t) in tables.iter().enumerate() {
+        let get = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let name = Some(get("name"))
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        let name = name.unwrap_or_else(|| format!("#{}", i + 1));
+        let secret = match get("secret_env") {
+            "" => "no secret_env (misconfigured)".to_string(),
+            v if std::env::var_os(v).is_some_and(|x| !x.is_empty()) => {
+                format!("secret from {v} (set)")
+            }
+            v => format!("secret from {v} (NOT SET: deliveries will fail)"),
+        };
+        let events: Vec<&str> = t
+            .get("events")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|e| e.as_str()).collect())
+            .unwrap_or_else(|| vec!["*"]);
+        out.push_str(&format!(
+            "  {name:<16} POST {} for {} ({secret}){}\n",
+            redact_url(get("url")),
+            events.join(", "),
+            if cfg!(feature = "jobs") {
+                ""
+            } else {
+                " (NOT IN THIS BUILD: it needs the `jobs` feature)"
+            }
+        ));
+    }
+    out
 }
 
 /// `[cache.cdn]`: what shared caches are told, and how they are purged.
@@ -314,6 +353,29 @@ fn report(
 mod tests {
     use super::*;
     use engine_core::resources::Resources;
+
+    #[test]
+    fn outbound_webhooks_hide_the_query_and_the_secret() {
+        let t: toml::Table = toml::from_str(
+            "[[webhooks]]\nname = 'crm'\nurl = 'https://hooks.example/in?key=s3cr3t'\n\
+             events = ['content.*']\nsecret_env = 'HAMMERWRIGHT_UNSET_TEST_VAR'",
+        )
+        .unwrap();
+        let list: Vec<toml::Table> = t["webhooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_table().unwrap().clone())
+            .collect();
+        let text = webhooks_report(&list);
+        assert!(text.contains("crm"), "{text}");
+        assert!(
+            text.contains("https://hooks.example/in?… (query hidden)"),
+            "{text}"
+        );
+        assert!(!text.contains("s3cr3t"), "{text}");
+        assert!(text.contains("NOT SET"), "{text}");
+    }
 
     #[test]
     fn webhook_url_query_is_hidden() {

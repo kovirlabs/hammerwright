@@ -30,7 +30,7 @@
 {% endfor %}
 </select>
 {% elif f.multiline %}
-<textarea id="{{ f.id }}" name="{{ f.name }}" rows="{% if f.kind == 'markdown' %}12{% else %}3{% endif %}"{% if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>{{ f.value }}</textarea>
+<textarea id="{{ f.id }}" name="{{ f.name }}" rows="{% if f.kind == 'markdown' %}12{% else %}3{% endif %}"{% if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.min_length %} minlength="{{ f.min_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>{{ f.value }}</textarea>
 {% else %}
 <input id="{{ f.id }}" name="{{ f.name }}" value="{{ f.value }}"
 {%- if f.kind == "integer" %} type="number"{% if f.min is not none %} min="{{ f.min }}"{% endif %}{% if f.max is not none %} max="{{ f.max }}"{% endif %}
@@ -38,7 +38,7 @@
 {%- elif f.kind == "date" %} type="date"
 {%- elif f.kind == "url" %} type="text" inputmode="url"
 {%- else %} type="text"{% endif %}
-{%- if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
+{%- if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.min_length %} minlength="{{ f.min_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
 {% endif %}
 {% endif %}
 {% if f.help %}<small id="{{ f.id }}-help">{{ f.help }}{% if f.kind == "terms" and not ro %} Separate terms with commas.{% endif %}</small>{% elif f.kind == "terms" and not ro %}<small>Separate terms with commas.</small>{% endif %}
@@ -87,7 +87,7 @@
 <p>
 {% if item.url %}<a href="{{ item.url }}">View on the site</a> · {% endif %}
 {% if visual_editor %}<a href="/admin/editor/{{ ty.name }}/{{ item.id }}/" hx-boost="false">Open in the visual editor</a> · {% endif %}
-<a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">History</a>
+<a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">History</a>{% if nav.audit %} · <a href="/admin/audit/?object_type={{ ty.name }}&amp;object_id={{ item.id }}">Audit log</a>{% endif %}
 {% if can_delete %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">Delete</a>{% endif %}
 · <small>Version {{ item.version }}, {{ item.status }}, updated <time datetime="{{ item.updated_at }}">{{ item.updated_at | date }}</time></small>
 </p>
@@ -158,7 +158,7 @@
 <p>To keep the current version, <a href="{{ action_url }}">discard your changes and reload it</a>. To replace it with yours, review the form and choose <strong>Save my version</strong>.</p>
 </section>
 {% endif %}
-{% if errors and not conflict %}<p role="alert"><strong>Not saved: please correct the fields marked below.</strong></p>{% endif %}
+{% if errors and not conflict %}<p role="alert"><strong>Not saved: {% if errors._ %}{{ errors._ }}.{% else %}please correct the fields marked below.{% endif %}</strong>{% if errors.status %} <strong>Status {{ errors.status }}.</strong>{% endif %}</p>{% endif %}
 {% if editable %}
 <form method="post" action="{{ action_url }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">

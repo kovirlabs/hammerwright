@@ -26,7 +26,7 @@ path = "src/main.rs"
 # it on themselves, and the default (static) build has none of it.
 default = ["static"]
 static = ["engine-core/static"]
-db-postgres = ["dep:engine-db", "engine-core/db-postgres"]
+db-postgres = ["dep:engine-db", "dep:engine-lifecycle", "engine-core/db-postgres"]
 content = ["db-postgres", "dep:engine-content", "engine-core/content"]
 publish = ["content", "dep:engine-publish", "engine-core/publish"]
 # The `request` render mode: per-request pages with the fragment cache.
@@ -40,8 +40,10 @@ workflow = ["admin", "engine-admin/workflow", "engine-core/workflow"]
 # only applies when the admin is compiled in).
 forms = ["db-postgres", "dep:engine-forms", "engine-core/forms", "request", "engine-admin?/forms"]
 # With `jobs`, purges by tag at the CDN go through the queue (engine-cdn,
-# `[cache.cdn] purge`).
-jobs = ["db-postgres", "dep:engine-jobs", "dep:engine-cdn", "engine-core/jobs", "engine-admin?/jobs"]
+# `[cache.cdn] purge`), and so do outbound webhooks (engine-webhooks,
+# `[[webhooks]]`). The model lifecycle (validation rules, hooks, the audit
+# log) comes with the database.
+jobs = ["db-postgres", "dep:engine-jobs", "dep:engine-cdn", "dep:engine-webhooks", "engine-core/jobs", "engine-admin?/jobs"]
 mail = ["jobs", "dep:engine-mail", "engine-core/mail"]
 # Uploads and image variants; needs the database like `content`.
 media = ["db-postgres", "dep:engine-media", "engine-core/media", "engine-admin?/media", "engine-forms?/media"]
@@ -85,6 +87,8 @@ app = ["cms", "forms", "jobs", "mail", "api", "realtime", "engine-core/app"]
 [dependencies]
 engine-core.workspace = true
 engine-db = { workspace = true, optional = true }
+engine-lifecycle = { workspace = true, optional = true }
+engine-webhooks = { workspace = true, optional = true }
 engine-content = { workspace = true, optional = true }
 engine-publish = { workspace = true, optional = true }
 engine-auth = { workspace = true, optional = true }

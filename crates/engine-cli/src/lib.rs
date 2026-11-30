@@ -23,12 +23,18 @@ pub use engine_db;
 pub use engine_forms;
 #[cfg(feature = "jobs")]
 pub use engine_jobs;
+/// Models, rules, hooks and the audit log (`App::model`, `App::validate`,
+/// `App::before`...).
+#[cfg(feature = "db-postgres")]
+pub use engine_lifecycle as lifecycle;
 #[cfg(feature = "mail")]
 pub use engine_mail;
 #[cfg(feature = "publish")]
 pub use engine_publish;
 #[cfg(feature = "realtime")]
 pub use engine_realtime;
+#[cfg(feature = "jobs")]
+pub use engine_webhooks;
 pub use {anyhow, axum, clap, engine_core, minijinja, serde_json, tokio};
 
 #[cfg(feature = "api")]
@@ -75,6 +81,15 @@ mod formhooks;
 mod generate;
 #[cfg(feature = "jobs")]
 mod jobs;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod life;
 #[cfg(feature = "media")]
 mod media;
 mod new;
@@ -193,6 +208,7 @@ use extras;
 /// Commands that need features this build may lack, with the feature.
 const FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("migrate", "db"),
+    ("audit", "db"),
     ("console", "db"),
     ("db", "db"),
     ("user", "auth"),
@@ -364,12 +380,30 @@ enum Cmd {
         feature = "media",
         feature = "realtime"
     ))]
+    #[command(args_conflicts_with_subcommands = true)]
     Migrate {
         #[command(flatten)]
         site: SiteArg,
-        /// List migrations and whether they are applied; change nothing.
+        /// List migrations (schema and data), whether they are applied, and
+        /// which can be rolled back; change nothing.
         #[arg(long)]
         status: bool,
+        #[command(subcommand)]
+        cmd: Option<db::MigrateCmd>,
+    },
+    /// The audit log: who changed what (`list`), and its retention
+    /// (`prune`, also run by the hourly cleanup job with `jobs`).
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    Audit {
+        #[command(subcommand)]
+        cmd: db::AuditCmd,
     },
     /// A SQL and content shell on the site's database: SQL with tables and
     /// timing, `\content` commands through the admin's store, an app
@@ -738,7 +772,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             feature = "media",
             feature = "realtime"
         ))]
-        Cmd::Migrate { site, status } => db::migrate_cmd(&site.site, status)?,
+        Cmd::Migrate { site, status, cmd } => match cmd {
+            None => db::migrate_cmd(&site.site, status)?,
+            Some(db::MigrateCmd::Rollback { site, to }) => db::rollback_cmd(&site.site, to)?,
+        },
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Audit { cmd } => db::audit_cmd(cmd)?,
         #[cfg(any(
             feature = "content",
             feature = "auth",

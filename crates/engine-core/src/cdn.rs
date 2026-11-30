@@ -210,19 +210,12 @@ impl CdnConfig {
         let Some(t) = &self.webhook else {
             return Ok(None);
         };
-        for k in t.keys() {
-            let secret = k != "token_env"
-                && ["token", "secret", "password", "credential", "api_key"]
-                    .iter()
-                    .any(|s| k.contains(s))
-                || k == "key";
-            if secret {
-                return Err(format!(
-                    "[cache.cdn.webhook] `{k}`: secrets never go in site.toml; put the token in \
-                     an environment variable and name it with token_env"
-                ));
-            }
-        }
+        crate::config::refuse_secret_settings(
+            "[cache.cdn.webhook]",
+            t,
+            &["token_env"],
+            "put the token in an environment variable and name it with token_env",
+        )?;
         let w: WebhookConfig = t
             .clone()
             .try_into()

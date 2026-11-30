@@ -1565,7 +1565,7 @@ async fn content_item(
         }
     }
     let item = store
-        .create(ty, &ch, Some("factory"))
+        .create(ty, &ch, &engine_content::store::Actor::system("factory"))
         .await
         .map_err(|e| anyhow::anyhow!("{ty}: {e}"))?;
     Ok(serde_json::to_value(item)?)

@@ -32,7 +32,9 @@ pub mod fake;
 pub mod money;
 pub mod orders;
 pub mod provider;
-pub mod signature;
+/// Webhook signatures (Stripe's scheme), shared with the outbound
+/// webhooks that sign the same way.
+pub use engine_webhooks::signature;
 pub mod site;
 pub mod sql;
 pub mod stripe;

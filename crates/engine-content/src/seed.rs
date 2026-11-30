@@ -65,19 +65,23 @@ fn toml_files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
 
 /// `engine content seed`: `seed/*.toml`, existing items skipped; an error
 /// when there is none.
-pub async fn seed_dir(store: &Store, site: &Path, author: Option<&str>) -> Result<SeedReport> {
+pub async fn seed_dir(
+    store: &Store,
+    site: &Path,
+    actor: &crate::store::Actor,
+) -> Result<SeedReport> {
     let dir = site.join("seed");
     if toml_files(&dir)?.is_empty() {
         bail!("no seed files: add seed/*.toml to {}", site.display());
     }
-    seed_from(store, &dir, author, Existing::Skip).await
+    seed_from(store, &dir, actor, Existing::Skip).await
 }
 
 /// The content of `dir/*.toml` (none: nothing to do).
 pub async fn seed_from(
     store: &Store,
     dir: &Path,
-    author: Option<&str>,
+    actor: &crate::store::Actor,
     existing: Existing,
 ) -> Result<SeedReport> {
     let files = toml_files(dir)?;
@@ -171,7 +175,7 @@ pub async fn seed_from(
                 continue;
             }
             let item = store
-                .create(&type_name, &changes, author)
+                .create(&type_name, &changes, actor)
                 .await
                 .with_context(|| what.clone())?;
             report.created.push((type_name.clone(), item.slug));

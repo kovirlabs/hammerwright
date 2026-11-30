@@ -39,6 +39,7 @@ pub struct FieldView {
     /// Select and relation choices: `(value, label)`.
     pub options: Vec<(String, String)>,
     pub max_length: Option<usize>,
+    pub min_length: Option<usize>,
     pub min: Option<i64>,
     pub max: Option<i64>,
     pub multiline: bool,
@@ -165,6 +166,7 @@ fn field_view(
         checked: truthy(v),
         options,
         max_length: f.max_length,
+        min_length: f.min_length,
         min: f.min,
         max: f.max,
         multiline: f.kind == FieldKind::Markdown

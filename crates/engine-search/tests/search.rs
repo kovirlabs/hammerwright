@@ -1,6 +1,7 @@
 //! Search against the test database (skipped without
 //! ENGINE_TEST_DATABASE_URL).
 
+use engine_content::store::Actor;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -62,7 +63,7 @@ async fn published_items_are_found_ranked_and_highlighted() {
                 "Forged by hand in the <b>smithy</b>.",
                 Status::Published,
             ),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -74,7 +75,7 @@ async fn published_items_are_found_ranked_and_highlighted() {
                 "The gate to the garden is iron, and old.",
                 Status::Published,
             ),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -82,7 +83,7 @@ async fn published_items_are_found_ranked_and_highlighted() {
         .create(
             "post",
             &mk("Secret iron draft", "Not for the public.", Status::Draft),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -117,7 +118,7 @@ async fn published_items_are_found_ranked_and_highlighted() {
             a.id,
             a.version,
             &Changes::default().set("title", "Railings"),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -137,7 +138,7 @@ async fn published_items_are_found_ranked_and_highlighted() {
             a.id,
             cur.version,
             &Changes::default().status(Status::Draft),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -207,7 +208,7 @@ async fn postgres_reindex_writes_no_wal_and_skips_unchanged_documents() {
                     .set("title", format!("Forge note {i}"))
                     .set("body", format!("Hammer and anvil, number {i}."))
                     .status(Status::Published),
-                None,
+                &Actor::system("test"),
             )
             .await
             .unwrap();
@@ -236,7 +237,7 @@ async fn postgres_reindex_writes_no_wal_and_skips_unchanged_documents() {
             a.id,
             a.version,
             &Changes::default().set("title", "Railings"),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -247,7 +248,7 @@ async fn postgres_reindex_writes_no_wal_and_skips_unchanged_documents() {
             b.id,
             b.version,
             &Changes::default().status(Status::Draft),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -332,7 +333,7 @@ async fn postgres_snippets_match_ts_headline() {
                     .set("title", format!("Note {i}"))
                     .set("body", *body)
                     .status(Status::Published),
-                None,
+                &Actor::system("test"),
             )
             .await
             .unwrap();

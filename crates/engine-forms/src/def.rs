@@ -115,6 +115,13 @@ pub struct Field {
     /// Longest text (characters). Default 200, textarea 5000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    /// Text fields: a regular expression the whole value must match (the
+    /// rule content types and app models use).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<engine_lifecycle::Pattern>,
+    /// The message when `pattern` does not match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_message: Option<String>,
     /// Number range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
@@ -397,6 +404,17 @@ impl FormDef {
             }
             if f.max_len() > 100_000 {
                 bail!("field `{}`: max_length is at most 100000", f.name);
+            }
+            if f.pattern.is_some()
+                && matches!(
+                    f.kind,
+                    Kind::Checkbox | Kind::File | Kind::Select | Kind::Radio | Kind::Number
+                )
+            {
+                bail!("field `{}`: pattern only applies to text fields", f.name);
+            }
+            if f.pattern_message.is_some() && f.pattern.is_none() {
+                bail!("field `{}`: pattern_message needs pattern", f.name);
             }
             if f.kind == Kind::File {
                 if !cfg!(feature = "media") {

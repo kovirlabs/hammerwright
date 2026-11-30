@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_content::schema::{self, SyncOptions};
-use engine_content::store::{Changes, Item, Key, ListQuery, SaveError, Status};
+use engine_content::store::{Actor, ActorKind, Changes, Item, Key, ListQuery, SaveError, Status};
 use engine_content::{ContentApp, Registry, site as content_site, value};
 use engine_core::builder::{self, BuildOptions, BuildReport};
 
@@ -82,9 +82,10 @@ pub enum ContentCmd {
         /// Publish it (default: draft).
         #[arg(long)]
         publish: bool,
-        /// Recorded on the revision.
-        #[arg(long, default_value = "cli")]
-        author: String,
+        /// Who to record on the revision and in the audit log (default:
+        /// the local user).
+        #[arg(long)]
+        author: Option<String>,
     },
     /// Change an item. Only the given fields change.
     Set {
@@ -106,8 +107,8 @@ pub enum ContentCmd {
         /// Without it, the version read just before saving is used.
         #[arg(long)]
         expect_version: Option<i32>,
-        #[arg(long, default_value = "cli")]
-        author: String,
+        #[arg(long)]
+        author: Option<String>,
     },
     /// Publish an item (`set TYPE KEY --publish`).
     Publish {
@@ -117,8 +118,8 @@ pub enum ContentCmd {
         type_name: String,
         /// Id or slug (omit for a singleton).
         key: Option<String>,
-        #[arg(long, default_value = "cli")]
-        author: String,
+        #[arg(long)]
+        author: Option<String>,
     },
     /// Make an item a draft again (`set TYPE KEY --unpublish`).
     Unpublish {
@@ -127,8 +128,8 @@ pub enum ContentCmd {
         #[arg(value_name = "TYPE")]
         type_name: String,
         key: Option<String>,
-        #[arg(long, default_value = "cli")]
-        author: String,
+        #[arg(long)]
+        author: Option<String>,
     },
     /// Delete an item.
     Delete {
@@ -139,8 +140,8 @@ pub enum ContentCmd {
         key: String,
         #[arg(long)]
         expect_version: Option<i32>,
-        #[arg(long, default_value = "cli")]
-        author: String,
+        #[arg(long)]
+        author: Option<String>,
     },
     /// List an item's revisions, newest first.
     Revisions {
@@ -149,6 +150,24 @@ pub enum ContentCmd {
         #[arg(value_name = "TYPE")]
         type_name: String,
         key: Option<String>,
+    },
+    /// Bring an item back to an earlier revision (`revisions` lists
+    /// them): its fields as they were then, saved as a new version.
+    Restore {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        /// Id or slug (omit for a singleton).
+        key: Option<String>,
+        /// The revision's version to restore.
+        #[arg(long = "version", value_name = "N")]
+        to_version: i32,
+        /// Fail if the item is no longer at this version.
+        #[arg(long)]
+        expect_version: Option<i32>,
+        #[arg(long)]
+        author: Option<String>,
     },
     /// List the terms of a vocabulary.
     Terms {
@@ -351,6 +370,7 @@ impl ContentCmd {
             | ContentCmd::Unpublish { site, .. }
             | ContentCmd::Delete { site, .. }
             | ContentCmd::Revisions { site, .. }
+            | ContentCmd::Restore { site, .. }
             | ContentCmd::Terms { site, .. }
             | ContentCmd::Seed { site, .. } => &site.site,
         }
@@ -365,6 +385,7 @@ impl ContentCmd {
                 | ContentCmd::Publish { .. }
                 | ContentCmd::Unpublish { .. }
                 | ContentCmd::Delete { .. }
+                | ContentCmd::Restore { .. }
                 | ContentCmd::Seed { .. }
         )
     }
@@ -392,12 +413,17 @@ pub(crate) fn parse_content_args(args: &[String]) -> Result<ContentCmd> {
 pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
     let conn = connect(cmd.site())?;
     let app = conn.app()?;
-    content_with(&app, cmd)
+    content_with(&app, cmd, ActorKind::Cli)
 }
 
-/// Run a content command on an open site (the command line and the
-/// console): the store the admin uses.
-pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
+/// Run a content command on an open site (the command line, `kind` cli,
+/// and the console): the store the admin uses.
+pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -> Result<()> {
+    let actor = |author: Option<String>| match kind {
+        ActorKind::Console if author.is_none() => Actor::console(),
+        ActorKind::Cli if author.is_none() => Actor::cli(None),
+        k => Actor::new(k, author),
+    };
     let rt = &app.rt;
     let store = &app.store;
     let site = app.dir.clone();
@@ -461,7 +487,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
                 }),
             };
             let item = rt
-                .block_on(store.create(&type_name, &changes, Some(&author)))
+                .block_on(store.create(&type_name, &changes, &actor(author.clone())))
                 .map_err(save_error)?;
             saved(app, "created", &item);
         }
@@ -500,11 +526,11 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
                         cur.id,
                         expect_version.unwrap_or(cur.version),
                         &changes,
-                        Some(&author),
+                        &actor(author.clone()),
                     ))
                     .map_err(save_error)?,
                 None => rt
-                    .block_on(store.create(&type_name, &changes, Some(&author)))
+                    .block_on(store.create(&type_name, &changes, &actor(author.clone())))
                     .map_err(save_error)?,
             };
             saved(app, "saved", &item);
@@ -532,7 +558,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
                 ..Default::default()
             };
             let item = rt
-                .block_on(store.update(&type_name, cur.id, cur.version, &changes, Some(&author)))
+                .block_on(store.update(&type_name, cur.id, cur.version, &changes, &actor(author)))
                 .map_err(save_error)?;
             saved(
                 app,
@@ -548,7 +574,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
             ..
         } => {
             let cur = find(app, &type_name, Some(&key))?;
-            rt.block_on(store.delete(&type_name, cur.id, expect_version, Some(&author)))
+            rt.block_on(store.delete(&type_name, cur.id, expect_version, &actor(author)))
                 .map_err(save_error)?;
             println!("deleted {type_name} #{} `{}`", cur.id, cur.slug);
         }
@@ -564,14 +590,38 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd) -> Result<()> {
                 );
             }
         }
+        ContentCmd::Restore {
+            type_name,
+            key,
+            to_version,
+            expect_version,
+            author,
+            ..
+        } => {
+            let cur = find(app, &type_name, key.as_deref())?;
+            let item = rt
+                .block_on(store.restore(
+                    &type_name,
+                    cur.id,
+                    to_version,
+                    expect_version.unwrap_or(cur.version),
+                    |_| true,
+                    &actor(author),
+                ))
+                .map_err(save_error)?;
+            saved(app, &format!("restored version {to_version} as"), &item);
+        }
         ContentCmd::Terms { vocabulary, .. } => {
             for t in rt.block_on(store.terms(&vocabulary))? {
                 println!("{:>5}  {:<24} {}", t.id, t.slug, t.name);
             }
         }
         ContentCmd::Seed { author, .. } => {
-            let report =
-                rt.block_on(engine_content::seed::seed_dir(store, &site, Some(&author)))?;
+            let report = rt.block_on(engine_content::seed::seed_dir(
+                store,
+                &site,
+                &Actor::new(kind, Some(author)),
+            ))?;
             for (t, s) in &report.created {
                 println!("created {t} `{s}`");
             }

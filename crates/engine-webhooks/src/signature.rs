@@ -1,5 +1,7 @@
-//! Webhook signatures in the scheme Stripe uses (and the fake provider
-//! copies, so both go through this one check): a header
+//! Webhook signatures in the scheme Stripe uses: the payment providers'
+//! deliveries are checked with it (and the fake provider copies it), and
+//! the engine's own outbound webhooks are signed with it, so a receiver
+//! verifies both the same way. A header
 //! `t=<unix seconds>,v1=<hex HMAC-SHA256>[,v1=...]` where the HMAC is taken
 //! over `"<t>.<raw body>"` with the endpoint's secret.
 //!

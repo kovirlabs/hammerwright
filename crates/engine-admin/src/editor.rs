@@ -488,7 +488,7 @@ async fn save(
     }
     match a
         .store()
-        .update(&t.name, id, version, &ch, Some(&Admin::author(&s)))
+        .update(&t.name, id, version, &ch, &Admin::actor(&s, &headers))
         .await
     {
         Ok(item) => {

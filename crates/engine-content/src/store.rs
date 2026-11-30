@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use engine_db::Db;
+pub use engine_lifecycle::{Action, Actor, ActorKind};
 
 use crate::slug;
 use crate::types::{FieldDef, FieldKind, Registry, TypeDef};
@@ -211,6 +212,21 @@ impl From<sqlx::Error> for SaveError {
     }
 }
 
+impl From<engine_lifecycle::FieldErrors> for ValidationErrors {
+    fn from(e: engine_lifecycle::FieldErrors) -> Self {
+        ValidationErrors(e.0)
+    }
+}
+
+impl From<engine_lifecycle::HookError> for SaveError {
+    fn from(e: engine_lifecycle::HookError) -> Self {
+        match e {
+            engine_lifecycle::HookError::Invalid(f) => SaveError::Invalid(f.into()),
+            engine_lifecycle::HookError::Failed(e) => SaveError::Other(e),
+        }
+    }
+}
+
 /// Access to a site's content.
 #[derive(Clone)]
 pub struct Store {
@@ -370,7 +386,7 @@ impl Store {
     ) -> anyhow::Result<Option<Item>> {
         let t = self.reg.require(type_name)?;
         let mut conn = self.db.acquire().await?;
-        let item = imp::fetch(&mut conn, t, key).await?;
+        let item = imp::fetch(&mut conn, t, key, false).await?;
         Ok(item.filter(|i| status.is_none_or(|s| i.status == s)))
     }
 
@@ -394,33 +410,99 @@ impl Store {
             .next())
     }
 
-    /// Create an item (version 1) and its first revision.
+    /// Create an item (version 1) and its first revision, as `actor` (the
+    /// audit log's who; the revision's author).
     pub async fn create(
         &self,
         type_name: &str,
         ch: &Changes,
-        author: Option<&str>,
+        actor: &Actor,
     ) -> Result<Item, SaveError> {
         let t = self.reg.require(type_name)?;
         let v = self.validate(t, ch, true)?;
-        let item = imp::create(&self.db, &self.reg, t, ch, v, author).await?;
+        let item = imp::create(&self.db, &self.reg, t, ch, v, actor).await?;
         Ok(item)
     }
 
     /// Update an item that the caller read at `expected_version`. Only the
-    /// given fields change.
+    /// given fields change. A change of status is a publish or unpublish
+    /// (for hooks, the audit log and webhooks).
     pub async fn update(
         &self,
         type_name: &str,
         id: i64,
         expected_version: i32,
         ch: &Changes,
-        author: Option<&str>,
+        actor: &Actor,
     ) -> Result<Item, SaveError> {
         let t = self.reg.require(type_name)?;
         let v = self.validate(t, ch, false)?;
-        let item = imp::update(&self.db, &self.reg, t, id, expected_version, ch, v, author).await?;
+        let item = imp::update(
+            &self.db,
+            &self.reg,
+            t,
+            imp::Target {
+                id,
+                expected: expected_version,
+                note: None,
+            },
+            ch,
+            v,
+            actor,
+        )
+        .await?;
         Ok(item)
+    }
+
+    /// Bring an item back to the values of its revision `version` (a new
+    /// version; nothing is lost), if it is still at `expected_version`.
+    /// Only fields for which `keep` says yes are restored (the admin keeps
+    /// those the user may not write); slug and status stay. Recorded as an
+    /// update, with a note, in the audit log.
+    pub async fn restore(
+        &self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        expected_version: i32,
+        keep: impl Fn(&str) -> bool,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let t = self.reg.require(type_name)?;
+        let Some(rev) = self.revision(type_name, id, version).await? else {
+            return Err(SaveError::NotFound {
+                content_type: type_name.to_string(),
+                key: format!("#{id} version {version}"),
+            });
+        };
+        if rev.op == "delete" {
+            return Err(SaveError::Other(anyhow::anyhow!(
+                "version {version} records the deletion; restore an earlier one"
+            )));
+        }
+        let old: Item = serde_json::from_value(rev.data)
+            .map_err(|e| anyhow::anyhow!("revision data does not match the item format: {e}"))?;
+        let mut ch = Changes::default();
+        for (name, v) in old.input_fields(t) {
+            if keep(&name) {
+                ch.fields.push((name, v));
+            }
+        }
+        let v = self.validate(t, &ch, false)?;
+        imp::update(
+            &self.db,
+            &self.reg,
+            t,
+            imp::Target {
+                id,
+                expected: expected_version,
+                note: Some(format!("restored version {version}")),
+            },
+            &ch,
+            v,
+            actor,
+        )
+        .await
     }
 
     /// Delete an item. With `expected_version`, only if it is unchanged.
@@ -429,10 +511,10 @@ impl Store {
         type_name: &str,
         id: i64,
         expected_version: Option<i32>,
-        author: Option<&str>,
+        actor: &Actor,
     ) -> Result<(), SaveError> {
         let t = self.reg.require(type_name)?;
-        imp::delete(&self.db, t, id, expected_version, author).await?;
+        imp::delete(&self.db, t, id, expected_version, actor).await?;
         Ok(())
     }
 
@@ -767,7 +849,7 @@ mod imp {
 
     /// One item, with its terms. `E` is a held connection or a transaction
     /// (both are needed: the row, then its terms).
-    pub async fn fetch<E>(ex: &mut E, t: &TypeDef, key: &Key) -> Result<Option<Item>>
+    pub async fn fetch<E>(ex: &mut E, t: &TypeDef, key: &Key, lock: bool) -> Result<Option<Item>>
     where
         for<'a> &'a mut E: Exec,
     {
@@ -777,10 +859,15 @@ mod imp {
         };
         let terms = terms_column(t);
         let sql = format!(
-            "SELECT {}{} FROM {} WHERE {col} = $1",
+            "SELECT {}{} FROM {table} WHERE {col} = $1{}",
             select_list(t),
             terms.as_deref().unwrap_or(""),
-            t.table()
+            if lock {
+                format!(" FOR UPDATE OF {}", t.table())
+            } else {
+                String::new()
+            },
+            table = t.table()
         );
         let q = match key {
             Key::Id(i) => query(sql).bind(*i),
@@ -1013,7 +1100,7 @@ mod imp {
         item: &Item,
         version: i32,
         op: &str,
-        author: Option<&str>,
+        actor: &Actor,
     ) -> Result<()> {
         let data = serde_json::to_value(item)?;
         sql::INSERT_REVISION
@@ -1022,10 +1109,227 @@ mod imp {
             .bind(version)
             .bind(op)
             .bind(data)
-            .bind(author)
+            .bind(actor.author())
             .execute(&mut *tx)
             .await?;
         Ok(())
+    }
+
+    /// Which item an update is for, and the audit note.
+    pub struct Target {
+        pub id: i64,
+        pub expected: i32,
+        pub note: Option<String>,
+    }
+
+    /// An item as hooks, checks, the audit log and webhooks see it: its
+    /// fields as save input (terms as names), its slug and status.
+    fn as_record(t: &TypeDef, item: &Item) -> Map<String, Json> {
+        let mut m: Map<String, Json> = item.input_fields(t).into_iter().collect();
+        m.insert("slug".into(), Json::String(item.slug.clone()));
+        m.insert("status".into(), Json::String(item.status.as_str().into()));
+        m
+    }
+
+    /// The record a save will write: `before` (if any) with the validated
+    /// changes over it.
+    fn prospective(
+        before: Option<&Map<String, Json>>,
+        ch: &Changes,
+        v: &Validated,
+    ) -> Map<String, Json> {
+        let mut m = before.cloned().unwrap_or_default();
+        for (f, val) in &v.values {
+            m.insert(f.name.clone(), value::to_json(val));
+        }
+        if let Some(sl) = &ch.slug {
+            m.insert("slug".into(), Json::String(sl.clone()));
+        }
+        if let Some(st) = ch.status {
+            m.insert("status".into(), Json::String(st.as_str().into()));
+        } else if before.is_none() {
+            m.insert("status".into(), Json::String("draft".into()));
+        }
+        m
+    }
+
+    /// Run the before hooks of `action` (only when some are registered):
+    /// values a hook set are validated again with their field's rules and
+    /// become part of the change (`slug` and `status` too).
+    #[allow(clippy::too_many_arguments)]
+    async fn before_hooks(
+        life: &engine_lifecycle::Lifecycle,
+        reg: &Registry,
+        t: &TypeDef,
+        action: Action,
+        id: Option<i64>,
+        actor: &Actor,
+        before: Option<&Map<String, Json>>,
+        tx: Tx,
+        ch: &mut Changes,
+        v: &mut Validated,
+    ) -> Result<Tx, SaveError> {
+        let values = prospective(before, ch, v);
+        let change = engine_lifecycle::Change::new(
+            action,
+            &t.name,
+            id,
+            actor.clone(),
+            before.cloned(),
+            values,
+            tx,
+        );
+        let (tx, values, set) = life.run_before(change).await?.into_parts();
+        let mut errs = ValidationErrors::default();
+        for name in set {
+            let val = values.get(&name).cloned().unwrap_or(Json::Null);
+            match name.as_str() {
+                "slug" => match val.as_str() {
+                    Some(sl) if slug::is_valid(sl) => ch.slug = Some(sl.to_string()),
+                    _ => errs.push(
+                        "slug",
+                        "must be lowercase letters and digits in words joined by `-`",
+                    ),
+                },
+                "status" => match val.as_str().and_then(Status::parse) {
+                    Some(st) => ch.status = Some(st),
+                    None => errs.push("status", "must be draft or published"),
+                },
+                _ => match t.field(&name) {
+                    None => errs.push(&name, format!("is not a field of `{}`", t.name)),
+                    Some(f) => match value::validate(reg, f, &val) {
+                        Ok(parsed) => {
+                            ch.fields.retain(|(n, _)| n != &name);
+                            ch.fields.push((name.clone(), val));
+                            v.values.retain(|(fd, _)| fd.name != name);
+                            v.values.push((f.clone(), parsed));
+                        }
+                        Err(m) => errs.push(&name, m),
+                    },
+                },
+            }
+        }
+        if !errs.is_empty() {
+            return Err(errs.into());
+        }
+        Ok(tx)
+    }
+
+    /// Checks of the record as a whole: `[[checks]]`, `unique`, the app's
+    /// validators.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_checks(
+        tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
+        t: &TypeDef,
+        action: Action,
+        id: Option<i64>,
+        before: Option<&Map<String, Json>>,
+        record: &Map<String, Json>,
+        v: &Validated,
+    ) -> Result<(), SaveError> {
+        let mut errs = engine_lifecycle::FieldErrors::default();
+        for c in &t.checks {
+            if let Some(m) = c.run(record) {
+                errs.push(&c.field, m);
+            }
+        }
+        for (f, val) in &v.values {
+            if !f.unique {
+                continue;
+            }
+            let arg = match val {
+                Value::Null => continue,
+                Value::Int(i) => engine_db::Arg::I64(Some(*i)),
+                Value::Text(s) | Value::Date(s) => engine_db::Arg::Text(Some(s.clone())),
+                _ => continue,
+            };
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM {} WHERE \"{}\" = {} AND id IS DISTINCT FROM $2)",
+                t.table(),
+                f.name,
+                placeholder(f.kind, 1)
+            );
+            let taken: bool = query(sql).bind(arg).bind(id).scalar(&mut *tx).await?;
+            if taken {
+                errs.push(&f.name, format!("is already used by another {}", t.name));
+            }
+        }
+        life.run_validators(
+            &engine_lifecycle::Record {
+                action,
+                object_type: &t.name,
+                values: record,
+                before,
+            },
+            &mut errs,
+        );
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(SaveError::Invalid(errs.into()))
+        }
+    }
+
+    /// The fields never shown in the log or sent out.
+    fn sensitive(t: &TypeDef) -> Vec<String> {
+        t.fields
+            .iter()
+            .filter(|f| f.sensitive)
+            .map(|f| f.name.clone())
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn event(
+        t: &TypeDef,
+        id: i64,
+        action: Action,
+        actor: &Actor,
+        before: Option<Map<String, Json>>,
+        after: Option<Map<String, Json>>,
+        note: Option<String>,
+    ) -> engine_lifecycle::Event {
+        engine_lifecycle::Event {
+            id: engine_lifecycle::random_hex(16),
+            source: "content",
+            object_type: t.name.clone(),
+            object_id: id.to_string(),
+            action,
+            actor: actor.clone(),
+            before,
+            after,
+            note,
+            sensitive: sensitive(t),
+        }
+    }
+
+    /// The audit row and the sinks, in the save's transaction.
+    async fn record_event(
+        tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
+        ev: &engine_lifecycle::Event,
+    ) -> Result<()> {
+        engine_lifecycle::audit::write(tx, ev).await?;
+        life.run_sinks(tx, ev).await?;
+        Ok(())
+    }
+
+    /// A unique index's refusal as the field's error (two saves at once).
+    fn unique_refusal(e: sqlx::Error, t: &TypeDef) -> SaveError {
+        if let sqlx::Error::Database(d) = &e
+            && d.code().as_deref() == Some("23505")
+            && let Some(f) = d.constraint().and_then(|c| {
+                t.fields
+                    .iter()
+                    .find(|f| c == format!("{}_{}_unique", t.table(), f.name))
+            })
+        {
+            let mut errs = ValidationErrors::default();
+            errs.push(&f.name, format!("is already used by another {}", t.name));
+            return errs.into();
+        }
+        e.into()
     }
 
     pub async fn create(
@@ -1033,10 +1337,34 @@ mod imp {
         reg: &Registry,
         t: &TypeDef,
         ch: &Changes,
-        v: Validated,
-        author: Option<&str>,
+        mut v: Validated,
+        actor: &Actor,
     ) -> Result<Item, SaveError> {
+        let life = engine_lifecycle::of(db);
         let mut tx = db.begin().await?;
+        // Only cloned when a hook may change it.
+        let mut owned;
+        let ch = if life.has_before(&t.name, Action::Create) {
+            owned = ch.clone();
+            tx = before_hooks(
+                life,
+                reg,
+                t,
+                Action::Create,
+                None,
+                actor,
+                None,
+                tx,
+                &mut owned,
+                &mut v,
+            )
+            .await?;
+            &owned
+        } else {
+            ch
+        };
+        let record = prospective(None, ch, &v);
+        record_checks(&mut tx, life, t, Action::Create, None, None, &record, &v).await?;
         let cols = column_values(&mut tx, reg, &v).await?;
 
         if t.singleton {
@@ -1110,13 +1438,24 @@ mod imp {
         for (_, _, b) in cols {
             q.push(b);
         }
-        let id: i64 = q.scalar(&mut tx).await?;
+        let id: i64 = q.scalar(&mut tx).await.map_err(|e| unique_refusal(e, t))?;
         write_terms(&mut tx, t, id, &v).await?;
-        let item = fetch(&mut tx, t, &Key::Id(id))
+        let item = fetch(&mut tx, t, &Key::Id(id), false)
             .await?
             .context("created item vanished")?;
-        revision(&mut tx, &item, item.version, "create", author).await?;
+        revision(&mut tx, &item, item.version, "create", actor).await?;
+        let ev = event(
+            t,
+            id,
+            Action::Create,
+            actor,
+            None,
+            Some(as_record(t, &item)),
+            None,
+        );
+        record_event(&mut tx, life, &ev).await?;
         tx.commit().await?;
+        life.run_after(db, ev).await;
         Ok(item)
     }
 
@@ -1125,13 +1464,59 @@ mod imp {
         db: &engine_db::Db,
         reg: &Registry,
         t: &TypeDef,
-        id: i64,
-        expected: i32,
+        target: Target,
         ch: &Changes,
-        v: Validated,
-        author: Option<&str>,
+        mut v: Validated,
+        actor: &Actor,
     ) -> Result<Item, SaveError> {
+        let Target { id, expected, note } = target;
+        let life = engine_lifecycle::of(db);
         let mut tx = db.begin().await?;
+        // The row as it is, locked: the version check, the action, the
+        // audit log's "from".
+        let Some(current) = fetch(&mut tx, t, &Key::Id(id), true).await? else {
+            return Err(SaveError::NotFound {
+                content_type: t.name.clone(),
+                key: format!("#{id}"),
+            });
+        };
+        if current.version != expected {
+            return Err(SaveError::Conflict {
+                content_type: t.name.clone(),
+                id,
+                expected,
+                current: current.version,
+            });
+        }
+        let action = |st: Option<Status>| match (current.status, st) {
+            (Status::Draft, Some(Status::Published)) => Action::Publish,
+            (Status::Published, Some(Status::Draft)) => Action::Unpublish,
+            _ => Action::Update,
+        };
+        let before = as_record(t, &current);
+        let mut owned;
+        let ch = if life.has_before(&t.name, action(ch.status)) {
+            owned = ch.clone();
+            tx = before_hooks(
+                life,
+                reg,
+                t,
+                action(ch.status),
+                Some(id),
+                actor,
+                Some(&before),
+                tx,
+                &mut owned,
+                &mut v,
+            )
+            .await?;
+            &owned
+        } else {
+            ch
+        };
+        let act = action(ch.status);
+        let record = prospective(Some(&before), ch, &v);
+        record_checks(&mut tx, life, t, act, Some(id), Some(&before), &record, &v).await?;
         let cols = column_values(&mut tx, reg, &v).await?;
         if let Some(s) = &ch.slug {
             let sql = format!("SELECT id FROM {} WHERE slug = $1 AND id <> $2", t.table());
@@ -1189,32 +1574,34 @@ mod imp {
         if let Some(s) = ch.status {
             q.push(s.as_str());
         }
-        let updated: Option<i32> = q.scalar_opt(&mut tx).await?;
+        let updated: Option<i32> = q
+            .scalar_opt(&mut tx)
+            .await
+            .map_err(|e| unique_refusal(e, t))?;
         if updated.is_none() {
-            let current: Option<i32> =
-                query(format!("SELECT version FROM {} WHERE id = $1", t.table()))
-                    .bind(id)
-                    .scalar_opt(&mut tx)
-                    .await?;
-            return Err(match current {
-                Some(current) => SaveError::Conflict {
-                    content_type: t.name.clone(),
-                    id,
-                    expected,
-                    current,
-                },
-                None => SaveError::NotFound {
-                    content_type: t.name.clone(),
-                    key: format!("#{id}"),
-                },
-            });
+            // The row is locked: only a hook that changed it gets here.
+            return Err(SaveError::Other(anyhow::anyhow!(
+                "{} #{id} changed during its own save",
+                t.name
+            )));
         }
         write_terms(&mut tx, t, id, &v).await?;
-        let item = fetch(&mut tx, t, &Key::Id(id))
+        let item = fetch(&mut tx, t, &Key::Id(id), false)
             .await?
             .context("updated item vanished")?;
-        revision(&mut tx, &item, item.version, "update", author).await?;
+        revision(&mut tx, &item, item.version, "update", actor).await?;
+        let ev = event(
+            t,
+            id,
+            act,
+            actor,
+            Some(before),
+            Some(as_record(t, &item)),
+            note,
+        );
+        record_event(&mut tx, life, &ev).await?;
         tx.commit().await?;
+        life.run_after(db, ev).await;
         Ok(item)
     }
 
@@ -1223,19 +1610,13 @@ mod imp {
         t: &TypeDef,
         id: i64,
         expected: Option<i32>,
-        author: Option<&str>,
+        actor: &Actor,
     ) -> Result<(), SaveError> {
+        let life = engine_lifecycle::of(db);
         // The row lock is taken first, so the version read here is the one
         // deleted.
         let mut tx = db.begin().await?;
-        query(format!(
-            "SELECT id FROM {} WHERE id = $1 FOR UPDATE",
-            t.table()
-        ))
-        .bind(id)
-        .execute(&mut tx)
-        .await?;
-        let Some(item) = fetch(&mut tx, t, &Key::Id(id)).await? else {
+        let Some(item) = fetch(&mut tx, t, &Key::Id(id), true).await? else {
             return Err(SaveError::NotFound {
                 content_type: t.name.clone(),
                 key: format!("#{id}"),
@@ -1251,6 +1632,19 @@ mod imp {
                 current: item.version,
             });
         }
+        let before = as_record(t, &item);
+        if life.has_before(&t.name, Action::Delete) {
+            let change = engine_lifecycle::Change::new(
+                Action::Delete,
+                &t.name,
+                Some(id),
+                actor.clone(),
+                Some(before.clone()),
+                before.clone(),
+                tx,
+            );
+            tx = life.run_before(change).await?.into_parts().0;
+        }
         sql::DELETE_ITEM_TERMS
             .bind(&t.name)
             .bind(id)
@@ -1260,8 +1654,11 @@ mod imp {
             .bind(id)
             .execute(&mut tx)
             .await?;
-        revision(&mut tx, &item, item.version + 1, "delete", author).await?;
+        revision(&mut tx, &item, item.version + 1, "delete", actor).await?;
+        let ev = event(t, id, Action::Delete, actor, Some(before), None, None);
+        record_event(&mut tx, life, &ev).await?;
         tx.commit().await?;
+        life.run_after(db, ev).await;
         Ok(())
     }
 

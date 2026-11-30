@@ -66,8 +66,11 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     let j = jobs.clone();
     #[cfg(feature = "forms")]
     let forms = engine_forms::FormStore::new(db.clone());
+    let audit = crate::life::audit_config(cfg)?;
+    let cleanup_db = db.clone();
     handlers.register("engine.cleanup", move |_ctx| {
         let j = j.clone();
+        let (audit, db) = (audit.clone(), cleanup_db.clone());
         #[cfg(feature = "forms")]
         let forms = forms.clone();
         async move {
@@ -83,9 +86,24 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
             if n > 0 {
                 eprintln!("jobs: removed {n} finished job(s)");
             }
+            // The audit log's retention (`[audit] retention_days`), and
+            // webhook deliveries a month (the delivery log).
+            let a = engine_lifecycle::audit::prune(&db, &audit).await?;
+            if a > 0 {
+                eprintln!(
+                    "audit: removed {a} entries older than {} days",
+                    audit.retention_days
+                );
+            }
+            engine_webhooks::prune(&db, 30).await?;
             Ok(())
         }
     });
+    // Outbound webhooks (`[[webhooks]]`): the deliveries the lifecycle
+    // queued in each save's transaction.
+    if let Some(w) = engine_webhooks::Webhooks::from_config(&cfg.webhooks)? {
+        engine_webhooks::register(&mut handlers, w, db.clone());
+    }
     // Purges by tag at the CDN after publishing (`[cache.cdn] purge`).
     if let Some(purger) = engine_cdn::from_config(&cfg.cache.cdn)? {
         engine_cdn::register(&mut handlers, purger);

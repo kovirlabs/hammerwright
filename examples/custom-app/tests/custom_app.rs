@@ -194,7 +194,24 @@ fn scenario(db: &str) -> (Server, tempfile::TempDir) {
     // folder's.
     let out = run(db, &["migrate", "--site", s]);
     assert!(out.contains("app/0001_signups"), "{out}");
-    assert!(run(db, &["migrate", "--site", s, "--status"]).contains("site/0001_types_note"));
+    let status = run(db, &["migrate", "--site", s, "--status"]);
+    assert!(status.contains("site/0001_types_note"), "{status}");
+    assert!(
+        status.contains("applied  data   app/0003_signup_source  (can roll back)"),
+        "{status}"
+    );
+    // The last migration (the site folder's) has no down step: refused.
+    let out = Command::new(BIN)
+        .args(["migrate", "rollback", "--site", s])
+        .env("ENGINE_DATABASE_URL", db)
+        .env("ENGINE_SECRET_KEY", SITE_KEY)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && text.contains("site/0001_types_note"),
+        "{text}"
+    );
 
     // The named query renders in a build.
     run(db, &["build", "--site", s]);

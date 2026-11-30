@@ -12,9 +12,9 @@ engine-core = { workspace = true, features = ["auth"] }
 engine-db.workspace = true
 engine-auth.workspace = true
 engine-jobs.workspace = true
+engine-webhooks.workspace = true
 anyhow.workspace = true
 axum = { workspace = true, features = ["form", "query", "json"] }
-hmac = "0.12"
 include_dir.workspace = true
 minijinja.workspace = true
 reqwest.workspace = true

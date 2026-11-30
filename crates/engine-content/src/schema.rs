@@ -46,6 +46,9 @@ pub struct ColumnSnap {
     pub kind: FieldKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// A unique index (`unique = true`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique: bool,
 }
 
 /// The database shape the type files describe.
@@ -70,6 +73,7 @@ pub fn snapshot(reg: &Registry) -> Snapshot {
                                     ColumnSnap {
                                         kind: f.kind,
                                         to: f.to.clone(),
+                                        unique: f.unique,
                                     },
                                 )
                             })
@@ -206,6 +210,16 @@ fn list_index(t: &TypeDef) -> Option<String> {
     ))
 }
 
+/// The index behind `unique = true`.
+fn unique_index(t: &TypeDef, field: &str) -> String {
+    let table = t.table();
+    format!("CREATE UNIQUE INDEX IF NOT EXISTS {table}_{field}_unique ON {table} (\"{field}\");\n")
+}
+
+fn drop_unique_index(t: &TypeDef, field: &str) -> String {
+    format!("DROP INDEX IF EXISTS {}_{field}_unique;\n", t.table())
+}
+
 fn foreign_key(type_name: &str, field: &str, to: &str) -> String {
     let table = table_name(type_name);
     format!(
@@ -226,6 +240,9 @@ pub fn plan(old: &Snapshot, reg: &Registry) -> Result<Plan> {
             None => {
                 p.sql.push(create_table(t));
                 p.summary.push(format!("create type `{}`", t.name));
+                for f in t.columns().filter(|f| f.unique) {
+                    p.sql.push(unique_index(t, &f.name));
+                }
                 for f in t.columns().filter(|f| f.kind == FieldKind::Relation) {
                     fks.push(foreign_key(&t.name, &f.name, f.to.as_deref().unwrap_or("")));
                 }
@@ -252,6 +269,9 @@ pub fn plan(old: &Snapshot, reg: &Registry) -> Result<Plan> {
                                 column_def(f)
                             ));
                             p.summary.push(format!("add `{}.{}`", t.name, f.name));
+                            if f.unique {
+                                p.sql.push(unique_index(t, &f.name));
+                            }
                             if f.kind == FieldKind::Relation {
                                 fks.push(foreign_key(
                                     &t.name,
@@ -269,6 +289,16 @@ pub fn plan(old: &Snapshot, reg: &Registry) -> Result<Plan> {
                             c.kind.as_str(),
                             f.kind.as_str()
                         ),
+                        Some(c) if c.unique != f.unique => {
+                            if f.unique {
+                                p.sql.push(unique_index(t, &f.name));
+                                p.summary.push(format!("unique `{}.{}`", t.name, f.name));
+                            } else {
+                                p.sql.push(drop_unique_index(t, &f.name));
+                                p.summary
+                                    .push(format!("not unique `{}.{}`", t.name, f.name));
+                            }
+                        }
                         Some(_) => {}
                     }
                 }

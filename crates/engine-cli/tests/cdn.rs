@@ -220,7 +220,7 @@ async fn surrogate_keys_and_purge_by_tag() {
             id,
             item.version,
             &engine_content::store::Changes::default().set("title", "Keys, edited"),
-            None,
+            &engine_content::store::Actor::system("test"),
         )
         .await
         .unwrap();

@@ -17,6 +17,7 @@
 
 #[cfg(feature = "api")]
 mod apitokens;
+mod audit;
 mod blocksapi;
 mod content;
 pub mod design;
@@ -34,6 +35,8 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+#[cfg(feature = "jobs")]
+mod webhooks;
 #[cfg(feature = "workflow")]
 pub mod workflow;
 
@@ -380,6 +383,8 @@ impl Admin {
                 review => cfg!(feature = "workflow"),
                 media => self.has_media() && a.can_manage_media(),
                 jobs => self.has_jobs() && a.is_admin(),
+                webhooks => self.has_jobs() && a.is_admin(),
+                audit => a.is_admin(),
                 orders => self.has_orders() && a.is_admin(),
                 api => self.has_api(),
             },
@@ -495,9 +500,15 @@ impl Admin {
         )
     }
 
-    /// Who revisions are attributed to.
-    pub(crate) fn author(s: &Session) -> String {
-        s.user.email.clone()
+    /// Who a change is made by: the signed-in user, with the request's id
+    /// (the audit log's actor; the revision's author).
+    pub(crate) fn actor(s: &Session, headers: &HeaderMap) -> engine_content::store::Actor {
+        engine_content::store::Actor::admin(
+            &s.user.email,
+            engine_content::lifecycle::request_id(
+                headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+            ),
+        )
     }
 }
 
@@ -639,9 +650,10 @@ pub fn router(admin: Admin) -> Router {
         Some(m) => media::routes(r, m.config().max_bytes()),
         None => r,
     };
+    let r = r.route("/admin/audit/", get(audit::list));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
-        jobs::routes(r)
+        jobs::routes(r).route("/admin/webhooks/", get(webhooks::list))
     } else {
         r
     };

@@ -302,6 +302,19 @@ mod server_side {
         dyn Fn(Context, Arc<engine_publish::PublishReport>) -> BoxFuture<Result<()>> + Send + Sync,
     >;
 
+    /// A Rust migration step from a site's function.
+    fn rust_step<F, Fut>(f: F) -> engine_db::migrate::DataFn
+    where
+        F: Fn(engine_db::migrate::DataContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let f = Arc::new(f);
+        Arc::new(move |cx| -> engine_db::migrate::BoxFuture<Result<()>> {
+            let f = f.clone();
+            Box::pin(async move { f(cx).await })
+        })
+    }
+
     /// A seed function of the site (`App::seed`).
     pub(crate) type SeedFn = Arc<dyn Fn(SeedContext) -> SeedFuture + Send + Sync>;
     pub(crate) type SeedFuture = std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -323,6 +336,12 @@ mod server_side {
         /// The site's database (the test's).
         pub fn db(&self) -> &Db {
             &self.db
+        }
+
+        /// The site's models (`App::model`): a factory that saves through
+        /// them gets their validation, hooks and audit log.
+        pub fn models(&self) -> engine_lifecycle::model::Models {
+            engine_lifecycle::model::Models::new(self.db.clone())
         }
 
         /// 1 for the first row this factory builds in a test app, 2 for
@@ -390,6 +409,35 @@ mod server_side {
         /// The site folder.
         pub fn site(&self) -> &Path {
             &self.site
+        }
+
+        /// The site's models (`App::model`), saved through the lifecycle.
+        pub fn models(&self) -> engine_lifecycle::model::Models {
+            engine_lifecycle::model::Models::new(self.db.clone())
+        }
+    }
+
+    /// What an after hook gets (see [`App::after`]).
+    #[derive(Clone)]
+    pub struct AfterContext {
+        db: Db,
+    }
+
+    impl AfterContext {
+        /// The site's database (the change is committed).
+        pub fn db(&self) -> &Db {
+            &self.db
+        }
+
+        /// The site's models.
+        pub fn models(&self) -> engine_lifecycle::model::Models {
+            engine_lifecycle::model::Models::new(self.db.clone())
+        }
+
+        /// The job queue, for work that must not be lost or may be slow.
+        #[cfg(feature = "jobs")]
+        pub fn jobs(&self) -> engine_jobs::Jobs {
+            engine_jobs::Jobs::new(self.db.clone())
         }
     }
 
@@ -477,6 +525,9 @@ mod server_side {
         /// Tags (or `i:<kind>:*`) anyone may follow at `/_engine/live`.
         #[cfg(feature = "realtime")]
         pub(crate) live_public: Vec<String>,
+        /// Validators, hooks and models (`App::validate`, `App::before`,
+        /// `App::after`, `App::model`), attached to the site's pool.
+        pub(crate) lifecycle: engine_lifecycle::Lifecycle,
     }
 
     impl App {
@@ -657,7 +708,10 @@ mod server_side {
         /// like a migration file without `.sql` (`0001_create_signups`)
         /// and recorded as `app/<name>`. Applied by `migrate` after the
         /// engine's migrations and before the site folder's own
-        /// (`migrations/postgres/`, which keep working as before).
+        /// (`migrations/postgres/`, which keep working as before). The
+        /// SQL may end with a `-- migrate:down` part (what `migrate
+        /// rollback` runs) and start with `-- migrate:data` or `-- migrate:batch
+        /// table=... key=... size=...` for a data migration.
         pub fn migration(mut self, name: &str, sql: &str) -> Self {
             if !engine_db::migrate::valid_file_name(&format!("{name}.sql")) {
                 self.errors.push(format!(
@@ -679,10 +733,271 @@ mod server_side {
                     &name[..4]
                 ));
             }
-            self.reg
+            match Migration::parse(format!("app/{name}"), sql) {
+                Ok(m) => self.reg.server.migrations.push(m),
+                Err(e) => self.errors.push(format!("{e:#}")),
+            }
+            // Applied in number order with the Rust ones.
+            self.reg.server.migrations.sort_by(|a, b| a.id.cmp(&b.id));
+            self
+        }
+
+        /// A data migration in Rust, recorded as `app/<name>` in the same
+        /// numbered history as [`App::migration`] (names like
+        /// `0003_backfill_slugs`): run once by `migrate`, in a transaction
+        /// with its record ([`engine_db::migrate::DataContext::tx`]), or in
+        /// batches of a large table, each committed with its progress so an
+        /// interrupted run resumes ([`engine_db::migrate::DataContext::batches`]).
+        /// Without a down step `migrate rollback` refuses it; see
+        /// [`App::data_migration_with_down`].
+        ///
+        /// ```
+        /// use engine_cli::{App, engine_db};
+        ///
+        /// let app = App::new().data_migration("0002_lowercase_emails", |cx| async move {
+        ///     engine_db::query("UPDATE app_signups SET email = lower(email)")
+        ///         .execute(&mut *cx.tx().await)
+        ///         .await?;
+        ///     Ok(())
+        /// });
+        /// app.install().unwrap();
+        /// ```
+        pub fn data_migration<F, Fut>(self, name: &str, up: F) -> Self
+        where
+            F: Fn(engine_db::migrate::DataContext) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<()>> + Send + 'static,
+        {
+            self.data_migration_inner(name, rust_step(up), None)
+        }
+
+        /// [`App::data_migration`] with a down step for `migrate rollback`.
+        pub fn data_migration_with_down<F, Fut, G, Gut>(self, name: &str, up: F, down: G) -> Self
+        where
+            F: Fn(engine_db::migrate::DataContext) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<()>> + Send + 'static,
+            G: Fn(engine_db::migrate::DataContext) -> Gut + Send + Sync + 'static,
+            Gut: Future<Output = Result<()>> + Send + 'static,
+        {
+            self.data_migration_inner(name, rust_step(up), Some(rust_step(down)))
+        }
+
+        fn data_migration_inner(
+            mut self,
+            name: &str,
+            up: engine_db::migrate::DataFn,
+            down: Option<engine_db::migrate::DataFn>,
+        ) -> Self {
+            if !engine_db::migrate::valid_file_name(&format!("{name}.sql")) {
+                self.errors.push(format!(
+                    "data migration `{name}`: names are like `0003_backfill_things` (four \
+                     digits, `_`, lowercase words)"
+                ));
+                return self;
+            }
+            if self
+                .reg
                 .server
                 .migrations
-                .push(Migration::new(format!("app/{name}"), sql));
+                .iter()
+                .any(|m| m.id.get(4..8) == name.get(..4))
+            {
+                self.errors.push(format!(
+                    "data migration `{name}`: another app migration has the number {}",
+                    &name[..4]
+                ));
+            }
+            let mut m = Migration::rust(format!("app/{name}"), up);
+            if let Some(d) = down {
+                m = m.with_down(engine_db::migrate::Step::Rust(d));
+            }
+            self.reg.server.migrations.push(m);
+            // Applied in number order with the SQL ones.
+            self.reg.server.migrations.sort_by(|a, b| a.id.cmp(&b.id));
+            self
+        }
+
+        /// A validator of a content type or model (`*`: all of them), run
+        /// on every create and update wherever it comes from (admin, API,
+        /// console, `engine content`, seeds, fixtures, factories, the
+        /// site's own code), after the field rules of the type file or
+        /// model and the before hooks, with the record as it will be saved.
+        /// Errors it adds are shown on their field in the admin (`_`: at
+        /// the top) and returned per field by the API; nothing is saved.
+        ///
+        /// ```
+        /// use engine_cli::App;
+        ///
+        /// App::new().validate("event", |r, errors| {
+        ///     if r.text("title").is_some_and(|t| t.contains("TODO")) {
+        ///         errors.push("title", "still says TODO");
+        ///     }
+        /// })
+        /// .install()
+        /// .unwrap();
+        /// ```
+        pub fn validate<F>(mut self, ty: &str, f: F) -> Self
+        where
+            F: Fn(&engine_lifecycle::Record<'_>, &mut engine_lifecycle::FieldErrors)
+                + Send
+                + Sync
+                + 'static,
+        {
+            self.reg.server.lifecycle.validate(ty, Arc::new(f));
+            self
+        }
+
+        /// A hook before `actions` on a content type or model (`*`: all),
+        /// inside the save's transaction: it gets the [`Change`] (values as
+        /// they will be saved, the row before, the transaction) and returns
+        /// it, possibly with values changed ([`Change::set`], checked
+        /// again with the field's rules), or refuses the save with a field
+        /// error ([`Change::reject`]). Hooks run in registration order; the
+        /// first error stops the save and rolls everything back. A type
+        /// with no hook for an action pays nothing for this.
+        ///
+        /// [`Change`]: engine_lifecycle::Change
+        /// [`Change::set`]: engine_lifecycle::Change::set
+        /// [`Change::reject`]: engine_lifecycle::Change::reject
+        ///
+        /// ```
+        /// use engine_cli::App;
+        /// use engine_cli::lifecycle::Action;
+        ///
+        /// App::new().before("note", &[Action::Create, Action::Update], |mut ch| async move {
+        ///     if let Some(t) = ch.text("title").map(str::trim).map(str::to_string) {
+        ///         ch.set("title", t);
+        ///     }
+        ///     if ch.text("title") == Some("forbidden") {
+        ///         return Err(ch.reject("title", "is not allowed"));
+        ///     }
+        ///     Ok(ch)
+        /// })
+        /// .install()
+        /// .unwrap();
+        /// ```
+        pub fn before<F, Fut>(
+            mut self,
+            ty: &str,
+            actions: &[engine_lifecycle::Action],
+            f: F,
+        ) -> Self
+        where
+            F: Fn(engine_lifecycle::Change) -> Fut + Send + Sync + 'static,
+            Fut: Future<
+                    Output = std::result::Result<
+                        engine_lifecycle::Change,
+                        engine_lifecycle::HookError,
+                    >,
+                > + Send
+                + 'static,
+        {
+            if actions.is_empty() {
+                self.errors
+                    .push(format!("before hook on `{ty}`: name at least one action"));
+            }
+            let f = Arc::new(f);
+            self.reg.server.lifecycle.before(
+                ty,
+                actions,
+                Arc::new(move |ch| {
+                    let f = f.clone();
+                    Box::pin(async move { f(ch).await })
+                }),
+            );
+            self
+        }
+
+        /// A hook after `actions` on a content type or model (`*`: all)
+        /// were committed, in registration order, with the
+        /// [`engine_lifecycle::Event`] (the row before and after, who, the
+        /// action). It runs in the process that saved, before the save
+        /// returns; an error is printed and the save stands. Work that must
+        /// not be lost (or is slow) belongs in a job: queue one here, or
+        /// use [`App::after_job`], which queues it in the save's own
+        /// transaction.
+        pub fn after<F, Fut>(mut self, ty: &str, actions: &[engine_lifecycle::Action], f: F) -> Self
+        where
+            F: Fn(AfterContext, Arc<engine_lifecycle::Event>) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<()>> + Send + 'static,
+        {
+            if actions.is_empty() {
+                self.errors
+                    .push(format!("after hook on `{ty}`: name at least one action"));
+            }
+            let f = Arc::new(f);
+            self.reg.server.lifecycle.after(
+                ty,
+                actions,
+                Arc::new(move |db, ev| {
+                    let f = f.clone();
+                    Box::pin(async move { f(AfterContext { db }, ev).await })
+                }),
+            );
+            self
+        }
+
+        /// After `actions` on a content type or model (`*`: all), queue a
+        /// job of `kind` (registered with [`App::job`]) in the save's own
+        /// transaction, with the event as its payload (`{"event":
+        /// "content.note.publish", "object": ..., "data": ..., "changes":
+        /// ...}`, secrets redacted): committed with the change, never
+        /// lost, retried by the queue.
+        #[cfg(feature = "jobs")]
+        pub fn after_job(
+            mut self,
+            ty: &str,
+            actions: &[engine_lifecycle::Action],
+            kind: &str,
+        ) -> Self {
+            if !engine_jobs::valid_kind(kind) {
+                self.errors
+                    .push(format!("after_job `{kind}`: not a job kind"));
+            }
+            let (ty, actions, kind) = (ty.to_string(), actions.to_vec(), kind.to_string());
+            self.reg.server.lifecycle.sink(Arc::new(move |tx, ev| {
+                let wanted = (ty == "*" || ty == ev.object_type) && actions.contains(&ev.action);
+                let kind = kind.clone();
+                Box::pin(async move {
+                    if wanted {
+                        engine_jobs::Jobs::enqueue_in(
+                            tx,
+                            &kind,
+                            engine_webhooks::body(ev),
+                            &engine_jobs::Enqueue::default(),
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                })
+            }));
+            self
+        }
+
+        /// An app model: rows of the site crate's own `table` saved through
+        /// the lifecycle with [`engine_lifecycle::model::Models`]
+        /// (`cx.models().create("signup", json!({...}), &actor)`): its
+        /// field rules, hooks, validators, the audit log and webhooks
+        /// (`model.<name>.<action>`), as for content items.
+        ///
+        /// ```
+        /// use engine_cli::App;
+        /// use engine_cli::lifecycle::{Rules, model::Model};
+        ///
+        /// App::new().model(
+        ///     Model::new("signup", "app_signups")
+        ///         .field("email", Rules::new().required().max_length(200).unique()),
+        /// )
+        /// .install()
+        /// .unwrap();
+        /// ```
+        pub fn model(mut self, m: engine_lifecycle::model::Model) -> Self {
+            if let Err(e) = m.well_formed() {
+                self.errors.push(e);
+            } else if self.reg.server.lifecycle.find_model(&m.name).is_some() {
+                self.errors
+                    .push(format!("model `{}` is registered twice", m.name));
+            }
+            self.reg.server.lifecycle.model(m);
             self
         }
 
@@ -820,6 +1135,19 @@ mod server_side {
         pub mailer: Option<engine_mail::Mailer>,
     }
 
+    #[cfg(feature = "jobs")]
+    impl JobContext {
+        /// The site's models (`App::model`).
+        pub fn models(&self) -> engine_lifecycle::model::Models {
+            engine_lifecycle::model::Models::new(self.db.clone())
+        }
+
+        /// Who this job's changes are by, for the audit log: the job's kind.
+        pub fn actor(&self) -> engine_lifecycle::Actor {
+            engine_lifecycle::Actor::job(&self.job.kind)
+        }
+    }
+
     #[cfg(all(feature = "jobs", feature = "realtime"))]
     impl JobContext {
         /// Send an event to the live regions and streams following `tags`
@@ -931,6 +1259,12 @@ mod server_side {
         /// database handled as for the engine's own queries).
         pub fn db(&self) -> &Db {
             &self.0.db
+        }
+
+        /// The site's models (`App::model`), saved through the lifecycle
+        /// (rules, hooks, the audit log, webhooks).
+        pub fn models(&self) -> engine_lifecycle::model::Models {
+            engine_lifecycle::model::Models::new(self.0.db.clone())
         }
 
         /// The site folder.

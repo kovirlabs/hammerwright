@@ -1,0 +1,371 @@
+//! The audit log: who did what to which object, when, with the fields that
+//! changed. Rows are written in the transaction of the change ([`write`]),
+//! so a change and its record commit or vanish together; the table refuses
+//! updates and deletes (a trigger) except the retention prune ([`prune`]).
+
+use engine_db::{Db, Timestamp, Tx};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json, json};
+
+use crate::{Event, sql};
+
+/// Longest value kept per field, in characters (a long Markdown body is
+/// kept by its revision; the log keeps the start).
+pub const MAX_VALUE_CHARS: usize = 2000;
+
+/// What replaces a secret's value.
+pub const REDACTED: &str = "[redacted]";
+
+/// Field names that are secrets wherever they appear.
+const SECRET_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "private_key",
+    "credential",
+    "otp",
+    "totp",
+];
+
+/// Whether `field` is a secret: declared `sensitive`, or named like one
+/// (`password`, `password_hash`, `api_token`...).
+pub fn is_secret(field: &str, sensitive: &[String]) -> bool {
+    let f = field.to_ascii_lowercase();
+    sensitive.iter().any(|s| s == field)
+        || SECRET_WORDS.iter().any(|w| {
+            f == *w
+                || f.starts_with(&format!("{w}_"))
+                || f.ends_with(&format!("_{w}"))
+                || f.contains(&format!("_{w}_"))
+        })
+}
+
+/// `row` with secrets replaced by [`REDACTED`] and long values cut.
+pub fn redacted(row: &Map<String, Json>, sensitive: &[String]) -> Map<String, Json> {
+    row.iter()
+        .map(|(k, v)| {
+            let v = if is_secret(k, sensitive) {
+                Json::String(REDACTED.into())
+            } else {
+                v.clone()
+            };
+            (k.clone(), v)
+        })
+        .collect()
+}
+
+fn kept(field: &str, v: &Json, sensitive: &[String]) -> Json {
+    if is_secret(field, sensitive) {
+        return Json::String(REDACTED.into());
+    }
+    match v {
+        Json::String(s) if s.chars().count() > MAX_VALUE_CHARS => {
+            let cut: String = s.chars().take(MAX_VALUE_CHARS).collect();
+            Json::String(format!("{cut}…"))
+        }
+        Json::Array(_) | Json::Object(_) => {
+            let text = v.to_string();
+            if text.len() > MAX_VALUE_CHARS * 4 {
+                json!({ "truncated": true, "bytes": text.len() })
+            } else {
+                v.clone()
+            }
+        }
+        _ => v.clone(),
+    }
+}
+
+/// The fields that differ between `before` and `after`:
+/// `{"field": {"from": .., "to": ..}}` (`from` missing when creating, `to`
+/// when deleting), secrets redacted (the change is recorded, not the value).
+pub fn diff(
+    before: Option<&Map<String, Json>>,
+    after: Option<&Map<String, Json>>,
+    sensitive: &[String],
+) -> Map<String, Json> {
+    let empty = Map::new();
+    let (b, a) = (before.unwrap_or(&empty), after.unwrap_or(&empty));
+    let mut keys: Vec<&String> = b.keys().chain(a.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut out = Map::new();
+    for k in keys {
+        let (x, y) = (b.get(k), a.get(k));
+        let same = match (x, y) {
+            (Some(x), Some(y)) => x == y,
+            (None, Some(Json::Null)) | (Some(Json::Null), None) => true,
+            _ => false,
+        };
+        if same {
+            continue;
+        }
+        let mut entry = Map::new();
+        if before.is_some() {
+            entry.insert("from".into(), kept(k, x.unwrap_or(&Json::Null), sensitive));
+        }
+        if after.is_some() {
+            entry.insert("to".into(), kept(k, y.unwrap_or(&Json::Null), sensitive));
+        }
+        out.insert(k.clone(), Json::Object(entry));
+    }
+    out
+}
+
+/// Record `ev` in the log, in the change's transaction.
+pub async fn write(tx: &mut Tx, ev: &Event) -> anyhow::Result<()> {
+    sql::INSERT_AUDIT
+        .bind(ev.actor.kind.as_str())
+        .bind(ev.actor.name.as_deref())
+        .bind(ev.actor.request_id.as_deref())
+        .bind(ev.action.as_str())
+        .bind(ev.source)
+        .bind(ev.object_type.as_str())
+        .bind(ev.object_id.as_str())
+        .bind(Json::Object(ev.changes()))
+        .bind(ev.note.as_deref())
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// One row of the log.
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    pub id: i64,
+    pub at: String,
+    pub actor_kind: String,
+    pub actor: Option<String>,
+    pub request_id: Option<String>,
+    pub action: String,
+    pub source: String,
+    pub object_type: String,
+    pub object_id: String,
+    pub changes: Json,
+    pub note: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct EntryRow {
+    id: i64,
+    at: Timestamp,
+    actor_kind: String,
+    actor: Option<String>,
+    request_id: Option<String>,
+    action: String,
+    source: String,
+    object_type: String,
+    object_id: String,
+    changes: sqlx::types::Json<Json>,
+    note: Option<String>,
+}
+
+/// What to show of the log; empty filters match everything.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Filter {
+    /// `admin`, `api`, `console`...
+    #[serde(default)]
+    pub actor_kind: Option<String>,
+    /// Part of the actor's name (an email), ignoring case.
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub object_type: Option<String>,
+    #[serde(default)]
+    pub object_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// From this day (`YYYY-MM-DD`, UTC), inclusive.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Up to this day, inclusive.
+    #[serde(default)]
+    pub until: Option<String>,
+}
+
+impl Filter {
+    fn clean(v: &Option<String>) -> Option<String> {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    fn day(v: &Option<String>) -> anyhow::Result<Option<String>> {
+        match Self::clean(v) {
+            None => Ok(None),
+            Some(d) if is_day(&d) => Ok(Some(d)),
+            Some(d) => anyhow::bail!("`{d}` is not a date (YYYY-MM-DD)"),
+        }
+    }
+}
+
+fn is_day(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+/// The newest entries matching `f`, `limit` from `offset`, and how many
+/// match in all. A bad date is an error.
+pub async fn list(
+    db: &Db,
+    f: &Filter,
+    limit: i64,
+    offset: i64,
+) -> anyhow::Result<(Vec<Entry>, i64)> {
+    let like = Filter::clean(&f.actor).map(|a| {
+        format!(
+            "%{}%",
+            a.to_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
+    });
+    let args = |q: &'static engine_db::Sql| -> anyhow::Result<engine_db::Query<'static>> {
+        Ok(q.bind(Filter::clean(&f.actor_kind))
+            .bind(like.clone())
+            .bind(Filter::clean(&f.action))
+            .bind(Filter::clean(&f.object_type))
+            .bind(Filter::clean(&f.object_id))
+            .bind(Filter::clean(&f.request_id))
+            .bind(Filter::day(&f.since)?)
+            .bind(Filter::day(&f.until)?))
+    };
+    let total: i64 = args(&sql::COUNT_AUDIT)?.scalar(db).await?;
+    let rows: Vec<EntryRow> = args(&sql::LIST_AUDIT)?
+        .bind(limit.clamp(1, 500))
+        .bind(offset.max(0))
+        .fetch_all(db)
+        .await?;
+    Ok((
+        rows.into_iter()
+            .map(|r| Entry {
+                id: r.id,
+                at: r.at.iso(),
+                actor_kind: r.actor_kind,
+                actor: r.actor,
+                request_id: r.request_id,
+                action: r.action,
+                source: r.source,
+                object_type: r.object_type,
+                object_id: r.object_id,
+                changes: r.changes.0,
+                note: r.note,
+            })
+            .collect(),
+        total,
+    ))
+}
+
+/// `[audit]` in site.toml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditConfig {
+    /// Entries older than this many days are removed by the hourly cleanup
+    /// job (with `jobs`) or `engine audit prune`; 0 keeps them forever.
+    #[serde(default = "default_retention")]
+    pub retention_days: u32,
+}
+
+fn default_retention() -> u32 {
+    365
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        AuditConfig {
+            retention_days: default_retention(),
+        }
+    }
+}
+
+impl AuditConfig {
+    pub fn from_site(t: Option<&toml::Table>) -> anyhow::Result<AuditConfig> {
+        match t {
+            None => Ok(AuditConfig::default()),
+            Some(t) => Ok(t
+                .clone()
+                .try_into()
+                .map_err(|e| anyhow::anyhow!("[audit] {e}"))?),
+        }
+    }
+}
+
+/// Remove entries older than the retention (none when it is 0). Returns
+/// how many.
+pub async fn prune(db: &Db, cfg: &AuditConfig) -> anyhow::Result<u64> {
+    if cfg.retention_days == 0 {
+        return Ok(0);
+    }
+    let mut tx = db.begin().await?;
+    engine_db::query("SET LOCAL engine.audit_prune = 'on'")
+        .execute(&mut tx)
+        .await?;
+    let n = sql::PRUNE_AUDIT
+        .bind(cfg.retention_days as i64)
+        .execute(&mut tx)
+        .await?;
+    tx.commit().await?;
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_are_redacted_by_name_and_declaration() {
+        for s in [
+            "password",
+            "password_hash",
+            "api_token",
+            "token",
+            "x_secret_y",
+            "totp",
+        ] {
+            assert!(is_secret(s, &[]), "{s}");
+        }
+        for s in ["title", "tokens_used", "passage", "notes", "secretary"] {
+            assert!(!is_secret(s, &[]), "{s}");
+        }
+        assert!(is_secret("pin", &["pin".into()]));
+        let before = json!({"title": "a", "password": "old", "n": 1, "gone": null})
+            .as_object()
+            .cloned()
+            .unwrap();
+        let after = json!({"title": "b", "password": "new", "n": 1})
+            .as_object()
+            .cloned()
+            .unwrap();
+        let d = diff(Some(&before), Some(&after), &[]);
+        assert_eq!(
+            Json::Object(d),
+            json!({
+                "title": {"from": "a", "to": "b"},
+                "password": {"from": REDACTED, "to": REDACTED},
+            })
+        );
+        let created = diff(None, Some(&after), &["n".into()]);
+        assert_eq!(created["n"], json!({"to": REDACTED}));
+        assert!(!created["title"].as_object().unwrap().contains_key("from"));
+        let long = json!({"body": "x".repeat(MAX_VALUE_CHARS + 10)})
+            .as_object()
+            .cloned()
+            .unwrap();
+        let d = diff(None, Some(&long), &[]);
+        assert_eq!(
+            d["body"]["to"].as_str().unwrap().chars().count(),
+            MAX_VALUE_CHARS + 1
+        );
+    }
+}

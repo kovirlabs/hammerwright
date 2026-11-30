@@ -471,6 +471,8 @@ impl Draft {
                 kind,
                 required: r.required,
                 min_length: None,
+                pattern: None,
+                pattern_message: None,
                 max_length: num(&r.max_length, &format!("field {}: longest", i + 1))?
                     .map(|n| n as usize),
                 min: None,

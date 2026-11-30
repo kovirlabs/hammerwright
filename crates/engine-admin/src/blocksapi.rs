@@ -285,7 +285,13 @@ pub(crate) async fn put_blocks(
     let ch = Changes::default().set(&field, blocks);
     match a
         .store()
-        .update(&t.name, id, version, &ch, Some(&crate::Admin::author(&s)))
+        .update(
+            &t.name,
+            id,
+            version,
+            &ch,
+            &crate::Admin::actor(&s, &headers),
+        )
         .await
     {
         Ok(item) => json_response(

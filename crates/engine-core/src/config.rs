@@ -79,6 +79,32 @@ pub enum ConfigError {
     },
 }
 
+/// Refuse a setting of `section` whose name looks like a secret (`token`,
+/// `secret`, `password`...), by its name only: the value is never shown
+/// (a parse error would print the line, value and all). `allowed` are the
+/// names that only *name* an environment variable (`token_env`); `hint`
+/// says where the secret goes instead.
+pub fn refuse_secret_settings(
+    section: &str,
+    t: &toml::Table,
+    allowed: &[&str],
+    hint: &str,
+) -> Result<(), String> {
+    for k in t.keys() {
+        let secret = !allowed.contains(&k.as_str())
+            && ["token", "secret", "password", "credential", "api_key"]
+                .iter()
+                .any(|s| k.contains(s))
+            || k == "key";
+        if secret {
+            return Err(format!(
+                "{section} `{k}`: secrets never go in site.toml; {hint}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteConfig {
@@ -128,6 +154,12 @@ pub struct SiteConfig {
     /// `[payments]`, parsed by engine-payments (`payments` feature).
     #[serde(default, skip_serializing)]
     pub payments: Option<toml::Table>,
+    /// `[audit]`, parsed by engine-lifecycle (any database feature).
+    #[serde(default, skip_serializing)]
+    pub audit: Option<toml::Table>,
+    /// `[[webhooks]]`: outbound webhooks, parsed by engine-webhooks (`jobs`).
+    #[serde(default, skip_serializing)]
+    pub webhooks: Vec<toml::Table>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

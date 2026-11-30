@@ -28,14 +28,21 @@ pub mod values;
 
 use engine_db::Migration;
 
+/// The model lifecycle the store runs every save through (validation
+/// rules, hooks, the audit log, sinks), re-exported for the crates that
+/// call the store.
+pub use engine_lifecycle as lifecycle;
 pub use render::ContentSite;
 pub use site::ContentApp;
 pub use store::{Changes, Item, Key, ListQuery, SaveError, Status, Store};
 pub use types::Registry;
 
 /// The `content` feature's own schema (revisions, terms, change log).
+/// The content tables, after the lifecycle's (the audit log every save
+/// writes to).
 pub fn migrations() -> Vec<Migration> {
-    vec![
+    let mut all = engine_lifecycle::migrations();
+    all.extend([
         Migration::new(
             "content/0001_base",
             include_str!("../migrations/postgres/0001_base.sql"),
@@ -44,5 +51,6 @@ pub fn migrations() -> Vec<Migration> {
             "content/0002_term_index",
             include_str!("../migrations/postgres/0002_term_index.sql"),
         ),
-    ]
+    ]);
+    all
 }

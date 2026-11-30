@@ -183,8 +183,15 @@ impl Caller {
         tokens::can(&self.access, &self.token, ty, a)
     }
 
-    fn author(&self) -> String {
-        format!("{} (API token {}…)", self.user.email, self.token.prefix)
+    /// Who a change is made by (the audit log's actor, the revision's
+    /// author), with the request's id.
+    fn actor(&self, headers: &HeaderMap) -> engine_content::store::Actor {
+        engine_content::store::Actor::api(
+            format!("{} (API token {}…)", self.user.email, self.token.prefix),
+            engine_content::lifecycle::request_id(
+                headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+            ),
+        )
     }
 }
 
@@ -561,9 +568,13 @@ fn changes(c: &Caller, t: &TypeDef, b: Body, a: Action) -> Result<Changes, ApiEr
 fn save_error(e: SaveError) -> ApiError {
     match e {
         SaveError::Invalid(errs) => {
+            // `fields`: the first message per field; `errors`: every one,
+            // in order (a field can break several rules).
             let mut fields = Map::new();
+            let mut list = Vec::new();
             for (k, v) in errs.0 {
-                fields.insert(k, json!(v));
+                list.push(json!({ "field": k, "message": v }));
+                fields.entry(k).or_insert(json!(v));
             }
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -571,6 +582,7 @@ fn save_error(e: SaveError) -> ApiError {
                 "Some values were not accepted. Nothing was saved.",
             )
             .with("fields", Json::Object(fields))
+            .with("errors", Json::Array(list))
         }
         SaveError::Conflict {
             expected, current, ..
@@ -602,7 +614,7 @@ async fn create(
     let item = api
         .inner
         .store
-        .create(&t.name, &ch, Some(&c.author()))
+        .create(&t.name, &ch, &c.actor(&headers))
         .await
         .map_err(save_error)?;
     let mut r = with_etag(
@@ -631,7 +643,7 @@ async fn update(
     let saved = api
         .inner
         .store
-        .update(&t.name, item.id, expected, &ch, Some(&c.author()))
+        .update(&t.name, item.id, expected, &ch, &c.actor(&headers))
         .await
         .map_err(save_error)?;
     Ok(with_etag(
@@ -658,7 +670,7 @@ async fn delete(
     let item = find(&api, &t, &key).await?;
     api.inner
         .store
-        .delete(&t.name, item.id, Some(expected), Some(&c.author()))
+        .delete(&t.name, item.id, Some(expected), &c.actor(&headers))
         .await
         .map_err(save_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -703,6 +715,29 @@ pub fn readable_types(store: &Store, access: &Access) -> BTreeMap<String, String
 #[cfg(test)]
 mod error_tests {
     use super::*;
+
+    #[test]
+    fn invalid_saves_answer_every_field_error() {
+        let mut errs = engine_content::value::ValidationErrors::default();
+        errs.push("code", "must match the pattern [A-Z]{2}");
+        errs.push("code", "is already used by another event");
+        errs.push("ends_on", "must be after `starts_on`");
+        let e = save_error(SaveError::Invalid(errs));
+        assert_eq!(e.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(e.code, "invalid");
+        assert_eq!(
+            e.extra["fields"],
+            json!({
+                "code": "must match the pattern [A-Z]{2}",
+                "ends_on": "must be after `starts_on`",
+            })
+        );
+        assert_eq!(e.extra["errors"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            e.extra["errors"][1],
+            json!({ "field": "code", "message": "is already used by another event" })
+        );
+    }
 
     #[test]
     fn a_database_failure_in_a_query_is_not_quoted() {

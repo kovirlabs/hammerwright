@@ -35,6 +35,8 @@ fn catalogue() -> Vec<&'static Sql> {
         engine_search::sql::ALL,
         engine_api::sql::ALL,
         engine_realtime::sql::ALL,
+        engine_lifecycle::sql::ALL,
+        engine_webhooks::sql::ALL,
     ] {
         v.extend(list.iter().copied());
     }
@@ -51,6 +53,7 @@ fn all_migrations() -> Vec<engine_db::Migration> {
     all.extend(engine_admin::workflow_migrations());
     all.extend(engine_forms::migrations());
     all.extend(engine_jobs::migrations());
+    all.extend(engine_webhooks::migrations());
     all.extend(engine_media::migrations());
     all.extend(engine_search::migrations());
     all.extend(engine_api::migrations());
