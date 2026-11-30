@@ -4967,3 +4967,7 @@ The owner: the admin sign-in and admin panel "are like the space capsule". They 
 - **Shell access:** `engine control` and a break-glass one-time link from a host shell work with the database down.
 - **The levers:** recorded in the v0.9 "Compartments" block. Those for later milestones join as they land.
 - **Manual over automatic:** operators can pause the automation, and automation never undoes an operator's change while it is paused.
+
+### Names and vocabulary: forged in a flight-grade craft (owner, 2026-11-29)
+
+The owner considered a space-themed name and decided to keep Hammerwright, with the space idea in the vocabulary instead. Hammerwright is "the place the web is forged, but it's done in a spaceship Ingotyard". The product is durable, and it is forged with and within a highly resilient and predictable craft. The spec's "Names and vocabulary" section sets the rule: forge words for making, flight words for running and safety, used only where the analogy is exact, each with its plain meaning first. Reasons for not renaming: crowded space names (Rocket, Apollo, Gemini, Artemis, Astro's "Houston"); a third rename after the repo and crates.io changes; and the reputation comes from behaviour, not the name.

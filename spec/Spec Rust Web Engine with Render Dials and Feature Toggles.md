@@ -58,6 +58,27 @@ Features are Cargo features, and each one adds routes, tables and admin screens 
 
 Presets bundle common sets: `static` (core only), `cms` (content, publish, admin, workflow, media), `app` (cms plus auth, roles, forms, jobs, mail, api, realtime).
 
+## Names and vocabulary
+
+Decided 2026-11-29. Hammerwright is where the web is forged; Ingotyard is the craft it is forged in, a highly resilient and predictable one, like a spacecraft. The product is durable because it is made in, and run by, a system that behaves like flight software.
+
+- **Forge words for making:**
+  - Hammerwright (the engine) and its work: building, publishing, templates, components ("forged" output).
+  - The brand stays in this register; no space names for products or crates.
+- **Flight words for running and safety:**
+  - Ingotyard (the stack) and the operating side use them, where the analogy is exact:
+    - compartments (features that fail alone);
+    - the control room (operator sign-in and levers);
+    - manual override (pausing automation);
+    - break-glass (emergency access);
+    - preflight (the checks before a deploy: `engine doctor`, TagCheck, the speed guard);
+    - go/no-go (release gates);
+    - telemetry (health and metrics);
+    - the flight recorder (the audit log);
+    - abort modes (read-only and published-files-only).
+  - The docs page "Built like flight software" explains them.
+- **Plain first:** every term is introduced with its plain meaning ("the control room, the admin's operator panel") and command names stay plain. Use a metaphor only where it explains; never rename a plain thing just to fit the theme.
+
 ## Architecture
 
 - **Language and runtime:** Rust stable, `tokio`, `axum` for HTTP.
