@@ -149,31 +149,39 @@ if (postsFile) {
   const lines = readFileSync(postsFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
   for (const line of lines) {
     const [path, formPage, fieldsRaw = ""] = line.split(/\s+/);
-    const formHtml = await (await context.request.get(new URL(formPage, base).href)).text();
-    const csrf = (formHtml.match(/name="_csrf" value="([^"]+)"/) ?? [])[1] ?? "";
-    const multipart = fieldsRaw.startsWith("multipart:");
-    const params = new URLSearchParams(multipart ? fieldsRaw.slice("multipart:".length) : fieldsRaw);
-    params.append("_csrf", csrf);
-    const url = new URL(path, base).href;
-    let res;
-    if (multipart) {
-      const data = {};
-      for (const [k, v] of params) data[k] = v;
-      res = await context.request.post(url, { multipart: data, headers: { origin: new URL(base).origin } });
-    } else {
-      res = await context.request.post(url, {
-        data: params.toString(),
-        headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(base).origin },
-      });
+    // Posted from a page of the signed-in browser, as the form would be
+    // (its session cookie, its Origin), with the page's CSRF token.
+    const poster = await context.newPage();
+    await poster.goto(new URL(formPage, base).href, { waitUntil: "load" });
+    const res = await poster.evaluate(
+      async ({ url, fieldsRaw }) => {
+        const multipart = fieldsRaw.startsWith("multipart:");
+        const params = new URLSearchParams(multipart ? fieldsRaw.slice("multipart:".length) : fieldsRaw);
+        params.append("_csrf", document.querySelector('input[name="_csrf"]')?.value ?? "");
+        let body = params;
+        if (multipart) {
+          body = new FormData();
+          for (const [k, v] of params) body.append(k, v);
+        }
+        const r = await fetch(url, { method: "POST", body, credentials: "same-origin" });
+        return { status: r.status, type: r.headers.get("content-type") ?? "", text: await r.text() };
+      },
+      { url: new URL(path, base).href, fieldsRaw },
+    );
+    await poster.close();
+    if (!res.type.startsWith("text/html")) {
+      console.log(`${path} (posted): not an HTML answer (${res.status} ${res.type})`);
+      failures++;
+      continue;
     }
-    const type = res.headers()["content-type"] ?? "";
-    if (!type.startsWith("text/html")) {
-      console.log(`${path} (posted): not an HTML answer (${res.status()} ${type})`);
+    // It must be the answer to the post, not a sign-in page.
+    if (/<h1>Sign in<\/h1>|Form expired/.test(res.text)) {
+      console.log(`${path} (posted): answered with a sign-in or expired-form page (${res.status})`);
       failures++;
       continue;
     }
     checked++;
-    const html = await res.text();
+    const html = res.text;
     if (save) {
       const file = join(save, "posted", path.replace(/^\//, ""), `${checked}.html`);
       mkdirSync(dirname(file), { recursive: true });
