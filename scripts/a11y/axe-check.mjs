@@ -4,7 +4,7 @@
 //
 //   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
 //        [--login email --password-env VAR] [--control-link URL]
-//        [--crawl /admin/] [--save dir]
+//        [--crawl /admin/] [--save dir] [--posts posts.txt]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
@@ -33,6 +33,11 @@ const passwordEnv = opt("--password-env");
 const crawl = opt("--crawl");
 const controlLink = opt("--control-link");
 const save = opt("--save");
+// Pages that answer a form post (a bulk action's result, an import's
+// report): `<path> <form page> <fields>` per line, the fields as
+// `a=1&b=2`, or `multipart:a=1&b=2` for a multipart form. The form page
+// gives the CSRF token; the answer is checked like any page.
+const postsFile = opt("--posts");
 const maxPages = Number(opt("--max") ?? 60);
 if (!base || !pathsFile) {
   console.error("usage: axe-check.mjs --base URL --paths FILE [...]");
@@ -138,6 +143,59 @@ while (queue.length && checked < maxPages) {
       }
     }
     await page.close();
+  }
+}
+if (postsFile) {
+  const lines = readFileSync(postsFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    const [path, formPage, fieldsRaw = ""] = line.split(/\s+/);
+    const formHtml = await (await context.request.get(new URL(formPage, base).href)).text();
+    const csrf = (formHtml.match(/name="_csrf" value="([^"]+)"/) ?? [])[1] ?? "";
+    const multipart = fieldsRaw.startsWith("multipart:");
+    const params = new URLSearchParams(multipart ? fieldsRaw.slice("multipart:".length) : fieldsRaw);
+    params.append("_csrf", csrf);
+    const url = new URL(path, base).href;
+    let res;
+    if (multipart) {
+      const data = {};
+      for (const [k, v] of params) data[k] = v;
+      res = await context.request.post(url, { multipart: data, headers: { origin: new URL(base).origin } });
+    } else {
+      res = await context.request.post(url, {
+        data: params.toString(),
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(base).origin },
+      });
+    }
+    const type = res.headers()["content-type"] ?? "";
+    if (!type.startsWith("text/html")) {
+      console.log(`${path} (posted): not an HTML answer (${res.status()} ${type})`);
+      failures++;
+      continue;
+    }
+    checked++;
+    const html = await res.text();
+    if (save) {
+      const file = join(save, "posted", path.replace(/^\//, ""), `${checked}.html`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, html);
+    }
+    for (const view of VIEWS) {
+      const page = await context.newPage({});
+      await page.setViewportSize(view.viewport);
+      await page.emulateMedia({ colorScheme: view.colorScheme });
+      // At the site's address, so its styles and scripts load.
+      await page.goto(new URL("/admin/", base).href, { waitUntil: "load" });
+      await page.setContent(html, { waitUntil: "load" });
+      await page.waitForTimeout(150);
+      const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+      for (const v of result.violations) {
+        failures += v.nodes.length;
+        console.log(`${path} (posted) [${view.name}] ${v.impact ?? ""} ${v.id}: ${v.help}`);
+        const targets = v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ");
+        console.log(`    ${v.nodes.length} node(s): ${targets}`);
+      }
+      await page.close();
+    }
   }
 }
 await browser.close();

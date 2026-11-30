@@ -6,7 +6,11 @@
 # endpoint and every other feature must keep working, the broken one must
 # answer "temporarily unavailable", and it must recover on its own once
 # the fault is removed. Also: a feature that cannot start leaves the rest
-# running, and a stuck compartment holds its pool share and no more.
+# running, and a stuck compartment holds its pool share and no more. And
+# `sharing` (feeds, the sitemap, social cards, the redirect file: written
+# at publish, not per request): broken with each fault, a publish still
+# writes its pages and each of those files keeps its last good copy
+# (tests/sharing.rs).
 #
 #   scripts/check-compartments.sh       # against wrought-test-postgres (55432)
 #
@@ -34,5 +38,5 @@ cargo test -q -p engine-db --test shares
 # Start degraded, then every compartment with every fault.
 env -u ENGINE_PAYMENTS_FAKE cargo test -q -p engine-cli \
   --features app,payments,testing,fault-injection \
-  --test compartments_start --test compartments -- --nocapture
+  --test compartments_start --test compartments --test sharing -- --nocapture
 echo "check-compartments: every compartment failed alone and recovered"

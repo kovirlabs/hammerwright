@@ -39,6 +39,11 @@ Each one, with what it covers and its priority (1 is the highest):
   Priority 6.
 - **mail**: sending email (`mail.send` jobs). Priority 6.
 - **webhooks**: outbound webhooks (`engine.webhook` jobs). Priority 6.
+- **sharing**: the files a publish writes beside its pages: feeds, the
+  sitemap, social cards and the redirect file ([SEO and
+  sharing](/docs/seo/)). Not a request: while it is degraded, a publish
+  still writes every page and these files keep their last good copies.
+  Priority 6.
 
 Priority 1 is published files and [the control room](/docs/control-room/)
 (the operators' panel). Nothing else may use it. Only the

@@ -9,6 +9,54 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- The contrib set (docs: "Lists, bulk actions and CSV", "Redirects"):
+  - **Feeds:** Atom or RSS of a content type or a named query, as a
+    route with `[routes.feed]`; published files, rewritten whenever what
+    they list changes; linked from every page's `<head>`.
+  - **Redirects manager:** 301, 302 and 410 kept in the database, edited
+    in the admin (**Redirects**), `engine redirects` or a CSV import, and
+    written into the published output (`.engine-redirects`), which the
+    file server answers from memory with no database query. Loops and
+    chains over five hops are refused; targets are a path here or an
+    http(s) address only. A published item whose slug changes gets a
+    redirect from its old address in the same transaction.
+  - **Flash messages:** one short message after an action, in a polite
+    live region that never moves focus; carried in a one-minute cookie.
+    The admin's saves use them, and forms that redirect elsewhere carry
+    their success message to the next page.
+  - **Admin lists:** filters by title, status, creator and fields, kept
+    in the URL; `[admin] list` columns in a type file; editing simple
+    fields in place (htmx, or a one-field form without JavaScript).
+  - **Bulk actions:** publish, unpublish, delete and set a field on the
+    selected items, each through the content store with its own audit row
+    and webhook event and one shared `batch` id; failures are listed and
+    never stop the rest. The audit log filters by batch.
+  - **CSV import and export** of content types (admin and
+    `engine content export|import`) and app models (admin): a preview and
+    dry run that checks every row with the save's rules and reports errors
+    per row; saves through the store, audited; exports defused against
+    spreadsheet formulas; size and row limits sized from the machine
+    (`[limits] csv_import_mb`).
+  - **Object-level permissions** (`roles`): rights to see, edit, publish
+    or delete one item for a role or an account, on top of the roles;
+    enforced in the admin, bulk actions, CSV, the JSON API and the console
+    (`engine console --as EMAIL`); lists filtered in SQL.
+- SEO and sharing (docs: "SEO and sharing"):
+  - Canonical addresses, Open Graph and Twitter card tags on every page of
+    the built-in layout (`seo.html`).
+  - **Social cards:** a PNG per page drawn at publish from a card template
+    (`templates/cards/default.toml`) with a bundled font, no outside
+    service; drawn again only when what it shows changes (`[seo]`).
+  - **JSON-LD** from a type file's `[jsonld]` table, and a `WebSite` on
+    the home page.
+  - **Sitemaps** rewritten by the publisher whenever a page appears or
+    goes (before, only `engine build` wrote it).
+  - An `hreflang` seam (`alternates(page)`), empty until
+    internationalisation lands.
+- A `sharing` compartment: feeds, the sitemap, social cards and the
+  redirect file are written in it; one failing never stops a publish and
+  keeps its last good copy. It is in the fault-injection suite
+  (`tests/sharing.rs`, `scripts/check-compartments.sh`).
 - The control room (docs: "The control room"): the operators' panel at
   `/admin/control/`, reachable when everything else struggles.
   - **Panel:** a status light per compartment with its reason; gauges

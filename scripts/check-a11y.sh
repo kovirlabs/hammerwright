@@ -190,9 +190,27 @@ check_site() {
     LINK=$("$E" admin break-glass --site "$site" 2>/dev/null | head -1)
     # The link names the site's public address: the same path here.
     LINK="http://127.0.0.1:$PORT/admin/control/${LINK#*/admin/control/}"
+    # The contrib set's pages (DECISIONS.md, "Contrib set and SEO"): the
+    # redirects manager, imports, a list filtered from its URL, editing in
+    # place, an item's permissions; and the answers to posts (a bulk
+    # action's result and its delete confirmation, an import's dry run),
+    # which change nothing here.
+    if grep -q '^type = "article"' "$site/site.toml"; then
+      printf '/admin/redirects/\n/admin/redirects/new/\n/admin/redirects/import/\n/admin/content/article/import/\n/admin/content/article/?status=published&q=a\n/admin/content/article/1/field/summary/\n/admin/content/article/1/permissions/\n' >> "$site/admin-paths.txt"
+      printf '%s\n' \
+        '/admin/content/article/bulk/ /admin/content/article/ action=publish&ids=1&ids=2&ids=999999' \
+        '/admin/content/article/bulk/ /admin/content/article/ action=delete&ids=1' \
+        '/admin/content/article/import/ /admin/content/article/import/ multipart:dry_run=1&text=title,body%0AOne,Two%0A,No+title' \
+        '/admin/redirects/import/ /admin/redirects/import/ multipart:dry_run=1&text=from,to%0A/a/,/b/%0A/c/,javascript:x' \
+        > "$site/admin-posts.txt"
+      POSTS="--posts $site/admin-posts.txt"
+    else
+      POSTS=""
+    fi
+    # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-paths.txt" \
       --login a11y@example.org --password-env A11Y_PASSWORD --control-link "$LINK" \
-      --crawl /admin/ --max 60 --save "$site/admin-html" || fail "$name: axe (admin)"
+      --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
   fi

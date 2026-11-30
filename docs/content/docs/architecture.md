@@ -16,12 +16,12 @@ not compiled at all.
 
 | Crate | Feature | What it holds |
 | --- | --- | --- |
-| `engine-core` | always | config (`site.toml`), routes and render modes, cache tags, templates (minijinja) and the built-in components, Markdown content, build mode, the `Renderer`, the static server, the fragment cache and web helpers (`request`) |
+| `engine-core` | always | config (`site.toml`), routes and render modes, cache tags, templates (minijinja) and the built-in components, Markdown content, build mode, the `Renderer`, the static server (with the redirect table it reads from the output), the fragment cache, web helpers and flash messages (`request`), SEO and feeds (`seo`), social cards (`cards`) |
 | `engine-db` | `db-postgres` | the `Db` pool (PostgreSQL), the statement catalogue (`statements!`, `Query`), migrations, timestamps, throwaway test databases |
 | `engine-lifecycle` | `db-postgres` | the model lifecycle: validation rules, actors and events, before/after hooks and sinks attached to the pool, the audit log, app models |
-| `engine-content` | `content` | content types from `types/*.toml`, blocks, taxonomy, revisions, slugs, optimistic locking, sanitising, `types sync`, seeds, template functions |
+| `engine-content` | `content` | content types from `types/*.toml`, blocks, taxonomy, revisions, slugs, optimistic locking, sanitising, `types sync`, seeds, template functions, the redirects manager, CSV import and export |
 | `engine-publish` | `publish` | change log reader, tag index, publisher, `PublishTarget` (disk), render on miss |
-| `engine-auth` | `auth`, `roles` | accounts, Argon2id, sessions, CSRF, password reset, rate limits, TOTP, roles and per-field access, Accounts components |
+| `engine-auth` | `auth`, `roles` | accounts, Argon2id, sessions, CSRF, password reset, rate limits, TOTP, roles and per-field access, object-level permissions, Accounts components |
 | `engine-admin` | `admin`, `workflow`, `visual-editor` | the server-rendered admin (minijinja + bundled htmx), review and preview, and the visual editor (its Svelte + Tiptap bundle built from `editor/` and embedded) |
 | `engine-forms` | `forms` | form definitions, validation, submissions, spam guard, Forms components |
 | `engine-jobs` | `jobs` | the Postgres job queue (`SKIP LOCKED`), leases, schedules |

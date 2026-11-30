@@ -5369,6 +5369,165 @@ assets in engine-admin.
   | clear>` exists only in debug builds with `fault-injection`, like the
   hooks it reaches; the acceptance script uses it on a running server.
 
+### Contrib set and SEO (2026-11-30)
+Roadmap v0.9: "Contrib set: RSS/Atom feeds, redirects manager, flash
+messages, admin list filters, bulk actions and inline editing, CSV
+import/export, object-level permissions", and "SEO and sharing". Modules
+`engine_core::{seo, cards, redirects, flash}`, `engine_content::{redirects,
+csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
+`engine-cli/src/contrib.rs`.
+- **Feeds are routes.** A `[[routes]]` entry with `[routes.feed]` (a type
+  or a named query, Atom or RSS) renders a built-in template
+  (`feeds/atom.xml`, `feeds/rss.xml`, overridable) through
+  `feed_entries(feed)`, which calls `list_items` or `query`. So a feed
+  records the cache tags of what it lists and the publisher rewrites it
+  with the pages that list the same items: "kept in step" is the tag
+  index, not a second mechanism. A feed is a file path (`.xml`, `.atom`,
+  `.rss`) in `publish` or `build` mode, never `request`.
+- **The sitemap follows the set of pages.** `engine build` wrote it
+  before; now the publisher writes it again when a batch deletes a page
+  or records one the tag index did not hold (one `count` over the
+  batch's paths), from the tag index plus the `build` routes: one query,
+  no render.
+- **Social cards: fontdue, a bundled font and the png crate.** The ask
+  was "SVG to PNG with a pure-Rust rasteriser if cheap". resvg is pure
+  Rust but not cheap here: some thirty crates (usvg, fontdb, rustybuzz,
+  tiny-skia...) and it still needs fonts, which containers lack. A card
+  is a background, rectangles and wrapped text, so the card template is
+  a small TOML file (`cards/default.toml`, every string a template
+  expression) drawn by the engine: DejaVu Sans Bold (Latin, Greek,
+  Cyrillic; Bitstream Vera licence, shipped with its notice) stored
+  gzip-compressed (354 KB) and inflated once, glyphs by `fontdue` (one
+  crate plus ttf-parser), PNG by `png` (already in the tree through
+  `image`), fast compression. Behind engine-core's `cards` feature,
+  which `publish` brings: the static preset has no font in its binary.
+  - **Drawn once per change.** The PNG carries a hash of its spec (a
+    `tEXt` chunk in its first bytes). The publisher reads the first 128
+    bytes of the published card (disk) and skips an unchanged one; a
+    bucket target cannot read back, so each publisher process remembers
+    the hashes it drew. A build hard-links the previous build's card when
+    the hash matches. Names are stable (`/_engine/cards/<page path>.png`),
+    not content-hashed, so a card that fails to draw keeps its last good
+    copy and the page still points at it.
+  - **Recorded like tags.** `social_card(page)` records the card in a
+    thread-local collector while a page is rendered for writing
+    (`Renderer::render_for_publish`); a request render records nothing.
+- **JSON-LD is declared in the type file** (`[jsonld] type`, properties
+  mapped to fields; relations give the related item's title, media its
+  address, terms their names, Markdown its text). The content extension
+  replaces core's `jsonld(page)` and falls back to it (the home page's
+  `WebSite`). The JSON is escaped (`<`, `>`, `&` as `<`...) so no
+  value can end the `<script>`.
+- **Canonical, Open Graph, hreflang in one partial**, `seo.html`,
+  included by the built-in layout (every example and theme extends it). A
+  `canonical` value on a page or item overrides the address.
+  `alternates(page)` is the `hreflang` seam: `engine_core::seo::
+  alternates` returns nothing until internationalisation (the next task)
+  fills it; the partial already prints what it returns.
+- **A `sharing` compartment.** Feeds, the sitemap, cards and the
+  redirect file are work a publish does beside its pages; putting them
+  in `publish` would let a broken feed count against rendering pages.
+  `compartments::isolated` runs such background work admitted by the
+  compartment's breaker with its outcome counted, a panic caught, the
+  fault hooks applied; refused, the caller keeps what it had. A degraded
+  `sharing` leaves those files as they were while every page is still
+  written. `tests/sharing.rs` breaks it with each fault (in
+  `scripts/check-compartments.sh`): pages publish, the feed, sitemap and
+  card keep their last good copies, health says why, and the next
+  publish after the fault brings them up to date. Background priority;
+  the default pool share.
+- **Redirects: the database for editing, a published file for serving.**
+  Every change to `engine_redirects` adds an `engine_changes` row of the
+  pseudo type `_redirects` (a statement trigger), so the publisher of
+  whichever process serves the site writes `.engine-redirects` into the
+  local output folder (a dotfile: the front door never serves it); the
+  admin also writes it at once. The file server keeps the table in
+  memory, looks at the file at most once a second (one `stat`) and reads
+  it only when its size or time changed; a file that cannot be read
+  keeps the old table, a line that fails the checks is skipped.
+  - **Only on a miss, before render-on-miss.** A request that finds its
+    file never looks at redirects, so the published-file path is
+    unchanged (the speed guard below). A miss checks the table before
+    asking the publisher to render, so an old address costs no database
+    query. A page wins: publishing an item at an address removes a
+    redirect from it.
+  - **Caddy unchanged.** The shipped front door already sends misses to
+    `engine serve`. A Caddy-only map (with the engine stopped) was
+    considered: Caddy's file matcher cannot carry a target URL without a
+    plugin, and a generated Caddyfile snippet would need a reload per
+    change. With start on demand, an old address wakes the engine.
+  - **Open-redirect safety.** Targets are a path of this site (one
+    leading `/`) or an `http(s)` URL with a host and no user name; no
+    `javascript:`, `data:`, `//host`, backslash, quote, space or control
+    character, at most 2,000 bytes; sources are paths of this site, never
+    the engine's own. Nothing in a request chooses a target (only the
+    request's query string is carried over, when the target has none).
+    The reader applies the same checks, so a hand-edited file cannot add
+    an unsafe one.
+  - **Loops** are refused with the chain they would make, and so are
+    chains over five hops; saves take a transaction-scoped advisory lock
+    so two saves cannot each make half a loop.
+  - **Slug changes** add a 301 in the save's own transaction (a lifecycle
+    sink, so every way of saving does it) and repoint redirects that led
+    to the old address. 301s may be kept by browsers for an hour
+    (`max-age=3600`), so a correction reaches them the same day.
+- **Flash messages: a cookie, not the URL.** The admin's
+  `?notice=` codes stay for the pages that use them; new and converted
+  actions set `__Host-hammerwright_flash` (`HttpOnly`, `SameSite=Lax`,
+  one minute). The admin reads it through a task-local set by a small
+  layer, and clears it in the response of the page that printed it.
+  Pages rendered per request read it too (and are then personal, never
+  cached). It is not signed: only this origin can set a `__Host-` cookie,
+  and it is printed escaped. The admin's live region (`role="status"`)
+  is always in the page, so htmx's out-of-band swap is announced; no
+  focus is moved.
+- **Bulk actions audit per item.** The owner's choice: each item is
+  saved through the store on its own (its validation, hooks, audit row and
+  webhook event), the batch id is on the `Actor` (so it reaches the audit
+  row's new `batch` column and every event's `actor.batch`), and one
+  failure never stops the rest. A single "bulk" audit row was rejected:
+  it would hide which items changed from the item's own history. At most
+  500 items; delete asks once more.
+- **CSV without a dependency.** A small RFC 4180 reader and writer
+  (`engine_content::csv`): UTF-8 with a byte order mark (spreadsheets read
+  accents), `\r\n`, quoting. Cells that start with `= + - @`, tab or CR are
+  written with a `'` (OWASP's CSV injection advice); import removes that
+  prefix, so an export round-trips. Limits come from the machine (1/128 of
+  memory, 1 to 64 MiB; a row per 128 bytes, at most a million;
+  `[limits] csv_import_mb`), checked while the upload is read. The
+  preview and dry run run the save's field rules (`Store::
+  validate_changes`, model `check_values`) and rights per row; checks
+  that need the row in the database (`unique`, cross-field checks, hooks)
+  run on the real import and are reported per row there.
+- **Object grants only add.** `engine_object_grants` (roles feature): a
+  role or an account, an item, four rights (any implies view; creating
+  stays a type right). Additive because a grant that could take away
+  would need every type check to read grants; adding means a type the
+  roles open needs no grant lookup at all.
+  - **Cheap:** the session's `Access` carries a per-type summary (one
+    grouped query when the session is read, none for administrators);
+    lists of a type the roles do not open are filtered in SQL
+    (`ListQuery::granted`, a semi-join on indexed grants); one item's page
+    or a bulk action reads exactly those items' grants in one query and
+    uses `Access::for_item`.
+  - **Everywhere:** admin handlers narrow the session per item; the API
+    narrows the caller per item and filters lists; CSV export filters,
+    import checks each row; `engine console --as EMAIL` checks each
+    content command and refuses raw SQL and named queries, which would
+    bypass both. Without `--as` the console stays the owner at a shell.
+- **Accessibility check of posted pages.** Bulk results, the delete
+  confirmation and import reports answer posts, so the crawler never
+  reaches them; `axe-check.mjs --posts` posts with the page's CSRF token
+  and checks the answer (and TagCheck its saved HTML). The posts the a11y
+  run makes change nothing (already published items, dry runs).
+- **Not done here:** CSV of app models from the command line (the admin
+  has it); a card for pages that are only rendered per request; feeds of
+  Markdown sections (types and named queries only); redirects as bucket
+  object metadata (with the `s3` target the engine answers them from
+  its local output); a dry run that also runs hooks and `unique` (that
+  needs a rolled-back transaction per row, which the store does not
+  offer yet).
+
 ### v1.0 proving ground (owner, 2026-11-29)
 
 The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:
