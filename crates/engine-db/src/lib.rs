@@ -36,6 +36,23 @@ pub struct Db {
     health: Arc<Health>,
     /// Tells pools apart (clones share it), for [`Db::pinned`].
     pub(crate) id: u64,
+    /// What a feature crate attached to this pool for its life
+    /// ([`Db::attach`]): the site's model lifecycle.
+    ext: Arc<Extension>,
+}
+
+/// The slot behind [`Db::attach`].
+#[derive(Default)]
+struct Extension(std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>);
+
+impl std::fmt::Debug for Extension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "Extension(set)"
+        } else {
+            "Extension(empty)"
+        })
+    }
 }
 
 /// Whether the database server takes a connection now: one attempt, at
@@ -123,7 +140,22 @@ impl Db {
             pool,
             health,
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ext: Arc::default(),
         })
+    }
+
+    /// Attach a value to this pool and its clones, once: the site's model
+    /// lifecycle (`engine-lifecycle`), so every store made from this `Db`
+    /// (admin, API, console, jobs, tests) sees the same hooks without
+    /// passing them around. `false` if something was attached already.
+    /// Reading it back ([`Db::attached`]) is one atomic load.
+    pub fn attach(&self, v: Arc<dyn std::any::Any + Send + Sync>) -> bool {
+        self.ext.0.set(v).is_ok()
+    }
+
+    /// What [`Db::attach`] attached, if anything.
+    pub fn attached(&self) -> Option<&Arc<dyn std::any::Any + Send + Sync>> {
+        self.ext.0.get()
     }
 
     /// Whether the database can be reached ([`health`]).
