@@ -430,6 +430,11 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- Sign-in's `next` and the return pages of forms and the shop share one
+  check, `engine_core::routes::safe_path`, for every redirect to a path a
+  request names: a path of this site with no backslash, control character
+  or whitespace anywhere (browsers drop a tab from a URL, so
+  `/<tab>/evil.example` would become `//evil.example`).
 - Job workers: releasing a job stopped at shutdown committed synchronously,
   so a shutdown could wait several seconds for the disk's sync (the cause of
   `shutdown_finishes_or_releases_running_jobs` failing under load); it

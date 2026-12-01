@@ -320,18 +320,11 @@ pub fn csrf_ok(session: &Session, headers: &HeaderMap, form: &FormData) -> bool 
 
 /// A site path to go to after signing in: only same-site paths.
 pub fn safe_next(next: Option<&str>, default: &str) -> String {
-    match next {
-        Some(n)
-            if n.starts_with('/')
-                && !n.starts_with("//")
-                && !n.contains('\\')
-                && !n.chars().any(|c| c.is_control() || c.is_whitespace())
-                && !n.starts_with("/account/") =>
-        {
-            n.to_string()
-        }
-        _ => default.to_string(),
-    }
+    // The engine's one check of a path to return to, and never back into
+    // the account pages.
+    engine_core::routes::safe_path(next)
+        .filter(|n| !n.starts_with("/account/"))
+        .unwrap_or_else(|| default.to_string())
 }
 
 /// State of the `/account/` routes.
@@ -1226,12 +1219,14 @@ mod tests {
             "https://evil.example",
             "/\\evil",
             "/a b",
+            "/\t/evil.example",
             "javascript:x",
             "/account/logout/",
         ] {
             assert_eq!(safe_next(Some(bad), "/home/"), "/home/", "{bad}");
         }
         assert_eq!(safe_next(None, "/admin/"), "/admin/");
+        assert_eq!(safe_next(Some("/%09/evil"), "/"), "/%09/evil");
     }
 
     #[test]

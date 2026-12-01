@@ -64,6 +64,23 @@ pub struct Route {
     pub listing: Option<Listing>,
 }
 
+/// A same-site path to return to (`next`, `_page`, the language switch):
+/// only a plain path on this site. One leading `/` and never `//`, no
+/// backslash, no control character or whitespace anywhere: browsers drop
+/// tabs and newlines from URLs, so `/\t/evil.example` would become
+/// `//evil.example`. Percent-escapes stay as they are (`/%09/x` is a
+/// harmless path: the browser does not decode it into `//`). The one
+/// check every redirect to a caller-given path uses.
+pub fn safe_path(next: Option<&str>) -> Option<String> {
+    let n = next?;
+    (n.starts_with('/')
+        && !n.starts_with("//")
+        && !n.contains('\\')
+        && n.len() <= 2000
+        && !n.chars().any(|c| c.is_control() || c.is_whitespace()))
+    .then(|| n.to_string())
+}
+
 /// Normalise a route path: directory-style paths end in `/`; a last segment
 /// with an extension (`/feed.xml`) is a file.
 pub fn normalize_path(path: &str) -> String {
@@ -337,6 +354,31 @@ mod tests {
         cfg.validate().unwrap();
         let content = Content::load(dir.path(), false).unwrap();
         (dir, cfg, content)
+    }
+
+    #[test]
+    fn only_plain_paths_of_this_site_are_safe_to_return_to() {
+        for ok in ["/", "/pl/x/?a=1", "/%09/evil", "/a%5Cb"] {
+            assert_eq!(safe_path(Some(ok)).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in [
+            "/\t/evil.example",
+            "/\n/evil",
+            "/\r/evil",
+            "/\u{7f}/evil",
+            "/\u{85}/evil",
+            "/\\evil",
+            "/\\/evil",
+            "//evil",
+            "https://evil",
+            "/a b",
+            "",
+            "evil",
+        ] {
+            assert!(safe_path(Some(bad)).is_none(), "{bad:?}");
+        }
+        assert!(safe_path(Some(&format!("/{}", "a".repeat(2000)))).is_none());
+        assert!(safe_path(None).is_none());
     }
 
     #[test]

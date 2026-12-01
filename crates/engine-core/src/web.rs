@@ -251,17 +251,7 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A same-site path to return to (`next`, `_page`): only plain paths on
-/// this site.
-pub fn safe_path(next: Option<&str>) -> Option<String> {
-    let n = next?;
-    (n.starts_with('/')
-        && !n.starts_with("//")
-        && !n.contains('\\')
-        && n.len() <= 2000
-        && !n.chars().any(|c| c.is_control() || c.is_whitespace()))
-    .then(|| n.to_string())
-}
+pub use crate::routes::safe_path;
 
 #[cfg(test)]
 mod tests {
