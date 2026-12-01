@@ -804,6 +804,8 @@ impl I18n {
                 res.terms.extend(r.terms);
             }
         }
+        res.messages.shrink_to_fit();
+        res.terms.shrink_to_fit();
         #[cfg(all(feature = "fault-injection", debug_assertions))]
         if self.fault() == faults::BROKEN_CATALOG && tag != self.locales.default().tag.as_ref() {
             self.report(format!(
@@ -1544,6 +1546,63 @@ mod tests {
         assert_eq!(q(1.5), "1,5 wyniku dla „żelazo”");
         assert!(i.problems().is_empty(), "{:?}", i.problems());
         assert!(!ENGINE_CATALOGUES.iter().any(|(t, _)| *t == "pl"));
+    }
+
+    #[test]
+    fn unknown_locales_and_missing_messages_fall_back_to_english() {
+        // A site language with no catalogue, no formatting data and no
+        // plural rules of its own (Swahili), and a tag the site does not
+        // have at all.
+        let i = I18n::new(
+            Locales::from_config("en", &cfg("locales = ['en', 'sw']")).unwrap(),
+            None,
+        );
+        assert_eq!(i.translate("sw", "sign-in", &[]), "Sign in");
+        assert_eq!(i.translate("zh-Hant", "sign-in", &[]), "Sign in");
+        assert_eq!(i.translate("sw", "no-such-message", &[]), "no-such-message");
+        let n = [("count", Arg::Num(1.0)), ("query", Arg::Str("x".into()))];
+        assert_eq!(i.translate("sw", "search-results", &n), "1 result for “x”");
+        assert_eq!(i.catalog("sw").data.tag, "en");
+        assert!(i.missing("sw").contains(&"sign-in".to_string()));
+    }
+
+    /// Every English message is in each shipped catalogue, or listed as
+    /// untranslated in `locales/untranslated.txt`. A new English message
+    /// (or one dropped from a catalogue) fails this until the file is
+    /// brought up to date (`HAMMERWRIGHT_BLESS=1`), so a gap is always
+    /// reported, never silent; CI runs it with the other tests.
+    #[test]
+    fn every_english_message_is_translated_or_listed_as_untranslated() {
+        let i = I18n::new(Locales::single("en"), None);
+        let mut report = String::from(
+            "# The engine's English messages each shipped catalogue lacks (shown in\n\
+             # English). Kept by `cargo test -p engine-core --lib i18n` with\n\
+             # HAMMERWRIGHT_BLESS=1; see docs \"Adding a language\".\n",
+        );
+        for (tag, _) in ENGINE_CATALOGUES {
+            if *tag == SOURCE {
+                continue;
+            }
+            let missing = i.missing(tag);
+            report.push_str(&format!("\n[{tag}] {}\n", missing.len()));
+            for m in &missing {
+                report.push_str(m);
+                report.push('\n');
+            }
+        }
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/untranslated.txt");
+        if std::env::var("HAMMERWRIGHT_BLESS").is_ok_and(|v| v == "1") {
+            std::fs::write(&path, &report).unwrap();
+        }
+        let current = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            current == report,
+            "{} is out of date: the engine's catalogues and English differ from it. Translate \
+             the new messages, or run this test with HAMMERWRIGHT_BLESS=1 to list them as \
+             untranslated",
+            path.display()
+        );
     }
 
     #[test]

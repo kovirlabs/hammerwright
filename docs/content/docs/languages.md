@@ -112,6 +112,10 @@ direction of a value matters).
   in every case.
 - `engine doctor` lists each language with the messages it lacks and
   every problem found reading the catalogues.
+- The tests check that every English message is in each of the engine's
+  catalogues or listed in `locales/untranslated.txt`, so a new English
+  message never goes untranslated unnoticed. To add a language or
+  improve one, see [Adding a language](/docs/adding-a-language/).
 
 ## In templates
 

@@ -267,6 +267,7 @@ fn entry(lines: &[&str], line_no: usize) -> Result<(bool, String, Entry), String
     if term && value.is_none() {
         return Err(format!("the term `{full_id}` needs a value"));
     }
+    out_attrs.shrink_to_fit();
     let simple = match value.as_deref() {
         Some([Seg::Text(t)]) => Some(Arc::from(&**t)),
         _ => None,
@@ -420,6 +421,9 @@ impl P<'_> {
         if in_variant {
             trim_pattern(&mut out);
         }
+        // Kept for the life of the process: no spare capacity (a message
+        // of one piece would otherwise hold room for four).
+        out.shrink_to_fit();
         Ok(out)
     }
 
@@ -621,6 +625,7 @@ impl P<'_> {
             variants.push((key, value));
         }
         let default = default.ok_or("a select expression needs a default variant (`*[other]`)")?;
+        variants.shrink_to_fit();
         Ok((variants, default))
     }
 }

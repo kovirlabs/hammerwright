@@ -5759,6 +5759,18 @@ store, the content extension, search and the publisher learnt languages.
   (a test refuses `one`/`few`/`many` in it). Chinese dates and numbers
   were added to the CLDR table. The a11y check covers the admin in each
   of the five languages.
+- **Scope narrowed (owner, 2026-12-01, later the same day).** The owner
+  then dropped the Spanish, French, Portuguese and Chinese catalogues from
+  the plan: English and the Arabic sample are what the engine is meant to
+  ship, with Polish as the plural-rules fixture. The four catalogues were
+  already committed and stay, marked machine-drafted, until the owner
+  decides whether to keep them; no more work goes into them. What stays
+  regardless is the machinery (negotiation, the fallback chain, right to
+  left, plural rules, per-language formats), a test that every English
+  message is in each shipped catalogue or listed in
+  `locales/untranslated.txt` (so CI reports a gap instead of hiding it;
+  `HAMMERWRIGHT_BLESS=1` rewrites the list), and the docs page "Adding a
+  language" for contributed catalogues.
 - **Not done here:** translating taxonomy terms; per-language 404 pages
   (the 404 is the default language's); a per-language `og:locale`;
   `xhtml:link` alternates inside the sitemaps; validation messages

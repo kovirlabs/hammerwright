@@ -19,6 +19,10 @@ change are in [DECISIONS.md](DECISIONS.md).
     Missing messages fall back to the default language and
     are listed by `engine doctor`; a broken catalogue loses only its broken
     entries and never stops serving.
+  - **Gaps are never silent:** a test checks every English message is in
+    each of the engine's catalogues or listed in
+    `locales/untranslated.txt`, and a docs page, "Adding a language", says
+    how to contribute a catalogue.
   - **Dates, numbers and money per language** (`format_date`,
     `format_time`, `format_datetime`, `format_number`, `format_currency`,
     `format_percent`), from a small CLDR table; **time zones** by IANA
