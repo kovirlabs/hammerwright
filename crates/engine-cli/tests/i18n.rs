@@ -10,7 +10,7 @@
 //!   translated paths, `hreflang` alternates with `x-default`, `lang` and
 //!   `dir`, a sitemap per language, a feed per language;
 //! * the admin: translations side by side, making a translation, the
-//!   "out of date" mark, the admin in Polish and in Arabic (`dir="rtl"`);
+//!   "out of date" mark, the admin in Spanish and in Arabic (`dir="rtl"`);
 //! * a search page per language; a slug change redirecting within its
 //!   language;
 //! * the language switcher's cookie, never read by published pages.
@@ -197,8 +197,8 @@ async fn translated_content_urls_admin_and_search() {
     );
     assert!(pl_page.contains("Kucie haka"), "{pl_page}");
     assert!(
-        pl_page.contains("Przejdź do treści"),
-        "the engine's text in Polish"
+        pl_page.contains("Skip to content"),
+        "Polish is not one of the engine's languages: its own text is English"
     );
     assert!(pl_page.contains("hreflang=\"en\""), "{pl_page}");
     // Not translated into Arabic: no Arabic page, and no Arabic alternate.
@@ -301,11 +301,11 @@ async fn translated_content_urls_admin_and_search() {
     made.assert_status(200).assert_contains("dir=\"rtl\"");
     // The admin in Polish, and in Arabic (right to left).
     admin
-        .get("/_engine/lang/?set=pl&next=/admin/")
+        .get("/_engine/lang/?set=es&next=/admin/")
         .await
         .assert_status(200)
-        .assert_contains("<html lang=\"pl\" dir=\"ltr\">")
-        .assert_contains("Zobacz witrynę");
+        .assert_contains("<html lang=\"es\" dir=\"ltr\">")
+        .assert_contains("Ver el sitio");
     admin
         .get("/_engine/lang/?set=ar&next=/admin/")
         .await
@@ -355,10 +355,12 @@ async fn translated_content_urls_admin_and_search() {
         Some(app.site()),
     );
     assert!(
-        i18n.missing("pl")
+        i18n.missing("es")
             .contains(&"admin-notice-form-saved".to_string())
     );
-    assert!(!i18n.missing("pl").contains(&"skip-to-content".to_string()));
+    assert!(!i18n.missing("es").contains(&"skip-to-content".to_string()));
+    // Polish has only the site's own messages.
+    assert!(i18n.missing("pl").contains(&"skip-to-content".to_string()));
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

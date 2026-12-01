@@ -1,8 +1,7 @@
-### Tekst Hammerwright po polsku. Język, który dowodzi ścieżki: strony
-### witryny, konta, poczta, błędy i najważniejsze ekrany panelu. Czego tu
-### brakuje, pokazuje się po angielsku i wymienia `engine doctor`
-### (DECISIONS.md, "Internationalisation").
-### Polish has four plural categories: one, few, many and other.
+### A TEST FIXTURE, not a shipped language: Polish exercises plural rules
+### with four categories (one, few, many, other), which the shipped
+### catalogues do not. Read by `i18n::tests` as a site's catalogue would
+### be. Machine-drafted; not reviewed.
 
 -brand = Hammerwright
 

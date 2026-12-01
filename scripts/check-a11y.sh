@@ -213,9 +213,10 @@ check_site() {
       --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
-    # The admin in another language: Polish, and Arabic (right to left).
-    # The switcher's link sets the language for the rest of the run.
-    for lang in pl ar; do
+    # The admin in each of the engine's other languages (machine-drafted
+    # catalogues), Arabic right to left. The switcher's link sets the
+    # language for the rest of the run.
+    for lang in es fr pt zh-Hans ar; do
       echo "== $name admin in $lang"
       printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
         "/admin/content/article/?l=$lang" "/admin/content/article/1/?l=$lang" \

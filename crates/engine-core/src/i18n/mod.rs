@@ -41,13 +41,22 @@ use serde::{Deserialize, Serialize};
 
 use fluent::{Arg, Entry, Formatter, Resource};
 
-/// The engine's own catalogues, built in: English (complete) and the
-/// languages that prove the path.
+/// The engine's own catalogues, built in: English (complete; the source),
+/// and Spanish, French, Portuguese, Simplified Chinese and an Arabic
+/// sample, each a machine-drafted first pass that needs review (owner,
+/// 2026-12-01; their files say so).
 pub static ENGINE_CATALOGUES: &[(&str, &str)] = &[
     ("ar", include_str!("../../locales/ar.ftl")),
     ("en", include_str!("../../locales/en.ftl")),
-    ("pl", include_str!("../../locales/pl.ftl")),
+    ("es", include_str!("../../locales/es.ftl")),
+    ("fr", include_str!("../../locales/fr.ftl")),
+    ("pt", include_str!("../../locales/pt.ftl")),
+    ("zh-Hans", include_str!("../../locales/zh-Hans.ftl")),
 ];
+
+/// The engine's catalogues that are machine-drafted first passes, not yet
+/// reviewed by a fluent speaker (English is the reviewed source).
+pub const MACHINE_DRAFTED: &[&str] = &["ar", "es", "fr", "pt", "zh-Hans"];
 
 /// The language of the engine's source text: every message exists in it.
 pub const SOURCE: &str = "en";
@@ -1382,11 +1391,12 @@ mod tests {
     #[test]
     fn the_engine_catalogues_parse_and_english_is_complete() {
         let i = I18n::new(
-            Locales::from_config("en", &cfg("locales = ['en', 'pl', 'ar']")).unwrap(),
+            Locales::from_config("en", &cfg("locales = ['en', 'es', 'ar']")).unwrap(),
             None,
         );
-        let _ = i.catalog("pl");
-        let _ = i.catalog("ar");
+        for (tag, _) in ENGINE_CATALOGUES {
+            let _ = i.catalog(tag);
+        }
         assert!(i.problems().is_empty(), "{:?}", i.problems());
         // Every engine catalogue's ids exist in English.
         let en = i.catalog("en");
@@ -1406,10 +1416,10 @@ mod tests {
     #[test]
     fn faults_fall_back_to_the_default_language_and_recover() {
         let i = I18n::new(
-            Locales::from_config("en", &cfg("locales = ['en', 'pl']")).unwrap(),
+            Locales::from_config("en", &cfg("locales = ['en', 'es']")).unwrap(),
             None,
         );
-        assert_eq!(i.translate("pl", "sign-in", &[]), "Zaloguj się");
+        assert_eq!(i.translate("es", "sign-in", &[]), "Iniciar sesión");
         i.inject(faults::BROKEN_CATALOG);
         assert_eq!(i.translate("pl", "sign-in", &[]), "Sign in");
         assert!(
@@ -1418,23 +1428,122 @@ mod tests {
             i.problems()
         );
         i.inject(faults::PANIC);
-        assert_eq!(i.translate("pl", "sign-in", &[]), "Sign in");
+        assert_eq!(i.translate("es", "sign-in", &[]), "Sign in");
         assert!(i.faults() >= 1);
         // A template's `t()` keeps rendering too.
         let mut env = minijinja::Environment::new();
         register(&mut env, Source::Site(std::sync::Arc::new(i)));
         let out = env
-            .render_str("{{ t('sign-in', locale='pl') }}|{{ t('sign-in') }}", ())
+            .render_str("{{ t('sign-in', locale='es') }}|{{ t('sign-in') }}", ())
             .unwrap();
         assert_eq!(out, "Sign in|Sign in");
         // Cleared, the language is back.
         let i = I18n::new(
-            Locales::from_config("en", &cfg("locales = ['en', 'pl']")).unwrap(),
+            Locales::from_config("en", &cfg("locales = ['en', 'es']")).unwrap(),
             None,
         );
         i.inject(faults::PANIC);
         i.inject(0);
-        assert_eq!(i.translate("pl", "sign-in", &[]), "Zaloguj się");
+        assert_eq!(i.translate("es", "sign-in", &[]), "Iniciar sesión");
+    }
+
+    #[test]
+    fn simplified_chinese_falls_back_through_chinese_to_english_with_no_plurals() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("locales")).unwrap();
+        // A site's message in `zh` (the language) is found for `zh-Hans`.
+        std::fs::write(dir.path().join("locales/zh.ftl"), "site-only = 网站\n").unwrap();
+        let i = I18n::new(
+            Locales::from_config("en", &cfg("locales = ['en', 'zh-Hans']")).unwrap(),
+            Some(dir.path()),
+        );
+        assert_eq!(i.chain("zh-Hans"), ["zh", "en"]);
+        assert_eq!(i.translate("zh-Hans", "sign-in", &[]), "登录");
+        assert_eq!(i.translate("zh-Hans", "site-only", &[]), "网站");
+        // Not in the Chinese catalogue: English.
+        assert_eq!(
+            i.translate("zh-Hans", "admin-notice-form-saved", &[]),
+            "Form saved."
+        );
+        // No plural forms: one and many read the same way.
+        for n in [1.0, 2.0, 5.0] {
+            assert_eq!(
+                plural::rules_for("zh-Hans")(&plural::Operands::from_f64(n)),
+                plural::Category::Other
+            );
+        }
+        let n = |x: f64| [("count", Arg::Num(x)), ("query", Arg::Str("铁".into()))];
+        assert_eq!(
+            i.translate("zh-Hans", "search-results", &n(1.0)),
+            "找到 1 条“铁”的结果"
+        );
+        assert_eq!(
+            i.translate("zh-Hans", "search-results", &n(0.0)),
+            "没有找到“铁”的结果"
+        );
+        // The catalogue itself has only default variants, never `one`.
+        let (res, errs) = fluent::parse(
+            ENGINE_CATALOGUES
+                .iter()
+                .find(|(t, _)| *t == "zh-Hans")
+                .unwrap()
+                .1,
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        fn plural_keys(p: &[fluent::Seg], out: &mut Vec<String>) {
+            for s in p {
+                if let fluent::Seg::Select { variants, .. } = s {
+                    for (k, v) in variants {
+                        if let fluent::Key::Ident(k) = k {
+                            out.push(k.to_string());
+                        }
+                        plural_keys(v, out);
+                    }
+                }
+            }
+        }
+        for (id, e) in &res.messages {
+            let mut keys = Vec::new();
+            plural_keys(e.value.as_deref().unwrap_or_default(), &mut keys);
+            for k in keys {
+                assert!(
+                    !["zero", "one", "two", "few", "many"].contains(&k.as_str()),
+                    "{id}: {k}"
+                );
+            }
+        }
+        assert_eq!(data::for_tag("zh-Hans").date[1], "y年M月d日");
+    }
+
+    /// Polish is a test fixture (not a shipped language): four plural
+    /// categories through a catalogue read like a site's.
+    #[test]
+    fn the_polish_fixture_exercises_four_plural_categories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("locales")).unwrap();
+        std::fs::write(
+            dir.path().join("locales/pl.ftl"),
+            include_str!("fixtures/pl.ftl"),
+        )
+        .unwrap();
+        let i = I18n::new(
+            Locales::from_config("en", &cfg("locales = ['en', 'pl']")).unwrap(),
+            Some(dir.path()),
+        );
+        let q = |n: f64| {
+            i.translate(
+                "pl",
+                "search-results",
+                &[("count", Arg::Num(n)), ("query", Arg::Str("żelazo".into()))],
+            )
+        };
+        assert_eq!(q(1.0), "1 wynik dla „żelazo”");
+        assert_eq!(q(3.0), "3 wyniki dla „żelazo”");
+        assert_eq!(q(5.0), "5 wyników dla „żelazo”");
+        assert_eq!(q(22.0), "22 wyniki dla „żelazo”");
+        assert_eq!(q(1.5), "1,5 wyniku dla „żelazo”");
+        assert!(i.problems().is_empty(), "{:?}", i.problems());
+        assert!(!ENGINE_CATALOGUES.iter().any(|(t, _)| *t == "pl"));
     }
 
     #[test]

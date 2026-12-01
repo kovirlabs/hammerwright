@@ -91,6 +91,9 @@ pub(crate) fn i18n_report(i: &engine_core::i18n::I18n) -> String {
         if plural::known(tag).is_none() {
             notes.push("no plural rules: English's");
         }
+        if engine_core::i18n::MACHINE_DRAFTED.contains(&tag.as_str()) {
+            notes.push("the engine's catalogue is a machine-drafted first pass: needs review");
+        }
         let missing = if *tag == *l.default().tag {
             Vec::new()
         } else {

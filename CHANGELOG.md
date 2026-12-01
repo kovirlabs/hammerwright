@@ -12,9 +12,11 @@ change are in [DECISIONS.md](DECISIONS.md).
 - Internationalisation (docs: "Languages"):
   - **Message catalogues** in Fluent syntax for the engine's own text and
     for a site's (`locales/<tag>.ftl`), with plurals; `t()` in templates.
-    English ships complete, Polish covers the visitors' pages, account
-    pages, mail and the admin's main screens, and an Arabic sample proves
-    right to left. Missing messages fall back to the default language and
+    English ships complete; Spanish, French, Portuguese and Simplified
+    Chinese cover the visitors' pages, account pages, mail and the admin's
+    main screens, and an Arabic sample proves right to left: all of them
+    machine-drafted first passes that need review (their files say so).
+    Missing messages fall back to the default language and
     are listed by `engine doctor`; a broken catalogue loses only its broken
     entries and never stops serving.
   - **Dates, numbers and money per language** (`format_date`,

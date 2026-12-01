@@ -1,3 +1,6 @@
+### MACHINE-DRAFTED FIRST PASS: drafted by a machine and not yet reviewed
+### by a fluent speaker. Review it before relying on it (DECISIONS.md,
+### "Internationalisation"; docs: "Languages").
 ### نص Hammerwright بالعربية: عيّنة صغيرة تثبت مسار الكتابة من اليمين إلى
 ### اليسار (dir="rtl"): روابط الصفحات، وتسجيل الدخول، والتنقّل في لوحة
 ### الإدارة وصفحتها الأولى. ما ينقص هنا يظهر بالإنجليزية ويذكره

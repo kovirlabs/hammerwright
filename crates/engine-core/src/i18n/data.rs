@@ -540,8 +540,48 @@ static HE: LocaleData = LocaleData {
     digits: None,
 };
 
+static ZH: LocaleData = LocaleData {
+    tag: "zh",
+    name: "中文",
+    rtl: false,
+    months: [
+        "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
+    ],
+    months_abbr: [
+        "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
+    ],
+    weekdays: [
+        "星期一",
+        "星期二",
+        "星期三",
+        "星期四",
+        "星期五",
+        "星期六",
+        "星期日",
+    ],
+    weekdays_abbr: ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+    am_pm: ["上午", "下午"],
+    date: ["y年M月d日EEEE", "y年M月d日", "y年M月d日", "y/M/d"],
+    time: ["HH:mm:ss", "HH:mm"],
+    datetime: "{1} {0}",
+    decimal: ".",
+    group: ",",
+    min_grouping: 1,
+    currency: "¤#",
+    percent: "#%",
+    digits: None,
+};
+
+static ZH_HANS: LocaleData = LocaleData {
+    tag: "zh-Hans",
+    name: "简体中文",
+    ..ZH
+};
+
 /// Every entry, by tag (sorted for lookup).
-static ALL: &[&LocaleData] = &[&AR, &DE, &EN, &EN_GB, &ES, &FR, &HE, &IT, &NL, &PL, &PT];
+static ALL: &[&LocaleData] = &[
+    &AR, &DE, &EN, &EN_GB, &ES, &FR, &HE, &IT, &NL, &PL, &PT, &ZH, &ZH_HANS,
+];
 
 /// The data for `tag`: an exact entry (`en-GB`), else its language's
 /// (`de` for `de-AT`), else `None`.

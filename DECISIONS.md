@@ -5628,11 +5628,11 @@ store, the content extension, search and the publisher learnt languages.
   by a script that gave each text node and label an id made from its
   words; sentences built around values were written by hand where a
   translation needs the whole sentence (counts with plurals, "Signed in
-  as", the conflict screen). Polish covers the visitors' pages, account
-  pages, mail, errors and the admin's main screens (dashboard, lists,
-  editing, deleting, notices); the rest falls back to English and doctor
-  lists it. Arabic is a small sample (navigation, sign-in, the dashboard)
-  that proves right to left. Rust code passes message ids (titles,
+  as", the conflict screen). The first version shipped Polish for the
+  visitors' pages, account pages, mail, errors and the admin's main
+  screens (dashboard, lists, editing, deleting, notices); see the owner's
+  decision below for the shipped set. Arabic is a small sample
+  (navigation, sign-in, the dashboard) that proves right to left. Rust code passes message ids (titles,
   notices, errors) and the engine's templates print `t(x)`, which gives
   any text that is not an id back unchanged, so no handler changed type.
   About 120 admin sentences that mix text and values in one line (job
@@ -5745,6 +5745,20 @@ store, the content extension, search and the publisher learnt languages.
   (the English catalogue, parsed at the first engine page) and slightly
   fewer file-backed pages. The budget was not raised; its headroom is now
   about 0.5 MB.
+- **The shipped languages (owner, 2026-12-01).** The engine's admin
+  catalogues are English and Arabic plus Spanish, French, Portuguese and
+  Simplified Chinese, the same scope as the first Polish catalogue. Every
+  catalogue but English is marked, in a header comment and in the docs
+  ("Languages"), as a machine-drafted first pass that needs review by a
+  fluent speaker (`i18n::MACHINE_DRAFTED` lists them). Polish is no longer
+  shipped: it stays as a test fixture (`i18n/fixtures/pl.ftl`) because
+  its four plural categories exercise the plural rules, which the
+  shipped catalogues do not. `zh-Hans` falls back to `zh`, then English
+  (the lookup's language step), and takes no plural forms: CLDR gives
+  Chinese only `other`, and its catalogue selects only on exact numbers
+  (a test refuses `one`/`few`/`many` in it). Chinese dates and numbers
+  were added to the CLDR table. The a11y check covers the admin in each
+  of the five languages.
 - **Not done here:** translating taxonomy terms; per-language 404 pages
   (the 404 is the default language's); a per-language `og:locale`;
   `xhtml:link` alternates inside the sitemaps; validation messages
