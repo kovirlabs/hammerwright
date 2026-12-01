@@ -1,6 +1,6 @@
 +++
 title = "SEO and sharing"
-description = "Feeds, sitemaps, canonical addresses, Open Graph and social cards drawn at publish, structured data from type files, and the hreflang seam: all published files, kept in step with publishing."
+description = "Feeds, sitemaps, canonical addresses, Open Graph and social cards drawn at publish, structured data from type files, and hreflang alternates: all published files, kept in step with publishing."
 weight = 30
 +++
 
@@ -132,11 +132,12 @@ twitter = "@example"
 
 ## `hreflang`
 
-`alternates(page)` lists a page's other languages for
-`<link rel="alternate" hreflang>`. It is empty until a site has
-translations: internationalisation (the next v0.9 task) fills it through
-`engine_core::seo::alternates`, and the built-in layout already prints
-whatever it returns.
+`alternates(page)` lists a page's versions in each language for
+`<link rel="alternate" hreflang>`, with `x-default`, absolute and on each
+language's own domain when it has one. It is empty on a site with one
+language, and for a page that exists in one language only. The built-in
+layout prints it; see [Languages](/docs/languages/) for which pages have
+which versions.
 
 ## Failure and the `sharing` compartment
 

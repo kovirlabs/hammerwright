@@ -9,6 +9,35 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- Internationalisation (docs: "Languages"):
+  - **Message catalogues** in Fluent syntax for the engine's own text and
+    for a site's (`locales/<tag>.ftl`), with plurals; `t()` in templates.
+    English ships complete, Polish covers the visitors' pages, account
+    pages, mail and the admin's main screens, and an Arabic sample proves
+    right to left. Missing messages fall back to the default language and
+    are listed by `engine doctor`; a broken catalogue loses only its broken
+    entries and never stops serving.
+  - **Dates, numbers and money per language** (`format_date`,
+    `format_time`, `format_datetime`, `format_number`, `format_currency`,
+    `format_percent`), from a small CLDR table; **time zones** by IANA
+    name (`[i18n] time_zone`, a visitor's or account's choice), with
+    stored times kept in UTC.
+  - **Translated content:** `translatable = true` in a type file; each
+    translation is its own item in a translation group, validated, hooked,
+    audited and sent to webhooks on its own, with `locale` and `group` in
+    every event. The admin shows translations side by side, makes a
+    translation from its source and flags translations that are out of
+    date.
+  - **Addresses per language:** a prefix (`/pl/`) or a domain per
+    language, translated route paths and slugs, `about.pl.md` for
+    Markdown, a sitemap and feeds per language, slug-change redirects
+    within a language, `hreflang` alternates with `x-default`, and `lang`
+    and `dir` on `<html>`.
+  - **The visitor's language:** a switcher (`/_engine/lang/`) and the
+    account's choice, kept in a cookie; `Accept-Language` only at `/`
+    when every language has a prefix. Published pages never vary on it.
+  - **Search per language,** with PostgreSQL's text search configuration
+    for each language where it has one.
 - The contrib set (docs: "Lists, bulk actions and CSV", "Redirects"):
   - **Feeds:** Atom or RSS of a content type or a named query, as a
     route with `[routes.feed]`; published files, rewritten whenever what
@@ -498,6 +527,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- The engine's pages (the admin, sign-in, account) show times in the
+  reader's language and time zone with the zone named (`Nov 30, 2026,
+  10:00 AM UTC`), where they showed `2026-11-30 10:00 UTC`.
+- The built-in layouts write `dir` on `<html>` beside `lang`.
+- Webhook bodies name the item's `locale` and `group` under `object`
+  (translatable types only), and the audit log keeps them in two new
+  columns.
 - `engine build` writes the pages that rendered when some fail (those keep
   their last good copy) and still exits with an error naming them.
 - A page rendered when its file is missing answers "temporarily

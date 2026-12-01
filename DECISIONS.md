@@ -5590,6 +5590,168 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
   needs a rolled-back transaction per row, which the store does not
   offer yet).
 
+### Internationalisation (2026-11-30)
+Roadmap v0.9: "Internationalisation: translations, locale-aware dates and
+numbers, time zones, translated content and URLs". Modules
+`engine_core::i18n` (catalogues, locale data, formats, languages and their
+URLs, template functions), `engine-cli/src/i18n.rs` (the engine pages'
+language, the switcher, `/`), `engine-admin/src/translations.rs`; the
+store, the content extension, search and the publisher learnt languages.
+- **Catalogues: Fluent syntax, read by the engine.** Fluent rather than
+  gettext: plurals are CLDR categories selected inside the message (a
+  translator writes Polish's four forms without a formula in a header),
+  messages have ids rather than English text as keys (a changed English
+  sentence does not orphan its translations), and translation tools
+  (Pontoon, Weblate) read it. The `fluent-bundle` crate was not taken:
+  nine crates, bundles that are not `Sync` without a second memoizer, and
+  an argument map built per call. `i18n::fluent` parses the subset the
+  engine needs (messages, terms, attributes, variables, references,
+  select expressions on plural categories, numbers and keys, `NUMBER()`)
+  into patterns once; a message without placeables is handed out as the
+  shared string it was parsed into (one hash lookup, a reference count);
+  the rest format into one `String`. An entry that does not parse is
+  reported with its line and left out, never the file; a `}` or variant
+  in column 0 continues an open placeable, as Fluent allows. Isolation
+  marks around placeables are not written: messages are escaped HTML
+  text, and `<bdi>` is the template's tool.
+- **Lookup order:** the locale, its language, the site's default
+  language, English; then the id itself. Fallbacks are flat (each
+  language's own messages, loaded once, in a list), so English ↔ default
+  can never recurse. A language's catalogue is parsed the first time it
+  is used: a site in one language reads only that one. A site's file
+  overrides the engine's message of the same id. `engine doctor` lists,
+  per language, the messages it lacks against the default language and
+  English, and every problem found reading the files.
+- **Engine text.** English is complete (about 710 messages: site
+  templates, account pages, the admin, the control room, the shop, mail,
+  the "temporarily unavailable" page). Most template text was converted
+  by a script that gave each text node and label an id made from its
+  words; sentences built around values were written by hand where a
+  translation needs the whole sentence (counts with plurals, "Signed in
+  as", the conflict screen). Polish covers the visitors' pages, account
+  pages, mail, errors and the admin's main screens (dashboard, lists,
+  editing, deleting, notices); the rest falls back to English and doctor
+  lists it. Arabic is a small sample (navigation, sign-in, the dashboard)
+  that proves right to left. Rust code passes message ids (titles,
+  notices, errors) and the engine's templates print `t(x)`, which gives
+  any text that is not an id back unchanged, so no handler changed type.
+  About 120 admin sentences that mix text and values in one line (job
+  and delivery counts, import help, the control room's detail lines) are
+  still English in the templates: not in the catalogue yet.
+- **Locale data: a small CLDR table, no ICU.** ICU4X's compiled data and
+  chrono's `unstable-locales` (all of glibc's locales) each cost
+  megabytes for what pages use: month and weekday names, four date
+  patterns, two time patterns, separators, currency placement, native
+  digits. `i18n::data` holds those for English (US, UK), German, French,
+  Spanish, Italian, Dutch, Portuguese, Polish, Arabic and Hebrew
+  (Unicode License v3, in `crates/engine-core/locales/CLDR-LICENSE.txt`); other
+  languages use English formats and doctor says so. Plural rules for
+  about thirty languages are written out from CLDR's rules. Cost, with
+  `jiff` and the catalogues: the `cms` release binary went from
+  32,523,672 to 34,043,928 bytes (+1.45 MiB, both built the same day):
+  the time zone database built in is 230 KB, the three catalogues 55 KB
+  of text, the tables about 10 KB, and the rest is code (jiff's zone
+  rules and parsing, the i18n module). Memory: see the speed note.
+- **Time zones: `jiff`.** IANA names, read from the system's zoneinfo,
+  else from the copy of the database built into the binary
+  (`tzdb-bundle-always`: containers often have no zoneinfo; nothing is
+  downloaded). Stored times stay UTC; a time is moved into a zone only to
+  be shown. A calendar date (`2026-11-30`) is never moved. The zone is a
+  filter's `tz=`, the page's `time_zone`, the visitor's cookie or
+  account (engine pages), else `[i18n] time_zone`.
+- **The engine's pages' language: a task-local set by a layer on the
+  feature routers.** The layer reads the explicit-choice cookie (and the
+  zone cookie) and runs the handler in that scope; `t()` and the `date`
+  filter of the engine's templates read it. The published-file router
+  and request pages are not under it, so the file path is unchanged. The
+  account's choice is copied into the cookies at sign-in and when saved
+  in the profile, so no request reads the account for its language.
+- **`Accept-Language` only at `/`, and only when every language has a
+  prefix.** `/` then answers `302` to the explicit choice, else the best
+  match, else the default (`Vary: Accept-Language, Cookie`, `private`).
+  A plain web server serves the built `index.html` instead (a refresh to
+  the default language and links to the others). When the default
+  language is at the root, `/` is its home page and nothing reads the
+  header. Published pages never vary on it.
+- **Translated content: each translation is its own item (the owner's
+  decision), in a translation group.** A type file says `translatable =
+  true`; `engine types sync` adds `locale`, `translation_group` and
+  `source_version` and makes slugs unique per language (existing rows
+  become the default language's, each its own group); undoing that is a
+  hand-written migration. A new group's id is the new item's id, taken
+  with `nextval` before the insert. Validations, hooks, the audit log and
+  webhooks run per translation; `Event` gained `locale` and `group`, the
+  audit table the same two columns (`lifecycle/0003_locale`), and the
+  webhook body names them under `object`. Object grants were already per
+  item.
+- **An item's translations come with its row.** The item's select list
+  gains a correlated subquery (`json_agg` of the group's other rows), as
+  the terms column did, so an item page on a multilingual site runs the
+  same statements as before (`tests/request_queries.rs` asserts 4 for the
+  Polish article and 1 for the Polish search, as with one language). The
+  page records its translations' item tags, so a translation published,
+  renamed or withdrawn rewrites the pages that name it; a new
+  translation's own change finds its siblings' pages.
+- **Out of date.** A translation keeps the source's version it was last
+  checked against (`source_version`; the source is the default
+  language's item). The admin flags a translation whose source moved on,
+  and "up to date" on save records the source's current version. A
+  field-by-field comparison of the source's revisions was not built.
+- **URLs.** A language's prefix (or domain) is applied around the
+  existing routes rather than inside them: plain routes are made once per
+  language (`[routes.paths]` translates a path), Markdown files carry
+  their language in the name (`about.pl.md`), pattern routes match the
+  path without its prefix and get the language as a parameter, so the
+  route table and the single-language path stay as they were. A
+  translatable item has one page; other items one per language. A domain
+  language is still published under its prefix and its public addresses
+  drop it: one output folder, one tag index keyed by path.
+- **Sitemaps and feeds per language.** `sitemap.xml` becomes an index of
+  `sitemap-<tag>.xml` (each language's public addresses); feeds are plain
+  routes, so each language has its own, listing its items. Slug-change
+  redirects pair each language's old address with the same language's
+  new one.
+- **Search per language.** Each document carries its language and is
+  stemmed with that language's PostgreSQL configuration where one is
+  installed (checked once against `pg_ts_config`), `simple` otherwise
+  (Polish has none in PostgreSQL). A search in a language finds its
+  documents and those of types that are not translatable. The
+  single-language statements are unchanged; a multilingual search runs
+  its own (`PAGE_LOCALE`), still one statement.
+- **A broken catalogue or locale never stops serving.** A bad `[i18n]`
+  is a warning: the site is served in `[site] language` alone. A
+  catalogue that does not parse loses only its broken entries; a lookup
+  that panics is caught and answered in the default language, counted
+  and reported. The fault suite (`scripts/check-compartments.sh`) breaks
+  a catalogue and makes lookups panic, per site, and checks pages keep
+  rendering in the default language and recover when cleared. i18n is not
+  a compartment of its own: it has no routes, jobs or pool share to shed;
+  its failures degrade to the default language instead.
+- **Speed and memory.** `scripts/check-speed.sh` twice after the last
+  change (no CI job on this machine's runner at the time): file 7348 /
+  7182, render 1166 / 1098, search 2294 / 2321 req/s (at `78fd977`: about
+  7400, 1075 to 1188, 2320 to 2350). A first pair, before two fixes, had
+  search at 2243 / 2242, about 4% under: `t()` and `alternates()` looked
+  for the page's `locale` and `translations` in the render's context on
+  every call, and a lookup that finds nothing walks every scope of the
+  render. On a site with one language they no longer look (nor do
+  `search()` and `get_item`), and the default language's catalogue is
+  read without a lock. Request pages run the same statements with one
+  language and with two (4 and 1). Idle memory (`scripts/check-memory.sh`):
+  28,232 and 27,912 KiB against the 28,672 budget (a first run straight
+  after a release build, on a busy machine, read 30,300); measured the
+  same way the same day, the base binary used 28,284 and 28,560 KiB and
+  the new one 28,204 and 27,976 KiB: about 0.5 MB more anonymous memory
+  (the English catalogue, parsed at the first engine page) and slightly
+  fewer file-backed pages. The budget was not raised; its headroom is now
+  about 0.5 MB.
+- **Not done here:** translating taxonomy terms; per-language 404 pages
+  (the 404 is the default language's); a per-language `og:locale`;
+  `xhtml:link` alternates inside the sitemaps; validation messages
+  produced in Rust (`is required`...) are English; the remaining admin
+  sentences above; feed entry addresses on a language's own domain; XLIFF
+  export and import (the v1.x translation workflow builds on this).
+
 ### v1.0 proving ground (owner, 2026-11-29)
 
 The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:
