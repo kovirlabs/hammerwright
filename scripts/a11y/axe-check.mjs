@@ -4,7 +4,7 @@
 //
 //   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
 //        [--login email --password-env VAR] [--control-link URL]
-//        [--crawl /admin/] [--save dir] [--posts posts.txt]
+//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
@@ -14,7 +14,10 @@
 // fetched, before scripts) under that folder, for TagCheck.
 // `--control-link` signs in to the control room with a break-glass link
 // (`engine admin break-glass`) after `--login`. Exit code 1 when axe
-// finds violations.
+// finds violations. `--expect-lang` fails every page the browser shows
+// that is not in that language (`<html lang>`) or is the sign-in page:
+// the saved HTML cannot show it, because it is fetched without the
+// browser's `Secure` cookies (session, language) on plain http.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
@@ -33,6 +36,7 @@ const passwordEnv = opt("--password-env");
 const crawl = opt("--crawl");
 const controlLink = opt("--control-link");
 const save = opt("--save");
+const expectLang = opt("--expect-lang");
 // Pages that answer a form post (a bulk action's result, an import's
 // report): `<path> <form page> <fields>` per line, the fields as
 // `a=1&b=2`, or `multipart:a=1&b=2` for a multipart form. The form page
@@ -118,6 +122,14 @@ while (queue.length && checked < maxPages) {
         failures++;
       } else if (view === VIEWS[0]) {
         console.log(`axe-check: the control room panel, ${lights} compartment lights`);
+      }
+    }
+    if (expectLang && view === VIEWS[0]) {
+      const at = new URL(page.url()).pathname;
+      const lang = await page.evaluate(() => document.documentElement.lang);
+      if (at.startsWith("/account/login/") || lang !== expectLang) {
+        console.log(`${path}: expected a signed-in page in ${expectLang}, got lang="${lang}" at ${at}`);
+        failures++;
       }
     }
     // Let TagAction finish and transitions settle.

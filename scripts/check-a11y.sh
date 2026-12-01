@@ -223,10 +223,8 @@ check_site() {
         "/admin/content/article/1/revisions/?l=$lang" "/account/profile/?l=$lang" \
         "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
       node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-$lang-paths.txt" \
-        --login a11y@example.org --password-env A11Y_PASSWORD \
+        --login a11y@example.org --password-env A11Y_PASSWORD --expect-lang "$lang" \
         --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
-      grep -rqs "<html lang=\"$lang\"" "$site/admin-html-$lang" ||
-        fail "$name: the admin was not in $lang"
       "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
     done
   fi
