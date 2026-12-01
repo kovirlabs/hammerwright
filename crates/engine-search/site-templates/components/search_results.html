@@ -8,7 +8,7 @@
 {% if query %}
 {% set r = search(query, type=type, limit=per_page or 10, page=args.page or 1) %}
 <section aria-labelledby="search-results-title">
-<h{{ h }} id="search-results-title">{% if r.total %}{{ r.total }} result{% if r.total != 1 %}s{% endif %} for “{{ r.query }}”{% else %}No results for “{{ r.query }}”{% endif %}</h{{ h }}>
+<h{{ h }} id="search-results-title">{{ t("search-results", count=r.total, query=r.query) }}</h{{ h }}>
 {% if r.hits %}
 <ol start="{{ (r.page - 1) * (per_page or 10) + 1 }}">
 {% for hit in r.hits %}
@@ -22,16 +22,16 @@
 {% endfor %}
 </ol>
 {% if r.pages > 1 %}
-<nav aria-label="Result pages">
+<nav aria-label="{{ t('search-pages') }}">
 <ul>
-{% if r.page > 1 %}<li><a href="?q={{ r.query | urlencode }}&amp;page={{ r.page - 1 }}" rel="prev">Previous results</a></li>{% endif %}
-<li aria-current="page">Page {{ r.page }} of {{ r.pages }}</li>
-{% if r.page < r.pages %}<li><a href="?q={{ r.query | urlencode }}&amp;page={{ r.page + 1 }}" rel="next">More results</a></li>{% endif %}
+{% if r.page > 1 %}<li><a href="?q={{ r.query | urlencode }}&amp;page={{ r.page - 1 }}" rel="prev">{{ t("search-previous") }}</a></li>{% endif %}
+<li aria-current="page">{{ t("page-of", page=r.page, pages=r.pages) }}</li>
+{% if r.page < r.pages %}<li><a href="?q={{ r.query | urlencode }}&amp;page={{ r.page + 1 }}" rel="next">{{ t("search-more") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}
 {% else %}
-<p>Try other or fewer words.</p>
+<p>{{ t("search-try-other") }}</p>
 {% endif %}
 </section>
 {% endif %}

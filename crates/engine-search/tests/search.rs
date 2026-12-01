@@ -498,3 +498,102 @@ async fn postgres_snippets_match_ts_headline() {
     drop(c);
     t.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_multilingual_site_searches_one_language_with_its_configuration() {
+    let Some(t) = TestDb::create("search_locales").await else {
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        "site.toml",
+        "[site]\nname='T'\n[i18n]\nlocales=['en','pl']\n\
+         [[routes]]\npath='/posts/{slug}/'\ntype='post'\ntemplate='post.html'\n",
+    );
+    write(d.path(), "templates/post.html", "{{ page.title }}");
+    write(
+        d.path(),
+        "types/post.toml",
+        "translatable=true\ntitle_field='title'\n[[fields]]\nname='title'\ntype='text'\n\
+         required=true\n[[fields]]\nname='body'\ntype='markdown'\n",
+    );
+    let reg = Registry::load(d.path()).unwrap();
+    schema::sync(d.path(), &reg, SyncOptions::default()).unwrap();
+    let mut all = engine_content::migrations();
+    all.extend(engine_search::migrations());
+    all.extend(migrate::site_migrations(d.path()).unwrap());
+    migrate::apply(&t.db, &all).await.unwrap();
+    let store = Store::new(t.db.clone(), Arc::new(reg));
+    let cfg = engine_core::builder::load_config(d.path()).unwrap().0;
+    let site = ContentSite::new(store.clone(), tokio::runtime::Handle::current(), &cfg).unwrap();
+    let index = SearchIndex::new(t.db.clone(), site, SearchConfig::default());
+    let en = store
+        .create(
+            "post",
+            &Changes::default()
+                .set("title", "Wrought iron gates")
+                .set("body", "The gates were forged by hand.")
+                .status(Status::Published),
+            &Actor::system("test"),
+        )
+        .await
+        .unwrap();
+    let pl = store
+        .create_translation("post", en.id, "pl", &Actor::system("test"))
+        .await
+        .unwrap();
+    store
+        .update(
+            "post",
+            pl.id,
+            pl.version,
+            &Changes::default()
+                .set("title", "Bramy z żelaza")
+                .set("body", "Bramy wykuto ręcznie z żelaza.")
+                .status(Status::Published),
+            &Actor::system("test"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(index.reindex_all().await.unwrap(), 2);
+    // Each language is stemmed with its own configuration: English's
+    // stemmer, Polish with none (PostgreSQL ships no Polish one).
+    assert_eq!(index.config_of(Some("en")), "english");
+    assert_eq!(index.config_of(Some("pl")), "simple");
+    let lang: String = engine_db::query("SELECT lang::text FROM engine_search WHERE locale = 'pl'")
+        .scalar(&t.db)
+        .await
+        .unwrap();
+    assert_eq!(lang, "simple");
+    // A search in Polish finds the Polish item only; in English, the
+    // English one (`forged` stems to `forg`).
+    let r = index
+        .search_in("żelaza", None, 10, 1, Some("pl"))
+        .await
+        .unwrap();
+    assert_eq!(r.total, 1, "{r:?}");
+    assert_eq!(r.hits[0].title, "Bramy z żelaza");
+    assert_eq!(
+        r.hits[0].url.as_deref(),
+        Some("/pl/posts/wrought-iron-gates/")
+    );
+    let r = index
+        .search_in("żelaza", None, 10, 1, Some("en"))
+        .await
+        .unwrap();
+    assert_eq!(r.total, 0, "{r:?}");
+    let r = index
+        .search_in("forging", None, 10, 1, Some("en"))
+        .await
+        .unwrap();
+    assert_eq!(r.total, 1, "{r:?}");
+    assert_eq!(r.hits[0].title, "Wrought iron gates");
+    // Past the last page the count still names the language's matches.
+    let r = index
+        .search_in("bramy", None, 10, 3, Some("pl"))
+        .await
+        .unwrap();
+    assert_eq!((r.total, r.hits.len()), (1, 0));
+    t.cleanup().await;
+}

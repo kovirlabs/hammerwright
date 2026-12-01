@@ -47,6 +47,10 @@ pub fn migrations() -> Vec<Migration> {
             "search/0003_tsv_inline",
             include_str!("../migrations/postgres/0003_tsv_inline.sql"),
         ),
+        Migration::new(
+            "search/0004_locale",
+            include_str!("../migrations/postgres/0004_locale.sql"),
+        ),
     ]
 }
 
@@ -74,6 +78,51 @@ pub struct SearchConfig {
     /// build command, accepted here so one `[search]` serves both).
     #[serde(default)]
     pub pagefind: bool,
+    /// A multilingual site: the text search configuration of a language
+    /// (`pl = "simple"`), when not the one the engine picks
+    /// ([`config_for`]).
+    #[serde(default)]
+    pub languages: std::collections::BTreeMap<String, String>,
+}
+
+/// PostgreSQL's text search configuration for a language, where it ships
+/// one (others, Polish among them, use `simple`: no stemming).
+pub fn config_for(tag: &str) -> &'static str {
+    match tag.split('-').next().unwrap_or(tag) {
+        "ar" => "arabic",
+        "hy" => "armenian",
+        "eu" => "basque",
+        "ca" => "catalan",
+        "da" => "danish",
+        "nl" => "dutch",
+        "en" => "english",
+        "fi" => "finnish",
+        "fr" => "french",
+        "de" => "german",
+        "el" => "greek",
+        "hi" => "hindi",
+        "hu" => "hungarian",
+        "id" => "indonesian",
+        "ga" => "irish",
+        "it" => "italian",
+        "lt" => "lithuanian",
+        "ne" => "nepali",
+        "nb" | "nn" | "no" => "norwegian",
+        "pt" => "portuguese",
+        "ro" => "romanian",
+        "ru" => "russian",
+        "sr" => "serbian",
+        "es" => "spanish",
+        "sv" => "swedish",
+        "ta" => "tamil",
+        "tr" => "turkish",
+        "yi" => "yiddish",
+        _ => "simple",
+    }
+}
+
+fn valid_config_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 impl Default for SearchConfig {
@@ -91,12 +140,8 @@ impl SearchConfig {
                 .map_err(|e| anyhow::anyhow!("[search]: {e}"))?,
             None => SearchConfig::default(),
         };
-        if cfg.language.is_empty()
-            || cfg.language.len() > 40
-            || !cfg
-                .language
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        if !valid_config_name(&cfg.language)
+            || cfg.languages.values().any(|l| !valid_config_name(l))
         {
             anyhow::bail!(
                 "[search] language must be a text search configuration name like `english`"
@@ -159,15 +204,65 @@ pub struct SearchIndex {
     db: Db,
     site: ContentSite,
     cfg: SearchConfig,
+    /// The site's languages, when it has more than one.
+    locales: Option<std::sync::Arc<engine_core::i18n::Locales>>,
+    /// The text search configurations this PostgreSQL server has (read
+    /// once, by the first rebuild).
+    installed: std::sync::Arc<std::sync::OnceLock<std::collections::HashSet<String>>>,
 }
 
 impl SearchIndex {
     pub fn new(db: Db, site: ContentSite, cfg: SearchConfig) -> Self {
-        SearchIndex { db, site, cfg }
+        let locales = Some(site.registry().locales()).filter(|l| l.is_multilingual());
+        SearchIndex {
+            db,
+            site,
+            cfg,
+            locales,
+            installed: Default::default(),
+        }
+    }
+
+    /// The text search configuration of a language: `[search] languages`,
+    /// else PostgreSQL's for it when this server has it, else `simple`. On
+    /// a site with one language, `[search] language`.
+    pub fn config_of(&self, locale: Option<&str>) -> String {
+        let (Some(_), Some(l)) = (&self.locales, locale) else {
+            return self.cfg.language.clone();
+        };
+        if let Some(c) = self.cfg.languages.get(l) {
+            return c.clone();
+        }
+        let c = config_for(l);
+        match self.installed.get() {
+            Some(set) if !set.contains(c) => "simple".into(),
+            _ => c.into(),
+        }
+    }
+
+    /// Read which configurations the server has (once).
+    async fn read_installed(&self) -> Result<()> {
+        if self.locales.is_none() || self.installed.get().is_some() {
+            return Ok(());
+        }
+        let names: Vec<String> = sql::TS_CONFIGS.q().scalars(&self.db).await?;
+        let _ = self.installed.set(names.into_iter().collect());
+        Ok(())
+    }
+
+    /// The language a document is filed under: a translatable item's own;
+    /// none for others (found in every language).
+    fn doc_locale(&self, item: &Item) -> Option<String> {
+        self.locales.as_ref().and(item.locale.clone())
     }
 
     pub fn config(&self) -> &SearchConfig {
         &self.cfg
+    }
+
+    /// The site's languages, when it has more than one.
+    pub fn locales(&self) -> Option<std::sync::Arc<engine_core::i18n::Locales>> {
+        self.locales.clone()
     }
 
     fn indexed(&self, t: &TypeDef) -> bool {
@@ -220,9 +315,17 @@ impl SearchIndex {
     }
 
     async fn write_in(&self, tx: &mut engine_db::Tx, t: &TypeDef, item: &Item) -> Result<()> {
+        self.read_installed().await?;
         let doc = document(t, item);
+        let locale = self.doc_locale(item);
+        // A document of no language is stemmed as the default language's.
+        let lang = self.config_of(
+            locale
+                .as_deref()
+                .or(self.locales.as_ref().map(|l| &*l.default().tag)),
+        );
         sql::UPSERT
-            .bind(self.cfg.language.as_str())
+            .bind(lang.as_str())
             .bind(t.name.as_str())
             .bind(item.id)
             .bind(doc.title)
@@ -230,6 +333,7 @@ impl SearchIndex {
             .bind(self.site.item_path(item))
             .bind(item.published_at.as_deref().and_then(Timestamp::parse))
             .bind(Timestamp::now())
+            .bind(locale)
             .execute(&mut *tx)
             .await?;
         Ok(())
@@ -276,6 +380,9 @@ impl SearchIndex {
     }
 
     async fn write_all(&self, docs: &[(TypeDef, Item)]) -> Result<()> {
+        self.read_installed().await?;
+        let mut langs = Vec::with_capacity(docs.len());
+        let mut locales = Vec::with_capacity(docs.len());
         let mut types = Vec::with_capacity(docs.len());
         let mut ids = Vec::with_capacity(docs.len());
         let mut titles = Vec::with_capacity(docs.len());
@@ -284,6 +391,15 @@ impl SearchIndex {
         let mut dates = Vec::with_capacity(docs.len());
         for (t, item) in docs {
             let doc = document(t, item);
+            let locale = self.doc_locale(item);
+            langs.push(
+                self.config_of(
+                    locale
+                        .as_deref()
+                        .or(self.locales.as_ref().map(|l| &*l.default().tag)),
+                ),
+            );
+            locales.push(locale.unwrap_or_default());
             types.push(t.name.clone());
             ids.push(item.id);
             titles.push(doc.title);
@@ -305,7 +421,7 @@ impl SearchIndex {
             .execute(&mut tx)
             .await?;
         sql::BULK_UPSERT
-            .bind(self.cfg.language.as_str())
+            .bind(langs)
             .bind(types)
             .bind(ids)
             .bind(titles)
@@ -313,6 +429,7 @@ impl SearchIndex {
             .bind(paths)
             .bind(dates)
             .bind(Timestamp::now())
+            .bind(locales)
             .execute(&mut tx)
             .await?;
         tx.commit().await?;
@@ -344,6 +461,20 @@ impl SearchIndex {
         limit: i64,
         page: i64,
     ) -> Result<Results> {
+        self.search_in(q, type_name, limit, page, None).await
+    }
+
+    /// [`Self::search`] in a language (a multilingual site): its documents
+    /// and those of no language, the query stemmed as that language.
+    pub async fn search_in(
+        &self,
+        q: &str,
+        type_name: Option<&str>,
+        limit: i64,
+        page: i64,
+        locale: Option<&str>,
+    ) -> Result<Results> {
+        let locale = locale.filter(|_| self.locales.is_some());
         let query = visitor_query(q);
         let limit = limit.clamp(1, 100);
         let page = page.max(1);
@@ -356,7 +487,7 @@ impl SearchIndex {
                 pages: 0,
             });
         }
-        let (total, hits) = self.page(&query, type_name, limit, page).await?;
+        let (total, hits) = self.page(&query, type_name, limit, page, locale).await?;
         engine_core::tags::record(engine_core::tags::CacheTag::collection("search"));
         Ok(Results {
             query,
@@ -376,33 +507,51 @@ impl SearchIndex {
         type_name: Option<&str>,
         limit: i64,
         page: i64,
+        locale: Option<&str>,
     ) -> Result<(i64, Vec<Hit>)> {
-        let lang = self.cfg.language.as_str();
+        let lang_owned = self.config_of(locale);
+        let lang = lang_owned.as_str();
         let language = snippet::Language::for_config(lang);
-        let stmt = if language.is_some() {
-            &sql::PAGE
-        } else {
-            &sql::PAGE_HEADLINE
+        // One language's statements on a multilingual site; the others
+        // unchanged (a site with one language runs exactly what it did).
+        let stmt = match (locale.is_some(), language.is_some()) {
+            (false, true) => &sql::PAGE,
+            (false, false) => &sql::PAGE_HEADLINE,
+            (true, true) => &sql::PAGE_LOCALE,
+            (true, false) => &sql::PAGE_HEADLINE_LOCALE,
         };
-        let rows: Vec<HitRow> = stmt
+        let mut q = stmt
             .bind(lang)
             .bind(term)
             .bind(type_name)
             .bind(limit)
-            .bind((page - 1) * limit)
-            .fetch_all(&self.db)
-            .await?;
+            .bind((page - 1) * limit);
+        if let Some(l) = locale {
+            q = q.bind(l);
+        }
+        let rows: Vec<HitRow> = q.fetch_all(&self.db).await?;
         let total = match rows.first() {
             Some(r) => r.total,
             // Past the last page the window count has no row to ride on.
-            None if page > 1 => {
-                sql::COUNT
-                    .bind(lang)
-                    .bind(term)
-                    .bind(type_name)
-                    .scalar(&self.db)
-                    .await?
-            }
+            None if page > 1 => match locale {
+                None => {
+                    sql::COUNT
+                        .bind(lang)
+                        .bind(term)
+                        .bind(type_name)
+                        .scalar(&self.db)
+                        .await?
+                }
+                Some(l) => {
+                    sql::COUNT_LOCALE
+                        .bind(lang)
+                        .bind(term)
+                        .bind(type_name)
+                        .bind(l)
+                        .scalar(&self.db)
+                        .await?
+                }
+            },
             None => 0,
         };
         let mut cut = match (language, rows.first()) {

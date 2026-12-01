@@ -26,7 +26,14 @@ impl SearchExtension {
         SearchExtension { index, rt }
     }
 
-    fn search(&self, q: Value, kwargs: Kwargs) -> Result<Value, Error> {
+    fn search(&self, state: &minijinja::State, q: Value, kwargs: Kwargs) -> Result<Value, Error> {
+        // The page's language (a multilingual site's pages name one; a
+        // site in one language has none to look for).
+        let locale = self
+            .index
+            .locales()
+            .and_then(|_| state.lookup("locale"))
+            .and_then(|v| v.as_str().map(str::to_string));
         let ty: Option<String> = kwargs.get("type")?;
         let limit: Option<i64> = kwargs.get("limit")?;
         let page: Option<Value> = kwargs.get("page")?;
@@ -45,10 +52,13 @@ impl SearchExtension {
         let r: Results = engine_core::compartments::nested(
             engine_core::compartments::Compartment::Search,
             || {
-                self.rt.block_on(
-                    self.index
-                        .search(&q, ty.as_deref(), limit.unwrap_or(10), page),
-                )
+                self.rt.block_on(self.index.search_in(
+                    &q,
+                    ty.as_deref(),
+                    limit.unwrap_or(10),
+                    page,
+                    locale.as_deref(),
+                ))
             },
         )
         .map_err(|e| engine_core::templates::fn_error_in("search()", e))?;
@@ -81,11 +91,26 @@ impl SearchExtension {
 impl SiteExtension for SearchExtension {
     fn extend_env(&self, env: &mut minijinja::Environment<'static>) {
         let me = Arc::new(self.clone());
-        env.add_function("search", move |q: Value, kwargs: Kwargs| {
-            me.search(q, kwargs)
-        });
+        env.add_function(
+            "search",
+            move |state: &minijinja::State, q: Value, kwargs: Kwargs| me.search(state, q, kwargs),
+        );
+        // The search page in the page's language (its prefix).
         let path = self.index.config().path.clone();
-        env.add_function("search_path", move || path.clone());
+        let locales = self.index.locales();
+        env.add_function("search_path", move |state: &minijinja::State| -> String {
+            let Some(ls) = &locales else {
+                return path.clone();
+            };
+            let l = state
+                .lookup("locale")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .and_then(|t| ls.get(&t).cloned());
+            match l {
+                Some(l) => ls.path(&l, &path),
+                None => path.clone(),
+            }
+        });
     }
 
     fn template_dirs(&self) -> Vec<&'static Dir<'static>> {
