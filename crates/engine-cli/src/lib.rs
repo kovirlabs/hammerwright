@@ -97,6 +97,15 @@ pub mod fixtures;
 #[cfg(feature = "forms")]
 mod formhooks;
 mod generate;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod i18n;
 #[cfg(feature = "jobs")]
 mod jobs;
 #[cfg(any(

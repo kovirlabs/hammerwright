@@ -2,6 +2,9 @@
 //! Times are bound by the caller: `now` and cut-offs are computed in Rust.
 
 engine_db::statements! {
+    // ----- preferences (i18n) --------------------------------------------------
+    PREFERENCES = "SELECT locale, time_zone FROM engine_users WHERE id = $1";
+    SET_PREFERENCES = "UPDATE engine_users SET locale = $2, time_zone = $3 WHERE id = $1";
     // ----- accounts ------------------------------------------------------------
     USER_BY_ID = "SELECT id, email, name, active, totp_secret, version, created_at,
             last_login_at, email_verified_at

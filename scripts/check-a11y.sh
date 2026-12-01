@@ -213,6 +213,21 @@ check_site() {
       --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
+    # The admin in another language: Polish, and Arabic (right to left).
+    # The switcher's link sets the language for the rest of the run.
+    for lang in pl ar; do
+      echo "== $name admin in $lang"
+      printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
+        "/admin/content/article/?l=$lang" "/admin/content/article/1/?l=$lang" \
+        "/admin/content/article/1/revisions/?l=$lang" "/account/profile/?l=$lang" \
+        "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
+      node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-$lang-paths.txt" \
+        --login a11y@example.org --password-env A11Y_PASSWORD \
+        --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
+      grep -rqs "<html lang=\"$lang\"" "$site/admin-html-$lang" ||
+        fail "$name: the admin was not in $lang"
+      "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
+    done
   fi
   kill "$SERVER" 2>/dev/null || true
   wait "$SERVER" 2>/dev/null || true

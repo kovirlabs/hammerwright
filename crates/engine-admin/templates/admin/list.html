@@ -1,28 +1,38 @@
 {% extends "admin/base.html" %}
 {% block content %}
 <h1>{{ ty.label }}</h1>
-<p>{% if can_create %}<a href="/admin/content/{{ ty.name }}/new/">New {{ ty.label | lower }}</a> · {% endif %}<a href="{{ export }}" hx-boost="false" download>Export as CSV</a>{% if can_import %} · <a href="/admin/content/{{ ty.name }}/import/">Import from CSV</a>{% endif %}</p>
+<p>{% if can_create %}<a href="/admin/content/{{ ty.name }}/new/">{{ t("admin-new-item", type=ty.label | lower) }}</a> · {% endif %}<a href="{{ export }}" hx-boost="false" download>{{ t("admin-export-as-csv") }}</a>{% if can_import %} · <a href="/admin/content/{{ ty.name }}/import/">{{ t("admin-import-from-csv") }}</a>{% endif %}</p>
 <search>
 <form method="get" action="/admin/content/{{ ty.name }}/" hx-get="/admin/content/{{ ty.name }}/" hx-trigger="input changed delay:300ms from:#q, change" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true">
 <fieldset>
-<legend>Filter</legend>
+<legend>{{ t("filter") }}</legend>
 <p>
-<label for="q">Search titles</label>
+<label for="q">{{ t("admin-search-titles") }}</label>
 <input id="q" name="q" type="search" value="{{ q }}">
 </p>
 <p>
-<label for="status">Status</label>
+<label for="status">{{ t("status") }}</label>
 <select id="status" name="status">
-<option value=""{% if not status %} selected{% endif %}>Any</option>
-<option value="draft"{% if status == "draft" %} selected{% endif %}>Draft</option>
-<option value="published"{% if status == "published" %} selected{% endif %}>Published</option>
+<option value=""{% if not status %} selected{% endif %}>{{ t("admin-any") }}</option>
+<option value="draft"{% if status == "draft" %} selected{% endif %}>{{ t("admin-draft") }}</option>
+<option value="published"{% if status == "published" %} selected{% endif %}>{{ t("mail-decision-published") }}</option>
 </select>
 </p>
+{% if locales %}
+<p>
+<label for="locale">{{ t("profile-language") }}</label>
+<select id="locale" name="locale">
+<option value=""{% if not locale %} selected{% endif %}>{{ t("admin-any") }}</option>
+{% for l in locales %}<option value="{{ l.tag }}" lang="{{ l.tag }}"{% if locale == l.tag %} selected{% endif %}>{{ l.name }}</option>
+{% endfor %}
+</select>
+</p>
+{% endif %}
 {% if authors %}
 <p>
-<label for="author">Created by</label>
+<label for="author">{{ t("admin-created-by") }}</label>
 <select id="author" name="author">
-<option value=""{% if not author %} selected{% endif %}>Anyone</option>
+<option value=""{% if not author %} selected{% endif %}>{{ t("admin-anyone") }}</option>
 {% for a in authors %}<option value="{{ a }}"{% if author == a %} selected{% endif %}>{{ a }}</option>
 {% endfor %}
 </select>
@@ -33,7 +43,7 @@
 <label for="f-{{ f.name }}">{{ f.label }}</label>
 {% if f.options %}
 <select id="f-{{ f.name }}" name="f.{{ f.name }}">
-<option value="">Any</option>
+<option value="">{{ t("admin-any") }}</option>
 {% for o in f.options %}<option value="{{ o.value }}"{% if f.value == o.value %} selected{% endif %}>{{ o.label }}</option>
 {% endfor %}
 </select>
@@ -42,7 +52,7 @@
 {% endif %}
 </p>
 {% endfor %}
-<p><button type="submit">Filter</button>{% if filtered %} <a href="/admin/content/{{ ty.name }}/">Clear the filter</a>{% endif %}</p>
+<p><button type="submit">{{ t("filter") }}</button>{% if filtered %} <a href="/admin/content/{{ ty.name }}/">{{ t("admin-clear-the-filter") }}</a>{% endif %}</p>
 </fieldset>
 </form>
 </search>
@@ -52,63 +62,63 @@
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="back" value="{{ back }}">
 <table tabindex="0">
-<caption>{{ pager.total }} {{ ty.label | lower }} item{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr>{% if can_bulk %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Title</th><th scope="col">Status</th>{% for c in columns %}<th scope="col">{{ c.label }}</th>{% endfor %}<th scope="col">Updated</th><th scope="col">Version</th><th scope="col">On the site</th></tr></thead>
+<caption>{{ t("admin-list-caption", count=pager.total, type=ty.label | lower, page=pager.page, pages=pager.pages) }}</caption>
+<thead><tr>{% if can_bulk %}<th scope="col"><span class="visually-hidden">{{ t("admin-select") }}</span></th>{% endif %}<th scope="col">{{ t("admin-title") }}</th><th scope="col">{{ t("status") }}</th>{% for c in columns %}<th scope="col">{{ c.label }}</th>{% endfor %}<th scope="col">{{ t("admin-updated") }}</th><th scope="col">{{ t("admin-version") }}</th><th scope="col">{{ t("admin-on-the-site") }}</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
 {% if can_bulk %}<td><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></td>{% endif %}
-<th scope="row"><a href="{{ r.edit }}">{{ r.title }}</a></th>
+<th scope="row"><a href="{{ r.edit }}"{% if r.locale %} lang="{{ r.locale }}"{% endif %}>{{ r.title }}</a>{% if r.locale %} <small>({{ locale_name(r.locale) }})</small>{% endif %}</th>
 <td>{{ r.status }}</td>
 {% for c in r.cols %}
-<td>{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">Edit<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
+<td>{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
 {% endfor %}
 <td><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
 <td>{{ r.version }}</td>
-<td>{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>not published</small>{% endif %}</td>
+<td>{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>{{ t("admin-not-published") }}</small>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 {% if can_bulk %}
 <fieldset>
-<legend>With the selected items</legend>
+<legend>{{ t("admin-with-the-selected-items") }}</legend>
 <p>
-<label for="bulk-action">Action</label>
+<label for="bulk-action">{{ t("admin-action") }}</label>
 <select id="bulk-action" name="action">
-<option value="">Choose…</option>
-<option value="publish">Publish</option>
-<option value="unpublish">Unpublish</option>
-{% if set_fields %}<option value="set">Set a field</option>{% endif %}
-<option value="delete">Delete</option>
+<option value="">{{ t("form-choose") }}</option>
+<option value="publish">{{ t("admin-publish") }}</option>
+<option value="unpublish">{{ t("admin-unpublish") }}</option>
+{% if set_fields %}<option value="set">{{ t("admin-set-a-field") }}</option>{% endif %}
+<option value="delete">{{ t("admin-delete") }}</option>
 </select>
 </p>
 {% if set_fields %}
 <p>
-<label for="bulk-field">Field to set</label>
+<label for="bulk-field">{{ t("admin-field-to-set") }}</label>
 <select id="bulk-field" name="field">
 {% for f in set_fields %}<option value="{{ f.name }}">{{ f.label }}</option>
 {% endfor %}
 </select>
-<label for="bulk-value">to the value</label>
+<label for="bulk-value">{{ t("admin-to-the-value") }}</label>
 <input id="bulk-value" name="value" aria-describedby="bulk-value-help">
-<small id="bulk-value-help">For a yes/no field, true or false.</small>
+<small id="bulk-value-help">{{ t("admin-for-a-yes-no-field-true-or-false") }}</small>
 </p>
 {% endif %}
-<p><button type="submit">Apply to the selected items</button></p>
+<p><button type="submit">{{ t("admin-apply-to-the-selected-items") }}</button></p>
 </fieldset>
 {% endif %}
 </form>
 {% if pager.pages > 1 %}
-<nav aria-label="Pages">
+<nav aria-label="{{ t('admin-pages') }}">
 <ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}
 {% else %}
-<p>No items{% if filtered %} match{% endif %}.</p>
+<p>{% if filtered %}{{ t("admin-no-items-match") }}{% else %}{{ t("admin-no-items") }}{% endif %}</p>
 {% endif %}
 </div>
 {% endblock %}

@@ -9,6 +9,6 @@
 <label for="inline-{{ item.id }}-{{ field.name }}">{{ field.label }}</label>
 {% include "admin/inline_input.html" %}
 </p>
-<p><button type="submit">Save</button> <a href="{{ back }}">Back to the list</a></p>
+<p><button type="submit">{{ t("admin-save") }}</button> <a href="{{ back }}">{{ t("admin-back-to-the-list") }}</a></p>
 </form>
 {% endblock %}

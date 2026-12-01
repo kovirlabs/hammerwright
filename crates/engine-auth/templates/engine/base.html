@@ -1,17 +1,17 @@
 {#- Layout of the engine's own pages (sign-in, admin). -#}
 <!doctype html>
-<html lang="en">
+<html lang="{{ page_lang() }}" dir="{{ page_dir() }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>{{ title }} · {{ site_name }}</title>
+<title>{{ t(title) }} · {{ site_name }}</title>
 <link rel="stylesheet" href="{{ ui.css }}">
 <script src="{{ ui.js }}" defer></script>
 {% block head %}{% endblock %}
 </head>
 <body{% block body_attrs %}{% endblock %}>
-<a href="#main">Skip to content</a>
+<a href="#main">{{ t("skip-to-content") }}</a>
 {% block header %}
 <header>
 <nav aria-label="Site">

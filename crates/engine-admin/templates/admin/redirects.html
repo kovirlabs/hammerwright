@@ -1,34 +1,34 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Redirects</h1>
-<p>Old addresses that lead to new ones (301 moved, 302 for now) or that are gone for good (410). They are written into the published site and answered from memory, so they cost no database query. A page published at an address always wins over a redirect from it. When a published item's slug changes, a redirect from its old address is added for you.</p>
-<p><a href="/admin/redirects/new/">New redirect</a> · <a href="/admin/redirects/export.csv" hx-boost="false" download>Export as CSV</a> · <a href="/admin/redirects/import/">Import from CSV</a></p>
+<h1>{{ t("admin-redirects") }}</h1>
+<p>{{ t("admin-old-addresses-that-lead-to-new-ones") }}</p>
+<p><a href="/admin/redirects/new/">{{ t("admin-new-redirect") }}</a> · <a href="/admin/redirects/export.csv" hx-boost="false" download>{{ t("admin-export-as-csv") }}</a> · <a href="/admin/redirects/import/">{{ t("admin-import-from-csv") }}</a></p>
 <search>
 <form method="get" action="/admin/redirects/">
-<p><label for="q">Search addresses</label> <input id="q" name="q" type="search" value="{{ q }}"> <button type="submit">Search</button>{% if q %} <a href="/admin/redirects/">Show all</a>{% endif %}</p>
+<p><label for="q">{{ t("admin-search-addresses") }}</label> <input id="q" name="q" type="search" value="{{ q }}"> <button type="submit">{{ t("search") }}</button>{% if q %} <a href="/admin/redirects/">{{ t("admin-show-all") }}</a>{% endif %}</p>
 </form>
 </search>
 {% if rows %}
 <table tabindex="0">
 <caption>{{ pager.total }} redirect{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col">Status</th><th scope="col">Note</th><th scope="col">Changed</th></tr></thead>
+<thead><tr><th scope="col">{{ t("admin-from") }}</th><th scope="col">{{ t("admin-to") }}</th><th scope="col">{{ t("status") }}</th><th scope="col">{{ t("admin-note") }}</th><th scope="col">{{ t("admin-changed") }}</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
 <th scope="row"><a href="{{ r.edit }}">{{ r.from }}</a></th>
-<td>{% if r.status == 410 %}<small>gone</small>{% else %}{{ r.to }}{% endif %}</td>
+<td>{% if r.status == 410 %}<small>{{ t("admin-gone") }}</small>{% else %}{{ r.to }}{% endif %}</td>
 <td>{{ r.status }}</td>
-<td>{{ r.note }}{% if r.auto %} <small>(added when the slug changed)</small>{% endif %}</td>
+<td>{{ r.note }}{% if r.auto %} <small>{{ t("admin-added-when-the-slug-changed") }}</small>{% endif %}</td>
 <td><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 {% if pager.pages > 1 %}
-<nav aria-label="Pages">
+<nav aria-label="{{ t('admin-pages') }}">
 <ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}

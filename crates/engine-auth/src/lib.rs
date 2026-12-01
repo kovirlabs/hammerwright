@@ -70,6 +70,7 @@ pub fn migrations() -> Vec<Migration> {
     #[cfg(feature = "roles")]
     v.push(m!("roles/0001_roles", "roles_0001_roles.sql"));
     v.push(m!("auth/0002_verification", "0002_verification.sql"));
+    v.push(m!("auth/0003_preferences", "0003_preferences.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]

@@ -1,19 +1,19 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>App models</h1>
-<p>The site's own records (registered by its app crate with <code>App::model</code>). Export them as CSV, or import a CSV through each model's rules, hooks and audit log. Columns that hold secrets are never exported.</p>
+<h1>{{ t("admin-app-models") }}</h1>
+<p>{{ t("admin-the-site-s-own-records-registered-by") }} <code>{{ t("admin-app-model") }}</code>{{ t("admin-export-them-as-csv-or-import-a-csv") }}</p>
 {% if models %}
 <table tabindex="0">
 <caption>{{ models | length }} model{% if models | length != 1 %}s{% endif %}</caption>
-<thead><tr><th scope="col">Model</th><th scope="col">Table</th><th scope="col">Key</th><th scope="col">CSV</th></tr></thead>
+<thead><tr><th scope="col">{{ t("admin-model-2") }}</th><th scope="col">{{ t("admin-table") }}</th><th scope="col">{{ t("admin-key") }}</th><th scope="col">{{ t("admin-csv") }}</th></tr></thead>
 <tbody>
 {% for m in models %}
 <tr><th scope="row">{{ m.name }}</th><td><code>{{ m.table }}</code></td><td><code>{{ m.key }}</code></td>
-<td><a href="/admin/models/{{ m.name }}/export.csv" hx-boost="false" download>Export<span class="visually-hidden"> {{ m.name }}</span></a> · <a href="/admin/models/{{ m.name }}/import/">Import<span class="visually-hidden"> {{ m.name }}</span></a></td></tr>
+<td><a href="/admin/models/{{ m.name }}/export.csv" hx-boost="false" download>{{ t("admin-export") }}<span class="visually-hidden"> {{ m.name }}</span></a> · <a href="/admin/models/{{ m.name }}/import/">{{ t("admin-import") }}<span class="visually-hidden"> {{ m.name }}</span></a></td></tr>
 {% endfor %}
 </tbody>
 </table>
 {% else %}
-<p>The site registers no app models.</p>
+<p>{{ t("admin-the-site-registers-no-app-models") }}</p>
 {% endif %}
 {% endblock %}

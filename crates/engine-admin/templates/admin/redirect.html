@@ -5,29 +5,29 @@
 <form method="post" action="{{ action }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 {% if row %}<input type="hidden" name="_version" value="{{ row.version }}">{% endif %}
-<p><label for="r-from">From (a path on this site)</label><br>
+<p><label for="r-from">{{ t("admin-from-a-path-on-this-site") }}</label><br>
 <input id="r-from" name="from" value="{{ input.from }}" required aria-describedby="r-from-help{% if errors.from %} r-from-error{% endif %}"{% if errors.from %} aria-invalid="true"{% endif %}>
-<small id="r-from-help">Like <code>/old-page/</code>. Not the home page or the engine's own paths.</small>
+<small id="r-from-help">{{ t("admin-like") }} <code>{{ t("admin-old-page") }}</code>{{ t("admin-not-the-home-page-or-the-engine-s") }}</small>
 {% if errors.from %}<br><strong id="r-from-error">From {{ errors.from }}.</strong>{% endif %}</p>
-<p><label for="r-status">Status</label><br>
+<p><label for="r-status">{{ t("status") }}</label><br>
 <select id="r-status" name="status">
-<option value="301"{% if input.status == "301" %} selected{% endif %}>301: moved for good</option>
-<option value="302"{% if input.status == "302" %} selected{% endif %}>302: moved for now</option>
-<option value="410"{% if input.status == "410" %} selected{% endif %}>410: gone, no new address</option>
+<option value="301"{% if input.status == "301" %} selected{% endif %}>{{ t("admin-301-moved-for-good") }}</option>
+<option value="302"{% if input.status == "302" %} selected{% endif %}>{{ t("admin-302-moved-for-now") }}</option>
+<option value="410"{% if input.status == "410" %} selected{% endif %}>{{ t("admin-410-gone-no-new-address") }}</option>
 </select>
 {% if errors.status %}<br><strong>Status {{ errors.status }}.</strong>{% endif %}</p>
-<p><label for="r-to">To (a path here, or an http(s) address)</label><br>
+<p><label for="r-to">{{ t("admin-to-a-path-here-or-an-http-s-address") }}</label><br>
 <input id="r-to" name="to" value="{{ input.to }}" aria-describedby="r-to-help{% if errors.to %} r-to-error{% endif %}"{% if errors.to %} aria-invalid="true"{% endif %}>
-<small id="r-to-help">Like <code>/new-page/</code> or <code>https://example.org/page/</code>. Empty for 410.</small>
+<small id="r-to-help">{{ t("admin-like") }} <code>{{ t("admin-new-page") }}</code> {{ t("admin-or") }} <code>{{ t("admin-https-example-org-page") }}</code>{{ t("admin-empty-for-410") }}</small>
 {% if errors.to %}<br><strong id="r-to-error">To {{ errors.to }}.</strong>{% endif %}</p>
-<p><label for="r-note">Note</label><br><input id="r-note" name="note" value="{{ input.note }}" maxlength="500"></p>
-<p><button type="submit">Save</button> <a href="/admin/redirects/">Back to the redirects</a></p>
+<p><label for="r-note">{{ t("admin-note") }}</label><br><input id="r-note" name="note" value="{{ input.note }}" maxlength="500"></p>
+<p><button type="submit">{{ t("admin-save") }}</button> <a href="/admin/redirects/">{{ t("admin-back-to-the-redirects") }}</a></p>
 </form>
 {% if row %}
 <form method="post" action="/admin/redirects/{{ row.id }}/delete/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ row.version }}">
-<p><button type="submit">Delete this redirect</button></p>
+<p><button type="submit">{{ t("admin-delete-this-redirect") }}</button></p>
 </form>
 {% endif %}
 {% endblock %}

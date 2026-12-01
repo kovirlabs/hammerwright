@@ -1,7 +1,7 @@
 {% extends "mail/base.html" %}
 {% block content %}
-<h1 style="font-size:20px">New {{ form_title | lower }} #{{ submission_id }}</h1>
-<p>Received {{ received_at }}.</p>
+<h1 style="font-size:20px">{{ t("mail-notify-subject", form=form_title | lower, id=submission_id) }}</h1>
+<p>{{ t("mail-received-at", at=received_at) }}</p>
 <table style="border-collapse:collapse;width:100%">
 <tbody>
 {% for f in fields %}
@@ -9,5 +9,5 @@
 {% endfor %}
 </tbody>
 </table>
-{% if admin_url %}<p><a href="{{ admin_url }}">See it in the admin</a></p>{% endif %}
+{% if admin_url %}<p><a href="{{ admin_url }}">{{ t("mail-see-in-admin") }}</a></p>{% endif %}
 {% endblock %}

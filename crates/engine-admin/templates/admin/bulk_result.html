@@ -1,6 +1,6 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Bulk action</h1>
+<h1>{{ t("admin-bulk-action") }}</h1>
 <p role="status"><strong>{{ summary }}</strong></p>
 {% if failed %}
 <h2 id="failed">Not done ({{ failed | length }})</h2>
@@ -23,6 +23,6 @@
 {% endfor %}
 </ul>
 {% endif %}
-<p>Every item was saved on its own, with its own audit entry and webhook event; they share the batch <code>{{ batch }}</code>.{% if nav.audit %} <a href="{{ audit }}">See this batch in the audit log</a>.{% endif %}</p>
+<p>{{ t("admin-every-item-was-saved-on-its-own-with") }} <code>{{ batch }}</code>.{% if nav.audit %} <a href="{{ audit }}">{{ t("admin-see-this-batch-in-the-audit-log") }}</a>.{% endif %}</p>
 <p><a href="{{ back }}">Back to {{ ty.label }}</a></p>
 {% endblock %}

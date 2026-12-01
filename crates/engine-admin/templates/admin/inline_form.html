@@ -5,6 +5,6 @@
 <input type="hidden" name="back" value="{{ back }}">
 <label for="inline-{{ item.id }}-{{ field.name }}">{{ field.label }} of {{ item.title }}</label>
 {% include "admin/inline_input.html" %}
-<button type="submit">Save</button>
-<a href="{{ back }}">Cancel</a>
+<button type="submit">{{ t("admin-save") }}</button>
+<a href="{{ back }}">{{ t("admin-cancel") }}</a>
 </form>

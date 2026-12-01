@@ -3,9 +3,9 @@
 <h1>{{ p.lever }}</h1>
 {% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
 <section aria-labelledby="effect">
-<h2 id="effect">What it does</h2>
+<h2 id="effect">{{ t("control-what-it-does") }}</h2>
 <p>{{ p.effect }}</p>
-{% for w in p.warnings %}<p role="note"><strong>Warning:</strong> {{ w }}</p>{% endfor %}
+{% for w in p.warnings %}<p role="note"><strong>{{ t("control-warning") }}</strong> {{ w }}</p>{% endfor %}
 <p>{% if p.reverse %}To undo it: {{ p.reverse }}.{% else %}It cannot be undone by another lever.{% endif %}</p>
 </section>
 {% if p.available %}
@@ -20,9 +20,9 @@
 <small id="confirm-help">{% if break_glass %}The eight digits printed with the break-glass link.{% else %}Asked again before each lever that cuts service.{% endif %}</small>
 </p>
 {% endif %}
-<p><button type="submit" name="go" value="apply">Pull the lever</button> <a href="/admin/control/">Cancel</a></p>
+<p><button type="submit" name="go" value="apply">{{ t("control-pull-the-lever") }}</button> <a href="/admin/control/">{{ t("admin-cancel") }}</a></p>
 </form>
 {% else %}
-<p><strong>Not available.</strong> <a href="/admin/control/">Back to the control room</a></p>
+<p><strong>{{ t("control-not-available") }}</strong> <a href="/admin/control/">{{ t("control-back-to-the-control-room") }}</a></p>
 {% endif %}
 {% endblock %}

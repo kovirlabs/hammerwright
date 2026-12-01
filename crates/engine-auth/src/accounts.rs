@@ -329,6 +329,40 @@ impl Auth {
         Ok(user)
     }
 
+    /// An account's language and time zone (`None`: the site's).
+    pub async fn preferences(
+        &self,
+        user_id: i64,
+    ) -> Result<(Option<String>, Option<String>), AuthError> {
+        #[derive(sqlx::FromRow)]
+        struct Prefs {
+            locale: Option<String>,
+            time_zone: Option<String>,
+        }
+        let p: Option<Prefs> = sql::PREFERENCES
+            .bind(user_id)
+            .fetch_optional(self.db())
+            .await?;
+        Ok(p.map_or((None, None), |p| (p.locale, p.time_zone)))
+    }
+
+    /// Keep an account's language and time zone (checked by the caller:
+    /// a language tag, an IANA zone; empty clears).
+    pub async fn set_preferences(
+        &self,
+        user_id: i64,
+        locale: Option<&str>,
+        time_zone: Option<&str>,
+    ) -> Result<(), AuthError> {
+        sql::SET_PREFERENCES
+            .bind(user_id)
+            .bind(locale.filter(|s| !s.is_empty()))
+            .bind(time_zone.filter(|s| !s.is_empty()))
+            .execute(self.db())
+            .await?;
+        Ok(())
+    }
+
     /// Change an account the caller read at `expected_version`. Refuses to
     /// leave the site without an active administrator.
     pub async fn update_user(

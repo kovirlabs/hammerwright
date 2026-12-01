@@ -1,16 +1,16 @@
 {% extends "mail/base.html" %}
-{% block title %}Receipt #{{ submission_id }}{% endblock %}
+{% block title %}{{ t("mail-receipt-title", id=submission_id) }}{% endblock %}
 {% block content %}
-<h1 style="font-size:20px">Receipt #{{ submission_id }}</h1>
-<p>Hello{% if to_name %} {{ to_name }}{% endif %},</p>
-<p>thank you. This is your receipt for the {{ form_title | lower }} you sent to {{ site_name }} on {{ received_at }}.</p>
+<h1 style="font-size:20px">{{ t("mail-receipt-title", id=submission_id) }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-receipt-text", form=form_title | lower, site=site_name, at=received_at) }}</p>
 <table style="border-collapse:collapse;width:100%">
-<caption style="text-align:left;font-weight:600;padding-bottom:8px">What you sent</caption>
+<caption style="text-align:left;font-weight:600;padding-bottom:8px">{{ t("mail-receipt-what") }}</caption>
 <tbody>
 {% for f in fields %}
 <tr><th scope="row" style="text-align:left;vertical-align:top;padding:6px 12px 6px 0;border-top:1px solid #e7e5e4">{{ f.label }}</th><td style="padding:6px 0;border-top:1px solid #e7e5e4;white-space:pre-wrap">{{ f.value }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
-<p>Keep this message for your records.</p>
+<p>{{ t("mail-receipt-keep") }}</p>
 {% endblock %}

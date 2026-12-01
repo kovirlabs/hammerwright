@@ -13,6 +13,6 @@
 <li>{{ r.title }} <small>({{ r.status }})</small><input type="hidden" name="ids" value="{{ r.id }}"></li>
 {% endfor %}
 </ul>
-<p><button type="submit">Delete {{ rows | length }} items</button> <a href="{{ back }}">Keep them</a></p>
+<p><button type="submit">Delete {{ rows | length }} items</button> <a href="{{ back }}">{{ t("admin-keep-them") }}</a></p>
 </form>
 {% endblock %}

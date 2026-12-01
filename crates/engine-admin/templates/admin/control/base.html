@@ -8,10 +8,10 @@
 {% endblock %}
 {% block header %}
 <header>
-<nav aria-label="Control room">
+<nav aria-label="{{ t('admin-control-room') }}">
 <ul>
-<li><a href="/admin/control/"><strong>{{ site_name }}</strong> control room</a></li>
-{% if op %}<li><a href="/admin/">Admin</a></li>{% endif %}
+<li><a href="/admin/control/"><strong>{{ site_name }}</strong> {{ t("control-control-room") }}</a></li>
+{% if op %}<li><a href="/admin/">{{ t("account-admin") }}</a></li>{% endif %}
 </ul>
 {% if op %}
 <ul>
@@ -19,7 +19,7 @@
 <li>
 <form method="post" action="/admin/control/logout/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<button type="submit">Sign out</button>
+<button type="submit">{{ t("sign-out") }}</button>
 </form>
 </li>
 </ul>

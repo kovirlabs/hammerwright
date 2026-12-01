@@ -1,10 +1,10 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Forms</h1>
-<p><a href="/admin/forms/new/">New form</a></p>
+<h1>{{ t("admin-forms") }}</h1>
+<p><a href="/admin/forms/new/">{{ t("admin-new-form") }}</a></p>
 <table tabindex="0">
-<caption>Forms of this site</caption>
-<thead><tr><th scope="col">Form</th><th scope="col">Defined in</th><th scope="col">Submissions</th><th scope="col">Spam refused today</th></tr></thead>
+<caption>{{ t("admin-forms-of-this-site") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-form") }}</th><th scope="col">{{ t("admin-defined-in") }}</th><th scope="col">{{ t("admin-submissions") }}</th><th scope="col">{{ t("admin-spam-refused-today") }}</th></tr></thead>
 <tbody>
 {% for f in forms %}
 <tr>
@@ -14,7 +14,7 @@
 <td>{{ f.spam_today }}</td>
 </tr>
 {% else %}
-<tr><td colspan="4">No forms yet.</td></tr>
+<tr><td colspan="4">{{ t("admin-no-forms-yet") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>

@@ -1489,6 +1489,31 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             None => r,
         });
     }
+    // Languages: the engine's pages in the visitor's language, the
+    // language switcher, and `/` choosing a language when every language
+    // has a prefix (DECISIONS.md, "Internationalisation").
+    let site_i18n = current().i18n().clone();
+    {
+        let secure = {
+            #[cfg(feature = "auth")]
+            {
+                auth.config().cookie_secure
+            }
+            #[cfg(not(feature = "auth"))]
+            {
+                false
+            }
+        };
+        let mut r = crate::i18n::router(site_i18n.clone(), secure);
+        if let Some(root) = crate::i18n::root_redirect(site_i18n.clone()) {
+            r = r.merge(root);
+        }
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    let app_router = app_router.map(|a| crate::i18n::layer(a, site_i18n));
     // Every handler answers 503 itself when its error's chain says the
     // database is unavailable; this catches one that did not while the
     // database is known to be down.

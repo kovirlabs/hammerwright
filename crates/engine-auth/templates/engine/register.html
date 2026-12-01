@@ -1,31 +1,31 @@
 {% extends "engine/base.html" %}
 {% block main %}
-<h1>Create an account</h1>
-{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<h1>{{ t("create-account") }}</h1>
+{% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
 <form method="post" action="/account/register/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ next }}">
 <p>
-<label for="name">Your name</label>
+<label for="name">{{ t("your-name") }}</label>
 <input id="name" name="name" autocomplete="name" maxlength="100" value="{{ name }}"{% if errors.name %} aria-invalid="true" aria-describedby="name-error"{% endif %}>
-{% if errors.name %}<small id="name-error" role="alert"><strong>Name {{ errors.name }}.</strong></small>{% endif %}
+{% if errors.name %}<small id="name-error" role="alert"><strong>{{ t("name") }} {{ errors.name }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="email">Email address</label>
+<label for="email">{{ t("email-address") }}</label>
 <input id="email" name="email" type="email" autocomplete="email" required value="{{ email }}"{% if errors.email %} aria-invalid="true" aria-describedby="email-error"{% endif %}>
-{% if errors.email %}<small id="email-error" role="alert"><strong>Email address {{ errors.email }}.</strong></small>{% endif %}
+{% if errors.email %}<small id="email-error" role="alert"><strong>{{ t("email-address") }} {{ errors.email }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="password">Password</label>
+<label for="password">{{ t("password") }}</label>
 <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help{% if errors.password %} password-error{% endif %}"{% if errors.password %} aria-invalid="true"{% endif %}>
-<small id="password-help">At least 12 characters.</small>
-{% if errors.password %}<small id="password-error" role="alert"><strong>Password {{ errors.password }}.</strong></small>{% endif %}
+<small id="password-help">{{ t("password-length-help") }}</small>
+{% if errors.password %}<small id="password-error" role="alert"><strong>{{ t("password") }} {{ errors.password }}.</strong></small>{% endif %}
 </p>
 <p hidden>
-<label for="website">Leave this empty</label>
+<label for="website">{{ t("leave-empty") }}</label>
 <input id="website" name="website" tabindex="-1" autocomplete="off">
 </p>
-<p><button type="submit">Create account</button></p>
+<p><button type="submit">{{ t("create-account-button") }}</button></p>
 </form>
-<p>Already have an account? <a href="/account/login/">Sign in</a></p>
+<p>{{ t("have-account") }} <a href="/account/login/">{{ t("sign-in") }}</a></p>
 {% endblock %}

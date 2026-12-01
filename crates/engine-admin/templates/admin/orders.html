@@ -1,18 +1,18 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Orders</h1>
-<p>Orders from the shop. Payments are confirmed by the payment provider's webhooks; an order is <em>flagged</em> when the money received does not match it, and waits here for you to check with the provider.</p>
-<nav aria-label="Status">
+<h1>{{ t("admin-orders") }}</h1>
+<p>{{ t("admin-orders-from-the-shop-payments-are") }} <em>{{ t("admin-flagged") }}</em> {{ t("admin-when-the-money-received-does-not") }}</p>
+<nav aria-label="{{ t('status') }}">
 <ul>
-{% for t in tabs %}
-<li><a href="/admin/orders/?status={{ t.status }}"{% if status == t.status %} aria-current="page"{% endif %}>{{ t.status | capitalize }} ({{ t.n }})</a></li>
+{% for ty in tabs %}
+<li><a href="/admin/orders/?status={{ ty.status }}"{% if status == ty.status %} aria-current="page"{% endif %}>{{ ty.status | capitalize }} ({{ ty.n }})</a></li>
 {% endfor %}
-<li><a href="/admin/orders/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>All</a></li>
+<li><a href="/admin/orders/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
 </ul>
 </nav>
 <table>
 <caption>{{ pager.total }} {% if status != "all" %}{{ status }} {% endif %}order{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">Order</th><th scope="col">Placed</th><th scope="col">Items</th><th scope="col">Total</th><th scope="col">Status</th></tr></thead>
+<thead><tr><th scope="col">{{ t("order") }}</th><th scope="col">{{ t("placed") }}</th><th scope="col">{{ t("items") }}</th><th scope="col">{{ t("total") }}</th><th scope="col">{{ t("status") }}</th></tr></thead>
 <tbody>
 {% for o in orders %}
 <tr>
@@ -28,10 +28,10 @@
 </tbody>
 </table>
 {% if pager.pages > 1 %}
-<nav aria-label="Pages">
+<nav aria-label="{{ t('admin-pages') }}">
 <ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}

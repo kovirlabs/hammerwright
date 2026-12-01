@@ -1,36 +1,36 @@
 {% extends "admin/base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
-{% if errors %}<p role="alert"><strong>Not saved: please correct the fields marked below.</strong></p>{% endif %}
+{% if errors %}<p role="alert"><strong>{{ t("admin-not-saved-please-correct-the-fields") }}</strong></p>{% endif %}
 <form method="post" action="{% if account %}/admin/users/{{ account.id }}/{% else %}/admin/users/new/{% endif %}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 {% if account %}<input type="hidden" name="_version" value="{{ values.version }}">{% endif %}
 <p>
-<label for="email">Email address</label>
+<label for="email">{{ t("email-address") }}</label>
 <input id="email" name="email" type="email" required value="{{ values.email }}"{% if errors.email %} aria-invalid="true" aria-describedby="email-error"{% endif %}>
 {% if errors.email %}<small id="email-error" role="alert"><strong>Email {{ errors.email }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="name">Name</label>
+<label for="name">{{ t("name") }}</label>
 <input id="name" name="name" type="text" maxlength="100" value="{{ values.name }}">
 </p>
 {% if not account %}
 <p>
-<label for="password">Password</label>
+<label for="password">{{ t("password") }}</label>
 <input id="password" name="password" type="password" autocomplete="new-password" aria-describedby="password-help{% if errors.password %} password-error{% endif %}">
-<small id="password-help">Optional. Leave empty to send the owner a link to choose their own (recommended).</small>
+<small id="password-help">{{ t("admin-optional-leave-empty-to-send-the") }}</small>
 {% if errors.password %}<small id="password-error" role="alert"><strong>Password {{ errors.password }}.</strong></small>{% endif %}
 </p>
 {% else %}
 <p>
 <input type="hidden" name="active" value="false">
 <input id="active" name="active" type="checkbox" value="true"{% if values.active %} checked{% endif %}>
-<label for="active">Active (can sign in)</label>
+<label for="active">{{ t("admin-active-can-sign-in") }}</label>
 </p>
 {% endif %}
 {% if roles_feature %}
 <fieldset>
-<legend>Roles</legend>
+<legend>{{ t("admin-roles") }}</legend>
 {% if errors.roles %}<p role="alert"><strong>Roles {{ errors.roles }}.</strong></p>{% endif %}
 {% for r in roles %}
 <p>
@@ -43,10 +43,10 @@
 <p><button type="submit">{% if account %}Save{% else %}Create account{% endif %}</button></p>
 </form>
 {% if account %}
-<h2>Sign-in</h2>
+<h2>{{ t("admin-sign-in") }}</h2>
 <p>Two-factor sign-in is {% if account.totp_enabled %}on{% else %}off{% endif %}. Last sign-in: {% if account.last_login_at %}<time datetime="{{ account.last_login_at }}">{{ account.last_login_at | date }}</time>{% else %}never{% endif %}.</p>
 {% if identities %}
-<p>Linked sign-in providers:</p>
+<p>{{ t("admin-linked-sign-in-providers") }}</p>
 <ul>
 {% for i in identities %}
 <li>{{ i.provider }} <small>({{ i.issuer }})</small>{% if i.email %}: {{ i.email }}{% endif %}{% if i.last_used_at %}, last used <time datetime="{{ i.last_used_at }}">{{ i.last_used_at | date }}</time>{% endif %}</li>
@@ -55,12 +55,12 @@
 {% endif %}
 <form method="post" action="/admin/users/{{ account.id }}/reset/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<p><button type="submit">Send a password-reset link</button></p>
+<p><button type="submit">{{ t("admin-send-a-password-reset-link") }}</button></p>
 </form>
 {% if account.totp_enabled %}
 <form method="post" action="/admin/users/{{ account.id }}/totp-off/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<p><button type="submit">Turn off two-factor sign-in</button> <small>For a lost authenticator.</small></p>
+<p><button type="submit">{{ t("totp-turn-off") }}</button> <small>{{ t("admin-for-a-lost-authenticator") }}</small></p>
 </form>
 {% endif %}
 {% endif %}

@@ -7,11 +7,17 @@ use anyhow::Result;
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
 
 pub fn run(site: &Path) -> Result<()> {
-    let (loaded, cdn, hooks) = if site.join("site.toml").is_file() {
+    let (loaded, cdn, hooks, i18n) = if site.join("site.toml").is_file() {
         let (cfg, _) = engine_core::builder::load_config(site)?;
-        (Some(cfg.site.name), Some(cfg.cache.cdn), Some(cfg.webhooks))
+        let i18n = engine_core::i18n::I18n::for_site(&cfg, Some(site));
+        (
+            Some(cfg.site.name),
+            Some(cfg.cache.cdn),
+            Some(cfg.webhooks),
+            Some(i18n),
+        )
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     let (cfg, sections) = limits::overrides();
     let (cpus, memory) = engine_core::resources::describe();
@@ -36,7 +42,86 @@ pub fn run(site: &Path) -> Result<()> {
         print!("{}", database(site));
         print!("{}", compartments(site));
     }
+    if let Some(i) = &i18n {
+        print!("{}", i18n_report(i));
+    }
     Ok(())
+}
+
+/// The site's languages and their catalogues: how each language's URLs
+/// are made, problems found reading the catalogues (each message that
+/// does not parse, with its file and line), and the messages each
+/// language lacks (shown in the default language instead).
+pub(crate) fn i18n_report(i: &engine_core::i18n::I18n) -> String {
+    use engine_core::i18n::{data, plural};
+    let l = &i.locales;
+    let mut out = String::from("\nLanguages (DECISIONS.md, \"Internationalisation\")\n");
+    let (zone, _) = l.time_zone();
+    out.push_str(&format!(
+        "  default {}, time zone {zone}{}\n",
+        l.default().tag,
+        if l.is_multilingual() {
+            ""
+        } else {
+            " (one language: no prefixes, no hreflang)"
+        }
+    ));
+    // Every language the site has, and the engine's own languages its
+    // pages may be shown in.
+    let mut tags: Vec<String> = l.list().iter().map(|x| x.tag.to_string()).collect();
+    for t in i.available() {
+        if !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    for tag in &tags {
+        let site_lang = l.get(tag);
+        let at = match site_lang {
+            Some(x) => match (&x.domain, x.prefix.as_str()) {
+                (Some(d), _) => format!("at {d}/"),
+                (None, "") => "at /".to_string(),
+                (None, p) => format!("at {p}/"),
+            },
+            None => "the engine's pages only".to_string(),
+        };
+        let mut notes = Vec::new();
+        if data::find(tag).is_none() {
+            notes.push("no date and number data: English formats");
+        }
+        if plural::known(tag).is_none() {
+            notes.push("no plural rules: English's");
+        }
+        let missing = if *tag == *l.default().tag {
+            Vec::new()
+        } else {
+            i.missing(tag)
+        };
+        out.push_str(&format!(
+            "  {tag:<8} {at}; {} message(s) missing{}{}\n",
+            missing.len(),
+            if notes.is_empty() { "" } else { "; " },
+            notes.join("; ")
+        ));
+        for m in missing.iter().take(12) {
+            out.push_str(&format!("             missing: {m}\n"));
+        }
+        if missing.len() > 12 {
+            out.push_str(&format!(
+                "             ... and {} more (shown in {})\n",
+                missing.len() - 12,
+                l.default().tag
+            ));
+        }
+    }
+    let problems = i.problems();
+    if problems.is_empty() {
+        out.push_str("  catalogues: no problems\n");
+    } else {
+        for p in problems {
+            out.push_str(&format!("  problem: {p}\n"));
+        }
+    }
+    out
 }
 
 /// A webhook URL for printing: scheme, host and path only. Some webhooks
