@@ -3,8 +3,8 @@
 engine_db::statements! {
     INSERT_AUDIT = "INSERT INTO engine_audit
             (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note,
-             batch)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+             batch, locale, translation_group)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
     INSERT_AUDIT_AT = "INSERT INTO engine_audit
             (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note, at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";

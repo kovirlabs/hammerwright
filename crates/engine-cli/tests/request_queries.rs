@@ -2,8 +2,10 @@
 //! "Contrib set and SEO", the speed note): the cms example's article with
 //! the render dial at `request`, and its search page, as
 //! `scripts/check-speed.sh` loads them. A new query on either path costs
-//! every visitor; this makes one a decision, not an accident. Skipped
-//! without ENGINE_TEST_DATABASE_URL.
+//! every visitor; this makes one a decision, not an accident. A
+//! multilingual variant (English and Polish, articles translatable) has
+//! its own counts (DECISIONS.md, "Internationalisation"). Skipped without
+//! ENGINE_TEST_DATABASE_URL.
 
 #![cfg(all(feature = "testing", feature = "app"))]
 
@@ -12,8 +14,12 @@ use std::path::{Path, PathBuf};
 use engine_cli::testing::{TestApp, TestResponse};
 
 fn site() -> PathBuf {
+    site_in("reqq")
+}
+
+fn site_in(name: &str) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
-    let dir = std::env::temp_dir().join(format!("hammerwright-reqq-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hammerwright-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy(&from, &dir);
     let _ = std::fs::remove_dir_all(dir.join("public"));
@@ -112,6 +118,101 @@ async fn pages_rendered_per_request_keep_their_statement_count() {
         listing(&search)
     );
 
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same site in two languages, articles translatable (`engine types
+/// sync` writes the migration).
+fn multilingual_site() -> PathBuf {
+    let dest = site_in("reqq-multi");
+    let toml = std::fs::read_to_string(dest.join("site.toml")).unwrap();
+    let toml = toml.replacen(
+        "\n[database]\n",
+        "\n[i18n]\nlocales = [\"en\", \"pl\"]\n\n[database]\n",
+        1,
+    );
+    std::fs::write(dest.join("site.toml"), toml).unwrap();
+    let t = std::fs::read_to_string(dest.join("types/article.toml")).unwrap();
+    std::fs::write(
+        dest.join("types/article.toml"),
+        t.replacen(
+            "label = \"Article\"",
+            "label = \"Article\"\ntranslatable = true",
+            1,
+        ),
+    )
+    .unwrap();
+    let reg = engine_content::types::Registry::load(&dest).unwrap();
+    engine_content::schema::sync(&dest, &reg, Default::default()).unwrap();
+    dest
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_multilingual_sites_pages_keep_their_statement_count() {
+    let dir = multilingual_site();
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let visitor = app.client();
+    let author = app.factory("author").set("name", "Ada").create().await;
+    let article = app
+        .factory("article")
+        .set("author", author["id"].clone())
+        .set("cover", 1)
+        .set("title", "Flattening a plane sole")
+        .set("body", "A plane only cuts as true as its sole.")
+        .set("topics", serde_json::json!(["Hand tools"]))
+        .create()
+        .await;
+    let store = app.store().unwrap().clone();
+    let actor = engine_content::store::Actor::system("test");
+    let pl = store
+        .create_translation("article", article["id"].as_i64().unwrap(), "pl", &actor)
+        .await
+        .unwrap();
+    store
+        .update(
+            "article",
+            pl.id,
+            pl.version,
+            &engine_content::store::Changes::default()
+                .set("title", "Wyrównywanie stopy strugu")
+                .status(engine_content::store::Status::Published),
+            &actor,
+        )
+        .await
+        .unwrap();
+    app.publish().await.expect("publishes");
+
+    let path = format!("/pl/articles/{}/", pl.slug);
+    visitor.get(&path).await.assert_status(200);
+    let page = visitor.get(&path).await;
+    page.assert_status(200)
+        .assert_contains("<html lang=\"pl\" dir=\"ltr\">")
+        .assert_contains("hreflang=\"en\"");
+    // The same four as with one language: the item's translations come
+    // with the item's own row (a column of its statement), and its
+    // language's related articles in the same statement as before.
+    assert_eq!(
+        page.queries().len(),
+        4,
+        "the Polish article rendered per request:\n{}",
+        listing(&page)
+    );
+    page.assert_no_repeated_queries(2);
+
+    visitor.get("/pl/search/?q=plane").await.assert_status(200);
+    let search = visitor.get("/pl/search/?q=stopy").await;
+    search.assert_status(200);
+    // One statement: the language's search.
+    assert_eq!(
+        search.queries().len(),
+        1,
+        "the Polish search page:\n{}",
+        listing(&search)
+    );
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

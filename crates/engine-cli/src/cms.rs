@@ -534,6 +534,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 } else {
                     Status::Draft
                 }),
+                ..Default::default()
             };
             let item = rt
                 .block_on(store.create(&type_name, &changes, &actor(author.clone())))
@@ -562,6 +563,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 } else {
                     None
                 },
+                ..Default::default()
             };
             let existing = if key.is_none() && t.singleton {
                 rt.block_on(store.singleton(&type_name))?

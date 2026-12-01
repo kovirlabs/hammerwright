@@ -390,6 +390,8 @@ impl Models {
             before,
             after: Some(after.clone()),
             note: None,
+            locale: None,
+            group: None,
             sensitive: m.sensitive(),
         };
         audit::write(&mut tx, &ev).await?;
@@ -431,6 +433,8 @@ impl Models {
             before: Some(before),
             after: None,
             note: None,
+            locale: None,
+            group: None,
             sensitive: m.sensitive(),
         };
         audit::write(&mut tx, &ev).await?;

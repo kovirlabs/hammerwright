@@ -45,6 +45,8 @@ async fn audit(
         before: (action == LAction::Delete).then(|| change.clone()),
         after: (action != LAction::Delete).then_some(change),
         note: Some("object permission".into()),
+        locale: None,
+        group: None,
         sensitive: Vec::new(),
     };
     let r = async {

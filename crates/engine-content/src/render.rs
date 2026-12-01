@@ -45,6 +45,18 @@ use crate::types::{BLOCK_ID, FieldKind, Registry, TypeDef, valid_block_id, valid
 struct PatternRoute {
     pattern: String,
     param: String,
+    /// On a multilingual site: the pattern in each language, with its
+    /// prefix (`/pl/artykuly/{slug}/`).
+    localised: BTreeMap<String, String>,
+}
+
+impl PatternRoute {
+    /// The pattern in `locale` (the plain one on a site with one language).
+    fn pattern_in(&self, locale: Option<&str>) -> &str {
+        locale
+            .and_then(|l| self.localised.get(l))
+            .unwrap_or(&self.pattern)
+    }
 }
 
 /// A paginated list route (`[routes.list]`).
@@ -53,11 +65,23 @@ struct ListRoute {
     /// Normalised path of page 1, e.g. `/articles/`.
     base: String,
     list: ListConfig,
+    /// Page 1 in each language, on a multilingual site.
+    localised: BTreeMap<String, String>,
+}
+
+impl ListRoute {
+    fn base_in(&self, locale: Option<&str>) -> &str {
+        locale
+            .and_then(|l| self.localised.get(l))
+            .unwrap_or(&self.base)
+    }
 }
 
 struct Inner {
     store: Store,
     rt: tokio::runtime::Handle,
+    /// The site's languages.
+    locales: Arc<engine_core::i18n::Locales>,
     type_routes: BTreeMap<String, PatternRoute>,
     term_routes: BTreeMap<String, PatternRoute>,
     /// By route index.
@@ -84,6 +108,8 @@ struct TypeSnap {
     /// Term ids of each item, and items of each term.
     terms_of: HashMap<i64, Vec<i64>>,
     items_of: HashMap<i64, Vec<i64>>,
+    /// A translatable type's items by language and slug.
+    by_locale_slug: HashMap<(String, String), usize>,
 }
 
 /// The whole site's content at one moment, for `engine build` and full
@@ -110,9 +136,21 @@ impl TypeSnap {
         let mut by_slug = HashMap::new();
         let mut terms_of: HashMap<i64, Vec<i64>> = HashMap::new();
         let mut items_of: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut by_locale_slug = HashMap::new();
         for (n, it) in items.iter().enumerate() {
             by_id.insert(it.id, n);
-            by_slug.insert(it.slug.clone(), n);
+            match &it.locale {
+                Some(l) => {
+                    by_locale_slug.insert((l.clone(), it.slug.clone()), n);
+                    // By slug alone: the default language's item.
+                    if *l == t.default_locale || !by_slug.contains_key(&it.slug) {
+                        by_slug.insert(it.slug.clone(), n);
+                    }
+                }
+                None => {
+                    by_slug.insert(it.slug.clone(), n);
+                }
+            }
             for f in &term_fields {
                 let list = it.fields.get(*f).and_then(Json::as_array);
                 // Term values are `{id, slug, name}` objects.
@@ -138,7 +176,15 @@ impl TypeSnap {
             by_slug,
             terms_of,
             items_of,
+            by_locale_slug,
         }
+    }
+
+    fn get_in(&self, slug: &str, locale: &str) -> Option<&Item> {
+        let n = self
+            .by_locale_slug
+            .get(&(locale.to_string(), slug.to_string()))?;
+        Some(&self.items[*n])
     }
 
     fn get(&self, key: &Key) -> Option<&Item> {
@@ -200,6 +246,7 @@ impl TypeSnap {
         };
         let keep = |i: &&Item| {
             q.status.is_none_or(|s| i.status == s)
+                && (i.locale.is_none() || q.locale.is_none() || i.locale == q.locale)
                 && term.as_ref().is_none_or(|(vocab, slug)| {
                     self.term_fields
                         .iter()
@@ -262,6 +309,23 @@ impl ContentSite {
         value_cache_bytes: usize,
     ) -> Result<Self> {
         let reg = store.registry();
+        let locales = reg.locales();
+        let multi = locales.is_multilingual();
+        let localise = |rc: &engine_core::config::RouteConfig| -> BTreeMap<String, String> {
+            if !multi {
+                return BTreeMap::new();
+            }
+            locales
+                .list()
+                .iter()
+                .map(|l| {
+                    (
+                        l.tag.to_string(),
+                        engine_core::routes::localised_path(rc, &locales, l),
+                    )
+                })
+                .collect()
+        };
         let mut type_routes = BTreeMap::new();
         let mut term_routes = BTreeMap::new();
         let mut list_routes = BTreeMap::new();
@@ -280,6 +344,7 @@ impl ContentSite {
                     ListRoute {
                         base: normalize_path(&rc.path),
                         list: list.clone(),
+                        localised: localise(rc),
                     },
                 );
                 continue;
@@ -288,6 +353,7 @@ impl ContentSite {
             let pr = PatternRoute {
                 param: param_of(&pattern),
                 pattern,
+                localised: localise(rc),
             };
             if let Some(t) = &rc.content_type {
                 let td = reg.require(t)?;
@@ -316,6 +382,7 @@ impl ContentSite {
         }
         Ok(ContentSite {
             inner: Arc::new(Inner {
+                locales,
                 store,
                 rt,
                 type_routes,
@@ -433,22 +500,48 @@ impl ContentSite {
         v
     }
 
-    fn list_query(list: &ListConfig) -> ListQuery {
+    fn list_query(list: &ListConfig, locale: Option<&str>) -> ListQuery {
         ListQuery {
             status: Some(Status::Published),
             order: list.order.clone().unwrap_or_else(|| "newest".into()),
             term: list.term.clone(),
+            locale: locale.map(str::to_string),
             ..Default::default()
         }
     }
 
-    /// Number of pages a list route has now (at least 1).
-    fn list_pages(&self, lr: &ListRoute) -> Result<usize> {
-        let n = self.count_any(&lr.list.content_type, &Self::list_query(&lr.list))?;
+    /// Number of pages a list route has now (at least 1), in `locale`.
+    fn list_pages(&self, lr: &ListRoute, locale: Option<&str>) -> Result<usize> {
+        let n = self.count_any(&lr.list.content_type, &Self::list_query(&lr.list, locale))?;
         Ok((n.max(0) as usize).div_ceil(lr.list.per_page).max(1))
     }
 
-    /// Page `number` of a list route, if it exists.
+    /// The site's languages, when it has more than one.
+    fn multilingual(&self) -> Option<&engine_core::i18n::Locales> {
+        Some(&*self.inner.locales).filter(|l| l.is_multilingual())
+    }
+
+    /// The languages a route's pages are made in: each of a multilingual
+    /// site's, or none.
+    fn page_locales(&self) -> Vec<Option<Arc<str>>> {
+        match self.multilingual() {
+            Some(l) => l.list().iter().map(|x| Some(x.tag.clone())).collect(),
+            None => vec![None],
+        }
+    }
+
+    /// The page-locale record of a page whose versions are `versions`.
+    fn page_locale(
+        tag: &Option<Arc<str>>,
+        versions: Vec<(Arc<str>, String)>,
+    ) -> Option<engine_core::i18n::PageLocale> {
+        tag.as_ref()
+            .map(|t| engine_core::routes::page_locale(t, versions))
+    }
+
+    /// Page `number` of a list route, if it exists (in `locale`, on a
+    /// multilingual site).
+    #[allow(clippy::too_many_arguments)]
     fn list_page(
         &self,
         cfg: &SiteConfig,
@@ -456,16 +549,18 @@ impl ContentSite {
         lr: &ListRoute,
         number: usize,
         total: usize,
+        locale: &Option<Arc<str>>,
     ) -> Result<Option<DynamicPage>> {
         if number == 0 || number > total {
             return Ok(None);
         }
         let rc = &cfg.routes[index];
         let t = self.registry().require(&lr.list.content_type)?.clone();
+        let loc = locale.as_deref();
         let q = ListQuery {
             limit: Some(lr.list.per_page as i64),
             offset: ((number - 1) * lr.list.per_page) as i64,
-            ..Self::list_query(&lr.list)
+            ..Self::list_query(&lr.list, loc)
         };
         let snap = self.snapshot();
         let items: Vec<Value> = self
@@ -473,12 +568,25 @@ impl ContentSite {
             .iter()
             .map(|i| self.cached_value(snap.as_deref(), &t, i))
             .collect();
-        let url = |n: usize| page_url(&lr.base, n);
+        let base = lr.base_in(loc).to_string();
+        let url = |n: usize| page_url(&base, n);
         let urls: Vec<Value> = (1..=total)
             .map(|n| context! { number => n, url => url(n), current => n == number })
             .collect();
         let path = url(number);
+        // Page 1 of a list exists in every language; later pages name
+        // only themselves.
+        let versions = match (number, locale) {
+            (1, Some(_)) => lr
+                .localised
+                .iter()
+                .map(|(l, p)| (Arc::<str>::from(l.as_str()), p.clone()))
+                .collect(),
+            (_, Some(l)) => vec![(l.clone(), path.clone())],
+            _ => Vec::new(),
+        };
         Ok(Some(DynamicPage {
+            locale: Self::page_locale(locale, versions),
             page: context! {
                 title => rc.title.clone().unwrap_or_else(|| t.label.clone()),
                 description => rc.description,
@@ -496,7 +604,6 @@ impl ContentSite {
                 next_url => (number < total).then(|| url(number + 1)),
                 urls => urls,
             }),
-            locale: None,
         }))
     }
 
@@ -512,18 +619,94 @@ impl ContentSite {
         self.inner.rt.block_on(f)
     }
 
-    /// The URL of a published item, if its type has an item route.
+    /// The URL of a published item, if its type has an item route: in its
+    /// own language (a translatable type) or the default one.
     pub fn item_path(&self, item: &Item) -> Option<String> {
         if item.status != Status::Published {
             return None;
         }
+        let locale = match (self.multilingual(), &item.locale) {
+            (None, _) => None,
+            (Some(_), Some(l)) => Some(l.as_str()),
+            (Some(ls), None) => Some(&*ls.default().tag),
+        };
+        self.item_path_in(item, locale)
+    }
+
+    /// The URL an item's page has in `locale` (any status).
+    fn item_path_in(&self, item: &Item, locale: Option<&str>) -> Option<String> {
         let r = self.inner.type_routes.get(&item.content_type)?;
         let v = if r.param == "id" {
             item.id.to_string()
         } else {
             item.slug.clone()
         };
-        Some(fill_pattern(&r.pattern, &r.param, &v))
+        Some(fill_pattern(r.pattern_in(locale), &r.param, &v))
+    }
+
+    /// The versions of an item's page: a translatable item and its
+    /// published translations, each at its own address; any other item in
+    /// every language. Empty on a site with one language.
+    fn item_versions(&self, item: &Item) -> Vec<(Arc<str>, String)> {
+        let Some(ls) = self.multilingual() else {
+            return Vec::new();
+        };
+        match &item.locale {
+            Some(l) => {
+                let mut v: Vec<(Arc<str>, String)> = self
+                    .item_path_in(item, Some(l))
+                    .map(|p| (Arc::<str>::from(l.as_str()), p))
+                    .into_iter()
+                    .collect();
+                for tr in item
+                    .translations
+                    .iter()
+                    .filter(|x| x.status == Status::Published)
+                {
+                    let other = Item {
+                        id: tr.id,
+                        slug: tr.slug.clone(),
+                        ..item.clone()
+                    };
+                    if let Some(p) = self.item_path_in(&other, Some(&tr.locale)) {
+                        v.push((Arc::from(tr.locale.as_str()), p));
+                    }
+                }
+                v
+            }
+            None => ls
+                .list()
+                .iter()
+                .filter_map(|l| Some((l.tag.clone(), self.item_path_in(item, Some(&l.tag))?)))
+                .collect(),
+        }
+    }
+
+    /// An item's page in `locale` (its own language for a translatable
+    /// one): the page, its tags (its translations' too, whose addresses it
+    /// names) and its versions.
+    fn item_page(
+        &self,
+        t: &TypeDef,
+        item: &Item,
+        locale: &Option<Arc<str>>,
+        value: Value,
+    ) -> Option<DynamicPage> {
+        let path = match locale {
+            Some(l) => self.item_path_in(item, Some(l)),
+            None => self.item_path(item),
+        }?;
+        let mut tags = vec![CacheTag::item(&t.name, item.id.to_string())];
+        for tr in &item.translations {
+            tags.push(CacheTag::item(&t.name, tr.id.to_string()));
+        }
+        Some(DynamicPage {
+            path,
+            page: value,
+            tags,
+            listing: None,
+            locale: Self::page_locale(locale, self.item_versions(item)),
+        })
     }
 
     /// The item route a draft would be shown on, and the page as that
@@ -535,27 +718,56 @@ impl ContentSite {
             .routes
             .iter()
             .position(|r| r.content_type.as_deref() == Some(item.content_type.as_str()))?;
-        let r = self.inner.type_routes.get(&item.content_type)?;
-        let v = if r.param == "id" {
-            item.id.to_string()
-        } else {
-            item.slug.clone()
+        let locale: Option<Arc<str>> = match (self.multilingual(), &item.locale) {
+            (None, _) => None,
+            (Some(_), Some(l)) => Some(l.as_str().into()),
+            (Some(ls), None) => Some(ls.default().tag.clone()),
         };
+        let path = self.item_path_in(item, locale.as_deref())?;
         Some((
             index,
             DynamicPage {
-                path: fill_pattern(&r.pattern, &r.param, &v),
+                path,
                 page: self.item_value(&t, item),
                 tags: vec![CacheTag::item(&item.content_type, item.id.to_string())],
                 listing: None,
-                locale: None,
+                locale: Self::page_locale(&locale, self.item_versions(item)),
             },
         ))
     }
 
     pub fn term_path(&self, term: &Term) -> Option<String> {
+        let d = self.multilingual().map(|l| l.default().tag.to_string());
+        self.term_path_in(term, d.as_deref())
+    }
+
+    fn term_path_in(&self, term: &Term, locale: Option<&str>) -> Option<String> {
         let r = self.inner.term_routes.get(&term.vocabulary)?;
-        Some(fill_pattern(&r.pattern, &r.param, &term.slug))
+        Some(fill_pattern(r.pattern_in(locale), &r.param, &term.slug))
+    }
+
+    fn term_page(
+        &self,
+        vocab: &str,
+        term: &Term,
+        locale: &Option<Arc<str>>,
+    ) -> Option<DynamicPage> {
+        let path = self.term_path_in(term, locale.as_deref())?;
+        let versions = match self.multilingual() {
+            Some(ls) => ls
+                .list()
+                .iter()
+                .filter_map(|l| Some((l.tag.clone(), self.term_path_in(term, Some(&l.tag))?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        Some(DynamicPage {
+            path,
+            page: Value::from_serialize(self.term_value(term)),
+            tags: vec![CacheTag::item(vocab, term.id.to_string())],
+            listing: None,
+            locale: Self::page_locale(locale, versions),
+        })
     }
 
     /// Cache tags invalidated by a change to item `id` of `kind` (a content
@@ -587,20 +799,61 @@ impl ContentSite {
     /// Blocks on the database.
     pub fn current_paths(&self, kind: &str, id: i64) -> Result<Vec<String>> {
         let reg = self.registry();
-        if reg.get(kind).is_some() {
-            let item = self.block_on(self.store().get(
-                kind,
-                &Key::Id(id),
-                Some(Status::Published),
-            ))?;
-            let mut paths: Vec<String> =
-                item.and_then(|i| self.item_path(&i)).into_iter().collect();
-            // Every page of lists of this type: a new item can add a page
-            // that no file exists for yet.
+        if let Some(t) = reg.get(kind) {
+            if self.multilingual().is_none() {
+                let item = self.block_on(self.store().get(
+                    kind,
+                    &Key::Id(id),
+                    Some(Status::Published),
+                ))?;
+                let mut paths: Vec<String> =
+                    item.and_then(|i| self.item_path(&i)).into_iter().collect();
+                // Every page of lists of this type: a new item can add a
+                // page that no file exists for yet.
+                for lr in self.inner.list_routes.values() {
+                    if lr.list.content_type == kind {
+                        for n in 1..=self.list_pages(lr, None)? {
+                            paths.push(page_url(&lr.base, n));
+                        }
+                    }
+                }
+                return Ok(paths);
+            }
+            // A multilingual site: the item's page in each language it is
+            // in, its published translations' pages (they name it for
+            // `hreflang`), and every page of its lists in those languages.
+            let item = self.block_on(self.store().get(kind, &Key::Id(id), None))?;
+            let mut paths = Vec::new();
+            let mut langs: Vec<Option<Arc<str>>> = self.page_locales();
+            if let Some(i) = &item {
+                if i.status == Status::Published {
+                    paths.extend(self.item_versions(i).into_iter().map(|(_, p)| p));
+                } else {
+                    paths.extend(
+                        i.translations
+                            .iter()
+                            .filter(|x| x.status == Status::Published)
+                            .filter_map(|x| {
+                                let o = Item {
+                                    id: x.id,
+                                    slug: x.slug.clone(),
+                                    ..i.clone()
+                                };
+                                self.item_path_in(&o, Some(&x.locale))
+                            }),
+                    );
+                }
+                if t.translatable {
+                    langs = vec![i.locale.as_deref().map(Arc::from)];
+                }
+            }
             for lr in self.inner.list_routes.values() {
                 if lr.list.content_type == kind {
-                    for n in 1..=self.list_pages(lr)? {
-                        paths.push(page_url(&lr.base, n));
+                    for l in &langs {
+                        let base = lr.base_in(l.as_deref()).to_string();
+                        for n in 1..=self.list_pages(lr, l.as_deref())? {
+                            paths.push(page_url(&base, n));
+                        }
                     }
                 }
             }
@@ -608,7 +861,14 @@ impl ContentSite {
         }
         if reg.is_vocabulary(kind) {
             let term = self.block_on(self.store().term(kind, &Key::Id(id)))?;
-            return Ok(term.and_then(|t| self.term_path(&t)).into_iter().collect());
+            return Ok(match term {
+                Some(t) => self
+                    .page_locales()
+                    .iter()
+                    .filter_map(|l| self.term_path_in(&t, l.as_deref()))
+                    .collect(),
+                None => Vec::new(),
+            });
         }
         Ok(Vec::new())
     }
@@ -755,6 +1015,19 @@ impl ContentSite {
         ] {
             m.insert(k.to_string(), v);
         }
+        if let Some(l) = &item.locale {
+            m.insert("locale".into(), Json::String(l.clone()));
+            m.insert(
+                "translations".into(),
+                Json::Array(
+                    self.item_versions(item)
+                        .into_iter()
+                        .filter(|(tag, _)| **tag != **l)
+                        .map(|(tag, url)| serde_json::json!({ "locale": &*tag, "url": url }))
+                        .collect(),
+                ),
+            );
+        }
         Json::Object(m)
     }
 
@@ -811,11 +1084,30 @@ impl ContentSite {
         })
     }
 
-    fn items_fn(&self, type_name: &str, kwargs: &Kwargs) -> Result<Value, Error> {
+    /// The language a template function lists in: `locale=` given (`all`
+    /// for every one), else the page's, for a translatable type.
+    fn locale_for(&self, t: &TypeDef, state: &State, given: Option<String>) -> Option<String> {
+        if !t.translatable {
+            return None;
+        }
+        match given.as_deref() {
+            Some("all") => None,
+            Some(l) => Some(l.to_string()),
+            None => Some(
+                state
+                    .lookup("locale")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| t.default_locale.clone()),
+            ),
+        }
+    }
+
+    fn items_fn(&self, state: &State, type_name: &str, kwargs: &Kwargs) -> Result<Value, Error> {
         let limit: Option<i64> = kwargs.get("limit")?;
         let offset: Option<i64> = kwargs.get("offset")?;
         let order: Option<String> = kwargs.get("order")?;
         let term: Option<String> = kwargs.get("term")?;
+        let locale: Option<String> = kwargs.get("locale")?;
         kwargs.assert_all_used()?;
         let t = self
             .registry()
@@ -834,6 +1126,7 @@ impl ContentSite {
             order: order.unwrap_or_else(|| "newest".into()),
             term,
             search: None,
+            locale: self.locale_for(&t, state, locale),
             ..Default::default()
         };
         let items = self
@@ -959,6 +1252,7 @@ impl ContentSite {
     /// the cache tag is recorded again on every call.
     fn item_once(&self, state: &State, type_name: &str, key: &Value) -> Result<Value, Error> {
         let memo = format!("\0get_item\0{type_name}\0{key:?}");
+        // (One render is in one language: the memo needs no language.)
         if let Some(hit) = state.get_temp(&memo) {
             let tag = hit.get_item_by_index(1).ok();
             if let Some(tag) = tag.as_ref().and_then(|t| t.as_str())
@@ -968,7 +1262,12 @@ impl ContentSite {
             }
             return Ok(hit.get_item_by_index(0).unwrap_or_default());
         }
-        let (v, tag) = self.item_tagged(type_name, key)?;
+        // Only a multilingual site's pages have a language to look for.
+        let locale = self
+            .multilingual()
+            .and_then(|_| state.lookup("locale"))
+            .and_then(|v| v.as_str().map(str::to_string));
+        let (v, tag) = self.item_tagged(type_name, key, locale.as_deref())?;
         if let Some(tag) = tag {
             state.set_temp(
                 &memo,
@@ -984,6 +1283,7 @@ impl ContentSite {
         &self,
         type_name: &str,
         key: &Value,
+        locale: Option<&str>,
     ) -> Result<(Value, Option<CacheTag>), Error> {
         let t = self
             .registry()
@@ -999,12 +1299,27 @@ impl ContentSite {
             return Err(mj_err("get_item(type, key): key must be an id or a slug"));
         };
         let snap = self.snapshot();
-        let found = match snap.as_deref().and_then(|s| s.types.get(&t.name)) {
-            Some(ts) => ts
+        // A translatable type's slug is looked up in the page's language.
+        let in_locale = match (&key, locale) {
+            (Key::Slug(s), Some(l)) if t.translatable => Some((s.clone(), l.to_string())),
+            _ => None,
+        };
+        let found = match (
+            snap.as_deref().and_then(|s| s.types.get(&t.name)),
+            &in_locale,
+        ) {
+            (Some(ts), Some((s, l))) => ts
+                .get_in(s, l)
+                .filter(|i| i.status == Status::Published)
+                .cloned(),
+            (Some(ts), None) => ts
                 .get(&key)
                 .filter(|i| i.status == Status::Published)
                 .cloned(),
-            None => self
+            (None, Some((s, l))) => self
+                .block_on(self.store().get_in(&t.name, s, l, Some(Status::Published)))
+                .map_err(engine_core::templates::fn_error)?,
+            (None, None) => self
                 .block_on(self.store().get(&t.name, &key, Some(Status::Published)))
                 .map_err(engine_core::templates::fn_error)?,
         };
@@ -1023,7 +1338,7 @@ impl ContentSite {
         }
     }
 
-    fn singleton_fn(&self, type_name: &str) -> Result<Value, Error> {
+    fn singleton_fn(&self, state: &State, type_name: &str) -> Result<Value, Error> {
         let t = self
             .registry()
             .require(type_name)
@@ -1036,10 +1351,15 @@ impl ContentSite {
         }
         tags::record(CacheTag::singleton(&t.name));
         let snap = self.snapshot();
+        let locale = self.locale_for(&t, state, None);
         let found = match snap.as_deref().and_then(|s| s.types.get(&t.name)) {
-            Some(ts) => ts.items.first().cloned(),
+            Some(ts) => ts
+                .items
+                .iter()
+                .find(|i| locale.is_none() || i.locale == locale)
+                .cloned(),
             None => self
-                .block_on(self.store().singleton(&t.name))
+                .block_on(self.store().singleton_in(&t.name, locale.as_deref()))
                 .map_err(engine_core::templates::fn_error)?,
         };
         Ok(match found {
@@ -1083,7 +1403,13 @@ impl ContentSite {
 
     /// `related_items(type, id, limit=3)`: published items of the same type
     /// that share the most terms with item `id`.
-    fn related_fn(&self, type_name: &str, id: &Value, kwargs: &Kwargs) -> Result<Value, Error> {
+    fn related_fn(
+        &self,
+        state: &State,
+        type_name: &str,
+        id: &Value,
+        kwargs: &Kwargs,
+    ) -> Result<Value, Error> {
         let limit: Option<i64> = kwargs.get("limit")?;
         kwargs.assert_all_used()?;
         let t = self
@@ -1095,11 +1421,15 @@ impl ContentSite {
             return Ok(Value::from(Vec::<Value>::new()));
         };
         tags::record(CacheTag::collection(&t.name));
+        // A translatable type: related items in the page's language.
+        let locale = self.locale_for(&t, state, None);
+        let same = |i: &&Item| locale.is_none() || i.locale == locale;
         let snap = self.snapshot();
         if let Some(ts) = snap.as_deref().and_then(|s| s.types.get(&t.name)) {
             return Ok(Value::from(
                 ts.related(id, limit.unwrap_or(3))
                     .into_iter()
+                    .filter(same)
                     .map(|i| self.cached_value(snap.as_deref(), &t, i))
                     .collect::<Vec<_>>(),
             ));
@@ -1110,6 +1440,7 @@ impl ContentSite {
         Ok(Value::from(
             items
                 .iter()
+                .filter(same)
                 .map(|i| self.item_value(&t, i))
                 .collect::<Vec<_>>(),
         ))
@@ -1203,9 +1534,12 @@ pub static LISTINGS: include_dir::Dir<'static> =
 impl SiteExtension for ContentSite {
     fn extend_env(&self, env: &mut minijinja::Environment<'static>) {
         let s = self.clone();
-        env.add_function("list_items", move |type_name: String, kwargs: Kwargs| {
-            s.items_fn(&type_name, &kwargs)
-        });
+        env.add_function(
+            "list_items",
+            move |state: &State, type_name: String, kwargs: Kwargs| {
+                s.items_fn(state, &type_name, &kwargs)
+            },
+        );
         let s = self.clone();
         env.add_function(
             "get_item",
@@ -1214,8 +1548,8 @@ impl SiteExtension for ContentSite {
             },
         );
         let s = self.clone();
-        env.add_function("get_singleton", move |type_name: String| {
-            s.singleton_fn(&type_name)
+        env.add_function("get_singleton", move |state: &State, type_name: String| {
+            s.singleton_fn(state, &type_name)
         });
         let s = self.clone();
         env.add_function("list_terms", move |vocabulary: String| {
@@ -1228,8 +1562,8 @@ impl SiteExtension for ContentSite {
         let s = self.clone();
         env.add_function(
             "related_items",
-            move |type_name: String, id: Value, kwargs: Kwargs| {
-                s.related_fn(&type_name, &id, &kwargs)
+            move |state: &State, type_name: String, id: Value, kwargs: Kwargs| {
+                s.related_fn(state, &type_name, &id, &kwargs)
             },
         );
         let components: BTreeMap<String, String> = self
@@ -1290,11 +1624,14 @@ impl SiteExtension for ContentSite {
 
     fn expand(&self, cfg: &SiteConfig, index: usize) -> Result<Vec<DynamicPage>> {
         let rc = &cfg.routes[index];
+        let langs = self.page_locales();
         if let Some(lr) = self.inner.list_routes.get(&index) {
-            let total = self.list_pages(lr)?;
             let mut out = Vec::new();
-            for n in 1..=total {
-                out.extend(self.list_page(cfg, index, lr, n, total)?);
+            for l in &langs {
+                let total = self.list_pages(lr, l.as_deref())?;
+                for n in 1..=total {
+                    out.extend(self.list_page(cfg, index, lr, n, total, l)?);
+                }
             }
             return Ok(out);
         }
@@ -1307,33 +1644,29 @@ impl SiteExtension for ContentSite {
                     ..Default::default()
                 },
             ))?;
-            return Ok(items
-                .iter()
-                .filter_map(|i| {
-                    Some(DynamicPage {
-                        path: self.item_path(i)?,
-                        page: self.item_value(&t, i),
-                        tags: vec![CacheTag::item(type_name, i.id.to_string())],
-                        listing: None,
-                        locale: None,
-                    })
-                })
-                .collect());
+            let mut out = Vec::new();
+            for i in &items {
+                // A translatable item has one page, in its language; any
+                // other item a page in each language.
+                let own: Vec<Option<Arc<str>>> = match (&i.locale, self.multilingual()) {
+                    (Some(l), Some(_)) => vec![Some(Arc::from(l.as_str()))],
+                    _ => langs.clone(),
+                };
+                for l in &own {
+                    out.extend(self.item_page(&t, i, l, self.item_value(&t, i)));
+                }
+            }
+            return Ok(out);
         }
         if let Some(vocab) = &rc.taxonomy {
             let terms = self.block_on(self.store().terms(vocab))?;
-            return Ok(terms
-                .iter()
-                .filter_map(|t| {
-                    Some(DynamicPage {
-                        path: self.term_path(t)?,
-                        page: Value::from_serialize(self.term_value(t)),
-                        tags: vec![CacheTag::item(vocab, t.id.to_string())],
-                        listing: None,
-                        locale: None,
-                    })
-                })
-                .collect());
+            let mut out = Vec::new();
+            for t in &terms {
+                for l in &langs {
+                    out.extend(self.term_page(vocab, t, l));
+                }
+            }
+            return Ok(out);
         }
         Ok(Vec::new())
     }
@@ -1345,12 +1678,14 @@ impl SiteExtension for ContentSite {
         params: &BTreeMap<String, String>,
     ) -> Result<Option<DynamicPage>> {
         let rc = &cfg.routes[index];
+        // The page's language (a multilingual site's router names it).
+        let locale: Option<Arc<str>> = params.get("locale").map(|l| Arc::from(l.as_str()));
         if let Some(lr) = self.inner.list_routes.get(&index) {
             let Some(n) = params.get("page").and_then(|p| p.parse::<usize>().ok()) else {
                 return Ok(None);
             };
-            let total = self.list_pages(lr)?;
-            return self.list_page(cfg, index, lr, n, total);
+            let total = self.list_pages(lr, locale.as_deref())?;
+            return self.list_page(cfg, index, lr, n, total, &locale);
         }
         let key = match (params.get("slug"), params.get("id"), params.get("term")) {
             (Some(s), _, _) | (_, _, Some(s)) if slug::is_valid(s) => Key::Slug(s.clone()),
@@ -1362,44 +1697,47 @@ impl SiteExtension for ContentSite {
         };
         if let Some(type_name) = &rc.content_type {
             let t = self.registry().require(type_name)?.clone();
+            // A translatable item is found by its slug in the page's
+            // language, and only lives in its own language.
+            let in_locale = match (&key, &locale) {
+                (Key::Slug(s), Some(l)) if t.translatable => Some((s.clone(), l.to_string())),
+                _ => None,
+            };
+            let wrong_language = |i: &Item| {
+                t.translatable && locale.is_some() && i.locale.as_deref() != locale.as_deref()
+            };
             // A whole-site render (a build, a large publish batch) answers
             // from the snapshot: no round trip per page.
             if let Some(snap) = self.snapshot()
                 && let Some(ts) = snap.types.get(type_name)
             {
-                let item = ts.get(&key).filter(|i| i.status == Status::Published);
+                let item = match &in_locale {
+                    Some((s, l)) => ts.get_in(s, l),
+                    None => ts.get(&key),
+                }
+                .filter(|i| i.status == Status::Published && !wrong_language(i));
                 return Ok(item.and_then(|i| {
-                    Some(DynamicPage {
-                        path: self.item_path(i)?,
-                        page: self.cached_value(Some(&snap), &t, i),
-                        tags: vec![CacheTag::item(type_name, i.id.to_string())],
-                        listing: None,
-                        locale: None,
-                    })
+                    self.item_page(&t, i, &locale, self.cached_value(Some(&snap), &t, i))
                 }));
             }
-            let item = self.block_on(self.store().get(type_name, &key, Some(Status::Published)))?;
-            return Ok(item.and_then(|i| {
-                Some(DynamicPage {
-                    path: self.item_path(&i)?,
-                    page: self.item_value(&t, &i),
-                    tags: vec![CacheTag::item(type_name, i.id.to_string())],
-                    listing: None,
-                    locale: None,
-                })
-            }));
+            let item = match &in_locale {
+                Some((s, l)) => {
+                    self.block_on(
+                        self.store()
+                            .get_in(type_name, s, l, Some(Status::Published)),
+                    )?
+                }
+                None => {
+                    self.block_on(self.store().get(type_name, &key, Some(Status::Published)))?
+                }
+            };
+            return Ok(item
+                .filter(|i| !wrong_language(i))
+                .and_then(|i| self.item_page(&t, &i, &locale, self.item_value(&t, &i))));
         }
         if let Some(vocab) = &rc.taxonomy {
             let term = self.block_on(self.store().term(vocab, &key))?;
-            return Ok(term.and_then(|t| {
-                Some(DynamicPage {
-                    path: self.term_path(&t)?,
-                    page: Value::from_serialize(self.term_value(&t)),
-                    tags: vec![CacheTag::item(vocab, t.id.to_string())],
-                    listing: None,
-                    locale: None,
-                })
-            }));
+            return Ok(term.and_then(|t| self.term_page(vocab, &t, &locale)));
         }
         Ok(None)
     }

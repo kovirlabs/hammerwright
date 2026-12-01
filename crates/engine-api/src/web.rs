@@ -559,6 +559,9 @@ struct Body {
     slug: Option<String>,
     status: Option<Status>,
     version: Option<i32>,
+    /// A new item's language and translation group (translatable types).
+    locale: Option<String>,
+    group: Option<i64>,
 }
 
 fn parse_body(bytes: &[u8]) -> Result<Body, ApiError> {
@@ -593,9 +596,22 @@ fn parse_body(bytes: &[u8]) -> Result<Body, ApiError> {
                 .ok_or_else(|| bad("`version` must be a number".into()))?,
         ),
     };
+    let locale = match m.remove("locale") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(s)) => Some(s),
+        Some(_) => return Err(bad("`locale` must be a language tag".into())),
+    };
+    let group = match m.remove("group") {
+        None | Some(Json::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .ok_or_else(|| bad("`group` must be a number".into()))?,
+        ),
+    };
     if let Some(k) = m.keys().next() {
         return Err(bad(format!(
-            "unknown key `{k}`: the body has `fields`, `slug`, `status` and `version`"
+            "unknown key `{k}`: the body has `fields`, `slug`, `status`, `version`, `locale` \
+             and `group`"
         )));
     }
     Ok(Body {
@@ -603,6 +619,8 @@ fn parse_body(bytes: &[u8]) -> Result<Body, ApiError> {
         slug,
         status,
         version,
+        locale,
+        group,
     })
 }
 
@@ -659,6 +677,9 @@ fn changes(c: &Caller, t: &TypeDef, b: Body, a: Action) -> Result<Changes, ApiEr
         fields: b.fields.into_iter().collect(),
         slug: b.slug,
         status: b.status,
+        locale: b.locale,
+        group: b.group,
+        source_version: None,
     })
 }
 

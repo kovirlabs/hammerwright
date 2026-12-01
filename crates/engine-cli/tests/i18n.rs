@@ -1,0 +1,364 @@
+//! Internationalisation (DECISIONS.md, "Internationalisation"), driven
+//! in-process on the cms example made multilingual (English, Polish and an
+//! Arabic sample) with the test client on PostgreSQL:
+//!
+//! * a translatable type made so by `engine types sync`; a translation is
+//!   its own item in a translation group, with its own slug in its own
+//!   language, its own audit rows and webhook body carrying `locale` and
+//!   `group`;
+//! * published output per language: Polish pages under `/pl/` at their
+//!   translated paths, `hreflang` alternates with `x-default`, `lang` and
+//!   `dir`, a sitemap per language, a feed per language;
+//! * the admin: translations side by side, making a translation, the
+//!   "out of date" mark, the admin in Polish and in Arabic (`dir="rtl"`);
+//! * a search page per language; a slug change redirecting within its
+//!   language;
+//! * the language switcher's cookie, never read by published pages.
+//!
+//! Skipped without ENGINE_TEST_DATABASE_URL.
+
+#![cfg(all(feature = "testing", feature = "app"))]
+
+use std::path::{Path, PathBuf};
+
+use engine_cli::testing::TestApp;
+use engine_content::store::{Actor, ActorKind, Changes, Status};
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        let name = e.file_name();
+        if name == "public" || name == ".engine" {
+            continue;
+        }
+        if p.is_dir() {
+            copy(&p, &to.join(name));
+        } else {
+            std::fs::copy(&p, to.join(name)).unwrap();
+        }
+    }
+}
+
+/// The cms example in three languages, articles translatable.
+fn site() -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
+    let dir = std::env::temp_dir().join(format!("hammerwright-i18n-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy(&from, &dir);
+    let mut toml = std::fs::read_to_string(dir.join("site.toml")).unwrap();
+    toml = toml.replacen(
+        "\n[database]\n",
+        "\n[i18n]\nlocales = [\"en\", \"pl\", \"ar\"]\ntime_zone = \"Europe/Warsaw\"\n\n[database]\n",
+        1,
+    );
+    // Polish articles live at /pl/artykuly/{slug}/.
+    toml = toml.replacen(
+        "[[routes]]\npath = \"/articles/{slug}/\"\ntype = \"article\"\ntemplate = \"article.html\"\n",
+        "[[routes]]\npath = \"/articles/{slug}/\"\ntype = \"article\"\ntemplate = \"article.html\"\n\
+         [routes.paths]\npl = \"/artykuly/{slug}/\"\n",
+        1,
+    );
+    std::fs::write(dir.join("site.toml"), toml).unwrap();
+    let t = std::fs::read_to_string(dir.join("types/article.toml")).unwrap();
+    std::fs::write(
+        dir.join("types/article.toml"),
+        t.replacen(
+            "label = \"Article\"",
+            "label = \"Article\"\ntranslatable = true",
+            1,
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("locales")).unwrap();
+    std::fs::write(dir.join("locales/pl.ftl"), "site-hello = Dzień dobry\n").unwrap();
+    // The migration that makes articles translatable, as `engine types
+    // sync` writes it.
+    let reg = engine_content::types::Registry::load(&dir).unwrap();
+    let out = engine_content::schema::sync(&dir, &reg, Default::default()).unwrap();
+    assert!(
+        out.plan
+            .summary
+            .iter()
+            .any(|s| s.contains("translatable `article`")),
+        "{:?}",
+        out.plan
+    );
+    dir
+}
+
+fn read(app: &TestApp, rel: &str) -> String {
+    std::fs::read_to_string(app.site().join("public").join(rel)).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn translated_content_urls_admin_and_search() {
+    let dir = site();
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let visitor = app.client();
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    let actor = Actor::new(ActorKind::Cli, Some("i18n test".into()));
+
+    // ----- a translation is its own item in the source's group ----------
+    let en = app
+        .factory("article")
+        .set("title", "Forging a hook")
+        .set("body", "Heat the iron until it glows.")
+        .slug("forging-a-hook")
+        .create()
+        .await;
+    let en_id = en["id"].as_i64().unwrap();
+    let source = store
+        .get("article", &engine_content::Key::Id(en_id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.locale.as_deref(), Some("en"));
+    assert_eq!(source.group, Some(en_id));
+    let pl = store
+        .create_translation("article", en_id, "pl", &actor)
+        .await
+        .unwrap();
+    assert_eq!(pl.locale.as_deref(), Some("pl"));
+    assert_eq!(pl.group, Some(en_id));
+    assert_eq!(pl.status, Status::Draft);
+    assert_eq!(pl.source_version, Some(source.version));
+    // The same slug is free in another language; a second Polish one is
+    // not.
+    assert_eq!(pl.slug, "forging-a-hook");
+    let again = store
+        .create_translation("article", en_id, "pl", &actor)
+        .await;
+    assert!(again.is_err(), "one translation per language");
+    let pl = store
+        .update(
+            "article",
+            pl.id,
+            pl.version,
+            &Changes {
+                fields: vec![
+                    ("title".into(), "Kucie haka".into()),
+                    ("body".into(), "Rozgrzej żelazo do czerwoności.".into()),
+                ],
+                slug: Some("kucie-haka".into()),
+                status: Some(Status::Published),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+    // Each translation is audited on its own, with its language and group.
+    let (locale, group): (Option<String>, Option<String>) = {
+        let row = engine_db::query(
+            "SELECT locale, translation_group FROM engine_audit \
+             WHERE object_type = 'article' AND object_id = $1 AND action = 'publish'",
+        )
+        .bind(pl.id.to_string())
+        .row_opt(app.db())
+        .await
+        .unwrap()
+        .expect("an audit row");
+        (
+            row.get("locale").unwrap(),
+            row.get("translation_group").unwrap(),
+        )
+    };
+    assert_eq!(locale.as_deref(), Some("pl"));
+    assert_eq!(group, Some(en_id.to_string()));
+
+    // ----- published output per language ---------------------------------
+    let report = app.publish().await.expect("publishes");
+    assert!(report.errors.is_empty(), "{report:?}");
+    let en_page = read(&app, "articles/forging-a-hook/index.html");
+    assert!(
+        en_page.contains("<html lang=\"en\" dir=\"ltr\">"),
+        "{en_page}"
+    );
+    assert!(
+        en_page.contains(
+            "<link rel=\"alternate\" hreflang=\"pl\" href=\"https://cms.example.org/pl/artykuly/kucie-haka/\">"
+        ),
+        "{en_page}"
+    );
+    assert!(en_page.contains(
+        "<link rel=\"alternate\" hreflang=\"x-default\" href=\"https://cms.example.org/articles/forging-a-hook/\">"
+    ));
+    let pl_page = read(&app, "pl/artykuly/kucie-haka/index.html");
+    assert!(
+        pl_page.contains("<html lang=\"pl\" dir=\"ltr\">"),
+        "{pl_page}"
+    );
+    assert!(pl_page.contains("Kucie haka"), "{pl_page}");
+    assert!(
+        pl_page.contains("Przejdź do treści"),
+        "the engine's text in Polish"
+    );
+    assert!(pl_page.contains("hreflang=\"en\""), "{pl_page}");
+    // Not translated into Arabic: no Arabic page, and no Arabic alternate.
+    assert!(
+        !app.site()
+            .join("public/ar/articles/forging-a-hook")
+            .exists()
+    );
+    assert!(!en_page.contains("hreflang=\"ar\""));
+    // A plain route exists in every language: in Arabic, right to left.
+    // (The home page is Markdown, `_index.md`: English only.)
+    let ar_topics = read(&app, "ar/topics/index.html");
+    assert!(
+        ar_topics.contains("<html lang=\"ar\" dir=\"rtl\">"),
+        "{ar_topics}"
+    );
+    assert!(!app.site().join("public/ar/index.html").exists());
+    // Lists in each language list that language's items.
+    let pl_list = read(&app, "pl/articles/index.html");
+    assert!(pl_list.contains("Kucie haka"), "{pl_list}");
+    assert!(!pl_list.contains("Forging a hook"), "{pl_list}");
+    assert!(read(&app, "articles/index.html").contains("Forging a hook"));
+    // Sitemaps per language, feeds per language.
+    let index = read(&app, "sitemap.xml");
+    assert!(index.contains("<sitemapindex"), "{index}");
+    assert!(index.contains("https://cms.example.org/sitemap-pl.xml"));
+    let pl_map = read(&app, "sitemap-pl.xml");
+    assert!(
+        pl_map.contains("https://cms.example.org/pl/artykuly/kucie-haka/"),
+        "{pl_map}"
+    );
+    assert!(!pl_map.contains("forging-a-hook"), "{pl_map}");
+    let pl_feed = read(&app, "pl/articles/feed.xml");
+    assert!(pl_feed.contains("Kucie haka"), "{pl_feed}");
+    assert!(!pl_feed.contains("Forging a hook"), "{pl_feed}");
+
+    // ----- published pages never vary on the visitor's language -----------
+    let page = visitor
+        .get("/articles/forging-a-hook/")
+        .header("Accept-Language", "pl")
+        .await;
+    page.assert_status(200).assert_contains("Forging a hook");
+    assert!(
+        page.header("vary")
+            .is_none_or(|v| !v.contains("Accept-Language"))
+    );
+    // The switcher keeps the choice in a cookie and goes on.
+    let r = visitor
+        .get("/_engine/lang/?set=pl&next=/pl/")
+        .no_redirects()
+        .await;
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.header("location"), Some("/pl/"));
+    assert_eq!(visitor.cookie("hammerwright_lang").as_deref(), Some("pl"));
+    visitor
+        .get("/_engine/lang/?set=xx&next=/")
+        .no_redirects()
+        .await
+        .assert_status(400);
+
+    // ----- the admin -------------------------------------------------------
+    let edit = admin.get(&format!("/admin/content/article/{en_id}/")).await;
+    edit.assert_status(200)
+        .assert_contains("Translations")
+        .assert_contains("Translate into العربية");
+    // The source changes: its Polish translation is out of date until
+    // marked up to date.
+    let src = store
+        .get("article", &engine_content::Key::Id(en_id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .update(
+            "article",
+            en_id,
+            src.version,
+            &Changes::default().set("summary", "How to forge a hook."),
+            &actor,
+        )
+        .await
+        .unwrap();
+    let pl_edit = admin
+        .get(&format!("/admin/content/article/{}/", pl.id))
+        .await;
+    pl_edit
+        .assert_status(200)
+        .assert_contains("out of date")
+        .assert_contains("name=\"_up_to_date\"");
+    let side = admin
+        .get(&format!("/admin/content/article/{en_id}/translations/"))
+        .await;
+    side.assert_status(200)
+        .assert_contains("Kucie haka")
+        .assert_contains("Forging a hook")
+        .assert_contains("out of date");
+    // Making the Arabic translation through the admin.
+    let form = edit.form_with("locale");
+    let made = form.set("locale", "ar").submit().await;
+    made.assert_status(200).assert_contains("dir=\"rtl\"");
+    // The admin in Polish, and in Arabic (right to left).
+    admin
+        .get("/_engine/lang/?set=pl&next=/admin/")
+        .await
+        .assert_status(200)
+        .assert_contains("<html lang=\"pl\" dir=\"ltr\">")
+        .assert_contains("Zobacz witrynę");
+    admin
+        .get("/_engine/lang/?set=ar&next=/admin/")
+        .await
+        .assert_status(200)
+        .assert_contains("<html lang=\"ar\" dir=\"rtl\">")
+        .assert_contains("عرض الموقع");
+    let _ = admin.get("/_engine/lang/?set=en&next=/admin/").await;
+
+    // ----- the search page in each language (the index per language is
+    // tested in engine-search's own tests) ---------------------------------
+    visitor
+        .get("/pl/search/?q=iron")
+        .await
+        .assert_status(200)
+        .assert_contains("<html lang=\"pl\"");
+
+    // ----- a slug change redirects within its language ---------------------
+    let cur = store
+        .get("article", &engine_content::Key::Id(pl.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .update(
+            "article",
+            pl.id,
+            cur.version,
+            &Changes {
+                slug: Some("kucie-haczyka".into()),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+    let to: Option<String> =
+        engine_db::query("SELECT to_url FROM engine_redirects WHERE from_path = $1")
+            .bind("/pl/artykuly/kucie-haka/")
+            .scalar_opt(app.db())
+            .await
+            .unwrap();
+    assert_eq!(to.as_deref(), Some("/pl/artykuly/kucie-haczyka/"));
+
+    // ----- doctor: languages and what they lack -----------------------------
+    let i18n = engine_core::i18n::I18n::for_site(
+        &engine_core::builder::load_config(app.site()).unwrap().0,
+        Some(app.site()),
+    );
+    assert!(
+        i18n.missing("pl")
+            .contains(&"admin-notice-form-saved".to_string())
+    );
+    assert!(!i18n.missing("pl").contains(&"skip-to-content".to_string()));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

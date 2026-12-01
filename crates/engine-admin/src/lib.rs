@@ -36,6 +36,7 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+mod translations;
 #[cfg(feature = "jobs")]
 mod webhooks;
 #[cfg(feature = "workflow")]
@@ -613,6 +614,14 @@ pub fn router(admin: Admin) -> Router {
         .route(
             "/admin/content/{ty}/{id}/revisions/",
             get(content::revisions),
+        )
+        .route(
+            "/admin/content/{ty}/{id}/translate/",
+            post(translations::create),
+        )
+        .route(
+            "/admin/content/{ty}/{id}/translations/",
+            get(translations::compare),
         )
         .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",

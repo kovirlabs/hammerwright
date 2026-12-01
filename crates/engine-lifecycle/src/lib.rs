@@ -49,6 +49,10 @@ pub fn migrations() -> Vec<Migration> {
             "lifecycle/0002_batch",
             include_str!("../migrations/0002_batch.sql"),
         ),
+        Migration::new(
+            "lifecycle/0003_locale",
+            include_str!("../migrations/0003_locale.sql"),
+        ),
     ]
 }
 
@@ -276,6 +280,12 @@ pub struct Event {
     /// A remark kept in the audit log: `restored version 3`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The item's language, for a translatable content type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    /// The id its translations share, for a translatable content type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Fields never shown in the log or sent out.
     #[serde(skip)]
     pub sensitive: Vec<String>,

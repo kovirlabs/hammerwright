@@ -188,6 +188,10 @@ struct TypeFile {
     label: Option<String>,
     #[serde(default)]
     singleton: bool,
+    /// Items have translations: each translation its own item, in one
+    /// language, linked to the others by a translation group.
+    #[serde(default)]
+    translatable: bool,
     title_field: Option<String>,
     slug_from: Option<String>,
     #[serde(default)]
@@ -258,6 +262,13 @@ pub struct TypeDef {
     pub label: String,
     /// Exactly one item (site settings, a menu). Tagged `s:<name>`.
     pub singleton: bool,
+    /// Items have translations (DECISIONS.md, "Internationalisation"):
+    /// each its own item, with `locale`, `translation_group` and
+    /// `source_version` columns; slugs are unique per language.
+    pub translatable: bool,
+    /// The site's default language (new items of a translatable type are
+    /// in it unless told otherwise).
+    pub default_locale: String,
     /// The text field used as the item's title, if any.
     pub title_field: Option<String>,
     /// The text field new slugs are made from.
@@ -340,6 +351,9 @@ pub struct Registry {
     types: BTreeMap<String, TypeDef>,
     blocks: BTreeMap<String, BlockDef>,
     vocabularies: BTreeSet<String>,
+    /// The site's languages (`[i18n]`), for translatable types; one
+    /// language when the site has none.
+    locales: Option<std::sync::Arc<engine_core::i18n::Locales>>,
 }
 
 /// Whether `s` is a valid type/field/block/vocabulary name.
@@ -518,6 +532,16 @@ impl Registry {
     pub fn load(site_dir: &Path) -> Result<Self> {
         let dir = site_dir.join("types");
         let mut reg = Registry::default();
+        // The site's languages, for translatable types (a site without
+        // site.toml, as in some tests, has one language).
+        if let Ok(cfg) = engine_core::config::SiteConfig::load(&site_dir.join("site.toml")) {
+            // A broken `[i18n]` leaves the site in its `[site] language`
+            // (the configuration's warning says so).
+            reg.locales = Some(std::sync::Arc::new(
+                engine_core::i18n::Locales::from_config(&cfg.site.language, &cfg.i18n)
+                    .unwrap_or_else(|_| engine_core::i18n::Locales::single(&cfg.site.language)),
+            ));
+        }
         for p in toml_files(&dir.join("blocks"))? {
             let name = stem(&p)?;
             let text = std::fs::read_to_string(&p)?;
@@ -555,6 +579,8 @@ impl Registry {
                 TypeDef {
                     label: f.label.unwrap_or_else(|| default_label(&name)),
                     singleton: f.singleton,
+                    translatable: f.translatable,
+                    default_locale: String::new(),
                     slug_from: f.slug_from.or_else(|| title_field.clone()),
                     title_field,
                     fields: f.fields,
@@ -567,7 +593,15 @@ impl Registry {
             );
         }
         reg.validate()?;
+        reg.set_default_locale();
         Ok(reg)
+    }
+
+    fn set_default_locale(&mut self) {
+        let d = self.default_locale();
+        for t in self.types.values_mut() {
+            t.default_locale = d.clone();
+        }
     }
 
     /// Build a registry from definitions (tests, tools).
@@ -580,7 +614,30 @@ impl Registry {
             reg.types.insert(t.name.clone(), t);
         }
         reg.validate()?;
+        reg.set_default_locale();
         Ok(reg)
+    }
+
+    /// The site's languages (one, English, when it has none).
+    pub fn locales(&self) -> std::sync::Arc<engine_core::i18n::Locales> {
+        self.locales.clone().unwrap_or_else(|| {
+            static ONE: std::sync::OnceLock<std::sync::Arc<engine_core::i18n::Locales>> =
+                std::sync::OnceLock::new();
+            ONE.get_or_init(|| std::sync::Arc::new(engine_core::i18n::Locales::single("en")))
+                .clone()
+        })
+    }
+
+    /// Set the site's languages (tests, tools).
+    pub fn with_locales(mut self, l: engine_core::i18n::Locales) -> Self {
+        self.locales = Some(std::sync::Arc::new(l));
+        self.set_default_locale();
+        self
+    }
+
+    /// The default language's tag.
+    pub fn default_locale(&self) -> String {
+        self.locales().default().tag.to_string()
     }
 
     fn validate(&mut self) -> Result<()> {

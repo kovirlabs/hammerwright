@@ -152,6 +152,10 @@ mod tests {
             updated_at: String::new(),
             published_at: None,
             fields,
+            locale: None,
+            group: None,
+            source_version: None,
+            translations: Vec::new(),
         }
     }
 

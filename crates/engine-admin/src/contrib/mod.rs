@@ -85,6 +85,8 @@ pub(crate) struct ListFilters {
     /// `(field, value)` of `f.<field>=<value>`, for fields of the type.
     pub fields: Vec<(String, String)>,
     pub page: i64,
+    /// One language's items (a translatable type).
+    pub locale: Option<String>,
 }
 
 impl ListFilters {
@@ -117,6 +119,9 @@ impl ListFilters {
             author: get("author"),
             fields,
             page: get("page").and_then(|p| p.parse().ok()).unwrap_or(1),
+            locale: get("locale")
+                .filter(|_| t.translatable)
+                .and_then(|l| engine_core::i18n::normalize_tag(&l)),
         }
     }
 
@@ -125,6 +130,7 @@ impl ListFilters {
             || self.status.is_some()
             || self.author.is_some()
             || !self.fields.is_empty()
+            || self.locale.is_some()
     }
 
     /// The store query of these filters for `access` (only the items its
@@ -148,6 +154,7 @@ impl ListFilters {
                 })
                 .collect(),
             granted: granted(t, access, "view"),
+            locale: self.locale.clone(),
             ..Default::default()
         }
     }
@@ -167,6 +174,9 @@ impl ListFilters {
         }
         for (k, v) in &self.fields {
             parts.push(format!("f.{k}={}", enc(v)));
+        }
+        if let Some(l) = &self.locale {
+            parts.push(format!("locale={}", enc(l)));
         }
         if let Some(p) = page {
             parts.push(format!("page={p}"));

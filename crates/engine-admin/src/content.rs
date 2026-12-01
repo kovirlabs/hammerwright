@@ -28,7 +28,7 @@ pub(crate) fn title_of(t: &TypeDef, item: &Item) -> String {
         .unwrap_or_else(|| item.slug.clone())
 }
 
-fn edit_url(ty: &str, id: i64) -> String {
+pub(crate) fn edit_url(ty: &str, id: i64) -> String {
     format!("/admin/content/{ty}/{id}/")
 }
 
@@ -131,6 +131,16 @@ pub(crate) async fn dashboard(State(a): State<Admin>, headers: HeaderMap, uri: U
 
 /// The session with its rights on item `id` (its object grants added,
 /// `roles`), if it may see that item; else "not found".
+/// [`narrowed`], for the translations screens.
+pub(crate) async fn narrowed_pub(
+    a: &Admin,
+    s: Session,
+    t: &TypeDef,
+    id: i64,
+) -> Result<Session, Refusal> {
+    narrowed(a, s, t, id).await
+}
+
 async fn narrowed(a: &Admin, s: Session, t: &TypeDef, id: i64) -> Result<Session, Refusal> {
     let s = match crate::contrib::narrow(a, s, &t.name, id).await {
         Ok(s) => s,
@@ -231,7 +241,7 @@ pub(crate) async fn list(
             context! {
                 id => i.id, title => title_of(&t, i), slug => i.slug, status => i.status.as_str(),
                 version => i.version, updated_at => i.updated_at, edit => edit_url(&ty, i.id),
-                url => a.site().item_path(i), cols,
+                url => a.site().item_path(i), cols, locale => i.locale,
             }
         })
         .collect();
@@ -266,6 +276,11 @@ pub(crate) async fn list(
             author => f.author.clone().unwrap_or_default(),
             authors, filter_fields, set_fields,
             filtered => f.is_filtered(),
+            // A translatable type: its items' languages, and the filter.
+            locales => t.translatable.then(|| a.store().registry().locales().list().iter()
+                .map(|l| context! { tag => l.tag.as_ref(), name => l.name.clone() })
+                .collect::<Vec<_>>()),
+            locale => f.locale.clone(),
             back,
             export => format!("/admin/content/{ty}/export.csv?{}", f.query_string(None)),
             can_create => s.access.can(&t.name, Action::Create),
@@ -329,12 +344,16 @@ async fn form_page(
     };
     #[cfg(not(feature = "workflow"))]
     let workflow: Option<Value> = None;
+    let translations = item.and_then(|i| crate::translations::panel(a, s, t, i));
     let ctx = context! {
         ty => context! { name => t.name, label => t.label, singleton => t.singleton },
         item => item.map(|i| context! {
             id => i.id, slug => i.slug, status => i.status.as_str(), version => i.version,
             updated_at => i.updated_at, url => a.site().item_path(i),
+            locale => i.locale,
+            locale_dir => i.locale.as_deref().map(|l| if engine_core::i18n::data::is_rtl(l) { "rtl" } else { "ltr" }),
         }),
+        translations,
         fields,
         version,
         slug => values.get("_slug").and_then(Json::as_str).map(str::to_string)
@@ -622,6 +641,13 @@ pub(crate) async fn save(
             "This form did not say which version it edited, so it was not saved. Reload the page and try again.",
         );
     };
+    // "Up to date with the source": the source's version this translation
+    // now matches (DECISIONS.md, "Internationalisation").
+    if t.translatable
+        && let Some(v) = form.get("_up_to_date").and_then(|v| v.parse::<i32>().ok())
+    {
+        p.changes.source_version = Some(v);
+    }
     // A slug the user did not change is not a change.
     if p.changes.slug.as_deref() == Some(current.slug.as_str()) {
         p.changes.slug = None;

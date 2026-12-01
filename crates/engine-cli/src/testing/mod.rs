@@ -298,6 +298,13 @@ impl TestApp {
     }
 
     /// The test database (migrations applied, fixture loaded).
+    /// The site's content store (`content` feature): for tests that save
+    /// as the admin does (translations, revisions).
+    #[cfg(feature = "content")]
+    pub fn store(&self) -> Option<&engine_content::store::Store> {
+        self.s.store.as_ref()
+    }
+
     pub fn db(&self) -> &Db {
         &self.s.db
     }

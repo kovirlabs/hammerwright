@@ -38,6 +38,9 @@ pub struct Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeSnap {
     pub singleton: bool,
+    /// Translatable (`locale`, `translation_group`, `source_version`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub translatable: bool,
     pub columns: BTreeMap<String, ColumnSnap>,
 }
 
@@ -65,6 +68,7 @@ pub fn snapshot(reg: &Registry) -> Snapshot {
                     t.name.clone(),
                     TypeSnap {
                         singleton: t.singleton,
+                        translatable: t.translatable,
                         columns: t
                             .columns()
                             .map(|f| {
@@ -155,18 +159,58 @@ fn column_def(f: &crate::types::FieldDef) -> String {
     format!("\"{}\" {}", f.name, sql_type(f.kind))
 }
 
-fn create_table(t: &TypeDef) -> String {
-    let mut sql = create_table_pg(t);
+fn create_table(t: &TypeDef, default_locale: &str) -> String {
+    let mut sql = create_table_pg(t, default_locale);
     sql.extend(list_index(t));
     sql
 }
 
-fn create_table_pg(t: &TypeDef) -> String {
+/// The SQL that makes an existing type translatable: its rows become the
+/// default language's (each its own group), slugs unique per language.
+fn make_translatable(t: &TypeDef, default_locale: &str) -> String {
+    let table = t.table();
+    let lit = default_locale.replace('\'', "");
+    let mut sql = format!(
+        "ALTER TABLE {table} ADD COLUMN locale text NOT NULL DEFAULT '{lit}',\n    \
+         ADD COLUMN translation_group bigint,\n    ADD COLUMN source_version integer;\n\
+         UPDATE {table} SET translation_group = id;\n\
+         ALTER TABLE {table} ALTER COLUMN translation_group SET NOT NULL;\n\
+         ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_slug_key;\n"
+    );
+    sql.push_str(&translatable_constraints(t));
+    if t.singleton {
+        sql.push_str(&format!(
+            "DROP INDEX IF EXISTS {table}_one;\nCREATE UNIQUE INDEX {table}_one ON {table} (locale);\n"
+        ));
+    }
+    sql
+}
+
+/// Unique slugs per language, one translation per language in a group,
+/// and the index lists of one language read.
+fn translatable_constraints(t: &TypeDef) -> String {
+    let table = t.table();
+    let mut sql = format!(
+        "ALTER TABLE {table} ADD CONSTRAINT {table}_locale_slug_key UNIQUE (locale, slug);\n\
+         ALTER TABLE {table} ADD CONSTRAINT {table}_group_locale_key UNIQUE (translation_group, locale);\n"
+    );
+    if !t.singleton {
+        sql.push_str(&format!(
+            "CREATE INDEX IF NOT EXISTS {table}_locale_published_newest ON {table} \
+             (locale, (COALESCE(published_at, created_at)) DESC, id DESC) WHERE status = 'published';\n"
+        ));
+    }
+    sql
+}
+
+fn create_table_pg(t: &TypeDef, default_locale: &str) -> String {
     let table = t.table();
     let mut cols = vec![
         "    id bigserial PRIMARY KEY".to_string(),
         format!(
-            "    slug text NOT NULL UNIQUE CHECK (slug ~ '{}' AND length(slug) <= {})",
+            "    slug text NOT NULL{} CHECK (slug ~ '{}' AND length(slug) <= {})",
+            // A translatable type's slugs are unique per language.
+            if t.translatable { "" } else { " UNIQUE" },
             slug::SQL_PATTERN,
             slug::MAX_LEN
         ),
@@ -177,11 +221,24 @@ fn create_table_pg(t: &TypeDef) -> String {
         "    updated_at timestamptz NOT NULL DEFAULT now()".to_string(),
         "    published_at timestamptz".to_string(),
     ];
+    if t.translatable {
+        let lit = default_locale.replace('\'', "");
+        cols.push(format!("    locale text NOT NULL DEFAULT '{lit}'"));
+        cols.push("    translation_group bigint NOT NULL".into());
+        cols.push("    source_version integer".into());
+    }
     for f in t.columns() {
         cols.push(format!("    {}", column_def(f)));
     }
     let mut sql = format!("CREATE TABLE {table} (\n{}\n);\n", cols.join(",\n"));
-    if t.singleton {
+    if t.translatable {
+        sql.push_str(&translatable_constraints(t));
+    }
+    if t.singleton && t.translatable {
+        sql.push_str(&format!(
+            "-- Singleton: at most one row per language.\nCREATE UNIQUE INDEX {table}_one ON {table} (locale);\n"
+        ));
+    } else if t.singleton {
         sql.push_str(&format!(
             "-- Singleton: at most one row.\nCREATE UNIQUE INDEX {table}_one ON {table} ((true));\n"
         ));
@@ -238,7 +295,7 @@ pub fn plan(old: &Snapshot, reg: &Registry) -> Result<Plan> {
     for t in reg.types() {
         match old.types.get(&t.name) {
             None => {
-                p.sql.push(create_table(t));
+                p.sql.push(create_table(t, &reg.default_locale()));
                 p.summary.push(format!("create type `{}`", t.name));
                 for f in t.columns().filter(|f| f.unique) {
                     p.sql.push(unique_index(t, &f.name));
@@ -259,6 +316,18 @@ pub fn plan(old: &Snapshot, reg: &Registry) -> Result<Plan> {
                         "type `{}` changed `singleton`; that needs a hand-written migration",
                         t.name
                     );
+                }
+                if o.translatable && !t.translatable {
+                    bail!(
+                        "type `{}` is no longer translatable; that merges or deletes \
+                         translations, so write that migration by hand, then run `engine types \
+                         sync --snapshot-only`",
+                        t.name
+                    );
+                }
+                if t.translatable && !o.translatable {
+                    p.sql.push(make_translatable(t, &reg.default_locale()));
+                    p.summary.push(format!("translatable `{}`", t.name));
                 }
                 let table = t.table();
                 for f in t.columns() {

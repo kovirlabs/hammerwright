@@ -127,6 +127,8 @@ pub async fn write(tx: &mut Tx, ev: &Event) -> anyhow::Result<()> {
         .bind(Json::Object(ev.changes()))
         .bind(ev.note.as_deref())
         .bind(ev.actor.batch.as_deref())
+        .bind(ev.locale.as_deref())
+        .bind(ev.group.as_deref())
         .execute(&mut *tx)
         .await?;
     Ok(())
@@ -177,6 +179,9 @@ pub async fn record_operator(
                 .bind(Json::Object(changes))
                 .bind(note)
                 .bind(actor.batch.as_deref())
+                // No language or translation group: an operator's lever.
+                .bind(None::<String>)
+                .bind(None::<String>)
                 .execute(&mut tx)
                 .await?
         }
@@ -209,6 +214,8 @@ pub async fn record_engine(
         .bind(object_id)
         .bind(Json::Object(changes))
         .bind(note.map(|n| n.chars().take(MAX_VALUE_CHARS).collect::<String>()))
+        .bind(None::<String>)
+        .bind(None::<String>)
         .bind(None::<String>)
         .execute(&mut tx)
         .await?;

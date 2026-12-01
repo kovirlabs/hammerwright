@@ -217,11 +217,19 @@ impl Webhooks {
 
 /// The body of an event's delivery.
 pub fn body(ev: &Event) -> Json {
+    let mut object = json!({ "source": ev.source, "type": ev.object_type, "id": ev.object_id });
+    // A translatable item's language and translation group.
+    if let Some(l) = &ev.locale {
+        object["locale"] = json!(l);
+    }
+    if let Some(g) = &ev.group {
+        object["group"] = json!(g);
+    }
     json!({
         "id": ev.id,
         "event": ev.name(),
         "occurred_at": Timestamp::now().iso(),
-        "object": { "source": ev.source, "type": ev.object_type, "id": ev.object_id },
+        "object": object,
         "action": ev.action,
         "actor": { "kind": ev.actor.kind, "name": ev.actor.name, "request_id": ev.actor.request_id },
         "data": ev.data(),

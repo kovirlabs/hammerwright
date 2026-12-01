@@ -211,6 +211,8 @@ fn audit_event(
         before: before.map(map),
         after: after.map(map),
         note: None,
+        locale: None,
+        group: None,
         sensitive: Vec::new(),
     }
 }
@@ -507,27 +509,73 @@ async fn save_in(
 pub struct ItemRoute {
     pattern: String,
     by_slug: bool,
+    /// On a multilingual site: the pattern in each language, with its
+    /// prefix (DECISIONS.md, "Internationalisation").
+    localised: BTreeMap<String, String>,
 }
 
 /// The item routes of a site's configuration, by type.
 pub fn item_routes(cfg: &engine_core::SiteConfig) -> BTreeMap<String, ItemRoute> {
+    let locales = engine_core::i18n::Locales::from_config(&cfg.site.language, &cfg.i18n)
+        .ok()
+        .filter(|l| l.is_multilingual());
     cfg.routes
         .iter()
         .filter_map(|r| {
             let t = r.content_type.clone()?;
             let pattern = engine_core::routes::normalize_path(&r.path);
             let by_slug = pattern.contains("{slug}");
-            Some((t, ItemRoute { pattern, by_slug }))
+            let localised = match &locales {
+                Some(ls) => ls
+                    .list()
+                    .iter()
+                    .map(|l| {
+                        (
+                            l.tag.to_string(),
+                            engine_core::routes::localised_path(r, ls, l),
+                        )
+                    })
+                    .collect(),
+                None => BTreeMap::new(),
+            };
+            Some((
+                t,
+                ItemRoute {
+                    pattern,
+                    by_slug,
+                    localised,
+                },
+            ))
         })
         .collect()
 }
 
-fn path_of(r: &ItemRoute, row: &Map<String, Json>) -> Option<String> {
+/// The addresses of a published item: its own language's for a
+/// translatable item (its record names its `locale`), each language's for
+/// any other item on a multilingual site, else the one.
+fn paths_of(r: &ItemRoute, row: &Map<String, Json>) -> Vec<String> {
     if row.get("status").and_then(Json::as_str) != Some("published") {
-        return None;
+        return Vec::new();
     }
-    let slug = row.get("slug").and_then(Json::as_str)?;
-    Some(r.pattern.replace("{slug}", slug))
+    let Some(slug) = row.get("slug").and_then(Json::as_str) else {
+        return Vec::new();
+    };
+    if r.localised.is_empty() {
+        return vec![r.pattern.replace("{slug}", slug)];
+    }
+    match row.get("locale").and_then(Json::as_str) {
+        Some(l) => r
+            .localised
+            .get(l)
+            .map(|p| p.replace("{slug}", slug))
+            .into_iter()
+            .collect(),
+        None => r
+            .localised
+            .values()
+            .map(|p| p.replace("{slug}", slug))
+            .collect(),
+    }
 }
 
 /// The sink that keeps old addresses working: when a published item's
@@ -546,36 +594,50 @@ pub fn slug_sink(routes: BTreeMap<String, ItemRoute>) -> engine_lifecycle::SinkF
             let Some(r) = routes.get(&ev.object_type).filter(|r| r.by_slug) else {
                 return Ok(());
             };
-            let new = ev.after.as_ref().and_then(|a| path_of(r, a));
-            let old = ev.before.as_ref().and_then(|b| path_of(r, b));
-            let Some(new) = new else {
-                return Ok(());
-            };
-            // A page now lives here: no redirect may hide it.
-            let twin = new.trim_end_matches('/').to_string();
-            sql::DELETE_REDIRECT_FROM
-                .bind(vec![new.clone(), twin])
-                .execute(&mut *tx)
-                .await?;
-            let Some(old) = old.filter(|o| *o != new) else {
-                return Ok(());
-            };
-            lock(tx).await?;
-            sql::REPOINT_REDIRECTS
-                .bind(old.as_str())
-                .bind(new.as_str())
-                .bind(Timestamp::now())
-                .execute(&mut *tx)
-                .await?;
-            sql::UPSERT_AUTO_REDIRECT
-                .bind(old.as_str())
-                .bind(new.as_str())
-                .bind(Timestamp::now())
-                .execute(&mut *tx)
-                .await?;
+            let news = ev
+                .after
+                .as_ref()
+                .map(|a| paths_of(r, a))
+                .unwrap_or_default();
+            let olds = ev
+                .before
+                .as_ref()
+                .map(|b| paths_of(r, b))
+                .unwrap_or_default();
+            // Each language's old address to the same language's new one.
+            for (i, new) in news.iter().enumerate() {
+                redirect_one(tx, new.clone(), olds.get(i).cloned()).await?;
+            }
             Ok(())
         })
     })
+}
+
+/// A published item now at `new`, maybe moved from `old`.
+async fn redirect_one(tx: &mut Tx, new: String, old: Option<String>) -> anyhow::Result<()> {
+    // A page now lives here: no redirect may hide it.
+    let twin = new.trim_end_matches('/').to_string();
+    sql::DELETE_REDIRECT_FROM
+        .bind(vec![new.clone(), twin])
+        .execute(&mut *tx)
+        .await?;
+    let Some(old) = old.filter(|o| *o != new) else {
+        return Ok(());
+    };
+    lock(tx).await?;
+    sql::REPOINT_REDIRECTS
+        .bind(old.as_str())
+        .bind(new.as_str())
+        .bind(Timestamp::now())
+        .execute(&mut *tx)
+        .await?;
+    sql::UPSERT_AUTO_REDIRECT
+        .bind(old.as_str())
+        .bind(new.as_str())
+        .bind(Timestamp::now())
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
 }
 
 /// A redirect row as an import or export column set.
