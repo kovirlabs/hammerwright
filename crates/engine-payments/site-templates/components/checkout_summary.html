@@ -9,21 +9,21 @@
 {% set level = level or 2 %}
 {% set back = next or request.path or shop.cart_page %}
 <section aria-labelledby="checkout-title">
-<h{{ level }} id="checkout-title">{{ title or "Checkout" }}</h{{ level }}>
+<h{{ level }} id="checkout-title">{{ title or t("checkout") }}</h{{ level }}>
 {% if not c.signed_in %}
-<p><a href="{{ accounts.login_url or '/account/login/' }}?next={{ back | urlencode }}">Sign in to check out</a></p>
+<p><a href="{{ accounts.login_url or '/account/login/' }}?next={{ back | urlencode }}">{{ t("checkout-sign-in") }}</a></p>
 {% elif c.empty %}
-<p>Your cart is empty, so there is nothing to pay for yet.</p>
+<p>{{ t("checkout-empty") }}</p>
 {% else %}
 <table>
-<caption>Order summary</caption>
-<thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Amount</th></tr></thead>
+<caption>{{ t("order-summary") }}</caption>
+<thead><tr><th scope="col">{{ t("product") }}</th><th scope="col">{{ t("quantity") }}</th><th scope="col">{{ t("amount") }}</th></tr></thead>
 <tbody>
 {% for l in c.lines %}
-<tr><th scope="row">{{ l.name }}</th><td>{{ l.quantity }}</td><td>{% if l.available %}<data value="{{ l.amount }}">{{ l.amount_display }}</data>{% else %}<em>not available</em>{% endif %}</td></tr>
+<tr><th scope="row">{{ l.name }}</th><td>{{ l.quantity }}</td><td>{% if l.available %}<data value="{{ l.amount }}">{{ l.amount_display }}</data>{% else %}<em>{{ t("not-available") }}</em>{% endif %}</td></tr>
 {% endfor %}
 </tbody>
-<tfoot><tr><th scope="row" colspan="2">Total to pay</th><td><strong><data value="{{ c.total }}">{{ c.total_display }}</data></strong></td></tr></tfoot>
+<tfoot><tr><th scope="row" colspan="2">{{ t("total-to-pay") }}</th><td><strong><data value="{{ c.total }}">{{ c.total_display }}</data></strong></td></tr></tfoot>
 </table>
 {% if c.unavailable %}
 <p role="alert">Remove what is not available ({{ c.unavailable | join(", ") }}) to check out.</p>
@@ -32,8 +32,8 @@
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_page" value="{{ back }}">
 <input type="hidden" name="_key" value="{{ c.checkout_key }}">
-<p><button type="submit">{{ label or ("Pay " ~ c.total_display) }}</button></p>
-<p><small>You will be taken to our payment provider to pay.</small></p>
+<p><button type="submit">{{ label or t("pay-amount", amount=c.total_display) }}</button></p>
+<p><small>{{ t("checkout-provider-note") }}</small></p>
 </form>
 {% endif %}
 {% endif %}

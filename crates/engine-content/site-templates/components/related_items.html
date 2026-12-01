@@ -6,7 +6,7 @@
 {% set rel = related_items(it.type, it.id, limit=limit or 3) %}
 {% if rel %}
 <aside aria-labelledby="related-title">
-<h{{ level or 2 }} id="related-title">{{ heading or "Related" }}</h{{ level or 2 }}>
+<h{{ level or 2 }} id="related-title">{{ heading or t("related") }}</h{{ level or 2 }}>
 <ul>
 {% for r in rel %}<li><a href="{{ r.url }}">{{ r.title }}</a></li>
 {% endfor %}

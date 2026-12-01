@@ -62,6 +62,36 @@ pub struct Route {
     pub title: Option<String>,
     pub description: Option<String>,
     pub listing: Option<Listing>,
+    /// The page's language and its versions in other languages, on a
+    /// multilingual site (`None` on a site with one language).
+    pub locale: Option<crate::i18n::PageLocale>,
+}
+
+/// The path of plain route `rc` in language `l`: its translated path
+/// (`[routes.paths]`) or its own, under the language's prefix.
+pub fn localised_path(
+    rc: &crate::config::RouteConfig,
+    locales: &crate::i18n::Locales,
+    l: &crate::i18n::Locale,
+) -> String {
+    let own = rc
+        .paths
+        .iter()
+        .find(|(k, _)| locales.get(k).is_some_and(|x| x.tag == l.tag))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or(rc.path.as_str());
+    locales.path(l, &normalize_path(own))
+}
+
+/// The page-locale record of a page whose versions are `versions`.
+pub fn page_locale(
+    tag: &std::sync::Arc<str>,
+    versions: Vec<(std::sync::Arc<str>, String)>,
+) -> crate::i18n::PageLocale {
+    crate::i18n::PageLocale {
+        tag: tag.clone(),
+        versions: versions.into(),
+    }
 }
 
 /// A same-site path to return to (`next`, `_page`, the language switch):
@@ -188,6 +218,10 @@ pub fn output_file(path: &str) -> PathBuf {
     p
 }
 
+fn path_of_n(base: &str, n: usize) -> String {
+    listing_path(base, n)
+}
+
 fn listing_path(base: &str, n: usize) -> String {
     if n <= 1 {
         base.to_string()
@@ -223,6 +257,19 @@ pub fn build_routes(
     content: &Content,
     template_exists: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Route>> {
+    build_routes_in(cfg, content, template_exists, None)
+}
+
+/// [`build_routes`] for a site with `locales`: on a multilingual site each
+/// plain route is made once per language (at its prefix, or its
+/// translated path), and each Markdown page in its own language.
+pub fn build_routes_in(
+    cfg: &SiteConfig,
+    content: &Content,
+    template_exists: &dyn Fn(&str) -> bool,
+    locales: Option<&crate::i18n::Locales>,
+) -> Result<Vec<Route>> {
+    let locales = locales.filter(|l| l.is_multilingual());
     let mut routes: Vec<Route> = Vec::new();
     let explicit: BTreeMap<String, usize> = cfg
         .routes
@@ -232,7 +279,21 @@ pub fn build_routes(
         .collect();
 
     for (idx, page) in content.pages.iter().enumerate() {
-        let over = explicit.get(&page.url).map(|i| &cfg.routes[*i]);
+        let base_url = match locales {
+            Some(l) => l.split(&page.url).1,
+            None => page.url.as_str(),
+        };
+        let over = explicit.get(base_url).map(|i| &cfg.routes[*i]);
+        let page_locale = page.locale.as_ref().map(|tag| {
+            page_locale(
+                tag,
+                content
+                    .translations_of(page)
+                    .into_iter()
+                    .filter_map(|p| Some((p.locale.clone()?, p.url.clone())))
+                    .collect(),
+            )
+        });
         let mode = cfg.effective_mode(over.and_then(|r| r.mode).or(page.mode));
         features::ensure_mode(&format!("{}", page.source.display()), mode)?;
 
@@ -242,7 +303,7 @@ pub fn build_routes(
             }
             PageKind::Section => "section.html".to_string(),
             PageKind::Page => content
-                .section_index(&page.section)
+                .section_index_in(&page.section, page.locale.as_deref())
                 .and_then(|s| s.front.page_template.clone())
                 .unwrap_or_else(|| "page.html".to_string()),
         };
@@ -255,7 +316,9 @@ pub fn build_routes(
 
         if page.kind == PageKind::Section {
             let folder = page.id_folder().to_string();
-            let count = content.section_pages(&folder).len();
+            let count = content
+                .section_pages_in(&folder, page.locale.as_deref())
+                .len();
             let per_page = page.front.paginate.unwrap_or(0);
             let total = if per_page == 0 {
                 1
@@ -278,6 +341,13 @@ pub fn build_routes(
                         total,
                         per_page,
                     }),
+                    // Later pages of a list have no counterpart to name.
+                    locale: page_locale.clone().map(|mut pl| {
+                        if n > 1 {
+                            pl.versions = vec![(pl.tag.clone(), path_of_n(&page.url, n))].into();
+                        }
+                        pl
+                    }),
                 });
             }
         } else {
@@ -290,6 +360,7 @@ pub fn build_routes(
                 title,
                 description,
                 listing: None,
+                locale: page_locale,
             });
         }
     }
@@ -307,6 +378,32 @@ pub fn build_routes(
                 r.path
             );
         };
+        if let Some(locales) = locales {
+            let versions: Vec<(std::sync::Arc<str>, String)> = locales
+                .list()
+                .iter()
+                .map(|l| (l.tag.clone(), localised_path(r, locales, l)))
+                .collect();
+            for (tag, lpath) in &versions {
+                // A Markdown page at that address wins (as without
+                // languages).
+                if content.by_url(lpath).is_some() {
+                    continue;
+                }
+                routes.push(Route {
+                    path: lpath.clone(),
+                    output: output_file(lpath),
+                    template: template.clone(),
+                    mode: cfg.route_mode(r),
+                    source: RouteSource::Explicit(*i),
+                    title: r.title.clone(),
+                    description: r.description.clone(),
+                    listing: None,
+                    locale: Some(page_locale(tag, versions.clone())),
+                });
+            }
+            continue;
+        }
         routes.push(Route {
             path: path.clone(),
             output: output_file(path),
@@ -316,6 +413,7 @@ pub fn build_routes(
             title: r.title.clone(),
             description: r.description.clone(),
             listing: None,
+            locale: None,
         });
     }
 

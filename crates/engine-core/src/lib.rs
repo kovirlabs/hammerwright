@@ -33,6 +33,7 @@ pub mod features;
 pub mod flash;
 pub mod fragments;
 pub mod host;
+pub mod i18n;
 pub mod limits;
 pub mod memory;
 pub mod precompress;

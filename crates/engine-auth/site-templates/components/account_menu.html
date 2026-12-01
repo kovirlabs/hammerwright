@@ -10,20 +10,20 @@
 <ul>
 {% for l in links or [] %}<li><a href="{{ l.url }}">{{ l.label }}</a></li>
 {% endfor %}
-<li><a href="{{ accounts.profile_url }}">Profile</a></li>
-{% if user.admin %}<li><a href="/admin/">Admin</a></li>{% endif %}
+<li><a href="{{ accounts.profile_url }}">{{ t("account-profile") }}</a></li>
+{% if user.admin %}<li><a href="/admin/">{{ t("account-admin") }}</a></li>{% endif %}
 <li>
 <form method="post" action="{{ accounts.logout_url }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<button type="submit">Sign out</button>
+<button type="submit">{{ t("sign-out") }}</button>
 </form>
 </li>
 </ul>
 </details>
 {% else %}
 <ul>
-<li><a href="{{ accounts.login_url }}{% if request.path %}?next={{ request.path | urlencode }}{% endif %}">Sign in</a></li>
-{% if accounts.registration %}<li><a href="{{ accounts.register_url }}">Create an account</a></li>{% endif %}
+<li><a href="{{ accounts.login_url }}{% if request.path %}?next={{ request.path | urlencode }}{% endif %}">{{ t("sign-in") }}</a></li>
+{% if accounts.registration %}<li><a href="{{ accounts.register_url }}">{{ t("create-account") }}</a></li>{% endif %}
 </ul>
 {% endif %}
 </nav>

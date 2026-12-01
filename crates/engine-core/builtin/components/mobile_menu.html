@@ -12,7 +12,7 @@
 {% set list = items or site.nav or [] %}
 {% set mid = id or "site-menu" %}
 {% if list %}
-<button type="button" popovertarget="{{ mid }}"><span aria-hidden="true">☰</span> {{ label or "Menu" }}</button>
+<button type="button" popovertarget="{{ mid }}"><span aria-hidden="true">☰</span> {{ label or t("menu") }}</button>
 <div popover id="{{ mid }}">
 {{ nav_list(list, current or page.url) }}
 </div>

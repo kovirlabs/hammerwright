@@ -13,9 +13,10 @@
 //!   type="application/ld+json">` element. Core gives the home page a
 //!   `WebSite`; the `content` feature replaces it for items whose type
 //!   file declares `[jsonld]`;
-//! * `alternates(page)`: the page in other languages, for `hreflang`
-//!   links. Empty until internationalisation lands: [`alternates`] is the
-//!   seam it fills;
+//! * `alternates(page)`: the page in each language it exists in, for
+//!   `hreflang` links, with `x-default` (the default language's version,
+//!   or `/` when every language has a prefix): [`alternates`]. Empty on a
+//!   site with one language;
 //! * `feeds()`: the site's feeds, for `<link rel="alternate">`;
 //! * `feed_entries(feed)`: a feed route's entries ([`crate::config::FeedConfig`]);
 //! * filters `rfc3339` and `rfc822`: dates for Atom and RSS.
@@ -86,11 +87,43 @@ pub struct Alternate {
     pub url: String,
 }
 
-/// The page at `url` in its other languages. The seam for
-/// internationalisation (the next v0.9 task): until a site has
-/// translations, every page has none, and no `hreflang` link is printed.
-pub fn alternates(_site: &SiteConfig, _url: &str) -> Vec<Alternate> {
-    Vec::new()
+/// The `hreflang` links of a page whose versions (language, path) are
+/// `versions`: one per language, absolute (on a language's own domain when
+/// it has one), and `x-default`. None for a page in one language only.
+pub fn alternates(
+    site: &SiteConfig,
+    locales: &crate::i18n::Locales,
+    versions: &[(String, String)],
+) -> Vec<Alternate> {
+    if versions.len() < 2 {
+        return Vec::new();
+    }
+    let base = &site.site.base_url;
+    let mut out: Vec<Alternate> = versions
+        .iter()
+        .map(|(lang, path)| Alternate {
+            lang: lang.clone(),
+            url: locales.public_url(base, path),
+        })
+        .collect();
+    let d = locales.default();
+    let default_path = versions
+        .iter()
+        .find(|(l, _)| **l == *d.tag)
+        .map(|(_, p)| p.clone());
+    let x = match default_path {
+        // Every language prefixed: the root chooses for the visitor.
+        Some(p) if !d.prefix.is_empty() && locales.split(&p).1 == "/" => Some("/".to_string()),
+        Some(p) => Some(p),
+        None => None,
+    };
+    if let Some(p) = x {
+        out.push(Alternate {
+            lang: "x-default".into(),
+            url: locales.public_url(base, &p),
+        });
+    }
+    out
 }
 
 fn err(e: impl std::fmt::Display) -> Error {
@@ -189,27 +222,33 @@ pub fn rfc822(s: &str) -> String {
     )
 }
 
-/// The canonical URL of `page` (see the module).
-fn canonical(base: &str, page: &Value) -> Option<String> {
+/// The canonical URL of `page` (see the module): on its language's own
+/// domain when it has one.
+fn canonical(base: &str, locales: &crate::i18n::Locales, page: &Value) -> Option<String> {
     if let Some(c) = attr_str(page, "canonical")
         && (c.starts_with("https://") || c.starts_with("http://") || c.starts_with('/'))
         && !c.starts_with("//")
     {
-        return Some(absolute(base, &c));
+        return Some(locales.public_url(base, &c));
     }
-    attr_str(page, "url").map(|u| absolute(base, &u))
+    attr_str(page, "url").map(|u| locales.public_url(base, &u))
 }
 
 /// Register the functions and filters of this module on `env` (before the
 /// extensions, which may replace `jsonld`).
-pub fn register(env: &mut minijinja::Environment<'static>, cfg: &SiteConfig) {
+pub fn register(
+    env: &mut minijinja::Environment<'static>,
+    cfg: &SiteConfig,
+    locales: &Arc<crate::i18n::Locales>,
+) {
     let cfg = Arc::new(cfg.clone());
     env.add_filter("rfc3339", |s: String| rfc3339(&s));
     env.add_filter("rfc822", |s: String| rfc822(&s));
 
     let c = cfg.clone();
+    let l = locales.clone();
     env.add_function("canonical_url", move |page: Value| -> Value {
-        canonical(&c.site.base_url, &page)
+        canonical(&c.site.base_url, &l, &page)
             .map(Value::from)
             .unwrap_or(Value::from(()))
     });
@@ -223,10 +262,24 @@ pub fn register(env: &mut minijinja::Environment<'static>, cfg: &SiteConfig) {
             .unwrap_or(Value::from(()))
     });
 
+    // The page's versions are the render's `translations` (a multilingual
+    // site's pages only): nothing to read on a site with one language.
     let c = cfg.clone();
-    env.add_function("alternates", move |page: Value| -> Value {
-        let url = attr_str(&page, "url").unwrap_or_default();
-        Value::from_serialize(alternates(&c, &url))
+    let l = locales.clone();
+    env.add_function("alternates", move |state: &State, _page: Value| -> Value {
+        if !l.is_multilingual() {
+            return Value::from(Vec::<Value>::new());
+        }
+        let Some(list) = state.lookup("translations").filter(|v| !v.is_undefined()) else {
+            return Value::from(Vec::<Value>::new());
+        };
+        let versions: Vec<(String, String)> = list
+            .try_iter()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| Some((attr_str(&v, "locale")?, attr_str(&v, "url")?)))
+            .collect();
+        Value::from_serialize(alternates(&c, &l, &versions))
     });
 
     // Built once: the site's settings do not change while it runs.
@@ -247,20 +300,50 @@ pub fn register(env: &mut minijinja::Environment<'static>, cfg: &SiteConfig) {
         },
     );
 
-    let feeds: Vec<Value> = cfg
-        .routes
-        .iter()
-        .filter_map(|r| {
-            let f = r.feed.as_ref()?;
-            Some(minijinja::context! {
-                url => absolute(&cfg.site.base_url, &r.path),
-                title => r.title.clone().unwrap_or_else(|| cfg.site.name.clone()),
-                mime => f.format.mime(),
-            })
-        })
-        .collect();
-    let feeds = Value::from(feeds);
-    env.add_function("feeds", move || -> Value { feeds.clone() });
+    // The feeds of the page's language (a multilingual site has one of
+    // each feed per language, at its prefix), built once.
+    let feeds_in = |l: Option<&crate::i18n::Locale>| -> Value {
+        Value::from(
+            cfg.routes
+                .iter()
+                .filter_map(|r| {
+                    let f = r.feed.as_ref()?;
+                    let path = match l {
+                        Some(l) => crate::routes::localised_path(r, locales, l),
+                        None => r.path.clone(),
+                    };
+                    Some(minijinja::context! {
+                        url => locales.public_url(&cfg.site.base_url, &path),
+                        title => r.title.clone().unwrap_or_else(|| cfg.site.name.clone()),
+                        mime => f.format.mime(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let by_locale: std::collections::HashMap<String, Value> = if locales.is_multilingual() {
+        locales
+            .list()
+            .iter()
+            .map(|l| (l.tag.to_string(), feeds_in(Some(l))))
+            .collect()
+    } else {
+        Default::default()
+    };
+    let default_feeds = if locales.is_multilingual() {
+        feeds_in(Some(locales.default()))
+    } else {
+        feeds_in(None)
+    };
+    env.add_function("feeds", move |state: &State| -> Value {
+        if !by_locale.is_empty()
+            && let Some(l) = state.lookup("locale")
+            && let Some(f) = l.as_str().and_then(|t| by_locale.get(t))
+        {
+            return f.clone();
+        }
+        default_feeds.clone()
+    });
 
     let c = cfg;
     env.add_function(

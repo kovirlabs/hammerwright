@@ -224,11 +224,11 @@ impl Publisher {
     /// pages (with `add` and without `gone`, a batch not yet recorded) and
     /// the `build` routes. Called when a batch added or removed a page,
     /// before its CDN invalidation; `true` when the file changed.
-    fn write_sitemap(&self, add: &[PageEntry], gone: &[String]) -> Result<bool> {
+    fn write_sitemap(&self, add: &[PageEntry], gone: &[String]) -> Result<Vec<String>> {
         let renderer = self.renderer();
         let base = renderer.config().site.base_url.clone();
         if base.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         self.sharing(|| {
             let mut paths: BTreeSet<String> = self
@@ -247,13 +247,21 @@ impl Publisher {
                     .filter(|r| r.mode == RenderMode::Build)
                     .map(|r| r.path),
             );
-            let xml = engine_core::builder::sitemap_xml(&base, paths.iter().map(String::as_str));
-            let rel = Path::new("sitemap.xml");
-            if self.target.is_current(rel, xml.as_bytes()) {
-                return Ok(false);
+            // One file, or (a multilingual site) an index and one per
+            // language.
+            let mut changed = Vec::new();
+            for (rel, xml) in engine_core::builder::sitemaps(
+                &base,
+                &renderer.i18n().locales,
+                paths.iter().map(String::as_str),
+            ) {
+                if self.target.is_current(Path::new(&rel), xml.as_bytes()) {
+                    continue;
+                }
+                self.target.put(Path::new(&rel), xml.as_bytes())?;
+                changed.push(format!("/{rel}"));
             }
-            self.target.put(rel, xml.as_bytes())?;
-            Ok(true)
+            Ok(changed)
         })
     }
 
@@ -548,8 +556,7 @@ impl Publisher {
         changed.extend(report.deleted.iter().cloned());
         if new_pages > 0 {
             match self.write_sitemap(&entries, &report.deleted) {
-                Ok(true) => changed.push("/sitemap.xml".into()),
-                Ok(false) => {}
+                Ok(files) => changed.extend(files),
                 Err(e) => report
                     .errors
                     .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
@@ -713,8 +720,7 @@ impl Publisher {
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
         match self.write_sitemap(&[], &[]) {
-            Ok(true) => changed.push("/sitemap.xml".into()),
-            Ok(false) => {}
+            Ok(files) => changed.extend(files),
             Err(e) => report
                 .errors
                 .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),

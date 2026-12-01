@@ -3,17 +3,17 @@
     mail). Needs a `request` route; elsewhere it links to /account/reset/. -#}
 {% set level = level or 2 %}
 <section aria-labelledby="reset-title">
-<h{{ level }} id="reset-title">{{ title or "Reset your password" }}</h{{ level }}>
+<h{{ level }} id="reset-title">{{ title or t("reset-your-password") }}</h{{ level }}>
 {% if csrf and not user %}
 <form method="post" action="{{ accounts.reset_url }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p>
-<label for="reset-email">Email address</label>
+<label for="reset-email">{{ t("email-address") }}</label>
 <input id="reset-email" name="email" type="email" autocomplete="username" required>
 </p>
-<p><button type="submit">Send a reset link</button></p>
+<p><button type="submit">{{ t("send-reset-link") }}</button></p>
 </form>
 {% else %}
-<p><a href="{{ accounts.reset_url }}">Reset your password</a></p>
+<p><a href="{{ accounts.reset_url }}">{{ t("reset-your-password") }}</a></p>
 {% endif %}
 </section>

@@ -2,7 +2,7 @@
     Args: items ([{title, url}], default: the page's ancestors). -#}
 {% set crumbs = items or breadcrumbs %}
 {% if crumbs and page.url != "/" %}
-<nav aria-label="Breadcrumb">
+<nav aria-label="{{ t('breadcrumb') }}">
 <ol>
 {% for c in crumbs %}
 <li><a href="{{ c.url }}">{{ c.title }}</a></li>

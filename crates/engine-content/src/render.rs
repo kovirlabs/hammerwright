@@ -496,6 +496,7 @@ impl ContentSite {
                 next_url => (number < total).then(|| url(number + 1)),
                 urls => urls,
             }),
+            locale: None,
         }))
     }
 
@@ -547,6 +548,7 @@ impl ContentSite {
                 page: self.item_value(&t, item),
                 tags: vec![CacheTag::item(&item.content_type, item.id.to_string())],
                 listing: None,
+                locale: None,
             },
         ))
     }
@@ -1313,6 +1315,7 @@ impl SiteExtension for ContentSite {
                         page: self.item_value(&t, i),
                         tags: vec![CacheTag::item(type_name, i.id.to_string())],
                         listing: None,
+                        locale: None,
                     })
                 })
                 .collect());
@@ -1327,6 +1330,7 @@ impl SiteExtension for ContentSite {
                         page: Value::from_serialize(self.term_value(t)),
                         tags: vec![CacheTag::item(vocab, t.id.to_string())],
                         listing: None,
+                        locale: None,
                     })
                 })
                 .collect());
@@ -1370,6 +1374,7 @@ impl SiteExtension for ContentSite {
                         page: self.cached_value(Some(&snap), &t, i),
                         tags: vec![CacheTag::item(type_name, i.id.to_string())],
                         listing: None,
+                        locale: None,
                     })
                 }));
             }
@@ -1380,6 +1385,7 @@ impl SiteExtension for ContentSite {
                     page: self.item_value(&t, &i),
                     tags: vec![CacheTag::item(type_name, i.id.to_string())],
                     listing: None,
+                    locale: None,
                 })
             }));
         }
@@ -1391,6 +1397,7 @@ impl SiteExtension for ContentSite {
                     page: Value::from_serialize(self.term_value(&t)),
                     tags: vec![CacheTag::item(vocab, t.id.to_string())],
                     listing: None,
+                    locale: None,
                 })
             }));
         }

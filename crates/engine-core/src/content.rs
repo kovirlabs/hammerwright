@@ -104,8 +104,26 @@ pub struct Page {
     pub word_count: usize,
     pub reading_minutes: usize,
     pub extra: BTreeMap<String, toml::Value>,
+    /// The page's language on a multilingual site (`about.pl.md` is
+    /// Polish; a file without a language is the default language's), and
+    /// the id its translations share (`about`). `None` on a site with one
+    /// language.
+    #[serde(serialize_with = "ser_locale")]
+    pub locale: Option<std::sync::Arc<str>>,
+    #[serde(skip)]
+    pub group: String,
     #[serde(skip)]
     pub front: FrontMatter,
+}
+
+fn ser_locale<S: serde::Serializer>(
+    v: &Option<std::sync::Arc<str>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(t) => s.serialize_some(&**t),
+        None => s.serialize_none(),
+    }
 }
 
 impl Page {
@@ -120,11 +138,42 @@ impl Page {
 pub struct Content {
     pub pages: Vec<Page>,
     by_id: HashMap<String, usize>,
+    /// The default language on a multilingual site (lists and sections
+    /// asked for without a language are its).
+    default_locale: Option<std::sync::Arc<str>>,
+}
+
+/// `about.pl` (a file stem): the stem without its language (`about`) and
+/// the language, when the suffix is one of `locales`.
+fn split_locale<'a>(
+    stem: &'a str,
+    locales: &crate::i18n::Locales,
+) -> (&'a str, Option<std::sync::Arc<str>>) {
+    if let Some((base, suffix)) = stem.rsplit_once('.')
+        && !base.is_empty()
+        && let Some(l) = locales.get(suffix)
+        && crate::i18n::normalize_tag(suffix).is_some()
+    {
+        return (base, Some(l.tag.clone()));
+    }
+    (stem, None)
 }
 
 impl Content {
     /// Load every `.md` file under `dir` (a missing folder is empty content).
     pub fn load(site_dir: &Path, include_drafts: bool) -> Result<Self> {
+        Self::load_in(site_dir, include_drafts, None)
+    }
+
+    /// [`Self::load`] for a site with `locales`: on a multilingual site a
+    /// file named `<name>.<language>.md` is that language's version of
+    /// `<name>.md` (the default language's), at the language's prefix.
+    pub fn load_in(
+        site_dir: &Path,
+        include_drafts: bool,
+        locales: Option<&crate::i18n::Locales>,
+    ) -> Result<Self> {
+        let locales = locales.filter(|l| l.is_multilingual());
         let dir = site_dir.join("content");
         let mut files = Vec::new();
         if dir.is_dir() {
@@ -136,8 +185,11 @@ impl Content {
             let rel = file.strip_prefix(&dir).expect("walked under dir");
             let text = std::fs::read_to_string(&file)
                 .with_context(|| format!("reading {}", file.display()))?;
-            let page =
-                parse_page(rel, &text).with_context(|| format!("in content/{}", rel.display()))?;
+            let page = match locales {
+                None => parse_page(rel, &text),
+                Some(l) => parse_localised(rel, &text, l),
+            }
+            .with_context(|| format!("in content/{}", rel.display()))?;
             if page.draft && !include_drafts {
                 continue;
             }
@@ -146,6 +198,7 @@ impl Content {
         let mut c = Content {
             pages,
             by_id: HashMap::new(),
+            default_locale: locales.map(|l| l.default().tag.clone()),
         };
         let mut urls: HashMap<&str, &Path> = HashMap::new();
         for p in &c.pages {
@@ -191,32 +244,64 @@ impl Content {
         self.pages.iter().find(|p| p.url == url)
     }
 
-    /// The section index page of folder `section` (`""` is the home page).
-    pub fn section_index(&self, section: &str) -> Option<&Page> {
+    /// The default language of a multilingual site.
+    pub fn default_locale(&self) -> Option<&str> {
+        self.default_locale.as_deref()
+    }
+
+    /// The versions of `page` in each language (itself included).
+    pub fn translations_of<'a>(&'a self, page: &'a Page) -> Vec<&'a Page> {
+        if page.locale.is_none() {
+            return vec![page];
+        }
         self.pages
             .iter()
-            .find(|p| p.kind == PageKind::Section && p.id_folder() == section)
+            .filter(|p| p.group == page.group && p.kind == page.kind)
+            .collect()
+    }
+
+    /// The section index page of folder `section` (`""` is the home page).
+    pub fn section_index(&self, section: &str) -> Option<&Page> {
+        self.section_index_in(section, self.default_locale.as_deref())
+    }
+
+    /// The section index of `section` in `locale` (`None`: a site with one
+    /// language).
+    pub fn section_index_in(&self, section: &str, locale: Option<&str>) -> Option<&Page> {
+        self.pages.iter().find(|p| {
+            p.kind == PageKind::Section && p.id_folder() == section && p.locale.as_deref() == locale
+        })
     }
 
     /// Regular pages directly inside folder `section`, in listing order.
     pub fn section_pages(&self, section: &str) -> Vec<&Page> {
-        let sort =
-            self.section_index(section)
-                .and_then(|s| s.front.sort_by)
-                .unwrap_or_else(|| {
-                    let any_dated = self.pages.iter().any(|p| {
-                        p.kind == PageKind::Page && p.section == section && p.date.is_some()
-                    });
-                    if any_dated {
-                        SortBy::Date
-                    } else {
-                        SortBy::Weight
-                    }
+        self.section_pages_in(section, self.default_locale.as_deref())
+    }
+
+    /// [`Self::section_pages`] in `locale`.
+    pub fn section_pages_in(&self, section: &str, locale: Option<&str>) -> Vec<&Page> {
+        let sort = self
+            .section_index_in(section, locale)
+            .and_then(|s| s.front.sort_by)
+            .unwrap_or_else(|| {
+                let any_dated = self.pages.iter().any(|p| {
+                    p.kind == PageKind::Page
+                        && p.section == section
+                        && p.date.is_some()
+                        && p.locale.as_deref() == locale
                 });
+                if any_dated {
+                    SortBy::Date
+                } else {
+                    SortBy::Weight
+                }
+            });
         let mut v: Vec<&Page> = self
             .pages
             .iter()
-            .filter(|p| p.kind == PageKind::Page && p.section == section)
+            .filter(|p| {
+                p.kind == PageKind::Page && p.section == section && p.locale.as_deref() == locale
+            })
             .collect();
         match sort {
             SortBy::Date => v.sort_by(|a, b| b.date.cmp(&a.date).then(a.title.cmp(&b.title))),
@@ -244,7 +329,7 @@ impl Content {
         }
         folders
             .iter()
-            .filter_map(|f| self.section_index(f))
+            .filter_map(|f| self.section_index_in(f, page.locale.as_deref()))
             .filter(|p| p.id != page.id)
             .collect()
     }
@@ -305,6 +390,30 @@ pub fn slug_segment(seg: &str) -> Result<String> {
         );
     }
     Ok(s)
+}
+
+/// A page of a multilingual site: its language from the file name's
+/// suffix (or the default language), its id kept unique by that suffix,
+/// its URL under the language's prefix.
+fn parse_localised(rel: &Path, text: &str, locales: &crate::i18n::Locales) -> Result<Page> {
+    let file = rel
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| anyhow!("file name is not UTF-8"))?;
+    let stem = file.strip_suffix(".md").unwrap_or(file);
+    let (base, locale) = split_locale(stem, locales);
+    let plain = rel.with_file_name(format!("{base}.md"));
+    let mut page = parse_page(&plain, text)?;
+    page.source = Path::new("content").join(rel);
+    page.group = page.id.clone();
+    let tag = locale.unwrap_or_else(|| locales.default().tag.clone());
+    let l = locales.get(&tag).expect("a site language");
+    if *l.tag != *locales.default().tag || stem != base {
+        page.id = format!("{}.{}", page.id, l.tag);
+    }
+    page.url = locales.path(l, &page.url);
+    page.locale = Some(tag);
+    Ok(page)
 }
 
 /// Split `+++` TOML front matter from the body.
@@ -465,6 +574,8 @@ pub fn parse_page(rel: &Path, text: &str) -> Result<Page> {
         word_count: rendered.words,
         reading_minutes: rendered.words.div_ceil(220).max(1),
         extra: front.extra.clone(),
+        locale: None,
+        group: String::new(),
         front,
     })
 }

@@ -3,7 +3,7 @@
 {% set entries = page.toc | selectattr("level", ">=", min or 2) | selectattr("level", "<=", max or 3) | list %}
 {% if entries | length > 1 %}
 <nav aria-label="{{ title or 'On this page' }}">
-<p><strong>{{ title or "On this page" }}</strong></p>
+<p><strong>{{ title or t("on-this-page") }}</strong></p>
 <ul>
 {% for h in entries %}
 <li><a href="#{{ h.id }}">{% if h.level > (min or 2) %}↳ {% endif %}{{ h.text }}</a></li>

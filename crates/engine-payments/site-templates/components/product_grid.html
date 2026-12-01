@@ -7,12 +7,12 @@
 {% set items = products if products else shop_products(limit=limit) %}
 {% set level = level or 2 %}
 {% set notice = request.args.shop %}
-<section{% if title %} aria-labelledby="product-grid-title"{% else %} aria-label="Products"{% endif %}>
+<section{% if title %} aria-labelledby="product-grid-title"{% else %} aria-label="{{ t('products') }}"{% endif %}>
 {% if title %}<h{{ level }} id="product-grid-title">{{ title }}</h{{ level }}>{% endif %}
 <div role="status">
-{% if notice == "added" %}<p>Added to your cart. <a href="{{ shop.cart_page }}">View your cart</a></p>
-{% elif notice == "unavailable" %}<p>Sorry, that product is not available at the moment.</p>
-{% elif notice == "cart-full" %}<p>Your cart is full; check out or remove something first.</p>
+{% if notice == "added" %}<p>{{ t("cart-added") }} <a href="{{ shop.cart_page }}">{{ t("view-cart") }}</a></p>
+{% elif notice == "unavailable" %}<p>{{ t("product-sorry-unavailable") }}</p>
+{% elif notice == "cart-full" %}<p>{{ t("cart-full") }}</p>
 {% endif %}
 </div>
 {% if items %}
@@ -22,6 +22,6 @@
 {% endfor %}
 </ul>
 {% else %}
-<p>No products yet.</p>
+<p>{{ t("products-none") }}</p>
 {% endif %}
 </section>

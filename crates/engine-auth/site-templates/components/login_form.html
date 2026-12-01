@@ -4,7 +4,7 @@
 {% set level = level or 2 %}
 {% set back = next or request.path or "/" %}
 <section aria-labelledby="login-title">
-<h{{ level }} id="login-title">{{ title or "Sign in" }}</h{{ level }}>
+<h{{ level }} id="login-title">{{ title or t("sign-in") }}</h{{ level }}>
 {% if user %}
 <p>You are signed in as {{ user.name }}.</p>
 {% elif csrf %}
@@ -12,14 +12,14 @@
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ back }}">
 <p>
-<label for="login-email">Email address</label>
+<label for="login-email">{{ t("email-address") }}</label>
 <input id="login-email" name="email" type="email" autocomplete="username" required>
 </p>
 <p>
-<label for="login-password">Password</label>
+<label for="login-password">{{ t("password") }}</label>
 <input id="login-password" name="password" type="password" autocomplete="current-password" required>
 </p>
-<p><button type="submit">Sign in</button></p>
+<p><button type="submit">{{ t("sign-in") }}</button></p>
 </form>
 {% for p in accounts.oidc %}
 <form method="post" action="/account/oidc/{{ p.name }}/start/">
@@ -28,8 +28,8 @@
 <p><button type="submit">Sign in with {{ p.label }}</button></p>
 </form>
 {% endfor %}
-<p><a href="{{ accounts.reset_url }}">Forgot your password?</a>{% if accounts.registration %} · <a href="{{ accounts.register_url }}?next={{ back | urlencode }}">Create an account</a>{% endif %}</p>
+<p><a href="{{ accounts.reset_url }}">{{ t("forgot-password") }}</a>{% if accounts.registration %} · <a href="{{ accounts.register_url }}?next={{ back | urlencode }}">{{ t("create-account") }}</a>{% endif %}</p>
 {% else %}
-<p><a href="{{ accounts.login_url }}">Sign in</a></p>
+<p><a href="{{ accounts.login_url }}">{{ t("sign-in") }}</a></p>
 {% endif %}
 </section>

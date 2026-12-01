@@ -168,6 +168,10 @@ pub struct SiteConfig {
     /// ([`crate::seo`]).
     #[serde(default, skip_serializing)]
     pub seo: crate::seo::SeoConfig,
+    /// `[i18n]`: the site's languages, their URLs, the time zone
+    /// ([`crate::i18n`]).
+    #[serde(default, skip_serializing)]
+    pub i18n: crate::i18n::I18nConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -254,6 +258,11 @@ pub struct RouteConfig {
     /// rewritten whenever what it lists changes. Templates get `feed`.
     #[serde(default)]
     pub feed: Option<FeedConfig>,
+    /// The route's path in other languages (`pl = "/o-nas/"`), on a
+    /// multilingual site; each under its language's prefix. A language
+    /// not named uses `path`.
+    #[serde(default)]
+    pub paths: BTreeMap<String, String>,
 }
 
 /// `[routes.feed]`: a feed of the newest items of a type or the rows of a
@@ -620,6 +629,14 @@ impl SiteConfig {
 
         crate::ui::UiProviders::from_config(&self.ui)?;
         self.seo.validate().map_err(ConfigError::Invalid)?;
+        // A broken `[i18n]` does not stop the site: it is served in its
+        // `[site] language` alone and the problem is reported.
+        if let Err(e) = crate::i18n::Locales::from_config(&self.site.language, &self.i18n) {
+            warnings.push(format!(
+                "{e}; the site is served in `{}` alone until this is fixed",
+                self.site.language
+            ));
+        }
         if self.seo.cards && !crate::cards::available() {
             warnings.push(
                 "[seo] cards: this build draws no social cards (they come with `publish`)"

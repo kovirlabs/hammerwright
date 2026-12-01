@@ -80,6 +80,11 @@ subtle = { version = "2", optional = true }
 fontdue = { version = "0.9", optional = true }
 png = { version = "0.18", optional = true }
 axum.workspace = true
+# Time zones for showing times (i18n): IANA names, read from the system's
+# zoneinfo when it has one, else from the copy of the time zone database
+# built into the binary (containers often have none). No locale data: the
+# engine's own CLDR tables are in `i18n::data`.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 include_dir.workspace = true
 minijinja.workspace = true
 percent-encoding.workspace = true

@@ -1,6 +1,6 @@
 {#- Built-in base layout. Override by adding templates/base.html to a site. -#}
 <!doctype html>
-<html lang="{{ site.language or 'en' }}">
+<html lang="{{ lang or site.language or 'en' }}" dir="{{ dir or site.dir or 'ltr' }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,7 +26,7 @@
 {% block head %}{% endblock %}
 </head>
 <body>
-<a href="#main">Skip to content</a>
+<a href="#main">{{ t("skip-to-content") }}</a>
 {% block header %}{{ component("header") }}{% endblock %}
 {% block body %}
 <main id="main">

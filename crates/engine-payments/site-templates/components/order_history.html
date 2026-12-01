@@ -6,29 +6,29 @@
     when the page loads after paying. Needs a signed-in visitor. -#}
 {% set list = orders if orders else shop_orders(limit=limit or 20) %}
 {% set level = level or 2 %}
-{% set labels = {"pending": "Awaiting payment", "processing": "Payment processing", "returned": "Payment returned by the bank", "paid": "Paid", "failed": "Payment failed",
-   "expired": "Expired", "cancelled": "Cancelled", "refunded": "Refunded", "flagged": "Under review"} %}
+{% set labels = {"pending": t("order-pending"), "processing": t("order-processing"), "returned": t("order-returned"), "paid": t("order-paid"), "failed": t("order-failed"),
+   "expired": t("order-expired"), "cancelled": t("order-cancelled"), "refunded": t("order-refunded"), "flagged": t("order-flagged")} %}
 {% set wanted = order or request.args.order %}
 <section aria-labelledby="orders-title">
-<h{{ level }} id="orders-title">{{ title or "Your orders" }}</h{{ level }}>
+<h{{ level }} id="orders-title">{{ title or t("your-orders") }}</h{{ level }}>
 <div role="status">
 {% if wanted %}
 {% for o in list if o.public_id == wanted %}
-{% if o.status == "paid" %}<p><strong>Thank you.</strong> Your payment of {{ o.total_display }} for order <code>{{ o.public_id }}</code> is confirmed.</p>
-{% elif o.status == "pending" %}<p>We are waiting for the payment provider to confirm order <code>{{ o.public_id }}</code>. <a href="?order={{ o.public_id | urlencode }}">Check again</a></p>
-{% else %}<p>Order <code>{{ o.public_id }}</code>: {{ labels[o.status] or o.status }}.</p>
+{% if o.status == "paid" %}<p><strong>{{ t("thank-you") }}</strong> {{ t("order-confirmed", amount=o.total_display, order=('<code>' ~ (o.public_id | e) ~ '</code>') | safe) }}</p>
+{% elif o.status == "pending" %}<p>{{ t("order-waiting", order=('<code>' ~ (o.public_id | e) ~ '</code>') | safe) }} <a href="?order={{ o.public_id | urlencode }}">{{ t("check-again") }}</a></p>
+{% else %}<p>{{ t("order-status", order=('<code>' ~ (o.public_id | e) ~ '</code>') | safe, status=labels[o.status] or o.status) }}</p>
 {% endif %}
 {% endfor %}
 {% endif %}
 </div>
 {% if not user %}
-<p><a href="{{ accounts.login_url or '/account/login/' }}">Sign in to see your orders</a></p>
+<p><a href="{{ accounts.login_url or '/account/login/' }}">{{ t("orders-sign-in") }}</a></p>
 {% elif not list %}
-<p>You have no orders yet.</p>
+<p>{{ t("orders-none") }}</p>
 {% else %}
 <table>
 <caption>{{ list | length }} order{% if list | length != 1 %}s{% endif %}</caption>
-<thead><tr><th scope="col">Order</th><th scope="col">Placed</th><th scope="col">Items</th><th scope="col">Total</th><th scope="col">Status</th></tr></thead>
+<thead><tr><th scope="col">{{ t("order") }}</th><th scope="col">{{ t("placed") }}</th><th scope="col">{{ t("items") }}</th><th scope="col">{{ t("total") }}</th><th scope="col">{{ t("status") }}</th></tr></thead>
 <tbody>
 {% for o in list %}
 <tr{% if o.public_id == wanted %} aria-current="true"{% endif %}>

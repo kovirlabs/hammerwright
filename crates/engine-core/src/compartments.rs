@@ -1972,23 +1972,49 @@ pub fn unavailable_response(c: Compartment, retry_after: Duration, json: bool) -
 /// depends on no template, asset or feature), light and dark, readable at
 /// a phone's width.
 pub fn unavailable_page(c: Compartment, retry_secs: u64) -> String {
-    let when = if retry_secs <= 1 {
-        "in a moment".to_string()
+    // In the request's language (the engine's pages run in its scope;
+    // anything else is English).
+    use crate::i18n::fluent::Arg;
+    let r = crate::i18n::current_or_builtin();
+    let t = |id: &str, args: &[(&str, Arg)]| {
+        let mut out = String::new();
+        crate::templates::escape_html(&r.i18n.translate(&r.tag, id, args), &mut out)
+            .expect("writing to a string");
+        out
+    };
+    let (unit, n) = if retry_secs <= 1 {
+        ("moment", 0)
     } else if retry_secs < 120 {
-        format!("in about {retry_secs} seconds")
+        ("seconds", retry_secs)
     } else {
-        format!("in about {} minutes", retry_secs.div_ceil(60))
+        ("minutes", retry_secs.div_ceil(60))
+    };
+    let what = t(
+        "unavailable-what",
+        &[("compartment", Arg::Str(c.name().to_string()))],
+    );
+    let dir = if crate::i18n::data::is_rtl(&r.tag) {
+        "rtl"
+    } else {
+        "ltr"
     };
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+        "<!doctype html>\n<html lang=\"{lang}\" dir=\"{dir}\">\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<meta name=\"robots\" content=\"noindex\">\n<title>Temporarily unavailable</title>\n\
+<meta name=\"robots\" content=\"noindex\">\n<title>{title}</title>\n\
 <style>{UNAVAILABLE_CSS}</style>\n</head>\n<body>\n<main>\n\
-<h1>Temporarily unavailable</h1>\n\
-<p>{label} is not available right now. The rest of the site is working.</p>\n\
-<p>Please try again {when}.</p>\n\
-<p><a href=\"/\">Go to the home page</a></p>\n</main>\n</body>\n</html>\n",
-        label = c.label(),
+<h1>{title}</h1>\n\
+<p>{text}</p>\n\
+<p>{retry}</p>\n\
+<p><a href=\"/\">{home}</a></p>\n</main>\n</body>\n</html>\n",
+        lang = r.tag,
+        title = t("unavailable-title", &[]),
+        text = t("unavailable-text", &[("what", Arg::Str(what.clone()))]),
+        retry = t(
+            "unavailable-retry",
+            &[("unit", Arg::Str(unit.into())), ("n", Arg::Num(n as f64)),]
+        ),
+        home = t("not-found-home", &[]),
     )
 }
 
@@ -2304,7 +2330,7 @@ mod tests {
     fn the_unavailable_page_is_complete() {
         let p = unavailable_page(Compartment::SignIn, 30);
         assert!(p.starts_with("<!doctype html>"));
-        assert!(p.contains("<html lang=\"en\">"));
+        assert!(p.contains("<html lang=\"en\" dir=\"ltr\">"));
         assert!(p.contains("<title>Temporarily unavailable</title>"));
         assert!(p.contains("<main>") && p.contains("<h1>"));
         assert!(p.contains("Signing in is not available"));

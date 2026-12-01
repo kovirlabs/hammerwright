@@ -33,6 +33,10 @@ fi
 export ENGINE_TEST_DATABASE_URL="$URL"
 # The breaker, shares, shedding and guard (no database).
 cargo test -q -p engine-core --features fault-injection --lib compartments
+# Internationalisation: a broken catalogue and a lookup that panics fall
+# back to the default language and are reported (DECISIONS.md,
+# "Internationalisation").
+cargo test -q -p engine-core --features fault-injection --lib i18n::tests::faults
 # A stuck compartment's share of the pool.
 cargo test -q -p engine-db --test shares
 # Start degraded, then every compartment with every fault.

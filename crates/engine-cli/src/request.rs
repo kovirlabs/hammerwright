@@ -111,10 +111,18 @@ fn maybe_request_route(r: &Renderer, path: &str) -> bool {
         return true;
     }
     let normal = normalize_path(path);
+    // A multilingual site's request routes are at each language's prefix
+    // (or translated path); a site with one language compares as before.
+    let locales = &r.i18n().locales;
+    let multi = locales.is_multilingual();
     cfg.routes.iter().any(|rc| {
         cfg.route_mode(rc) == RenderMode::Request
             && match rc.wildcard_prefix() {
                 Some(prefix) => path.starts_with(prefix),
+                None if multi => locales
+                    .list()
+                    .iter()
+                    .any(|l| engine_core::routes::localised_path(rc, locales, l) == normal),
                 None => normalize_path(&rc.path) == normal,
             }
     }) || r
