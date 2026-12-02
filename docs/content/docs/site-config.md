@@ -265,3 +265,21 @@ publish) runs on threads of its own at a lower scheduling priority (nice
 the kernel serves them first. The allocator's arenas (eight per CPU the
 process may use) are set before any thread starts; glibc's
 `MALLOC_ARENA_MAX` is not needed.
+
+## [defense]
+
+Closed-world routing, the reflex list and the fake-crawler check (see
+"The control room", "The closed world"). On by default; every key is
+optional.
+
+```toml
+[defense]
+closed_world = true      # sort misses, mark clients that probe
+allow = []               # probe classes this site really has, e.g. ["php"]
+ban_minutes = 15         # a first ban; doubled for a repeat within a day
+max_ban_minutes = 240    # the longest ban
+verify_crawlers = true   # reverse-DNS check of claimed search crawlers
+```
+
+Probe classes: `wordpress`, `db-admin`, `vcs`, `secrets`, `php`, `asp`,
+`jsp`, `cgi`.

@@ -9,6 +9,17 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Closed-world routing** (docs: "The control room", "The closed
+  world"): misses are sorted into typos, strays and impossible probes
+  (`/wp-login.php`, `/.env`, `/.git/`, `.php`); a probe gets the site's
+  404 page without a render and marks the client in the reflex list
+  (`.engine/reflex/`), which Caddy reads so the client's next misses are
+  refused without waking the engine. Bans are short (15 minutes, doubling,
+  4 hours at most) and cover misses only. `[defense]` in site.toml.
+- **Fake-crawler check:** clients claiming to be Googlebot, Bingbot,
+  Applebot, YandexBot or Baiduspider must pass forward-confirmed reverse
+  DNS, looked up off the request path and cached; failures are flagged
+  and logged, not refused.
 - Agency operations (docs: "Agency operations"):
   - **Encrypted credentials** per site: `engine credentials edit`, `show`,
     `set` and `remove`; sealed with the site key, decrypted once at start,

@@ -184,6 +184,10 @@ pub struct ServeConfig {
     /// The control room's levers on every request ([`crate::control`]):
     /// modes, blocks, the rate limit and the "under attack" check.
     pub gate: Option<Arc<crate::control::Gate>>,
+    /// Closed-world routing and the fake-crawler check
+    /// ([`crate::defense`]): misses are classified, probes feed the
+    /// reflex list, crawler claims are checked.
+    pub defense: Option<Arc<crate::defense::Defense>>,
 }
 
 struct AppState {
@@ -195,6 +199,7 @@ struct AppState {
     on_miss: Option<MissHandler>,
     on_request: Option<RequestHandler>,
     cdn_markers: bool,
+    defense: Option<Arc<crate::defense::Defense>>,
 }
 
 /// The live-reload client: long-polls `/_engine/reload` and reloads the page
@@ -222,6 +227,7 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
                     on_miss: None,
                     on_request: None,
                     cdn_markers: cfg.cdn_markers,
+                    defense: cfg.defense.clone(),
                 })),
         );
     }
@@ -233,6 +239,7 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         on_miss: cfg.on_miss,
         on_request: cfg.on_request,
         cdn_markers: cfg.cdn_markers,
+        defense: cfg.defense.clone(),
     });
     let files = Router::new().fallback(handle).with_state(state);
     let app = match cfg.app {
@@ -244,6 +251,15 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         None => app,
     };
     let app = app.layer(axum::middleware::from_fn(cache_safety));
+    // Crawler claims are checked inside the gate: a request the gate
+    // refuses (a block, the rate limit) is not looked up.
+    let app = match cfg.defense.filter(|d| d.crawlers.is_some()) {
+        Some(d) => app.layer(axum::middleware::from_fn_with_state(
+            d,
+            crate::defense::crawler_layer,
+        )),
+        None => app,
+    };
     let app = match gate {
         Some(g) => app.layer(axum::middleware::from_fn_with_state(
             g,
@@ -721,6 +737,12 @@ fn take_fd3() -> anyhow::Result<Option<std::net::TcpListener>> {
 
 async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
+        // A probe by any method marks the client (`POST /xmlrpc.php`).
+        if let Some(d) = &st.defense
+            && d.impossible(req.uri().path()).is_some()
+        {
+            d.miss(&req);
+        }
         return (
             StatusCode::METHOD_NOT_ALLOWED,
             [(header::ALLOW, "GET, HEAD")],
@@ -756,6 +778,15 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
     {
         return redirect_response(&st, req.headers(), &found, req.uri().query()).await;
     }
+    // A probe for software the site doesn't run: refused before any
+    // render on the miss, and the client marked (the closed world).
+    if resolved == Resolved::NotFound
+        && let Some(d) = &st.defense
+        && d.impossible(&path).is_some()
+    {
+        d.miss(&req);
+        return not_found(&st, req.headers()).await;
+    }
     if resolved == Resolved::NotFound
         && let Some(on_miss) = &st.on_miss
     {
@@ -781,7 +812,12 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
                 Err(_) => StatusCode::BAD_REQUEST.into_response(),
             }
         }
-        Resolved::NotFound => not_found(&st, req.headers()).await,
+        Resolved::NotFound => {
+            if let Some(d) = &st.defense {
+                d.miss(&req);
+            }
+            not_found(&st, req.headers()).await
+        }
         Resolved::Forbidden => (StatusCode::FORBIDDEN, "Forbidden\n").into_response(),
     }
 }
@@ -1371,6 +1407,69 @@ mod tests {
         assert!(late.starts_with("HTTP/1.1 200"), "{late}");
         assert!(late.ends_with("rendered late"), "{late}");
         assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_gets_the_plain_404_and_marks_the_client_without_a_render() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tower::ServiceExt as _;
+        let (d, root) = fixture();
+        let reflex = d.path().join("reflex");
+        std::fs::create_dir_all(&reflex).unwrap();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let r = renders.clone();
+        let on_miss: MissHandler = Arc::new(move |_path: String| {
+            r.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(false) })
+        });
+        let defense = crate::defense::Defense::new(
+            &crate::defense::Config {
+                verify_crawlers: false,
+                ..Default::default()
+            },
+            &root,
+            Some(reflex.clone()),
+        );
+        let app = router(ServeConfig {
+            root,
+            on_miss: Some(on_miss),
+            defense: Some(defense.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let get = |path: &str, method: Method| {
+            let mut req = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(
+                "198.51.100.20:5000"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap(),
+            ));
+            app.clone().oneshot(req)
+        };
+        let typo = get("/docs/nope/", Method::GET).await.unwrap();
+        assert_eq!(typo.status(), StatusCode::NOT_FOUND);
+        assert_eq!(renders.load(Ordering::Relaxed), 1);
+        assert!(!reflex.join("198.51.100.20").exists());
+        let probe = get("/wp-login.php", Method::GET).await.unwrap();
+        assert_eq!(probe.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(probe.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        // The site's own 404 page, as for any other miss.
+        assert_eq!(&body[..], b"<p>missing</p>");
+        assert_eq!(renders.load(Ordering::Relaxed), 1, "no render for a probe");
+        assert!(reflex.join("198.51.100.20").is_file());
+        let post = get("/xmlrpc.php", Method::POST).await.unwrap();
+        assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+        // Published files are still served to a marked client.
+        let home = get("/", Method::GET).await.unwrap();
+        assert_eq!(home.status(), StatusCode::OK);
+        let c = defense.counts();
+        assert_eq!((c.typos, c.probes, c.bans), (1, 2, 1));
     }
 
     #[tokio::test(flavor = "multi_thread")]

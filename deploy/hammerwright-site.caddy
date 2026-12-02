@@ -101,6 +101,26 @@
 		}
 	}
 
+	# The closed world's reflex list (DECISIONS.md, "Closed-world routing
+	# and the fake-crawler check"): after a probe for software the site
+	# doesn't run (/wp-login.php, /.env), the engine writes a marker named
+	# after the client's address into .engine/reflex/ for a short ban, and
+	# removes it when the ban ends. That client's next misses get the
+	# site's 404 page from here, without waking the engine. Only misses:
+	# published files above and the engine's routes stay reachable, so
+	# neighbours behind the same address lose nothing. {client_ip} is the
+	# peer unless `trusted_proxies` names a proxy in front of Caddy.
+	@reflex file {
+		root /srv/site/.engine/reflex
+		try_files /{client_ip}
+	}
+	handle @reflex {
+		rewrite * /404.html
+		file_server {
+			status 404
+		}
+	}
+
 	# A miss: let the engine render it (publish routes) or answer 404.
 	handle {
 		encode zstd gzip

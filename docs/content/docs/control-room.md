@@ -184,6 +184,67 @@ One rule names the client everywhere: for blocks, the rate limit, the
   table starts with an empty allowance, so sending from many addresses
   never gives a flooder a fresh one.
 
+## The closed world
+
+The engine knows every real URL of the site: its published files, its own
+paths (`/admin/`, `/account/`, `/api/`, `/_engine/`, `/media/`) and the
+pages it renders. Everything else is a miss, and every miss is sorted:
+
+- **Typo:** under one of the site's own top-level folders (`/blog/helo/`).
+  Counted, nothing more.
+- **Stray:** any other plausible path. Counted, nothing more.
+- **Impossible:** a probe for software the site doesn't run: WordPress
+  (`/wp-login.php`, `/wp-admin/`), database tools (`/phpmyadmin/`),
+  version-control folders (`/.git/`), secrets (`/.env`, `/.aws/`), and
+  `.php`, `.asp`, `.jsp` or CGI scripts.
+
+One impossible request marks the client. The engine answers it with the
+site's ordinary 404 page, without trying to render it, and writes the
+client's address into the reflex list, `.engine/reflex/` in the site
+folder. Caddy reads that list on every miss (`deploy/hammerwright-site.caddy`),
+so the client's next misses get the same 404 page from Caddy without
+waking the engine.
+
+- **Short bans:** 15 minutes, doubled each time the client is caught
+  again within a day, 4 hours at most. A ban is never permanent: many
+  people can share one address behind carrier-grade NAT.
+- **One class of path:** a marked client is refused only misses. Published
+  pages, the admin, sign-in, forms and the API still answer, so a neighbour
+  behind the same address loses nothing they could have had. A page the
+  engine would render on its first visit is a miss too, so a marked
+  address sees it only after the ban.
+- **Nothing kept:** bans end on time, and `engine serve` empties the list
+  when it starts and stops.
+- **Never this machine:** the front door's own address and the trusted
+  proxies (see "Who the client is") are never marked.
+- **Passive:** the engine only watches for paths that don't exist. It
+  never adds decoy links or pages for anyone.
+
+If the site really serves PHP files beside the engine, say so in
+`[defense] allow` and those paths stay ordinary misses (see "Site
+configuration").
+
+With nginx as the front door, the same list works with
+`if (-f /srv/site/.engine/reflex/$remote_addr) { return 404; }` in the
+location that sends misses to the engine.
+
+### Fake crawlers
+
+A client whose `User-Agent` claims to be Googlebot, Bingbot, Applebot,
+YandexBot or Baiduspider must prove it the way those search engines
+document: its address's reverse-DNS name is under their domain
+(`googlebot.com`, `search.msn.com` and so on), and that name resolves back
+to the same address.
+
+- The check never delays a page. A request only reads the cache; an
+  address not seen before is looked up after its answer is sent, at most
+  eight at once. A pass is kept for a day and a failure for an hour.
+- A failure is **flagged, not refused:** it is counted, logged once an hour
+  per address ("fake crawler: … flagged, not refused"), and marked on the
+  request for site code that cares. The request is served as usual.
+
+Turn the check off with `[defense] verify_crawlers = false`.
+
 ## Break-glass: from a shell on the host
 
 Both commands work while the database is down.

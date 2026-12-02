@@ -172,6 +172,10 @@ pub struct SiteConfig {
     /// ([`crate::i18n`]).
     #[serde(default, skip_serializing)]
     pub i18n: crate::i18n::I18nConfig,
+    /// `[defense]`: closed-world routing, the reflex list and the
+    /// fake-crawler check ([`crate::defense`]).
+    #[serde(default, skip_serializing)]
+    pub defense: crate::defense::Config,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

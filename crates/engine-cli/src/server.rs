@@ -204,9 +204,21 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         });
     #[cfg(feature = "realtime")]
     let live_keeps_awake = engine_core::host::live_keeps_awake()?;
+    // The closed world and the fake-crawler check (DECISIONS.md,
+    // "Closed-world routing"). `engine serve` writes the reflex list the
+    // front door reads; `engine dev` keeps its bans in memory.
+    cfg.defense.validate().map_err(anyhow::Error::msg)?;
+    let reflex_dir = dev.is_none().then(|| site.join(".engine/reflex"));
+    if let Some(dir) = &reflex_dir {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("creating the reflex folder {}", dir.display()))?;
+    }
+    let defense = engine_core::defense::Defense::new(&cfg.defense, &output, reflex_dir);
+    defense.reflex.clear();
     let config = ServeConfig {
         root: output.clone(),
         idle_exit,
+        defense: Some(defense.clone()),
         // `engine dev` only: live reload and the developer tools' layer.
         live_reload: dev.as_ref().map(|d| d.version.subscribe()),
         outer: dev.as_ref().map(|d| d.tools.layer()),
@@ -242,6 +254,41 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let mut config = w.config;
     let (own, ext, current, app_cx) = (w.own, w.ext, w.current, w.app_cx);
     let reg = w.compartments;
+    // Who the client is behind the front door: the control room's rule,
+    // or this machine as the proxy when `[auth] behind_proxy` is on.
+    #[cfg(feature = "admin")]
+    if let Some(c) = &w.control {
+        defense.set_trust(c.gate().trust().clone());
+    }
+    #[cfg(feature = "auth")]
+    if behind_proxy {
+        defense.set_trust(engine_core::control::Trust {
+            proxies: ["127.0.0.0/8", "::1"]
+                .iter()
+                .filter_map(|n| engine_core::control::Net::parse(n).ok())
+                .collect(),
+            ..Default::default()
+        });
+    }
+    // Bans end on time, and none outlives this process.
+    {
+        let d = defense.clone();
+        conn.rt.spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                every.tick().await;
+                d.reflex.sweep();
+            }
+        });
+        let d = defense.clone();
+        let before = config.on_shutdown.take();
+        config.on_shutdown = Some(Arc::new(move || {
+            if let Some(f) = &before {
+                f();
+            }
+            d.reflex.clear();
+        }));
+    }
     crate::compartments::record_state(&reg, &site);
     #[cfg(feature = "admin")]
     if let Some(c) = &w.control {

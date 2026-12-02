@@ -5950,6 +5950,70 @@ Roadmap (e), planning answer R26a: requests run as a role with rows only.
   document (they would show a site's content model to anyone; a token-only
   per-type document can come later if asked).
 
+### Closed-world routing and the fake-crawler check (v0.9, 2026-12-02)
+
+The first items of the owner's cross-domain build order (security notes
+6.12): cheapest and most protective first. Code: `engine_core::defense`.
+
+- **Misses are sorted, not guessed at.** The engine knows its real URLs
+  (published files, its reserved paths, rendered routes), so a request
+  that finds none of them is a typo (under one of the output folder's
+  top-level names or a reserved path), a stray, or impossible: a probe
+  for software the site doesn't run (WordPress's own names, database
+  tools, version-control folders, secrets files, `.php`/`.asp`/`.jsp`/CGI
+  scripts). WordPress matches only WordPress's names (`wp-admin`,
+  `wp-*.php`, `xmlrpc.php`), not every `wp-` slug, so a post called
+  `wp-vs-static` is never a probe. Encoded bytes are not decoded: an
+  encoded probe is at worst a stray, never a false ban. A site that does
+  serve one class says so in `[defense] allow`.
+- **An impossible path skips the render on a miss** and gets the site's
+  ordinary 404 page (uniform refusals, 6.10). The check sits only on the
+  miss path, so a request that finds its file or route pays nothing.
+- **The reflex list is a folder of marker files, not a generated
+  include that Caddy reloads.** One file per banned address in
+  `.engine/reflex/`; Caddy's `file` matcher (`try_files /{client_ip}`)
+  checks it on misses only, the same way it already reads the
+  `.engine-keys` markers. A ban takes effect at once and ends when the
+  engine deletes the file: no reload per ban, no config churn during a
+  scan, and nginx can use it with `-f`. The Caddy snippet itself is
+  static, in `deploy/hammerwright-site.caddy`. Rejected: a generated
+  `remote_ip` include plus `caddy reload` (one reload per new scanner;
+  needs a path unit or the admin API).
+- **Bans are short and cover one class of path.** 15 minutes, doubled for
+  a repeat within a day, 4 hours at most, never permanent; IPv6 is
+  counted per prefix (the control room's `ipv6_prefix`) but marked per
+  address, since Caddy can't mask (up to 16 addresses per prefix). The
+  ban covers misses only: published pages, engine routes and forms still
+  answer, because many clients share one address behind carrier-grade
+  NAT. A page the engine would render on its first visit is a miss for a
+  marked address until the ban ends: an accepted cost. The front door's
+  own address and the trusted proxies are never marked (without a trusted
+  proxy, the peer is Caddy, and nobody is banned). `engine serve` empties
+  the list when it starts and stops, so a sleeping site keeps no stale
+  bans. `engine dev` keeps bans in memory only.
+- **Passive only.** The engine observes requests for paths that don't
+  exist and never injects decoy links or pages for suspected clients
+  (stay-out list, 6.12).
+- **Fake crawlers: forward-confirmed reverse DNS, off the request path.**
+  A `User-Agent` claiming Googlebot (and Google's other crawlers),
+  Bingbot, Applebot, YandexBot or Baiduspider is checked against the
+  domains those operators publish: the PTR name must be the domain or
+  under it (a label boundary, so `evilgooglebot.com` fails), and resolve
+  back to the address. Requests read a sharded cache only (pass for a
+  day, failure for an hour); unknown addresses are looked up on a
+  blocking thread after the answer is ready, at most 8 at once, with the
+  system resolver (`getnameinfo`, `getaddrinfo`): no new dependency.
+  Failures are counted, logged and marked on the request
+  (`defense::crawler::Claim`), never refused. Crawlers proved only by
+  address lists (DuckDuckBot) are not claimed yet.
+- **Room for Web Bot Auth:** `crawler::Proof` names how a claim was
+  proved; HTTP message signatures (`Signature-Agent`) become a second
+  proof checked before DNS, without changing the cache or the flag.
+- **Prior art (old, public):** default-deny and self/non-self
+  discrimination (immune-system analogies in intrusion detection, 1990s);
+  fail2ban-style log-driven short bans (2004); the search engines' own
+  published reverse-DNS check for their crawlers (mid-2000s).
+
 ### Design: site and user databases, wrapped user keys (owner, 2026-12-02; build in v0.1.3)
 Dated prior art; planning answer Q3: design now, build in v0.1.3
 (identity and compliance). v0.0.9a keeps one database with the two logins

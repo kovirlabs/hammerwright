@@ -322,7 +322,7 @@ impl Trust {
     }
 
     /// The rate limit's key for `ip`: IPv6 masked to `ipv6_prefix`.
-    fn key(&self, ip: IpAddr) -> IpAddr {
+    pub fn key(&self, ip: IpAddr) -> IpAddr {
         match canonical(ip) {
             IpAddr::V6(_) => mask(ip, self.ipv6_prefix.min(128)),
             v4 => v4,
