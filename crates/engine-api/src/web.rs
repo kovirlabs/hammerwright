@@ -802,19 +802,46 @@ async fn fallback() -> Response {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "No such API endpoint.").into_response()
 }
 
-/// The routes, under `/api/v1/`.
+/// The routes, under `/api/v1/`: those of [`crate::openapi::ENDPOINTS`]
+/// (the OpenAPI document is made from the same table).
 pub fn router(api: Api) -> Router {
-    Router::new()
-        .route("/api/v1", get(|| async { redirect("/api/v1/") }))
-        .route("/api/v1/", get(index))
-        .route("/api/v1/content/{ty}/", get(list).post(create))
-        .route(
-            "/api/v1/content/{ty}/{key}",
-            get(get_one).patch(update).delete(delete),
-        )
-        // Unknown API paths answer in JSON too (not the site's 404 page).
-        .route("/api/{*rest}", axum::routing::any(fallback))
-        .with_state(api)
+    use crate::openapi::Op;
+    use axum::routing::MethodRouter;
+    crate::openapi::routes(|op, m| {
+        let r: MethodRouter<Api> = MethodRouter::new();
+        match op {
+            Op::Index => r.on(m, index),
+            Op::OpenApi => r.on(m, openapi),
+            Op::List => r.on(m, list),
+            Op::Create => r.on(m, create),
+            Op::Get => r.on(m, get_one),
+            Op::Update => r.on(m, update),
+            Op::Delete => r.on(m, delete),
+        }
+    })
+    .route("/api/v1", get(|| async { redirect("/api/v1/") }))
+    // Unknown API paths answer in JSON too (not the site's 404 page).
+    .route("/api/{*rest}", axum::routing::any(fallback))
+    .with_state(api)
+}
+
+/// `GET /api/v1/openapi.json`: the same for every caller, made once.
+async fn openapi() -> Response {
+    static DOC: std::sync::OnceLock<Bytes> = std::sync::OnceLock::new();
+    let body = DOC.get_or_init(|| {
+        Bytes::from(serde_json::to_vec(&crate::openapi::document()).expect("JSON"))
+    });
+    let mut r = (StatusCode::OK, body.clone()).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    r
 }
 
 fn redirect(to: &'static str) -> Response {

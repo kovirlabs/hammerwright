@@ -40,6 +40,53 @@ For production, or to use a PostgreSQL server you already run, set
 `compose.yml`. On a small host one PostgreSQL server serves every site, a
 database per site.
 
+## Two logins: owner and request role
+
+A site's database has two logins:
+
+| Login | Used by | May |
+| --- | --- | --- |
+| `<site>_owner` (`ENGINE_DATABASE_OWNER_URL`, or `[database] owner_url`) | `engine migrate` and `engine migrate rollback` only | own the schema: `CREATE`, `ALTER`, `DROP` |
+| `<site>_app` (`ENGINE_DATABASE_URL`) | `engine serve`, its jobs, every other command | read and write rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, sequences), nothing else |
+
+So an SQL injection in a request can't drop a table, change the schema,
+create a role or reach the database host's shell (`COPY ... TO PROGRAM`
+needs a superuser). Neither login can connect to another site's database.
+
+`engine migrate roles --name blog` prints the SQL a PostgreSQL superuser
+runs once to make both roles and the `blog` database:
+
+```sh
+engine migrate roles --name blog > blog-roles.sql
+sudo -u postgres psql -v ON_ERROR_STOP=1 -f blog-roles.sql
+sudo -u postgres psql -c '\password blog_owner' -c '\password blog_app'
+```
+
+Then put `ENGINE_DATABASE_URL=postgres://blog_app:...@host/blog` in the
+site's environment, `ENGINE_DATABASE_OWNER_URL=postgres://blog_owner:...@host/blog`
+where only migrations see it (on a many-site host,
+`/etc/hammerwright/sites/blog.owner.env`, read by
+`hammerwright-migrate@blog.service` only), and run `engine migrate`. After
+the migrations it grants the request role its rows, on every table now
+and (through default privileges) on every table the owner makes later.
+
+**An existing site** with one login: that login becomes the owner. Make a
+request role (the `CREATE ROLE ..._app`, `GRANT CONNECT` and `REVOKE ...
+FROM PUBLIC` lines of the script), move the old URL to
+`ENGINE_DATABASE_OWNER_URL`, point `ENGINE_DATABASE_URL` at the new role
+and run `engine migrate` once.
+
+**Development** keeps one login: without an owner URL, `engine migrate`
+uses `ENGINE_DATABASE_URL`. `engine doctor` says which you have:
+
+```text
+  request role blog_app: rows only (no CREATE, DROP, ALTER; not a superuser)
+  owner role  migrations use ENGINE_DATABASE_OWNER_URL (or [database] owner_url)
+```
+
+or lists each extra right the request login has (superuser, owns tables,
+may create roles or databases, any login may connect to the database).
+
 ## SQLite was removed
 
 Up to 0.7 a site could also use a SQLite file. That meant a second SQL text

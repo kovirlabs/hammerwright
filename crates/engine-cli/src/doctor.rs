@@ -260,20 +260,26 @@ fn database(site: &Path) -> String {
                 .build();
             let r = rt.map_err(anyhow::Error::from).and_then(|rt| {
                 rt.block_on(async {
-                    tokio::time::timeout(
+                    let db = tokio::time::timeout(
                         std::time::Duration::from_secs(5),
                         engine_db::Db::connect(&cfg),
                     )
                     .await
-                    .map_err(|_| anyhow::anyhow!("no answer within 5 s"))?
+                    .map_err(|_| anyhow::anyhow!("no answer within 5 s"))??;
+                    let ms = started.elapsed().as_millis();
+                    let rights = engine_db::roles::inspect(&db).await;
+                    db.close().await;
+                    anyhow::Ok((ms, rights))
                 })
             });
             match r {
-                Ok(_) => out.push_str(&format!(
-                    "  {}  reachable (connected in {} ms)\n",
-                    cfg.redacted_url(),
-                    started.elapsed().as_millis()
-                )),
+                Ok((ms, rights)) => {
+                    out.push_str(&format!(
+                        "  {}  reachable (connected in {ms} ms)\n",
+                        cfg.redacted_url(),
+                    ));
+                    out.push_str(&roles_report(&rights, owner_url_set(site)));
+                }
                 Err(e) => out.push_str(&format!(
                     "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
                      rendered per request answer 503 and form posts wait in the spool\n",
@@ -318,6 +324,61 @@ fn database(site: &Path) -> String {
             q.display()
         ));
     }
+    out
+}
+
+/// Whether migrations have a login of their own.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn owner_url_set(site: &Path) -> bool {
+    std::env::var(engine_db::config::OWNER_URL_ENV).is_ok_and(|v| !v.trim().is_empty())
+        || engine_core::builder::load_config(site)
+            .ok()
+            .and_then(|(c, _)| c.database)
+            .is_some_and(|d| d.contains_key("owner_url"))
+}
+
+/// The two logins (DECISIONS.md, "Two database logins"): what the request
+/// role may do, and whether migrations run as an owner of their own.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn roles_report(rights: &anyhow::Result<engine_db::roles::Rights>, owner_set: bool) -> String {
+    let mut out = String::new();
+    match rights {
+        Err(e) => out.push_str(&format!("  roles       could not read them: {e:#}\n")),
+        Ok(r) => {
+            let problems = r.problems();
+            if problems.is_empty() {
+                out.push_str(&format!(
+                    "  request role {}: rows only (no CREATE, DROP, ALTER; not a superuser)\n",
+                    r.role
+                ));
+            } else {
+                out.push_str(&format!("  request role {}: MORE THAN ROWS\n", r.role));
+                for p in problems {
+                    out.push_str(&format!("    - {p}\n"));
+                }
+            }
+        }
+    }
+    out.push_str(if owner_set {
+        "  owner role  migrations use ENGINE_DATABASE_OWNER_URL (or [database] owner_url)\n"
+    } else {
+        "  owner role  not set: migrations use the request login (one login for both; \
+         `engine migrate roles --name <site>` prints the SQL for two)\n"
+    });
     out
 }
 
@@ -528,6 +589,33 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("NOT SET"), "{text}");
+    }
+
+    #[cfg(feature = "content")]
+    #[test]
+    fn roles_report_names_every_extra_right() {
+        let mut r = engine_db::roles::Rights {
+            role: "blog_app".into(),
+            superuser: false,
+            create_role: false,
+            create_db: false,
+            bypass_rls: false,
+            create_in_schema: false,
+            owned_tables: 0,
+            public_connect: false,
+        };
+        let text = roles_report(&Ok(r.clone()), true);
+        assert!(text.contains("blog_app: rows only"), "{text}");
+        assert!(text.contains("ENGINE_DATABASE_OWNER_URL"), "{text}");
+        r.superuser = true;
+        r.owned_tables = 12;
+        r.public_connect = true;
+        let text = roles_report(&Ok(r), false);
+        assert!(text.contains("MORE THAN ROWS"), "{text}");
+        assert!(text.contains("superuser"), "{text}");
+        assert!(text.contains("owns 12 table(s)"), "{text}");
+        assert!(text.contains("FROM PUBLIC"), "{text}");
+        assert!(text.contains("engine migrate roles"), "{text}");
     }
 
     #[test]

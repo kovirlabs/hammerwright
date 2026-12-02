@@ -15,8 +15,13 @@ After=hammerwright-site@%i.socket network-online.target postgresql.service
 
 [Service]
 Type=simple
-User=hammerwright
-Group=hammerwright
+# One system user per site (`useradd --system --user-group --no-create-home
+# --shell /usr/sbin/nologin hammerwright-<site>`; the site folder belongs to
+# it): a site's process can't read another's files, signal it or read its
+# environment (/proc/<pid>/environ holds its database URL and site key).
+# Site names up to 19 characters (user names stop at 32).
+User=hammerwright-%i
+Group=hammerwright-%i
 WorkingDirectory=/srv/hammerwright/%i
 # The site's secrets (ENGINE_DATABASE_URL, ENGINE_SECRET_KEY, SMTP, ...).
 EnvironmentFile=/etc/hammerwright/sites/%i.env
@@ -35,6 +40,15 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/srv/hammerwright/%i
+# The other sites' folders and every site's secrets are not even visible:
+# an empty /srv/hammerwright with this site's folder bound into it, and no
+# /etc/hammerwright/sites (the environment file is read by systemd before
+# the switch to the site's user, so it can be root's, mode 0600).
+TemporaryFileSystem=/srv/hammerwright:ro
+BindPaths=/srv/hammerwright/%i
+InaccessiblePaths=-/etc/hammerwright/sites
+# Other users' processes are hidden.
+ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

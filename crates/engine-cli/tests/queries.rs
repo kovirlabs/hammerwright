@@ -112,3 +112,36 @@ fn statements_are_postgresql_only() {
         }
     }
 }
+
+/// Requests run as a login that may read and write rows and no more
+/// (`engine_db::roles`): every statement outside the migration runner's
+/// own is DML, so the request role can run it. A schema change belongs in
+/// a migration (run by `engine migrate`, as the owner).
+#[test]
+fn every_runtime_statement_is_rows_only() {
+    let runner: Vec<&str> = engine_db::migrate::sql::ALL
+        .iter()
+        .map(|s| s.name)
+        .collect();
+    let mut ddl = Vec::new();
+    for s in catalogue() {
+        if runner.contains(&s.name) {
+            continue;
+        }
+        let first = s
+            .text
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !matches!(
+            first.as_str(),
+            "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "VALUES"
+            // Transaction control and session settings any login may use.
+                | "SAVEPOINT" | "RELEASE" | "ROLLBACK" | "SET"
+        ) {
+            ddl.push(format!("{}: {first}", s.name));
+        }
+    }
+    assert!(ddl.is_empty(), "not rows-only: {ddl:?}");
+}

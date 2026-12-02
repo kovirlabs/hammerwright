@@ -5875,3 +5875,129 @@ The owner considered a space-themed name and decided to keep Hammerwright, with 
 - **Rejected:** the `tracing` stack (spans, subscribers and a dependency
   tree for what one small module does; spans can come later if profiling
   needs them).
+
+### Two database logins (v0.9, 2026-12-02)
+Roadmap (e), planning answer R26a: requests run as a role with rows only.
+- **Owner and request role.** `<site>_owner` owns the database, its
+  `public` schema and every table; only `engine migrate` (and its
+  rollback) connect as it, through `ENGINE_DATABASE_OWNER_URL` or
+  `[database] owner_url` (`DbConfig::owner_from_site`). `<site>_app`
+  (`ENGINE_DATABASE_URL`) is what `engine serve`, jobs and every other
+  command use: `SELECT`, `INSERT`, `UPDATE`, `DELETE` and the sequences
+  (`USAGE`, `SELECT`, `UPDATE`), nothing else, and `NOSUPERUSER
+  NOCREATEDB NOCREATEROLE NOBYPASSRLS`. An SQL injection can't change the
+  schema, make roles or run `COPY ... TO PROGRAM`.
+- **Grants follow the tables.** `engine migrate`, after applying, runs
+  `engine_db::roles::grant` as the owner: grants on every table and
+  sequence now, plus default privileges for those the owner makes later.
+  An existing one-login site becomes the owner; it only needs a new
+  request role. The request role is the URL's user name; with one login
+  (development) nothing is granted and `engine doctor` says so.
+- **Setup is printed, not run:** `engine migrate roles --name <site>`
+  prints the superuser's SQL (roles, the database, `REVOKE ALL ON
+  DATABASE ... FROM PUBLIC`, the schema's owner). The engine never holds a
+  superuser login, and the hosting admin sees what runs.
+- **Kept honest by tests:** `engine-db/tests/roles.rs` shows on a real
+  server that the request role reads and writes rows and fails at
+  `CREATE` (table, index, schema, function, role, database), `DROP`,
+  `ALTER`, `TRUNCATE` and `COPY ... TO PROGRAM`, that its `GRANT` grants
+  nothing, and that two sites' logins can't open each other's database.
+  The query catalogue test checks every runtime statement is rows-only
+  (or transaction control, `SET`); the migration runner's bootstrap DDL
+  runs only in `apply` and `rollback`, as the owner.
+- **Rejected:** keeping the owner URL in the server's environment and
+  migrating at start (an RCE or a leaked environment gets schema rights;
+  start-up already only checks for pending migrations); a role per
+  compartment now (the planning answer's Q37 order: one request role
+  first, compartments' roles later, when their tables are split by
+  schema); row-level security now (it filters by organisation, which
+  arrives in (f); `NOBYPASSRLS` keeps the request role ready for it).
+
+### Many sites on one host (v0.9, 2026-12-02)
+- **What existed:** one engine process per site (systemd template units,
+  `host.toml` per-site settings, socket activation, a sleeping PostgreSQL
+  per site), each with its own database, folder and environment file.
+  Flags, credentials, caches, rate limits and compartments live in that
+  process, so they were already per site.
+- **Gaps closed:** every site ran as the same Unix user, so a site's
+  process could read another's folder and its `/proc/<pid>/environ` (the
+  database URL and site key), and PostgreSQL's default `CONNECT` for
+  `PUBLIC` let any site's login open any other site's database. Now:
+  a user per site (`hammerwright-%i`), `TemporaryFileSystem` +
+  `BindPaths` showing only the site's own folder, `InaccessiblePaths` on
+  `/etc/hammerwright/sites`, `ProtectProc=invisible`, `CONNECT` revoked
+  from `PUBLIC`, and the owner login only in `hammerwright-migrate@`
+  (its own environment file). A test reads the units and checks each.
+- **Rejected:** one process serving many sites by host name (one site's
+  crash, leak or stuck feature would reach the others; the compartments
+  isolate features within a site, not tenants); `DynamicUser=` (a new uid
+  at each start, which can't own a persistent site folder outside
+  `StateDirectory`); `ProcSubset=pid` (hides `/proc/meminfo`, which the
+  engine reads to size its limits).
+
+### OpenAPI from the route table (v0.9, 2026-12-02)
+- `engine_api::openapi::ENDPOINTS` lists each method and path with its
+  summary and answers; `web::router` builds the routes from it (an
+  exhaustive match from each `Op` to its handler) and `openapi::document`
+  builds the OpenAPI 3.1 document, served at `GET /api/v1/openapi.json`
+  (no token, cached in memory once, `Cache-Control: public`). A test
+  routes every documented method and path to its op through the same
+  builder, and checks every other method answers 405.
+- **Generic over types:** `{ty}` is a path parameter, so the document is
+  the same for every caller and names none of the site's types.
+- **Rejected:** `utoipa` or `aide` (macros on every handler and a
+  dependency tree for seven endpoints); per-type schemas in the public
+  document (they would show a site's content model to anyone; a token-only
+  per-type document can come later if asked).
+
+### Design: site and user databases, wrapped user keys (owner, 2026-12-02; build in v0.1.3)
+Dated prior art; planning answer Q3: design now, build in v0.1.3
+(identity and compliance). v0.0.9a keeps one database with the two logins
+above (row-level security arrives with organisations).
+- **Two databases, one server.** Per site: `<site>` (content, media,
+  jobs, flags, credentials, audit) and `<site>_users` (accounts,
+  sessions, passkeys, TOTP, OIDC identities, API tokens, order personal
+  data). Separate logins: `<site>_owner`/`<site>_app` and
+  `<site>_users_owner`/`<site>_users_app`, each with `CONNECT` on its own
+  database only, made by the same `engine_db::roles::setup` (it already
+  takes the database and both role names). The engine holds two pools; an
+  injection through a content query reaches a login that can't open the
+  user database. PostgreSQL has no cross-database joins, so content keeps
+  a user's id and public display name; everything else is looked up.
+  Migrations carry a target (`site` or `users`); `engine migrate` runs
+  each set as that database's owner; `engine doctor` reports both logins.
+- **Envelope encryption of private fields.** Each user has a random
+  256-bit data key; private profile fields are sealed with it (AEAD, the
+  user id and field name as associated data). The data key is stored only
+  wrapped, once per unlock method, in `user_key_wraps (user, kind, params,
+  wrapped)`:
+  - **password:** a key from Argon2id of the password with its own salt
+    and context (not the login hash, which must never unwrap anything);
+  - **passkey:** the WebAuthn PRF extension's output for that credential
+    (CTAP2 `hmac-secret`), through HKDF; a passkey without PRF adds no
+    wrap;
+  - **recovery code:** a random code shown once, through Argon2id;
+  - **orders:** the fields the shop owner needs to fulfil an order
+    (shipping name, address, phone) are sealed with an order key wrapped
+    to the shop's public key (X25519), so checkout can seal them and only
+    the shop owner, whose private key is wrapped by their own factors,
+    opens them.
+  The unwrapped key lives only for a session: wrapped again with a secret
+  held in the session cookie alone, so a copy of the database without the
+  cookies opens nothing. Changing a password or adding a passkey rewraps
+  the data key; nothing is re-encrypted.
+- **What stays plain:** the login e-mail and display name (mail is sent
+  when the user is not signed in: password reset, notices); they are
+  protected by the separate database and logins instead.
+- **Consequences:** a password reset by e-mail, with no passkey or
+  recovery code, cannot open the old private fields; the user is told and
+  they start empty. Private fields can't be searched or sorted in SQL.
+- **Prior art (old, public):** multiple key slots wrapping one master key
+  (LUKS, 2004–2005); one session key wrapped for several recipients (PGP,
+  1991; RFC 4880); AES key wrap (RFC 3394, 2002); Argon2 (RFC 9106). We
+  avoid server-side escrow of the user's data key and any key recovery
+  that bypasses the user's own factors.
+- **Rejected:** one server key for every user's fields (the credentials
+  design: right for the site's own secrets, but a server compromise would
+  read every user); client-side-only encryption (server-rendered pages,
+  mail and orders need the server to seal and, within a session, open).

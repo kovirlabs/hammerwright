@@ -59,11 +59,27 @@ pub fn db_config(site: &Path) -> Result<Option<DbConfig>> {
 }
 
 pub fn connect(site: &Path) -> Result<Conn> {
+    connect_as(site, false)
+}
+
+/// [`connect`] as the schema's owner (`ENGINE_DATABASE_OWNER_URL`, else the
+/// usual login): for `engine migrate` and its rollback only.
+fn connect_owner(site: &Path) -> Result<Conn> {
+    connect_as(site, true)
+}
+
+fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
     let (cfg, warnings) = builder::load_config(site)?;
     for w in warnings {
         eprintln!("warning: {w}");
     }
-    let dbc = DbConfig::from_site(cfg.database.as_ref())?.with_context(|| {
+    let section = cfg.database.as_ref();
+    let dbc = if owner {
+        DbConfig::owner_from_site(section)?
+    } else {
+        DbConfig::from_site(section)?
+    };
+    let dbc = dbc.with_context(|| {
         format!(
             "this command needs the site's database: set {} or `[database] url` in site.toml",
             engine_db::config::URL_ENV
@@ -295,7 +311,7 @@ impl Conn {
 
 /// `engine migrate`.
 pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
-    let c = connect(site)?;
+    let c = connect_owner(site)?;
     #[cfg(feature = "content")]
     {
         let reg = engine_content::Registry::load(site)?;
@@ -331,6 +347,13 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
         return Ok(());
     }
     let ran = c.rt.block_on(migrate::apply(&c.db, &all))?;
+    // With a login of its own for migrations, the request role may use
+    // every table, including those just made (DECISIONS.md, "Two database
+    // logins").
+    if let Some(app) = request_role(site)? {
+        c.rt.block_on(engine_db::roles::grant(&c.db, &app))
+            .with_context(|| format!("granting the request role {app} its rows"))?;
+    }
     // Secrets the engine keeps in the database are made here, once, so a
     // build or a server start never has to write (and wait for a sync).
     #[cfg(feature = "forms")]
@@ -362,10 +385,42 @@ pub enum MigrateCmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// Print the SQL a PostgreSQL superuser runs once to give a site two
+    /// logins: `<name>_owner`, which owns the schema and runs migrations
+    /// (ENGINE_DATABASE_OWNER_URL), and `<name>_app`, which reads and
+    /// writes rows and nothing else (ENGINE_DATABASE_URL). Changes nothing.
+    Roles {
+        /// The site's database name (and the roles' prefix).
+        #[arg(long)]
+        name: String,
+    },
+}
+
+/// The request role's name, when migrations run as another login.
+fn request_role(site: &Path) -> Result<Option<String>> {
+    let (cfg, _) = builder::load_config(site)?;
+    let section = cfg.database.as_ref();
+    let (Some(app), Some(owner)) = (
+        DbConfig::from_site(section)?,
+        DbConfig::owner_from_site(section)?,
+    ) else {
+        return Ok(None);
+    };
+    let (app, owner) = (
+        engine_db::roles::url_user(&app.url),
+        engine_db::roles::url_user(&owner.url),
+    );
+    Ok(app.filter(|a| Some(a) != owner.as_ref()))
+}
+
+/// `engine migrate roles`: the SQL that makes a site's two logins.
+pub fn roles_cmd(name: &str) -> Result<()> {
+    print!("{}", engine_db::roles::setup_script(name)?);
+    Ok(())
 }
 
 pub fn rollback_cmd(site: &Path, to: Option<String>) -> Result<()> {
-    let c = connect(site)?;
+    let c = connect_owner(site)?;
     let all = migrations_for(site)?;
     let undone =
         c.rt.block_on(migrate::rollback(&c.db, &all, to.as_deref()))?;

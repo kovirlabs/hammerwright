@@ -21,6 +21,20 @@ change are in [DECISIONS.md](DECISIONS.md).
     line with the request id, site and compartment; URL passwords hidden;
     an `ErrorReporter` hook (`engine_cli::log::add_reporter`).
   - The health report hides passwords in the reasons it quotes.
+  - **Two database logins:** migrations run as the schema's owner
+    (`ENGINE_DATABASE_OWNER_URL` or `[database] owner_url`, read only by
+    `engine migrate`); requests, jobs and other commands run as a role that
+    may read and write rows and nothing else. `engine migrate roles --name
+    <site>` prints the SQL for both; `engine migrate` grants the request
+    role its tables; `engine doctor` lists any extra right the request
+    login has.
+  - **Many sites on one host,** kept apart: a Unix user per site, the
+    other sites' folders and secrets hidden by the systemd units, other
+    users' processes hidden, no login able to open another site's database,
+    and a `hammerwright-migrate@` unit that alone holds the owner login
+    (docs: "Many sites on one host").
+  - **OpenAPI:** `GET /api/v1/openapi.json`, made from the same table as
+    the API's routes.
 - Internationalisation (docs: "Languages"):
   - **Message catalogues** in Fluent syntax for the engine's own text and
     for a site's (`locales/<tag>.ftl`), with plurals; `t()` in templates.

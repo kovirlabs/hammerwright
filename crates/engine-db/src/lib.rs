@@ -13,6 +13,7 @@
 pub mod config;
 pub mod health;
 pub mod migrate;
+pub mod roles;
 #[doc(hidden)]
 pub mod share;
 pub mod sleep;

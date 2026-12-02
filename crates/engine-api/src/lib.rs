@@ -22,9 +22,13 @@
 //!   client address for requests with a bad token; 429 with `Retry-After`.
 //!   Counted in memory per process.
 //!
+//! * **OpenAPI:** `GET /api/v1/openapi.json` (no token), made from the
+//!   same table as the routes ([`openapi`]).
+//!
 //! Cookies are not accepted (no CSRF exposure) and no CORS headers are sent.
 
 pub mod limit;
+pub mod openapi;
 pub mod sql;
 pub mod tokens;
 pub mod web;
