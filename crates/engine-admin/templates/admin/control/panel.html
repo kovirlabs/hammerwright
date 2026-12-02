@@ -91,6 +91,28 @@
 {% if hold %}{{ lever(csrf, "hold", {"on": "off"}, "Release the hold", "apply") }}{% else %}{{ lever(csrf, "hold", {"on": "on"}, "Hold automatic recovery", "apply") }}{% endif %}</p>
 </section>
 
+<section aria-labelledby="h-flags">
+<h2 id="h-flags">{{ t("control-feature-flags") }}</h2>
+<p>{{ t("control-feature-flags-help") }}</p>
+{% if flags %}<ul class="flags">
+{% for f in flags %}<li><strong>{{ f.name }}</strong>: {% if f.on %}{{ t("control-flag-is-on") }}{% else %}{{ t("control-flag-is-off") }}{% endif %}
+<form method="post" action="/admin/control/flag/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="name" value="{{ f.name }}">
+<input type="hidden" name="on" value="{% if f.on %}off{% else %}on{% endif %}">
+<button>{% if f.on %}{{ t("control-flag-turn-off") }}{% else %}{{ t("control-flag-turn-on") }}{% endif %}</button>
+</form></li>
+{% endfor %}</ul>
+{% else %}<p>{{ t("control-no-flags-yet") }}</p>{% endif %}
+<form method="post" action="/admin/control/flag/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="on" value="on">
+<label for="flag-name">{{ t("control-new-flag") }}</label>
+<input id="flag-name" name="name" required maxlength="64" pattern="[a-z0-9][a-z0-9_.\-]{0,63}" autocomplete="off">
+<button>{{ t("control-flag-turn-on") }}</button>
+</form>
+</section>
+
 <section aria-labelledby="h-gauges">
 <h2 id="h-gauges">{{ t("control-gauges") }}</h2>
 <dl class="readings">

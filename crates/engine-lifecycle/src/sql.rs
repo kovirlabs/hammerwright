@@ -32,6 +32,15 @@ engine_db::statements! {
           AND ($9::text IS NULL OR batch = $9)
         ORDER BY id DESC LIMIT $10 OFFSET $11";
     PRUNE_AUDIT = "DELETE FROM engine_audit WHERE at < now() - make_interval(days => $1::int)";
+    LIST_CREDENTIALS = "SELECT name, sealed, updated_at FROM engine_credentials ORDER BY name";
+    PUT_CREDENTIAL = "INSERT INTO engine_credentials (name, sealed) VALUES ($1, $2)
+        ON CONFLICT (name) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()";
+    DELETE_CREDENTIAL = "DELETE FROM engine_credentials WHERE name = $1";
+    LIST_FLAGS = "SELECT name, enabled, updated_at FROM engine_flags ORDER BY name";
+    SET_FLAG = "INSERT INTO engine_flags (name, enabled) VALUES ($1, $2)
+        ON CONFLICT (name) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()
+        RETURNING (xmax = 0) AS created";
+    DELETE_FLAG = "DELETE FROM engine_flags WHERE name = $1";
     COLUMNS = "SELECT column_name::text FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position";
 }

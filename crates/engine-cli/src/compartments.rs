@@ -171,8 +171,21 @@ pub(crate) fn health(reg: &Registry) -> (Json, bool) {
     let all_up = snapshot
         .iter()
         .all(|s| s.state == engine_core::compartments::State::Up);
+    let mut compartments = serde_json::to_value(&snapshot).unwrap_or_default();
+    // No secrets in the report: a reason quoting a connection URL shows it
+    // without its password.
+    if let Some(list) = compartments.as_array_mut() {
+        for c in list {
+            if let Some(r) = c.get_mut("reason")
+                && let Some(text) = r.as_str()
+                && let std::borrow::Cow::Owned(clean) = engine_core::log::scrub(text)
+            {
+                *r = Json::String(clean);
+            }
+        }
+    }
     let body = json!({
-        "compartments": snapshot,
+        "compartments": compartments,
         "shedding": reg.pressure(),
     });
     (body, all_up)
@@ -195,7 +208,7 @@ pub(crate) fn health_text(reg: &Registry, db_up: bool, detail: bool) -> String {
     for s in reg.snapshot() {
         out.push_str(&format!("{}: {}", s.name, s.state.name()));
         if let Some(r) = &s.reason {
-            out.push_str(&format!(" ({r})"));
+            out.push_str(&format!(" ({})", engine_core::log::scrub(r)));
         }
         out.push('\n');
     }

@@ -24,8 +24,11 @@
 //! its audit row.
 
 pub mod audit;
+pub mod credentials;
+pub mod flags;
 pub mod model;
 pub mod rules;
+pub mod sitekey;
 pub mod sql;
 
 use std::future::Future;
@@ -52,6 +55,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "lifecycle/0003_locale",
             include_str!("../migrations/0003_locale.sql"),
+        ),
+        Migration::new(
+            "lifecycle/0004_ops",
+            include_str!("../migrations/0004_ops.sql"),
         ),
     ]
 }

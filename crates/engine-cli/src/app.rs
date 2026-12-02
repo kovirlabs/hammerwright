@@ -1199,6 +1199,8 @@ mod server_side {
 
     struct Inner {
         db: Db,
+        flags: engine_lifecycle::flags::Flags,
+        credentials: engine_lifecycle::credentials::Credentials,
         site: std::path::PathBuf,
         public_url: String,
         current: CurrentRenderer,
@@ -1218,6 +1220,8 @@ mod server_side {
     /// The parts `serve` builds a [`Context`] from.
     pub(crate) struct ContextParts {
         pub db: Db,
+        pub flags: engine_lifecycle::flags::Flags,
+        pub credentials: engine_lifecycle::credentials::Credentials,
         pub site: std::path::PathBuf,
         pub public_url: String,
         pub current: CurrentRenderer,
@@ -1242,6 +1246,8 @@ mod server_side {
                 #[cfg(feature = "jobs")]
                 jobs: engine_jobs::Jobs::new(p.db.clone()),
                 db: p.db,
+                flags: p.flags,
+                credentials: p.credentials,
                 site: p.site,
                 public_url: p.public_url,
                 current: p.current,
@@ -1270,6 +1276,19 @@ mod server_side {
         /// The site folder.
         pub fn site(&self) -> &Path {
             &self.0.site
+        }
+
+        /// The site's feature flags (`engine flags`, the control panel):
+        /// `cx.flags().is_on("new-checkout")` reads memory, no query.
+        pub fn flags(&self) -> &engine_lifecycle::flags::Flags {
+            &self.0.flags
+        }
+
+        /// The site's credentials (`engine credentials edit`), decrypted at
+        /// start: `cx.credentials().get("stripe.key")`. Values print as
+        /// `***`; `expose()` hands one to the service it is for.
+        pub fn credentials(&self) -> &engine_lifecycle::credentials::Credentials {
+            &self.0.credentials
         }
 
         /// The site's public address (`ENGINE_PUBLIC_URL`, else `[site]

@@ -17,6 +17,8 @@ oidc = ["dep:reqwest", "dep:ring", "engine-core/oidc"]
 [dependencies]
 engine-core = { workspace = true, features = ["auth"] }
 engine-db.workspace = true
+# The site key lives with the database layer (credentials use it too).
+engine-lifecycle.workspace = true
 anyhow.workspace = true
 argon2 = "0.5"
 axum = { workspace = true, features = ["form", "query"] }

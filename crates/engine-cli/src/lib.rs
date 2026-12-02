@@ -12,6 +12,8 @@
 
 pub mod app;
 pub use app::App;
+/// Structured logs and the error-reporting hook (`log::add_reporter`).
+pub use engine_core::log;
 
 // The engine's crates and the libraries its API is made of, at the versions
 // this engine uses, for site crates.
@@ -120,6 +122,15 @@ mod life;
 #[cfg(feature = "media")]
 mod media;
 mod new;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod ops;
 mod pagefind;
 #[cfg(feature = "payments")]
 mod payments;
@@ -432,6 +443,33 @@ enum Cmd {
     Audit {
         #[command(subcommand)]
         cmd: db::AuditCmd,
+    },
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    /// The site's credentials (API keys, passwords for outside services),
+    /// encrypted with the site key: `edit`, `show`, `set`, `remove`.
+    Credentials {
+        #[command(subcommand)]
+        cmd: ops::CredentialsCmd,
+    },
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    /// Feature flags: `list`, `on`, `off`, `delete` (each change audited).
+    Flags {
+        #[command(subcommand)]
+        cmd: ops::FlagsCmd,
     },
     /// A SQL and content shell on the site's database: SQL with tables and
     /// timing, `\content` commands through the admin's store, an app
@@ -836,6 +874,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
             None => db::migrate_cmd(&site.site, status)?,
             Some(db::MigrateCmd::Rollback { site, to }) => db::rollback_cmd(&site.site, to)?,
         },
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Credentials { cmd } => ops::credentials_cmd(cmd)?,
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Flags { cmd } => ops::flags_cmd(cmd)?,
         #[cfg(any(
             feature = "content",
             feature = "auth",

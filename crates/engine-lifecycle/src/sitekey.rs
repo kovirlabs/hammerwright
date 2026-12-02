@@ -1,4 +1,4 @@
-//! The site key: encrypts TOTP secrets at rest.
+//! The site key: encrypts TOTP secrets and the site's credentials at rest.
 //!
 //! Two-factor secrets are as sensitive as passwords but, unlike passwords,
 //! cannot be hashed: the server needs them to check codes. They are stored
@@ -12,9 +12,9 @@
 //! into the cipher key with HMAC-SHA256 under a fixed label, so any long
 //! random string works.
 //!
-//! Stored form: `v1:` + base64(nonce ‖ ciphertext ‖ tag), with the account
-//! id as associated data, so a secret copied onto another account's row
-//! does not decrypt. Secrets stored before v0.4 (plain base32) are still
+//! Stored form: `v1:` + base64(nonce ‖ ciphertext ‖ tag), with the row's
+//! identity as associated data (the account id for a TOTP secret, the name
+//! for a credential), so a value copied onto another row does not decrypt. Secrets stored before v0.4 (plain base32) are still
 //! read, and are encrypted when `engine serve` starts with a key.
 
 use anyhow::{Context, Result, bail};
@@ -24,8 +24,6 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-
-use crate::secret;
 
 /// Environment variable holding the site key.
 pub const KEY_ENV: &str = "ENGINE_SECRET_KEY";
@@ -85,25 +83,37 @@ impl SiteKey {
 
     /// Encrypt a TOTP secret for account `user_id`.
     pub fn seal(&self, user_id: i64, plain: &str) -> Result<String> {
-        let nonce = secret::random_bytes(12);
-        let aad = aad(user_id);
+        self.seal_bound(&aad(user_id), plain)
+    }
+
+    /// Decrypt what [`Self::seal`] made for the same account.
+    pub fn open(&self, user_id: i64, stored: &str) -> Result<String> {
+        self.open_bound(&aad(user_id), stored)
+    }
+
+    /// Encrypt `plain`, bound to `aad` (what the value belongs to: opening
+    /// it needs the same bytes).
+    pub fn seal_bound(&self, aad: &[u8], plain: &str) -> Result<String> {
+        let mut nonce = vec![0u8; 12];
+        getrandom::getrandom(&mut nonce)
+            .map_err(|e| anyhow::anyhow!("the system's random source: {e}"))?;
         let ct = self
             .cipher()
             .encrypt(
                 Nonce::from_slice(&nonce),
                 Payload {
                     msg: plain.as_bytes(),
-                    aad: &aad,
+                    aad,
                 },
             )
-            .map_err(|_| anyhow::anyhow!("encrypting a TOTP secret failed"))?;
+            .map_err(|_| anyhow::anyhow!("encrypting a secret failed"))?;
         let mut out = nonce;
         out.extend_from_slice(&ct);
         Ok(format!("{PREFIX}{}", STANDARD_NO_PAD.encode(out)))
     }
 
-    /// Decrypt what [`Self::seal`] made for the same account.
-    pub fn open(&self, user_id: i64, stored: &str) -> Result<String> {
+    /// Decrypt what [`Self::seal_bound`] made for the same `aad`.
+    pub fn open_bound(&self, aad: &[u8], stored: &str) -> Result<String> {
         let raw = stored
             .strip_prefix(PREFIX)
             .context("not an encrypted secret")?;
@@ -114,13 +124,12 @@ impl SiteKey {
             bail!("encrypted secret is too short");
         }
         let (nonce, ct) = bytes.split_at(12);
-        let aad = aad(user_id);
         let plain = self
             .cipher()
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: &aad })
+            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
             .map_err(|_| {
                 anyhow::anyhow!(
-                    "a TOTP secret does not decrypt with this site key (was the key changed?)"
+                    "a secret does not decrypt with this site key (was the key changed?)"
                 )
             })?;
         String::from_utf8(plain).context("decrypted secret is not text")

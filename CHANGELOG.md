@@ -9,6 +9,18 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- Agency operations (docs: "Agency operations"):
+  - **Encrypted credentials** per site: `engine credentials edit`, `show`,
+    `set` and `remove`; sealed with the site key, decrypted once at start,
+    read by site code through `Context::credentials()`; never printed.
+  - **Feature flags** per site: `engine flags list|on|off|delete`, a
+    "Feature flags" section in the control room, an audit entry for every
+    change, and `Context::flags().is_on(..)` reading memory, not the
+    database.
+  - **Structured logs:** `ENGINE_LOG_FORMAT=json` for one JSON object per
+    line with the request id, site and compartment; URL passwords hidden;
+    an `ErrorReporter` hook (`engine_cli::log::add_reporter`).
+  - The health report hides passwords in the reasons it quotes.
 - Internationalisation (docs: "Languages"):
   - **Message catalogues** in Fluent syntax for the engine's own text and
     for a site's (`locales/<tag>.ftl`), with plurals; `t()` in templates.

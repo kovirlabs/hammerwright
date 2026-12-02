@@ -246,7 +246,11 @@ impl RequestMode {
         {
             // A page that made no query: the fault reaches it at its
             // boundary, as the error it would have hit.
-            resp = Some(failed(&path, anyhow::anyhow!("an injected database fault")));
+            resp = Some(failed(
+                &path,
+                None,
+                anyhow::anyhow!("an injected database fault"),
+            ));
         }
         let outcome = match &resp {
             None => Outcome::Neutral,
@@ -315,7 +319,11 @@ impl RequestMode {
         let rr = r.clone();
         let waited = std::time::Instant::now();
         let Ok(_permit) = self.renders.acquire().await else {
-            return Some(failed(&req.path, anyhow::anyhow!("shutting down")));
+            return Some(failed(
+                &req.path,
+                xrid(&req.headers),
+                anyhow::anyhow!("shutting down"),
+            ));
         };
         note_wait(waited);
         #[cfg(all(feature = "fault-injection", debug_assertions))]
@@ -405,11 +413,18 @@ impl RequestMode {
             // By the error's chain: the health flag alone is not enough,
             // the database can be back by the time the render has failed.
             Ok(Outcome::Page(Err(e), _)) if unavailable_cause(&e, self.db.health().is_down()) => {
-                eprintln!("request render {}: {e:#}", req.path);
+                engine_core::log::request_error(
+                    xrid(&req.headers),
+                    &format!("request render {}: {e:#}", req.path),
+                );
                 self.unavailable(&req.path)
             }
-            Ok(Outcome::Page(Err(e), _)) => Some(failed(&req.path, e)),
-            Err(e) => Some(failed(&req.path, anyhow::anyhow!("{e}"))),
+            Ok(Outcome::Page(Err(e), _)) => Some(failed(&req.path, xrid(&req.headers), e)),
+            Err(e) => Some(failed(
+                &req.path,
+                xrid(&req.headers),
+                anyhow::anyhow!("{e}"),
+            )),
         }
     }
 
@@ -692,8 +707,13 @@ fn note_wait(since: std::time::Instant) {
     }
 }
 
-fn failed(path: &str, e: anyhow::Error) -> Response {
-    eprintln!("request render {path}: {e:#}");
+/// The request's `x-request-id` header, for its log lines.
+fn xrid(h: &axum::http::HeaderMap) -> Option<&str> {
+    h.get("x-request-id").and_then(|v| v.to_str().ok())
+}
+
+fn failed(path: &str, rid: Option<&str>, e: anyhow::Error) -> Response {
+    engine_core::log::request_error(rid, &format!("request render {path}: {e:#}"));
     let note = FailureNote(format!("{e:#}"));
     let mut r = (
         StatusCode::INTERNAL_SERVER_ERROR,

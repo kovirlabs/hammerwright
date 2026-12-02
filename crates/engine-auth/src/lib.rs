@@ -44,7 +44,7 @@ pub mod password;
 pub mod roles;
 pub mod secret;
 pub mod site;
-pub mod sitekey;
+pub use engine_lifecycle::sitekey;
 pub mod sql;
 pub mod totp;
 pub mod web;

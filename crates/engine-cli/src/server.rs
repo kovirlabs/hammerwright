@@ -82,6 +82,12 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         return Ok(false);
     }
     let (cfg, _) = builder::load_config(&site)?;
+    // Log lines carry the site (its folder name) and, with
+    // ENGINE_LOG_FORMAT=json, are one JSON object each.
+    engine_core::log::init(
+        engine_core::log::Format::from_env(),
+        site.file_name().map(|n| n.to_string_lossy().into_owned()),
+    );
     let ServeOptions { workers, dev } = opts;
     let command = if dev.is_some() {
         "engine dev"
@@ -651,6 +657,24 @@ pub(crate) struct Wired {
     pub form_spool: Option<Arc<engine_forms::spool::Spool>>,
 }
 
+/// Reload the feature flags every [`engine_lifecycle::flags::REFRESH`]
+/// (a change made by another process); not while the database sleeps or
+/// is down.
+async fn refresh_flags(flags: engine_lifecycle::flags::Flags, db: engine_db::Db) {
+    let mut tick = tokio::time::interval(engine_lifecycle::flags::REFRESH);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        if db.health().is_asleep() || db.health().is_down() {
+            continue;
+        }
+        if let Err(e) = flags.reload(&db).await {
+            engine_core::log::warn(&format!("feature flags: reloading: {e:#}"));
+        }
+    }
+}
+
 /// Every compiled feature's routes, render hooks and parts for a site whose
 /// database is reachable and migrated: what `serve` answers with once it
 /// started, and what the test client drives in-process. Blocks on `rt` for
@@ -842,10 +866,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .await;
                 let unavailable = || cm::unavailable_response(C, Duration::from_secs(5), false);
                 let Ok(ran) = ran else {
-                    eprintln!(
+                    engine_core::log::error(&format!(
                         "render on miss {shown}: timed out after {:.1} s",
                         deadline.as_secs_f64()
-                    );
+                    ));
                     ticket.finish(cm::Outcome::Failure(format!(
                         "rendering {shown} on a miss timed out after {:.1} s",
                         deadline.as_secs_f64()
@@ -867,17 +891,17 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                         Ok(found)
                     }
                     Ok(Err(e)) if engine_db::health::is_unavailable_any(&e) => {
-                        eprintln!("render on miss {shown}: {e:#}");
+                        engine_core::log::warn(&format!("render on miss {shown}: {e:#}"));
                         ticket.finish(cm::Outcome::Neutral);
                         Ok(false)
                     }
                     Ok(Err(e)) => {
-                        eprintln!("render on miss {shown}: {e:#}");
+                        engine_core::log::error(&format!("render on miss {shown}: {e:#}"));
                         ticket.finish(cm::Outcome::Failure(format!("{e:#}")));
                         Err(unavailable())
                     }
                     Err(e) => {
-                        eprintln!("render on miss {shown}: {e}");
+                        engine_core::log::error(&format!("render on miss {shown}: {e}"));
                         ticket.finish(cm::Outcome::Failure(format!("{e}")));
                         Err(unavailable())
                     }
@@ -954,9 +978,26 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // when the hosting admin says so.
     #[cfg(feature = "realtime")]
     let live = engine_realtime::Hub::from_limits();
+    // Feature flags, read from memory by run-time code and reloaded in
+    // the background; the credentials, decrypted once (DECISIONS.md,
+    // "Agency operations"). Credentials the key cannot open stop the start.
+    let flags = rt.block_on(engine_lifecycle::flags::Flags::load(&db))?;
+    background.push(rt.spawn(refresh_flags(flags.clone(), db.clone())));
+    let credentials = {
+        let key = crate::ops::site_key(&site)?;
+        rt.block_on(engine_lifecycle::credentials::Credentials::load(
+            &db,
+            key.as_ref(),
+        ))?
+    };
+    if !credentials.is_empty() {
+        say!("Credentials: {} loaded.", credentials.len());
+    }
     // What the site crate's handlers and hooks get (App::route...).
     let app_cx = crate::app::Context::new(crate::app::ContextParts {
         db: db.clone(),
+        flags: flags.clone(),
+        credentials,
         site: site.clone(),
         public_url: public_url.clone(),
         current: current.clone(),
@@ -1091,6 +1132,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 #[cfg(feature = "realtime")]
                 live: Some(live.clone()),
                 cdn: cfg.cache.cdn.clone(),
+                flags: flags.clone(),
             })?;
             app = app.merge(crate::control::panel::router(c.clone()));
             config.gate = Some(c.gate().clone());

@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 679
+[ar] 687
 account-profile
 add-to-cart
 admin-301-moved-for-good
@@ -445,6 +445,12 @@ control-each-compartment-s-share-of-the-pool
 control-each-feature-that-can-fail-on-its
 control-editing
 control-engine-admin-break-glass
+control-feature-flags
+control-feature-flags-help
+control-flag-is-off
+control-flag-is-on
+control-flag-turn-off
+control-flag-turn-on
 control-for-the-site-s-operators
 control-gauges
 control-job-queue
@@ -452,6 +458,8 @@ control-level
 control-memory
 control-mode
 control-needs-a-second-operator
+control-new-flag
+control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
@@ -683,7 +691,7 @@ your-name
 your-orders
 your-profile
 
-[es] 419
+[es] 427
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -1023,6 +1031,12 @@ control-each-compartment-s-share-of-the-pool
 control-each-feature-that-can-fail-on-its
 control-editing
 control-engine-admin-break-glass
+control-feature-flags
+control-feature-flags-help
+control-flag-is-off
+control-flag-is-on
+control-flag-turn-off
+control-flag-turn-on
 control-for-the-site-s-operators
 control-gauges
 control-job-queue
@@ -1030,6 +1044,8 @@ control-level
 control-memory
 control-mode
 control-needs-a-second-operator
+control-new-flag
+control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
@@ -1104,7 +1120,7 @@ update
 view-cart
 your-orders
 
-[fr] 419
+[fr] 427
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -1444,6 +1460,12 @@ control-each-compartment-s-share-of-the-pool
 control-each-feature-that-can-fail-on-its
 control-editing
 control-engine-admin-break-glass
+control-feature-flags
+control-feature-flags-help
+control-flag-is-off
+control-flag-is-on
+control-flag-turn-off
+control-flag-turn-on
 control-for-the-site-s-operators
 control-gauges
 control-job-queue
@@ -1451,6 +1473,8 @@ control-level
 control-memory
 control-mode
 control-needs-a-second-operator
+control-new-flag
+control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
@@ -1525,7 +1549,7 @@ update
 view-cart
 your-orders
 
-[pt] 419
+[pt] 427
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -1865,6 +1889,12 @@ control-each-compartment-s-share-of-the-pool
 control-each-feature-that-can-fail-on-its
 control-editing
 control-engine-admin-break-glass
+control-feature-flags
+control-feature-flags-help
+control-flag-is-off
+control-flag-is-on
+control-flag-turn-off
+control-flag-turn-on
 control-for-the-site-s-operators
 control-gauges
 control-job-queue
@@ -1872,6 +1902,8 @@ control-level
 control-memory
 control-mode
 control-needs-a-second-operator
+control-new-flag
+control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
@@ -1946,7 +1978,7 @@ update
 view-cart
 your-orders
 
-[zh-Hans] 419
+[zh-Hans] 427
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -2286,6 +2318,12 @@ control-each-compartment-s-share-of-the-pool
 control-each-feature-that-can-fail-on-its
 control-editing
 control-engine-admin-break-glass
+control-feature-flags
+control-feature-flags-help
+control-flag-is-off
+control-flag-is-on
+control-flag-turn-off
+control-flag-turn-on
 control-for-the-site-s-operators
 control-gauges
 control-job-queue
@@ -2293,6 +2331,8 @@ control-level
 control-memory
 control-mode
 control-needs-a-second-operator
+control-new-flag
+control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link

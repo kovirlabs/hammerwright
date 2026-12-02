@@ -402,6 +402,8 @@ pub struct Parts {
     #[cfg(feature = "realtime")]
     pub live: Option<engine_realtime::Hub>,
     pub cdn: engine_core::cdn::CdnConfig,
+    /// The server's feature flags (the same cache run-time code reads).
+    pub flags: engine_lifecycle::flags::Flags,
 }
 
 /// The control room of one server.
@@ -414,6 +416,7 @@ pub struct ControlRoom {
     pub(crate) reg: Arc<Registry>,
     pub(crate) gate: Arc<Gate>,
     db: Db,
+    pub(crate) flags: engine_lifecycle::flags::Flags,
     reserved: OnceLock<Db>,
     pub(crate) secure_cookie: bool,
     #[cfg(feature = "auth")]
@@ -489,6 +492,7 @@ impl ControlRoom {
             reg: p.reg,
             gate,
             db: p.db,
+            flags: p.flags,
             reserved: OnceLock::new(),
             secure_cookie: p.secure_cookie,
             #[cfg(feature = "auth")]

@@ -43,6 +43,7 @@ pub fn router(c: Arc<ControlRoom>) -> Router {
             get(break_glass_page).post(break_glass_post),
         )
         .route("/admin/control/lever/", post(lever))
+        .route("/admin/control/flag/", post(flag))
         .route("/admin/control/approve/", post(approve))
         .route("/admin/control/logout/", post(logout))
         .route("/admin/control/readings.json", get(readings_json))
@@ -594,6 +595,17 @@ fn render_panel(
         })
         .collect();
     let live = cfg!(feature = "realtime");
+    let mut flags: Vec<(String, bool)> = c
+        .flags
+        .snapshot()
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    flags.sort();
+    let flags: Vec<_> = flags
+        .into_iter()
+        .map(|(name, on)| context! { name, on })
+        .collect();
     let purge = c.preview(&Lever::PurgeCdn, None);
     let rollback = c.preview(&Lever::Rollback, None);
     c.ui.page(
@@ -627,6 +639,7 @@ fn render_panel(
             rollback_why => rollback.effect,
             break_glass_used => rd.break_glass.used,
             live,
+            flags,
         },
     )
 }
@@ -755,6 +768,31 @@ async fn lever(
     match c.request(&by, &l).await {
         Ok(m) => see_other(&format!("/admin/control/?notice={}", url_encode(&m))),
         Err(e) => see_other(&format!("/admin/control/?error={}", url_encode(&e))),
+    }
+}
+
+/// Turn a feature flag on or off (DECISIONS.md, "Agency operations"):
+/// a signed-in operator, audited with the operator's name; no re-check, a
+/// flag is the site's own switch, not a lever on the server.
+async fn flag(State(c): C, headers: HeaderMap, Form(form): Form<FormData>) -> Response {
+    let Some(s) = session_of(&c, &headers) else {
+        return see_other("/admin/control/login/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return engine_auth::web::forbidden_csrf(&c.ui);
+    }
+    let name = form.get("name").unwrap_or("").trim().to_string();
+    let on = form.get("on") == Some("on");
+    let actor = s.op.actor().with_request(request_id(&headers));
+    match c.flags.set(&c.db, &actor, &name, on).await {
+        Ok(()) => see_other(&format!(
+            "/admin/control/?notice={}",
+            url_encode(&format!("{name} is {}", if on { "on" } else { "off" }))
+        )),
+        Err(e) => see_other(&format!(
+            "/admin/control/?error={}",
+            url_encode(&format!("{e:#}"))
+        )),
     }
 }
 

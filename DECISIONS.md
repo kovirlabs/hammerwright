@@ -5834,3 +5834,44 @@ The owner: the admin sign-in and admin panel "are like the space capsule". They 
 ### Names and vocabulary: forged in a flight-grade craft (owner, 2026-11-29)
 
 The owner considered a space-themed name and decided to keep Hammerwright, with the space idea in the vocabulary instead. Hammerwright is "the place the web is forged, but it's done in a spaceship Ingotyard". The product is durable, and it is forged with and within a highly resilient and predictable craft. The spec's "Names and vocabulary" section sets the rule: forge words for making, flight words for running and safety, used only where the analogy is exact, each with its plain meaning first. Reasons for not renaming: crowded space names (Rocket, Apollo, Gemini, Artemis, Astro's "Houston"); a third rename after the repo and crates.io changes; and the reputation comes from behaviour, not the name.
+
+### Agency operations: credentials, flags, health, logs (v0.9, 2026-12-02)
+- **Credentials:** a table per site database, `engine_credentials`, one row
+  per name, each value sealed with the site key (the TOTP key:
+  `ENGINE_SECRET_KEY` or `[auth] secret_key_file`) and bound to its name
+  as associated data. `SiteKey` moved from engine-auth to engine-lifecycle
+  (re-exported) so sites without accounts can keep credentials; the key
+  derivation is unchanged, so stored TOTP secrets still open. Decrypted
+  once at start into memory (`Context::credentials`); a value prints as
+  `***`. A start with credentials it cannot open fails (like TOTP without
+  a key). `engine credentials edit` uses `$EDITOR` on a 0600 file in a 0700
+  folder (`$XDG_RUNTIME_DIR` first), removed afterwards.
+- **Rejected:** an encrypted file in the site folder (Rails style): one
+  install hosts many sites from their databases, and containers often have
+  a read-only site folder; a second key just for credentials (one more
+  secret to rotate, with no gain: the associated data separates the uses).
+- **Feature flags:** `engine_flags` (name, on/off). Read through an
+  in-memory map behind a `RwLock` (no query per request); loaded at start,
+  reloaded every 15 s by a background task (skipped while the database
+  sleeps or is down). A change in the control room updates that process's
+  map at once. Each change and its audit entry (`flag.on`, `flag.off`,
+  `flag.delete`, object type `flag`) are one transaction.
+- **Rejected for flags:** `LISTEN` for instant reloads (a third held
+  connection per process, and it would keep a sleeping database awake, for
+  switches that change a few times a day); per-request reads (a query per
+  request); percentage rollouts and per-user targeting (later, if asked:
+  a flag is a site's switch for now).
+- **Health:** the per-compartment endpoint already existed (v0.8); its
+  reasons now pass through `log::scrub`, which hides URL passwords.
+- **Structured logs:** `engine_core::log`, one event shape (time, level,
+  message, request id, site, compartment), written as text or, with
+  `ENGINE_LOG_FORMAT=json`, as one JSON object per line. One code path:
+  the format is only how the same event is printed. The request id is the
+  `X-Request-Id` header when sane, else made up when a line is written, so
+  a request that logs nothing pays nothing. Errors go to every
+  `ErrorReporter` installed (`engine_cli::log::add_reporter`); the engine
+  ships no outside sink. Request render failures use it now; the other
+  `eprintln!` lines move over as their code is touched.
+- **Rejected:** the `tracing` stack (spans, subscribers and a dependency
+  tree for what one small module does; spans can come later if profiling
+  needs them).

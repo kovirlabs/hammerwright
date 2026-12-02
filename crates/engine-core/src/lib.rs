@@ -35,6 +35,7 @@ pub mod fragments;
 pub mod host;
 pub mod i18n;
 pub mod limits;
+pub mod log;
 pub mod memory;
 pub mod precompress;
 pub mod redirects;
