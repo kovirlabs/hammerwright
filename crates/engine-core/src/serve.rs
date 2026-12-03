@@ -818,6 +818,20 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
             }
             not_found(&st, req.headers()).await
         }
+        // A hidden path that is a probe (`/.env`, `/.git/config`) marks the
+        // client and gets the same 404 as any other miss: a refusal that
+        // reads differently would tell the scanner what is there.
+        Resolved::Forbidden
+            if st
+                .defense
+                .as_ref()
+                .is_some_and(|d| d.impossible(&path).is_some()) =>
+        {
+            if let Some(d) = &st.defense {
+                d.miss(&req);
+            }
+            not_found(&st, req.headers()).await
+        }
         Resolved::Forbidden => (StatusCode::FORBIDDEN, "Forbidden\n").into_response(),
     }
 }
@@ -1468,8 +1482,20 @@ mod tests {
         // Published files are still served to a marked client.
         let home = get("/", Method::GET).await.unwrap();
         assert_eq!(home.status(), StatusCode::OK);
+        // Hidden paths that are probes look like any other miss (not the
+        // 403 of a hidden file) and count as probes; other hidden paths
+        // are still refused as before.
+        for p in ["/.env", "/.git/config"] {
+            let r = get(p, Method::GET).await.unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{p}");
+            let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            assert_eq!(&body[..], b"<p>missing</p>", "{p}");
+        }
+        assert_eq!(renders.load(Ordering::Relaxed), 1, "no render for a probe");
+        let hidden = get("/.engine-manifest.json", Method::GET).await.unwrap();
+        assert_eq!(hidden.status(), StatusCode::FORBIDDEN);
         let c = defense.counts();
-        assert_eq!((c.typos, c.probes, c.bans), (1, 2, 1));
+        assert_eq!((c.typos, c.probes, c.bans), (1, 4, 1));
     }
 
     #[tokio::test(flavor = "multi_thread")]

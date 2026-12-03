@@ -33,6 +33,15 @@
 	}
 }
 
+# The refusal of a client on the reflex list: the site's 404 page, as the
+# engine answers any other miss (uniform refusals).
+(hammerwright_refuse) {
+	rewrite * /404.html
+	file_server {
+		status 404
+	}
+}
+
 (hammerwright_site) {
 	root * /srv/site/{$OUTPUT:public}
 
@@ -46,12 +55,35 @@
 		}
 	}
 
+	# The closed world's reflex list (DECISIONS.md, "Closed-world routing
+	# and the fake-crawler check"): after a probe for software the site
+	# doesn't run (/wp-login.php, /.env), the engine writes a marker named
+	# after the client's address into .engine/reflex/ for a short ban, and
+	# removes it when the ban ends. That client's next misses get the
+	# site's 404 page from here, without waking the engine. Only misses:
+	# published files and the engine's routes stay reachable, so
+	# neighbours behind the same address lose nothing. {client_ip} is the
+	# peer unless `trusted_proxies` names a proxy in front of Caddy.
+	@reflex file {
+		root /srv/site/.engine/reflex
+		try_files /{client_ip}
+	}
+
 	# Dotfiles (.engine-manifest.json, temp files of atomic writes) are never
-	# served. A `handle` of its own: `handle` blocks run before `respond` in
+	# served from here. The engine answers them: it refuses hidden files,
+	# serves published /.well-known/ files, and treats a probe (/.env,
+	# /.git/config) as any other, the site's 404 page and a mark on the
+	# client. A `handle` of its own: `handle` blocks run before `respond` in
 	# Caddy's directive order, and the first matching one wins.
 	@hidden path /.* */.*
 	handle @hidden {
-		respond 404
+		handle @reflex {
+			import hammerwright_refuse
+		}
+		handle {
+			encode zstd gzip
+			reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400}
+		}
 	}
 	# The engine's pre-compressed copies are never served by their names.
 	@copies path_regexp \.(html?|css|m?js|svg|xml|rss|atom|json|map|webmanifest|txt|md|csv|ics)\.(br|gz)$
@@ -101,24 +133,9 @@
 		}
 	}
 
-	# The closed world's reflex list (DECISIONS.md, "Closed-world routing
-	# and the fake-crawler check"): after a probe for software the site
-	# doesn't run (/wp-login.php, /.env), the engine writes a marker named
-	# after the client's address into .engine/reflex/ for a short ban, and
-	# removes it when the ban ends. That client's next misses get the
-	# site's 404 page from here, without waking the engine. Only misses:
-	# published files above and the engine's routes stay reachable, so
-	# neighbours behind the same address lose nothing. {client_ip} is the
-	# peer unless `trusted_proxies` names a proxy in front of Caddy.
-	@reflex file {
-		root /srv/site/.engine/reflex
-		try_files /{client_ip}
-	}
+	# A marked client's miss (the reflex list above).
 	handle @reflex {
-		rewrite * /404.html
-		file_server {
-			status 404
-		}
+		import hammerwright_refuse
 	}
 
 	# A miss: let the engine render it (publish routes) or answer 404.

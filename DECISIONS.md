@@ -5969,6 +5969,12 @@ The first items of the owner's cross-domain build order (security notes
 - **An impossible path skips the render on a miss** and gets the site's
   ordinary 404 page (uniform refusals, 6.10). The check sits only on the
   miss path, so a request that finds its file or route pays nothing.
+  Hidden paths too: `/.env` and `/.git/config` resolve as hidden files
+  (a 403 for anything else), but a probe among them gets the same 404
+  and the same mark. Caddy hands every dot-path to the engine rather
+  than answering an empty 404 of its own, so these probes are seen and
+  the refusal reads the same (2026-12-03 fix; a marked client's
+  dot-paths are still refused by Caddy alone).
 - **The reflex list is a folder of marker files, not a generated
   include that Caddy reloads.** One file per banned address in
   `.engine/reflex/`; Caddy's `file` matcher (`try_files /{client_ip}`)

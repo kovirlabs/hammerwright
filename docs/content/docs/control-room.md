@@ -203,7 +203,8 @@ site's ordinary 404 page, without trying to render it, and writes the
 client's address into the reflex list, `.engine/reflex/` in the site
 folder. Caddy reads that list on every miss (`deploy/hammerwright-site.caddy`),
 so the client's next misses get the same 404 page from Caddy without
-waking the engine.
+waking the engine. Probes for hidden files (`/.env`, `/.git/config`) are
+treated the same way; other hidden files are never served.
 
 - **Short bans:** 15 minutes, doubled each time the client is caught
   again within a day, 4 hours at most. A ban is never permanent: many

@@ -16,6 +16,9 @@ change are in [DECISIONS.md](DECISIONS.md).
   (`.engine/reflex/`), which Caddy reads so the client's next misses are
   refused without waking the engine. Bans are short (15 minutes, doubling,
   4 hours at most) and cover misses only. `[defense]` in site.toml.
+  Hidden-file probes (`/.env`, `/.git/config`) get the same 404 and mark
+  as any other probe, also behind Caddy, which now passes dot-paths to
+  the engine instead of answering them itself.
 - **Fake-crawler check:** clients claiming to be Googlebot, Bingbot,
   Applebot, YandexBot or Baiduspider must pass forward-confirmed reverse
   DNS, looked up off the request path and cached; failures are flagged

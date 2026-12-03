@@ -1,8 +1,9 @@
 #!/bin/sh
 # The HTTPS front door (deploy/Caddyfile.tls with front-door.caddy and
 # hammerwright-site.caddy) as shipped: TLS versions and cipher suites, HTTP/2
-# and HTTP/3, HSTS and the security headers, and that the engine's own
-# stricter headers (sign-in, admin, the visual editor's frame) survive.
+# and HTTP/3, HSTS and the security headers, that the engine's own
+# stricter headers (sign-in, admin, the visual editor's frame) survive,
+# and the closed world's uniform 404s and reflex list.
 #
 # Starts `engine serve` on the cms example (a throwaway database on
 # wrought-test-postgres, dropped afterwards) and Caddy
@@ -169,4 +170,35 @@ printf '%s' "$csp" | grep -q "frame-ancestors 'none'" || fail "sign-in CSP repla
 [ "$(hv "$login" cache-control)" = "private, no-store" ] || fail "sign-in Cache-Control: $(hv "$login" cache-control)"
 [ "$(hv "$login" strict-transport-security)" = "max-age=31536000" ] || fail "no HSTS on engine pages"
 ok "the engine's stricter headers on its own pages are kept (CSP, frame, referrer)"
+# The closed world (DECISIONS.md, "Closed-world routing"). A probe for a
+# hidden file gets the same 404 as any other miss (this machine is never
+# marked, so it can ask), and hidden files stay hidden.
+body() { curl -sk -w '\n%{http_code}' "$@"; }
+miss=$(body "$B/no-such-page-at-all/")
+code=$(printf '%s' "$miss" | tail -n 1)
+[ "$code" = 404 ] || fail "a miss is $code"
+for p in /.env /.git/config; do
+  [ "$(body "$B$p")" = "$miss" ] || fail "$p does not look like any other miss"
+done
+code=$(curl -sk -o /dev/null -w '%{http_code}' "$B/.engine-manifest.json")
+[ "$code" != 200 ] || fail "the publish manifest is served"
+ok "probes for hidden files look like any other miss; hidden files stay hidden"
+# A marked client: its misses are refused by Caddy alone (the engine is
+# stopped, so anything that reached it would be a 502), with the same 404
+# page; published files are still served to it. The engine clears the
+# list when it stops, so the marker is written after.
+saved=$n
+stop_pid "$SERVER"
+SERVER=""
+n=$saved
+mkdir -p "$S/.engine/reflex"
+: >"$S/.engine/reflex/127.0.0.1"
+for p in /no-such-page-at-all/ /.env /wp-login.php; do
+  [ "$(body "$B$p")" = "$miss" ] || fail "a marked client's $p is not the plain 404 from Caddy: $(body "$B$p" | tail -1)"
+done
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "$B/")" = 200 ] || fail "a marked client lost the published home page"
+rm -f "$S/.engine/reflex/127.0.0.1"
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "$B/no-such-page-at-all/")" = 502 ] ||
+  fail "an unmarked client's miss did not go to the engine"
+ok "a marked client's misses get the site's 404 from Caddy alone; published pages still load"
 echo "== the HTTPS front door is configured as shipped ($n checks)"
