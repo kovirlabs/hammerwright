@@ -7,11 +7,13 @@ engine_db::statements! {
     SET_PREFERENCES = "UPDATE engine_users SET locale = $2, time_zone = $3 WHERE id = $1";
     // ----- accounts ------------------------------------------------------------
     USER_BY_ID = "SELECT id, email, name, active, totp_secret, version, created_at,
-            last_login_at, email_verified_at
+            last_login_at, email_verified_at,
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys
         FROM engine_users WHERE id = $1";
     USER_ID_BY_EMAIL = "SELECT id FROM engine_users WHERE email = $1";
     USERS = "SELECT id, email, name, active, totp_secret, version, created_at,
-            last_login_at, email_verified_at
+            last_login_at, email_verified_at,
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys
         FROM engine_users ORDER BY email";
     USER_COUNT = "SELECT count(*) FROM engine_users";
     ACTIVE_COUNT = "SELECT count(*) FROM engine_users WHERE active";
@@ -144,4 +146,44 @@ engine_db::statements! {
     DELETE_OBJECT_GRANT = "DELETE FROM engine_object_grants
         WHERE id = $1 AND content_type = $2 AND item_id = $3";
     DELETE_ITEM_GRANTS = "DELETE FROM engine_object_grants WHERE content_type = $1 AND item_id = $2";
+
+    // ----- passkeys, recovery codes, setup links -------------------------------------
+    PRUNE_CHALLENGES = "DELETE FROM engine_passkey_challenges WHERE expires_at < $1";
+    INSERT_CHALLENGE = "INSERT INTO engine_passkey_challenges
+            (challenge_hash, purpose, user_id, expires_at) VALUES ($1, $2, $3, $4)";
+    TAKE_CHALLENGE = "DELETE FROM engine_passkey_challenges
+        WHERE challenge_hash = $1 AND purpose = $2 AND user_id IS NOT DISTINCT FROM $3
+          AND expires_at > $4";
+    PASSKEY_HANDLE = "SELECT passkey_handle FROM engine_users WHERE id = $1";
+    CREDENTIAL_IDS = "SELECT credential_id FROM engine_passkeys WHERE user_id = $1";
+    INSERT_PASSKEY = "INSERT INTO engine_passkeys (user_id, credential_id, public_key, alg,
+            sign_count, backup_eligible, aaguid, name, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        ON CONFLICT (credential_id) DO NOTHING RETURNING id";
+    PASSKEYS = "SELECT id, name, backup_eligible, created_at, last_used_at
+        FROM engine_passkeys WHERE user_id = $1 ORDER BY id";
+    DELETE_PASSKEY = "DELETE FROM engine_passkeys
+        WHERE id = $1 AND user_id = $2
+          AND (SELECT count(*) FROM engine_passkeys WHERE user_id = $2) > $3";
+    PASSKEY_FOR_LOGIN = "SELECT p.id, p.user_id, p.public_key, p.sign_count, u.passkey_handle
+        FROM engine_passkeys p JOIN engine_users u ON u.id = p.user_id
+        WHERE p.credential_id = $1";
+    USE_PASSKEY = "UPDATE engine_passkeys SET sign_count = $3, last_used_at = $4
+        WHERE id = $1 AND sign_count = $2";
+    DELETE_RECOVERY_CODES = "DELETE FROM engine_recovery_codes WHERE user_id = $1";
+    INSERT_RECOVERY_CODE = "INSERT INTO engine_recovery_codes (code_hash, user_id, created_at)
+        VALUES ($1, $2, $3)";
+    RECOVERY_CODES_LEFT = "SELECT count(*) FROM engine_recovery_codes
+        WHERE user_id = $1 AND used_at IS NULL";
+    USE_RECOVERY_CODE = "UPDATE engine_recovery_codes r SET used_at = $3
+        FROM engine_users u
+        WHERE r.code_hash = $1 AND r.user_id = u.id AND u.email = $2 AND r.used_at IS NULL
+        RETURNING u.id";
+    INSERT_SETUP_LINK = "INSERT INTO engine_setup_links (token_hash, user_id, created_at, expires_at)
+        VALUES ($1, $2, $3, $4)";
+    SETUP_USER = "SELECT l.user_id FROM engine_setup_links l
+        JOIN engine_users u ON u.id = l.user_id
+        WHERE l.token_hash = $1 AND l.used_at IS NULL AND l.expires_at > $2 AND u.active";
+    USE_SETUP_LINK = "UPDATE engine_setup_links SET used_at = $2
+        WHERE token_hash = $1 AND used_at IS NULL";
 }

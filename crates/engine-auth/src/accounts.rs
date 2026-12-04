@@ -23,6 +23,8 @@ pub struct User {
     /// Whether the owner proved the address (registrations); accounts made
     /// by administrators or the CLI count as verified.
     pub email_verified: bool,
+    /// Registered passkeys.
+    pub passkeys: i64,
     /// Role names (always empty without the `roles` feature).
     pub roles: Vec<String>,
 }
@@ -114,6 +116,7 @@ struct UserRow {
     created_at: Timestamp,
     last_login_at: Option<Timestamp>,
     email_verified_at: Option<Timestamp>,
+    passkeys: i64,
 }
 
 impl UserRow {
@@ -128,6 +131,7 @@ impl UserRow {
             created_at: self.created_at.iso(),
             last_login_at: self.last_login_at.map(|t| t.iso()),
             email_verified: self.email_verified_at.is_some(),
+            passkeys: self.passkeys,
             roles,
         }
     }

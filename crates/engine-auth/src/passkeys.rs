@@ -1,0 +1,530 @@
+//! Passkeys, recovery codes and single-use setup links: passwordless
+//! sign-in, part 1 (see [`crate::webauthn`] for the checks themselves).
+//!
+//! * Enrolment and sign-in are two steps. The page asks for options
+//!   ([`Auth::passkey_creation_options`], [`Auth::passkey_request_options`]),
+//!   which carry a fresh challenge stored (as its SHA-256) for five
+//!   minutes; the answer consumes it, so each challenge works once.
+//! * Sign-in uses discoverable credentials: the passkey names the account,
+//!   nobody types an address.
+//! * Recovery codes: ten single-use 80-bit codes, shown once.
+//! * Setup links: what `engine user create` prints instead of asking for a
+//!   password. Following one (once, within an hour) enrols a passkey and
+//!   signs in.
+
+use engine_db::Timestamp;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::accounts::{FAILURE, LoginResult, User, WINDOW_MINUTES};
+use crate::webauthn::{self, ClientData, Credential, NewCredential, RelyingParty};
+use crate::{Auth, AuthError, secret, sql};
+
+const CHALLENGE_MINUTES: i64 = 5;
+/// How long a setup link works.
+pub const SETUP_MINUTES: i64 = 60;
+const RECOVERY_CODES: usize = 10;
+const NAME_CHARS: usize = 60;
+
+/// A registered passkey, as its owner sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Passkey {
+    pub id: i64,
+    pub name: String,
+    /// Synced (phone, password manager) rather than bound to one device.
+    pub synced: bool,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PasskeyRow {
+    id: i64,
+    name: String,
+    backup_eligible: bool,
+    created_at: Timestamp,
+    last_used_at: Option<Timestamp>,
+}
+
+fn bad(msg: &str) -> AuthError {
+    AuthError::invalid("passkey", msg)
+}
+
+const REFUSED: &str = "The passkey was not accepted. Please try again.";
+
+impl Auth {
+    /// The site as a WebAuthn relying party (from its public URL).
+    pub fn relying_party(&self) -> anyhow::Result<RelyingParty> {
+        RelyingParty::from_url(self.public_url())
+            .ok_or_else(|| anyhow::anyhow!("passkeys: no host in the public URL"))
+    }
+
+    /// Passkeys `user` must have registered under `[auth] admin_passkeys`
+    /// (0 when the rule does not apply to them).
+    pub fn passkeys_required(&self, is_admin: bool) -> i64 {
+        if is_admin {
+            self.config().admin_passkeys.max(0)
+        } else {
+            0
+        }
+    }
+
+    async fn new_challenge(&self, purpose: &str, user_id: Option<i64>) -> anyhow::Result<String> {
+        let challenge = secret::random_bytes(32);
+        let now = Timestamp::now();
+        sql::PRUNE_CHALLENGES.bind(now).execute(self.db()).await?;
+        sql::INSERT_CHALLENGE
+            .bind(secret::hash_token(&webauthn::b64(&challenge)))
+            .bind(purpose)
+            .bind(user_id)
+            .bind(now.plus_minutes(CHALLENGE_MINUTES))
+            .execute(self.db())
+            .await?;
+        Ok(webauthn::b64(&challenge))
+    }
+
+    /// Consume the challenge the browser answered; false when it is
+    /// unknown, used, expired, or for another purpose or account.
+    async fn take_challenge(
+        &self,
+        client: &ClientData,
+        purpose: &str,
+        user_id: Option<i64>,
+    ) -> anyhow::Result<bool> {
+        let n = sql::TAKE_CHALLENGE
+            .bind(secret::hash_token(&webauthn::b64(&client.challenge)))
+            .bind(purpose)
+            .bind(user_id)
+            .bind(Timestamp::now())
+            .execute(self.db())
+            .await?;
+        Ok(n == 1)
+    }
+
+    // ----- enrolment ------------------------------------------------------------
+
+    /// `navigator.credentials.create` options for adding a passkey to `user`.
+    pub async fn passkey_creation_options(&self, user: &User) -> anyhow::Result<Value> {
+        let rp = self.relying_party()?;
+        let challenge = self.new_challenge("register", Some(user.id)).await?;
+        let (handle,): (Vec<u8>,) = sql::PASSKEY_HANDLE
+            .bind(user.id)
+            .fetch_one(self.db())
+            .await?;
+        let existing: Vec<(Vec<u8>,)> = sql::CREDENTIAL_IDS
+            .bind(user.id)
+            .fetch_all(self.db())
+            .await?;
+        Ok(json!({ "publicKey": {
+            "rp": { "id": rp.id, "name": self.site_name() },
+            "user": {
+                "id": webauthn::b64(&handle),
+                "name": user.email,
+                "displayName": user.display_name(),
+            },
+            "challenge": challenge,
+            "pubKeyCredParams": webauthn::ALGORITHMS
+                .iter()
+                .map(|a| json!({ "type": "public-key", "alg": a }))
+                .collect::<Vec<_>>(),
+            "timeout": CHALLENGE_MINUTES * 60_000,
+            "attestation": "none",
+            "authenticatorSelection": {
+                "residentKey": "required",
+                "requireResidentKey": true,
+                "userVerification": "required",
+            },
+            "excludeCredentials": existing
+                .iter()
+                .map(|(id,)| json!({ "type": "public-key", "id": webauthn::b64(id) }))
+                .collect::<Vec<_>>(),
+        }}))
+    }
+
+    /// Check the browser's answer to [`Self::passkey_creation_options`].
+    async fn verify_new_passkey(
+        &self,
+        user: &User,
+        credential: &str,
+    ) -> Result<NewCredential, AuthError> {
+        let cred = Credential::parse(credential).map_err(|_| bad(REFUSED))?;
+        let client =
+            ClientData::parse(&cred.response.client_data_json).map_err(|_| bad(REFUSED))?;
+        if !self
+            .take_challenge(&client, "register", Some(user.id))
+            .await?
+        {
+            return Err(bad("The passkey request expired. Please try again."));
+        }
+        let rp = self.relying_party()?;
+        webauthn::verify_registration(&rp, &client, &cred).map_err(|e| {
+            eprintln!("auth: passkey enrolment refused: {e}");
+            bad(REFUSED)
+        })
+    }
+
+    async fn store_passkey(
+        &self,
+        user: &User,
+        cred: NewCredential,
+        name: &str,
+    ) -> Result<Passkey, AuthError> {
+        let mut name: String = name.trim().chars().take(NAME_CHARS).collect();
+        if name.is_empty() {
+            name = format!("Passkey {}", user.passkeys + 1);
+        }
+        let now = Timestamp::now();
+        let id: Option<(i64,)> = sql::INSERT_PASSKEY
+            .bind(user.id)
+            .bind(&cred.id)
+            .bind(&cred.public_key)
+            .bind(i32::try_from(cred.alg).unwrap_or_default())
+            .bind(i64::from(cred.sign_count))
+            .bind(cred.backup_eligible)
+            .bind(&cred.aaguid[..])
+            .bind(&name)
+            .bind(now)
+            .fetch_optional(self.db())
+            .await?;
+        let Some((id,)) = id else {
+            return Err(bad("This passkey is already registered."));
+        };
+        Ok(Passkey {
+            id,
+            name,
+            synced: cred.backup_eligible,
+            created_at: now.iso(),
+            last_used_at: None,
+        })
+    }
+
+    /// Register the passkey `credential` (the page's JSON answer to
+    /// [`Self::passkey_creation_options`]) for `user`.
+    pub async fn add_passkey(
+        &self,
+        user: &User,
+        credential: &str,
+        name: &str,
+    ) -> Result<Passkey, AuthError> {
+        let cred = self.verify_new_passkey(user, credential).await?;
+        self.store_passkey(user, cred, name).await
+    }
+
+    /// `user`'s passkeys, oldest first.
+    pub async fn passkeys(&self, user_id: i64) -> anyhow::Result<Vec<Passkey>> {
+        let rows: Vec<PasskeyRow> = sql::PASSKEYS.bind(user_id).fetch_all(self.db()).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Passkey {
+                id: r.id,
+                name: r.name,
+                synced: r.backup_eligible,
+                created_at: r.created_at.iso(),
+                last_used_at: r.last_used_at.map(|t| t.iso()),
+            })
+            .collect())
+    }
+
+    /// Remove one of `user`'s passkeys. Refused when it would leave fewer
+    /// than `[auth] admin_passkeys` (administrators) or none at all for an
+    /// account without a password: add the replacement first.
+    pub async fn remove_passkey(
+        &self,
+        user: &User,
+        is_admin: bool,
+        passkey_id: i64,
+    ) -> Result<(), AuthError> {
+        let floor = if self.has_password(user.id).await? {
+            0
+        } else {
+            1
+        };
+        let keep = self.passkeys_required(is_admin).max(floor);
+        let n = sql::DELETE_PASSKEY
+            .bind(passkey_id)
+            .bind(user.id)
+            .bind(keep)
+            .execute(self.db())
+            .await?;
+        if n == 1 {
+            return Ok(());
+        }
+        if self
+            .passkeys(user.id)
+            .await?
+            .iter()
+            .any(|p| p.id == passkey_id)
+        {
+            return Err(bad(&format!(
+                "Add another passkey before removing this one: this account needs at least {keep}."
+            )));
+        }
+        Err(AuthError::NotFound)
+    }
+
+    // ----- sign-in ----------------------------------------------------------------
+
+    /// `navigator.credentials.get` options for signing in.
+    pub async fn passkey_request_options(&self) -> anyhow::Result<Value> {
+        let rp = self.relying_party()?;
+        let challenge = self.new_challenge("login", None).await?;
+        Ok(json!({ "publicKey": {
+            "challenge": challenge,
+            "rpId": rp.id,
+            "timeout": CHALLENGE_MINUTES * 60_000,
+            "userVerification": "required",
+            "allowCredentials": [],
+        }}))
+    }
+
+    async fn address_limited(&self, ip: Option<&str>) -> anyhow::Result<bool> {
+        Ok(match ip {
+            Some(ip) => {
+                self.recent(FAILURE, &format!("ip:{ip}"), WINDOW_MINUTES)
+                    .await?
+                    >= self.config().max_failures_per_address
+            }
+            None => false,
+        })
+    }
+
+    async fn address_failure(&self, ip: Option<&str>) -> anyhow::Result<LoginResult> {
+        if let Some(ip) = ip {
+            self.record(FAILURE, &[format!("ip:{ip}")]).await?;
+        }
+        Ok(LoginResult::Invalid)
+    }
+
+    /// Sign in with a passkey (the page's JSON answer to
+    /// [`Self::passkey_request_options`]). Failures count towards the
+    /// client address's limit (there is no account to count them against).
+    pub async fn passkey_login(
+        &self,
+        credential: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        if self.address_limited(ip).await? {
+            return Ok(LoginResult::Limited);
+        }
+        let (Ok(cred), rp) = (Credential::parse(credential), self.relying_party()?) else {
+            return self.address_failure(ip).await;
+        };
+        let (Ok(client), Ok(cred_id)) = (
+            ClientData::parse(&cred.response.client_data_json),
+            cred.raw_id(),
+        ) else {
+            return self.address_failure(ip).await;
+        };
+        if !self.take_challenge(&client, "login", None).await? {
+            return self.address_failure(ip).await;
+        }
+        let row: Option<(i64, i64, Vec<u8>, i64, Vec<u8>)> = sql::PASSKEY_FOR_LOGIN
+            .bind(&cred_id)
+            .fetch_optional(self.db())
+            .await?;
+        let Some((key_id, user_id, public_key, count, handle)) = row else {
+            return self.address_failure(ip).await;
+        };
+        if let Some(h) = cred
+            .response
+            .user_handle
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            && webauthn::unb64(h).is_none_or(|h| h != handle)
+        {
+            return self.address_failure(ip).await;
+        }
+        let stored = u32::try_from(count).unwrap_or(u32::MAX);
+        let new_count = match webauthn::verify_assertion(&rp, &client, &cred, &public_key, stored) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("auth: passkey sign-in refused: {e}");
+                return self.address_failure(ip).await;
+            }
+        };
+        // Compare-and-set: two sign-ins racing with one counter value
+        // cannot both pass.
+        let n = sql::USE_PASSKEY
+            .bind(key_id)
+            .bind(count)
+            .bind(i64::from(new_count))
+            .bind(Timestamp::now())
+            .execute(self.db())
+            .await?;
+        if n != 1 {
+            return self.address_failure(ip).await;
+        }
+        self.signed_in_user(user_id).await
+    }
+
+    /// The outcome for an account whose credential checked out.
+    async fn signed_in_user(&self, user_id: i64) -> anyhow::Result<LoginResult> {
+        Ok(match self.user(user_id).await? {
+            Some(u) if !u.active => LoginResult::Invalid,
+            Some(u) if !u.email_verified && self.config().verify_email => {
+                LoginResult::Unverified(u)
+            }
+            Some(u) => LoginResult::Ok(u),
+            None => LoginResult::Invalid,
+        })
+    }
+
+    // ----- recovery codes -------------------------------------------------------------
+
+    /// Replace `user_id`'s recovery codes with ten new ones (shown once;
+    /// only their SHA-256 is kept).
+    pub async fn new_recovery_codes(&self, user_id: i64) -> anyhow::Result<Vec<String>> {
+        let codes: Vec<String> = (0..RECOVERY_CODES)
+            .map(|_| {
+                let b32 = secret::base32_encode(&secret::random_bytes(10));
+                format!(
+                    "{}-{}-{}-{}",
+                    &b32[..4],
+                    &b32[4..8],
+                    &b32[8..12],
+                    &b32[12..16]
+                )
+            })
+            .collect();
+        let now = Timestamp::now();
+        let mut tx = self.db().begin().await?;
+        sql::DELETE_RECOVERY_CODES
+            .bind(user_id)
+            .execute(&mut tx)
+            .await?;
+        for c in &codes {
+            sql::INSERT_RECOVERY_CODE
+                .bind(recovery_hash(c))
+                .bind(user_id)
+                .bind(now)
+                .execute(&mut tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(codes)
+    }
+
+    /// Unused recovery codes `user_id` has left.
+    pub async fn recovery_codes_left(&self, user_id: i64) -> anyhow::Result<i64> {
+        let (n,): (i64,) = sql::RECOVERY_CODES_LEFT
+            .bind(user_id)
+            .fetch_one(self.db())
+            .await?;
+        Ok(n)
+    }
+
+    /// Sign in with an address and one recovery code (for a lost passkey);
+    /// the code is used up. Counts towards the sign-in limits like a
+    /// password.
+    pub async fn recovery_login(
+        &self,
+        email: &str,
+        code: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        let email = crate::normalize_email(email);
+        if self.login_limited(&email, ip).await? {
+            return Ok(LoginResult::Limited);
+        }
+        let id: Option<(i64,)> = sql::USE_RECOVERY_CODE
+            .bind(recovery_hash(code))
+            .bind(&email)
+            .bind(Timestamp::now())
+            .fetch_optional(self.db())
+            .await?;
+        match id {
+            Some((id,)) => self.signed_in_user(id).await,
+            None => {
+                self.record_failure(&email, ip).await?;
+                Ok(LoginResult::Invalid)
+            }
+        }
+    }
+
+    // ----- setup links ----------------------------------------------------------------
+
+    /// A single-use link (valid [`SETUP_MINUTES`]) that enrols a passkey for
+    /// `user_id` and signs in: how the first administrator gets in, with no
+    /// password ever typed.
+    pub async fn setup_link(&self, user_id: i64) -> anyhow::Result<String> {
+        let token = secret::token();
+        let now = Timestamp::now();
+        sql::INSERT_SETUP_LINK
+            .bind(secret::hash_token(&token))
+            .bind(user_id)
+            .bind(now)
+            .bind(now.plus_minutes(SETUP_MINUTES))
+            .execute(self.db())
+            .await?;
+        Ok(format!(
+            "{}/account/setup/?token={token}",
+            self.public_url()
+        ))
+    }
+
+    /// The account of a valid, unused setup link.
+    pub async fn setup_user(&self, token: &str) -> anyhow::Result<Option<User>> {
+        if !secret::is_token(token) {
+            return Ok(None);
+        }
+        let id: Option<(i64,)> = sql::SETUP_USER
+            .bind(secret::hash_token(token))
+            .bind(Timestamp::now())
+            .fetch_optional(self.db())
+            .await?;
+        match id {
+            Some((id,)) => self.user(id).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Finish a setup link: register the passkey, use the link up and
+    /// confirm the address (the link reached its owner). The caller then
+    /// starts a session.
+    pub async fn finish_setup(
+        &self,
+        token: &str,
+        credential: &str,
+        name: &str,
+    ) -> Result<(User, Passkey), AuthError> {
+        let Some(user) = self.setup_user(token).await? else {
+            return Err(AuthError::NotFound);
+        };
+        let cred = self.verify_new_passkey(&user, credential).await?;
+        let claimed = sql::USE_SETUP_LINK
+            .bind(secret::hash_token(token))
+            .bind(Timestamp::now())
+            .execute(self.db())
+            .await?;
+        if claimed != 1 {
+            return Err(AuthError::NotFound);
+        }
+        let key = self.store_passkey(&user, cred, name).await?;
+        if !user.email_verified {
+            self.mark_verified(user.id).await?;
+        }
+        let user = self.user(user.id).await?.ok_or(AuthError::NotFound)?;
+        Ok((user, key))
+    }
+}
+
+/// Recovery codes are compared without case, spaces or dashes.
+fn recovery_hash(code: &str) -> Vec<u8> {
+    let norm: String = code
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    secret::hash_token(&norm)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn recovery_codes_compare_loosely() {
+        assert_eq!(
+            super::recovery_hash("abcd-efgh-2345-6723"),
+            super::recovery_hash(" ABCD EFGH 2345 6723 ")
+        );
+    }
+}

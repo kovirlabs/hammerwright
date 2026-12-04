@@ -4,6 +4,8 @@
 //! * [`password`]: Argon2id hashing and the password policy;
 //! * [`secret`]: random tokens, token hashing, constant-time comparison;
 //! * [`totp`]: optional two-factor sign-in (RFC 6238);
+//! * [`webauthn`]: passkey checks; `passkeys`: their storage, recovery
+//!   codes and single-use setup links (passwordless sign-in);
 //! * [`access`]: what a user may do ([`Access`]), always compiled;
 //! * `roles` (feature `roles`): roles stored in the database;
 //! * [`notify`]: how password-reset links reach people ([`AccountNotifier`];
@@ -24,6 +26,7 @@
 //! behind_proxy = false        # trust X-Forwarded-For (only behind Caddy/nginx)
 //! public_url = "https://example.org"   # for links in messages
 //! require_totp_for_admins = false
+//! admin_passkeys = 2         # passkeys an administrator must have (0: no rule)
 //! cookie_secure = true        # false only for plain-http development off localhost
 //! secret_key_file = "/run/secrets/hammerwright_key"   # or ENGINE_SECRET_KEY
 //! registration = "closed"     # "open": anyone may create an account (needs `roles`)
@@ -42,6 +45,7 @@ pub mod objects;
 pub mod oidc;
 #[cfg(feature = "organisations")]
 pub mod orgs;
+mod passkeys;
 pub mod password;
 #[cfg(feature = "roles")]
 pub mod roles;
@@ -51,6 +55,7 @@ pub use engine_lifecycle::sitekey;
 pub mod sql;
 pub mod totp;
 pub mod web;
+pub mod webauthn;
 
 use std::sync::Arc;
 
@@ -60,6 +65,7 @@ use serde::Deserialize;
 pub use access::{Access, Action, FieldAccess, Grants, TypeGrant};
 pub use accounts::{LoginResult, Session, Stage, User, UserChanges};
 pub use notify::{AccountNotifier, LogNotifier, Message};
+pub use passkeys::Passkey;
 
 /// The `auth` (and `roles`) features' own schema.
 pub fn migrations() -> Vec<Migration> {
@@ -74,6 +80,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("roles/0001_roles", "roles_0001_roles.sql"));
     v.push(m!("auth/0002_verification", "0002_verification.sql"));
     v.push(m!("auth/0003_preferences", "0003_preferences.sql"));
+    v.push(m!("auth/0004_passkeys", "0004_passkeys.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
@@ -116,6 +123,12 @@ pub struct AuthConfig {
     /// before they can use the admin.
     #[serde(default)]
     pub require_totp_for_admins: bool,
+    /// Passkeys an account with administrator rights must have registered
+    /// (on different devices) before it can use the admin; 0 turns the
+    /// rule off. Two by default, so losing one device never locks the
+    /// site's administrators out.
+    #[serde(default = "default_admin_passkeys")]
+    pub admin_passkeys: i64,
     /// `Secure` cookies (and the `__Host-` prefix). Browsers and curl treat
     /// `http://localhost` as secure, so leave this on; turn it off only for
     /// plain-http development on another host name.
@@ -171,6 +184,9 @@ fn default_registrations() -> i64 {
     5
 }
 
+fn default_admin_passkeys() -> i64 {
+    2
+}
 fn default_session_hours() -> u32 {
     12
 }
