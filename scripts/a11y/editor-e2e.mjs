@@ -49,7 +49,7 @@ async function signIn(email, pwEnv) {
   await page.goto(new URL("/account/login/", base).href);
   await page.fill('input[name="email"]', email);
   await page.fill('input[name="password"]', process.env[pwEnv] ?? "");
-  await Promise.all([page.waitForLoadState("load"), page.click('button[type="submit"]')]);
+  await Promise.all([page.waitForLoadState("load"), page.click('form[action="/account/login/"] button[type="submit"]')]);
   return page;
 }
 

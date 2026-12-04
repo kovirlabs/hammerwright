@@ -163,6 +163,19 @@ drop_check_dbs() {
   CHECK_DBS=""
 }
 
+# A site copy whose checks sign an administrator in with a password: turn
+# off the two-passkey rule (`[auth] admin_passkeys = 0`) for that copy only.
+# The engine's default stays 2; the e2e harness does the same (DECISIONS.md,
+# "Passkeys and the first-administrator setup link"). Adds the key under the
+# site's `[auth]` table, or appends one.
+no_admin_passkeys() {
+  if grep -q '^\[auth\][[:space:]]*$' "$1"; then
+    sed -i '0,/^\[auth\][[:space:]]*$/s//[auth]\nadmin_passkeys = 0/' "$1"
+  else
+    printf '\n[auth]\nadmin_passkeys = 0\n' >>"$1"
+  fi
+}
+
 # rustdoc builds each doctest into the system's temporary folder and runs
 # it from there; where /tmp is mounted `noexec` (this development machine)
 # every doctest fails, and the merged doctests of edition 2024 say only

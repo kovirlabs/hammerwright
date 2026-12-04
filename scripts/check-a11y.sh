@@ -145,6 +145,9 @@ check_site() {
       ;;
     *) unset ENGINE_DATABASE_URL ;;
   esac
+  # The admin crawl signs in by password (DECISIONS.md, "Passkeys and the
+  # first-administrator setup link").
+  if [ "$kind" = db+admin ]; then no_admin_passkeys "$site/site.toml"; fi
   "$E" build --site "$site" >/dev/null
   out=$site/public
   "$E" check --site "$site" --dir "$out" || fail "$name: TagCheck"
@@ -175,7 +178,7 @@ check_site() {
     export A11Y_PASSWORD
     printf '%s' "$A11Y_PASSWORD" |
       "$E" user create --site "$site" --email a11y@example.org --name "A11y Check" --password-stdin >/dev/null
-    printf '/admin/\n/account/login/\n/account/reset/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/search/?q=iron\n' > "$site/admin-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/admin-paths.txt"

@@ -6209,8 +6209,12 @@ organisation, a second lock behind the engine's checks.
 - **Consequences:** "super-admin" in the owner's text maps to today's
   administrator rights until the role set (R14) is decided. The e2e harness
   sets `admin_passkeys = 0` in its site copies while those tests still sign
-  administrators in with passwords; the `engine test` kit enrols software
-  passkeys for administrators. A passkey sign-in is a full session (the
+  administrators in with passwords; `scripts/check-a11y.sh` (its admin
+  crawl) and `scripts/check-editor.sh` do the same through `no_admin_passkeys`
+  in `scripts/lib.sh`, and the a11y crawl checks `/account/passkeys/`.
+  Their browser scripts click the password form's own button, since the
+  sign-in page now leads with the passkey form. The
+  `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
   device checked its owner), also for accounts with TOTP.
 - **Rejected:** webauthn-rs (OpenSSL); verifying attestation by default
   (needs the FIDO metadata; an optional policy later); storing challenges

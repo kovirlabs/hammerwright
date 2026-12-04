@@ -66,7 +66,7 @@ if (login) {
   await page.goto(new URL("/account/login/", base).href);
   await page.fill('input[name="email"]', login);
   await page.fill('input[name="password"]', process.env[passwordEnv] ?? "");
-  await Promise.all([page.waitForLoadState("load"), page.click('button[type="submit"]')]);
+  await Promise.all([page.waitForLoadState("load"), page.click('form[action="/account/login/"] button[type="submit"]')]);
   if (new URL(page.url()).pathname.startsWith("/account/login/")) {
     console.error(`axe-check: could not sign in as ${login}`);
     process.exit(2);

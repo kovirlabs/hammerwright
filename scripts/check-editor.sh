@@ -32,6 +32,9 @@ E=$ROOT/target/debug/engine
 rm -rf "$WORK"
 mkdir -p "$WORK/site"
 (cd examples/cms-site && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$WORK/site" && tar -xf -)
+# The second editor is an administrator signed in by password (DECISIONS.md,
+# "Passkeys and the first-administrator setup link").
+no_admin_passkeys "$WORK/site/site.toml"
 check_pg_ready
 SERVER=""
 cleanup() {
