@@ -46,6 +46,9 @@ struct PasskeyRow {
     last_used_at: Option<Timestamp>,
 }
 
+/// Key id, account, COSE key, counter, the account's user handle.
+type LoginKeyRow = (i64, i64, Vec<u8>, i64, Vec<u8>);
+
 fn bad(msg: &str) -> AuthError {
     AuthError::invalid("passkey", msg)
 }
@@ -318,7 +321,7 @@ impl Auth {
         if !self.take_challenge(&client, "login", None).await? {
             return self.address_failure(ip).await;
         }
-        let row: Option<(i64, i64, Vec<u8>, i64, Vec<u8>)> = sql::PASSKEY_FOR_LOGIN
+        let row: Option<LoginKeyRow> = sql::PASSKEY_FOR_LOGIN
             .bind(&cred_id)
             .fetch_optional(self.db())
             .await?;

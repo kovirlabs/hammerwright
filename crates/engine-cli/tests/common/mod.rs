@@ -24,6 +24,16 @@ pub fn copy_dir(from: &Path, to: &Path) {
         }
         if e.file_type().unwrap().is_dir() {
             copy_dir(&e.path(), &to.join(&name));
+        } else if name == "site.toml" {
+            // These tests sign administrators in with passwords; the
+            // two-passkey rule has its own test (`passkeys` in engine-auth).
+            let t = std::fs::read_to_string(e.path()).unwrap();
+            let t = if t.contains("[auth]\n") {
+                t.replacen("[auth]\n", "[auth]\nadmin_passkeys = 0\n", 1)
+            } else {
+                format!("{t}\n[auth]\nadmin_passkeys = 0\n")
+            };
+            std::fs::write(to.join(&name), t).unwrap();
         } else {
             std::fs::copy(e.path(), to.join(&name)).unwrap();
         }

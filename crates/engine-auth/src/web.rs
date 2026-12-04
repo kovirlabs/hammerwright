@@ -29,6 +29,9 @@ use serde::Deserialize;
 use crate::accounts::{LoginResult, Session, Stage};
 use crate::{Auth, AuthError, secret};
 
+#[path = "passkey_web.rs"]
+mod passkey_web;
+
 /// Templates of the sign-in pages and the shared layout.
 pub static TEMPLATES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/templates");
 
@@ -136,6 +139,11 @@ impl Ui {
         });
         let mut all = vec![tagbrush(), tagaction()];
         all.extend_from_slice(assets);
+        all.push(UiAsset {
+            name: "passkey.mjs",
+            body: passkey_web::SCRIPT.as_bytes(),
+            content_type: "text/javascript; charset=utf-8",
+        });
         let css = format!("{ASSETS}{}", all[0].name);
         let js = format!("{ASSETS}{}", all[1].name);
         // Classic scripts every page loads; `.mjs` modules are loaded only
@@ -426,6 +434,7 @@ pub fn router(web: Web) -> Router {
             get(|| async { see_other("/account/login/") }),
         )
         .route("/_engine/ui/{file}", get(asset));
+    let r = r.merge(passkey_web::routes());
     #[cfg(feature = "organisations")]
     let r = r.merge(crate::orgs::web::routes());
     r.with_state(web)

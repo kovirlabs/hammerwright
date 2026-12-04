@@ -120,6 +120,8 @@ pub(crate) enum Denied {
     Unavailable,
     NoAdminAccess(Box<Session>),
     TotpRequired,
+    /// An administrator with fewer passkeys than `[auth] admin_passkeys`.
+    PasskeysRequired,
 }
 
 /// What the admin needs. Cheap to clone.
@@ -341,6 +343,7 @@ impl Admin {
             Err(Denied::TotpRequired) => {
                 Err(Box::new(see_other("/admin/profile/?notice=totp-required")))
             }
+            Err(Denied::PasskeysRequired) => Err(Box::new(see_other("/account/passkeys/"))),
             Err(Denied::Unavailable) => Err(Box::new(engine_core::serve::unavailable(UNAVAILABLE))),
         }
     }
@@ -348,7 +351,9 @@ impl Admin {
     /// The one admin gate, shared by the HTML admin and its JSON endpoints:
     /// a session, admin access (`can_use_admin`), and, when
     /// `require_totp_for_admins` is on, an administrator enrolled in TOTP
-    /// (only the profile pages, where they enrol, are open before that).
+    /// (only the profile pages, where they enrol, are open before that),
+    /// and an administrator with the passkeys `[auth] admin_passkeys`
+    /// asks for (they add them under `/account/passkeys/`).
     /// Per-type and per-field rights are checked by each handler on top.
     pub(crate) async fn gate(&self, headers: &HeaderMap, path: &str) -> Result<Session, Denied> {
         let s = match self.auth().try_signed_in(headers).await {
@@ -372,6 +377,9 @@ impl Admin {
             && !path.starts_with("/admin/profile/")
         {
             return Err(Denied::TotpRequired);
+        }
+        if s.user.passkeys < self.auth().passkeys_required(s.access.is_admin()) {
+            return Err(Denied::PasskeysRequired);
         }
         Ok(s)
     }

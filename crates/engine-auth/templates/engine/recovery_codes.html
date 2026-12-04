@@ -1,0 +1,10 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("recovery-codes") }}</h1>
+<p role="status">{{ t("recovery-codes-once") }}</p>
+<ol>
+{% for c in codes %}<li><code>{{ c }}</code></li>
+{% endfor %}
+</ol>
+<p><a href="{{ next }}">{{ t("continue") }}</a></p>
+{% endblock %}

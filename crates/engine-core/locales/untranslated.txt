@@ -2,8 +2,9 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 746
+[ar] 777
 account-profile
+add-passkey
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -568,7 +569,9 @@ mail-welcome-with-address
 name
 new-password
 new-password-again
+new-recovery-codes
 next
+no-passkeys
 no-such-page
 not-available
 not-available-paren
@@ -581,8 +584,11 @@ notice-oidc-already
 notice-oidc-last
 notice-oidc-linked
 notice-oidc-unlinked
+notice-passkey-added
+notice-passkey-removed
 notice-password
 notice-preferences
+notice-recovered
 notice-reset
 notice-totp-off
 notice-totp-on
@@ -658,6 +664,18 @@ org-sign-in-to-join
 org-your-role
 organisations
 page-of
+passkey-added-on
+passkey-device
+passkey-failed
+passkey-invalid
+passkey-last-used
+passkey-name
+passkey-synced
+passkey-unsupported
+passkey-unverified
+passkeys
+passkeys-intro
+passkeys-required
 password-help-words
 password-length-help
 pay-amount
@@ -680,9 +698,17 @@ profile-time-zone
 profile-time-zone-help
 profile-time-zone-unknown
 quantity
+recovery-code
+recovery-codes
+recovery-codes-left
+recovery-codes-once
+recovery-intro
+recovery-invalid
+recovery-sign-in
 register-limited
 related
 remove
+remove-passkey
 reset-link-invalid
 reset-sent
 reset-your-password
@@ -695,6 +721,9 @@ search-try-other
 send-reset-link
 server-error-text
 set-password
+setup-intro
+setup-link
+setup-link-invalid
 shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
@@ -709,6 +738,7 @@ shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
 sign-in-with
+sign-in-with-passkey
 something-wrong
 sso-heading
 sso-last
@@ -744,13 +774,15 @@ totp-wrong
 unavailable-retry
 unavailable-what
 update
+use-recovery-code
 value
 view-cart
 your-name
 your-orders
 your-profile
 
-[es] 486
+[es] 517
+add-passkey
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -1141,8 +1173,13 @@ mail-invite-subject
 mail-invite-text
 mail-invite-title
 mail-link-once-days
+new-recovery-codes
+no-passkeys
 not-available
 not-available-paren
+notice-passkey-added
+notice-passkey-removed
+notice-recovered
 order
 order-cancelled
 order-confirmed
@@ -1209,6 +1246,18 @@ org-role-owner
 org-sign-in-to-join
 org-your-role
 organisations
+passkey-added-on
+passkey-device
+passkey-failed
+passkey-invalid
+passkey-last-used
+passkey-name
+passkey-synced
+passkey-unsupported
+passkey-unverified
+passkeys
+passkeys-intro
+passkeys-required
 pay-amount
 placed
 price
@@ -1218,6 +1267,17 @@ product-unavailable
 products
 products-none
 quantity
+recovery-code
+recovery-codes
+recovery-codes-left
+recovery-codes-once
+recovery-intro
+recovery-invalid
+recovery-sign-in
+remove-passkey
+setup-intro
+setup-link
+setup-link-invalid
 shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
@@ -1231,14 +1291,17 @@ shop-test-payments
 shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
+sign-in-with-passkey
 thank-you
 total
 total-to-pay
 update
+use-recovery-code
 view-cart
 your-orders
 
-[fr] 486
+[fr] 517
+add-passkey
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -1629,8 +1692,13 @@ mail-invite-subject
 mail-invite-text
 mail-invite-title
 mail-link-once-days
+new-recovery-codes
+no-passkeys
 not-available
 not-available-paren
+notice-passkey-added
+notice-passkey-removed
+notice-recovered
 order
 order-cancelled
 order-confirmed
@@ -1697,6 +1765,18 @@ org-role-owner
 org-sign-in-to-join
 org-your-role
 organisations
+passkey-added-on
+passkey-device
+passkey-failed
+passkey-invalid
+passkey-last-used
+passkey-name
+passkey-synced
+passkey-unsupported
+passkey-unverified
+passkeys
+passkeys-intro
+passkeys-required
 pay-amount
 placed
 price
@@ -1706,6 +1786,17 @@ product-unavailable
 products
 products-none
 quantity
+recovery-code
+recovery-codes
+recovery-codes-left
+recovery-codes-once
+recovery-intro
+recovery-invalid
+recovery-sign-in
+remove-passkey
+setup-intro
+setup-link
+setup-link-invalid
 shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
@@ -1719,14 +1810,17 @@ shop-test-payments
 shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
+sign-in-with-passkey
 thank-you
 total
 total-to-pay
 update
+use-recovery-code
 view-cart
 your-orders
 
-[pt] 486
+[pt] 517
+add-passkey
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -2117,8 +2211,13 @@ mail-invite-subject
 mail-invite-text
 mail-invite-title
 mail-link-once-days
+new-recovery-codes
+no-passkeys
 not-available
 not-available-paren
+notice-passkey-added
+notice-passkey-removed
+notice-recovered
 order
 order-cancelled
 order-confirmed
@@ -2185,6 +2284,18 @@ org-role-owner
 org-sign-in-to-join
 org-your-role
 organisations
+passkey-added-on
+passkey-device
+passkey-failed
+passkey-invalid
+passkey-last-used
+passkey-name
+passkey-synced
+passkey-unsupported
+passkey-unverified
+passkeys
+passkeys-intro
+passkeys-required
 pay-amount
 placed
 price
@@ -2194,6 +2305,17 @@ product-unavailable
 products
 products-none
 quantity
+recovery-code
+recovery-codes
+recovery-codes-left
+recovery-codes-once
+recovery-intro
+recovery-invalid
+recovery-sign-in
+remove-passkey
+setup-intro
+setup-link
+setup-link-invalid
 shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
@@ -2207,14 +2329,17 @@ shop-test-payments
 shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
+sign-in-with-passkey
 thank-you
 total
 total-to-pay
 update
+use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 486
+[zh-Hans] 517
+add-passkey
 add-to-cart
 admin-301-moved-for-good
 admin-302-moved-for-now
@@ -2605,8 +2730,13 @@ mail-invite-subject
 mail-invite-text
 mail-invite-title
 mail-link-once-days
+new-recovery-codes
+no-passkeys
 not-available
 not-available-paren
+notice-passkey-added
+notice-passkey-removed
+notice-recovered
 order
 order-cancelled
 order-confirmed
@@ -2673,6 +2803,18 @@ org-role-owner
 org-sign-in-to-join
 org-your-role
 organisations
+passkey-added-on
+passkey-device
+passkey-failed
+passkey-invalid
+passkey-last-used
+passkey-name
+passkey-synced
+passkey-unsupported
+passkey-unverified
+passkeys
+passkeys-intro
+passkeys-required
 pay-amount
 placed
 price
@@ -2682,6 +2824,17 @@ product-unavailable
 products
 products-none
 quantity
+recovery-code
+recovery-codes
+recovery-codes-left
+recovery-codes-once
+recovery-intro
+recovery-invalid
+recovery-sign-in
+remove-passkey
+setup-intro
+setup-link
+setup-link-invalid
 shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
@@ -2695,9 +2848,11 @@ shop-test-payments
 shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
+sign-in-with-passkey
 thank-you
 total
 total-to-pay
 update
+use-recovery-code
 view-cart
 your-orders

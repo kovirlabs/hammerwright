@@ -200,6 +200,40 @@ totp-unavailable = Off. Two-factor sign-in is not available on this site yet.
 totp-wrong = That code is not right. Use the current code from your app.
 your-name = Your name
 your-profile = Your profile
+add-passkey = Add a passkey
+no-passkeys = This account has no passkeys yet.
+new-recovery-codes = Make new recovery codes
+notice-passkey-added = Passkey added.
+notice-passkey-removed = Passkey removed.
+notice-recovered = You signed in with a recovery code. Add a new passkey now, and make new recovery codes if few are left.
+passkey-added-on = added { $date }
+passkey-device = on one device
+passkey-failed = The passkey dialog did not finish. Please try again, or use another device.
+passkey-invalid = That passkey was not accepted. Please try again.
+passkey-last-used = last used { $date }
+passkey-name = Name of this passkey (for example “Phone” or “KeePassXC”)
+passkey-synced = synced
+passkey-unsupported = This browser cannot use passkeys. Use a recent browser, a phone, or a password manager such as KeePassXC, Bitwarden or Proton Pass.
+passkey-unverified = Confirm your email address first: we sent you a link (check your spam folder too). Follow it, then sign in.
+passkeys = Passkeys
+passkeys-intro = A passkey signs you in with your phone, computer, password manager or security key instead of a password. Add one on each device you use.
+passkeys-required = Administrators need { $required } passkeys on different devices, so losing one never locks you out. Add { $missing } more before using the admin.
+recovery-code = Recovery code
+recovery-codes = Recovery codes
+recovery-codes-left = { $count ->
+        [one] { $count } unused recovery code left.
+       *[other] { $count } unused recovery codes left.
+    }
+recovery-codes-once = Write these codes down or print them, and keep them somewhere safe. Each one signs you in once if you lose your passkeys. They are shown only now.
+recovery-intro = Lost your passkeys? Sign in with your email address and one of your recovery codes, then add a new passkey.
+recovery-invalid = That email address and recovery code do not match.
+recovery-sign-in = Sign in with a recovery code
+remove-passkey = Remove { $name }
+setup-intro = Set up the account { $email }: add a passkey on this device (phone, computer, password manager or security key). It replaces a password.
+setup-link = Set up your account
+setup-link-invalid = This setup link is not valid: it was used already, has expired, or is incomplete. Ask for a new one (engine user setup-link).
+sign-in-with-passkey = Sign in with a passkey
+use-recovery-code = Use a recovery code
 
 ## Shop
 

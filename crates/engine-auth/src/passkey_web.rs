@@ -1,0 +1,435 @@
+//! The passkey pages (a child of [`super`]): the options endpoint the
+//! page's script calls, sign-in with a passkey or a recovery code, the
+//! account's passkeys and recovery codes, and setup links.
+//!
+//! Every form is a plain POST form; `passkey.mjs` only asks for options,
+//! runs the browser's passkey dialog and puts the answer in the form's
+//! hidden `credential` field before submitting it.
+
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use minijinja::context;
+use serde::Deserialize;
+
+use super::{
+    Client, FormData, Web, anon_csrf, anon_csrf_ok, csrf_ok, forbidden_csrf, login_form,
+    preference_cookies, safe_next, see_other, server_error, with_cookies,
+};
+use crate::AuthError;
+use crate::accounts::{LoginResult, Stage, User};
+
+/// The script, served as `/_engine/ui/passkey.mjs` (loaded only by the
+/// pages that use it).
+pub(crate) const SCRIPT: &str = include_str!("../ui/passkey.mjs");
+
+pub(super) fn routes() -> Router<Web> {
+    Router::new()
+        .route("/account/passkey/options/", post(options_post))
+        .route("/account/passkey/login/", post(login_post))
+        .route(
+            "/account/passkeys/",
+            axum::routing::get(passkeys_page).post(passkeys_post),
+        )
+        .route(
+            "/account/setup/",
+            axum::routing::get(setup_page).post(setup_post),
+        )
+        .route(
+            "/account/recover/",
+            axum::routing::get(recover_page).post(recover_post),
+        )
+}
+
+fn json(status: StatusCode, v: serde_json::Value) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        v.to_string(),
+    )
+        .into_response()
+}
+
+fn refused() -> Response {
+    json(
+        StatusCode::FORBIDDEN,
+        serde_json::json!({ "error": "refused" }),
+    )
+}
+
+/// `POST /account/passkey/options/`: a fresh challenge for `purpose`
+/// (`login`, `register` for the signed-in account, or `setup` with a
+/// setup link's `token`).
+async fn options_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let opts = match form.get("purpose") {
+        Some("login") if anon_csrf_ok(&web, &headers, &form) => {
+            web.auth.passkey_request_options().await
+        }
+        Some("register") => match web.auth.signed_in(&headers).await {
+            Some(s) if csrf_ok(&s, &headers, &form) => {
+                web.auth.passkey_creation_options(&s.user).await
+            }
+            _ => return refused(),
+        },
+        Some("setup") if anon_csrf_ok(&web, &headers, &form) => {
+            match web.auth.setup_user(form.get("token").unwrap_or("")).await {
+                Ok(Some(u)) => web.auth.passkey_creation_options(&u).await,
+                Ok(None) => return refused(),
+                Err(e) => Err(e),
+            }
+        }
+        _ => return refused(),
+    };
+    match opts {
+        Ok(v) => json(StatusCode::OK, v),
+        Err(e) => {
+            eprintln!("auth: passkey options: {e:#}");
+            json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": "unavailable" }),
+            )
+        }
+    }
+}
+
+/// Start a full session for `user` and go to `to`.
+async fn signed_in(web: &Web, client: &Client, user: &User, to: &str) -> Response {
+    let ip = web.auth.client_ip(client);
+    match web
+        .auth
+        .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+        .await
+    {
+        Ok(token) => {
+            let mut cookies = vec![web.auth.session_cookie(&token)];
+            cookies.extend(preference_cookies(web, user.id).await);
+            with_cookies(see_other(to), cookies)
+        }
+        Err(e) => server_error(web, e),
+    }
+}
+
+/// The outcome of a passkey or recovery-code sign-in.
+async fn finish_login(
+    web: &Web,
+    client: &Client,
+    headers: &HeaderMap,
+    result: anyhow::Result<LoginResult>,
+    next: &str,
+    email: &str,
+) -> Response {
+    let (status, error) = match result {
+        Ok(LoginResult::Ok(user)) => return signed_in(web, client, &user, next).await,
+        Ok(LoginResult::Invalid) => (StatusCode::UNAUTHORIZED, "passkey-invalid"),
+        Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
+        Ok(LoginResult::Unverified(user)) => {
+            if let Err(e) = web.auth.resend_verification(&user).await {
+                return server_error(web, e);
+            }
+            (StatusCode::FORBIDDEN, "passkey-unverified")
+        }
+        Err(e) => return server_error(web, e),
+    };
+    login_form(web, headers, status, next, email, Some(error), None)
+}
+
+/// `POST /account/passkey/login/`.
+async fn login_post(
+    State(web): State<Web>,
+    client: Client,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    if !anon_csrf_ok(&web, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let next = safe_next(form.get("next").filter(|n| !n.is_empty()), &web.home);
+    let ip = web.auth.client_ip(&client);
+    let result = web
+        .auth
+        .passkey_login(form.get("credential").unwrap_or(""), ip.as_deref())
+        .await;
+    finish_login(&web, &client, &headers, result, &next, "").await
+}
+
+// ----- the account's passkeys ---------------------------------------------------------
+
+#[derive(Deserialize)]
+struct Done {
+    done: Option<String>,
+}
+
+async fn passkeys_view(
+    web: &Web,
+    s: &crate::Session,
+    status: StatusCode,
+    notice: Option<&str>,
+    error: Option<String>,
+) -> Response {
+    let (keys, left) = match (
+        web.auth.passkeys(s.user.id).await,
+        web.auth.recovery_codes_left(s.user.id).await,
+    ) {
+        (Ok(k), Ok(l)) => (k, l),
+        (Err(e), _) | (_, Err(e)) => return server_error(web, e),
+    };
+    let required = web.auth.passkeys_required(s.access.is_admin());
+    let missing = (required - keys.len() as i64).max(0);
+    web.ui.page(
+        status,
+        "engine/passkeys.html",
+        context! {
+            title => "passkeys", csrf => s.csrf, passkeys => keys, required, missing,
+            codes_left => left, notice, error,
+        },
+    )
+}
+
+/// `GET /account/passkeys/`.
+async fn passkeys_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<Done>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/passkeys/");
+    };
+    let notice = match q.done.as_deref() {
+        Some("added") => Some("notice-passkey-added"),
+        Some("removed") => Some("notice-passkey-removed"),
+        Some("recovered") => Some("notice-recovered"),
+        _ => None,
+    };
+    passkeys_view(&web, &s, StatusCode::OK, notice, None).await
+}
+
+fn invalid_text(e: &AuthError) -> Option<String> {
+    match e {
+        AuthError::Invalid(errs) => errs.first().map(|(_, m)| m.clone()),
+        _ => None,
+    }
+}
+
+/// `POST /account/passkeys/`: `action` = `add` (with `credential`, `name`),
+/// `remove` (with `id`) or `codes` (new recovery codes, shown once).
+async fn passkeys_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/passkeys/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let r = match form.get("action") {
+        Some("add") => web
+            .auth
+            .add_passkey(
+                &s.user,
+                form.get("credential").unwrap_or(""),
+                form.get("name").unwrap_or(""),
+            )
+            .await
+            .map(|_| "added"),
+        Some("remove") => {
+            let id = form.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            web.auth
+                .remove_passkey(&s.user, s.access.is_admin(), id)
+                .await
+                .map(|()| "removed")
+        }
+        Some("codes") => {
+            return match web.auth.new_recovery_codes(s.user.id).await {
+                Ok(codes) => codes_page(&web, codes, "/account/passkeys/"),
+                Err(e) => server_error(&web, e),
+            };
+        }
+        _ => return (StatusCode::BAD_REQUEST, "Unknown action\n").into_response(),
+    };
+    match r {
+        Ok(done) => see_other(&format!("/account/passkeys/?done={done}")),
+        Err(AuthError::NotFound) => {
+            passkeys_view(&web, &s, StatusCode::NOT_FOUND, None, None).await
+        }
+        Err(e) => match invalid_text(&e) {
+            Some(msg) => passkeys_view(&web, &s, StatusCode::BAD_REQUEST, None, Some(msg)).await,
+            None => server_error(&web, e.into_anyhow()),
+        },
+    }
+}
+
+/// The recovery codes, shown once.
+fn codes_page(web: &Web, codes: Vec<String>, next: &str) -> Response {
+    web.ui.page(
+        StatusCode::OK,
+        "engine/recovery_codes.html",
+        context! { title => "recovery-codes", codes, next },
+    )
+}
+
+// ----- setup links ------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct TokenQuery {
+    token: Option<String>,
+}
+
+fn setup_invalid(web: &Web) -> Response {
+    web.ui.page(
+        StatusCode::NOT_FOUND,
+        "engine/message.html",
+        context! { title => "setup-link", message => "setup-link-invalid" },
+    )
+}
+
+fn setup_form(
+    web: &Web,
+    headers: &HeaderMap,
+    status: StatusCode,
+    user: &User,
+    token: &str,
+    error: Option<String>,
+) -> Response {
+    let (csrf, set) = anon_csrf(web, headers);
+    let r = web.ui.page(
+        status,
+        "engine/setup.html",
+        context! { title => "setup-link", csrf, token, email => user.email, error },
+    );
+    with_cookies(r, set)
+}
+
+/// `GET /account/setup/?token=...`: the link `engine user create` prints.
+async fn setup_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    let token = q.token.unwrap_or_default();
+    match web.auth.setup_user(&token).await {
+        Ok(Some(u)) => setup_form(&web, &headers, StatusCode::OK, &u, &token, None),
+        Ok(None) => setup_invalid(&web),
+        Err(e) => server_error(&web, e),
+    }
+}
+
+/// `POST /account/setup/`: enrol the passkey, sign in, and show the
+/// recovery codes once.
+async fn setup_post(
+    State(web): State<Web>,
+    client: Client,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    if !anon_csrf_ok(&web, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let token = form.get("token").unwrap_or("");
+    let result = web
+        .auth
+        .finish_setup(
+            token,
+            form.get("credential").unwrap_or(""),
+            form.get("name").unwrap_or(""),
+        )
+        .await;
+    let user = match result {
+        Ok((user, _)) => user,
+        Err(AuthError::NotFound) => return setup_invalid(&web),
+        Err(e) => {
+            let Some(msg) = invalid_text(&e) else {
+                return server_error(&web, e.into_anyhow());
+            };
+            return match web.auth.setup_user(token).await {
+                Ok(Some(u)) => setup_form(
+                    &web,
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    &u,
+                    token,
+                    Some(msg),
+                ),
+                Ok(None) => setup_invalid(&web),
+                Err(e) => server_error(&web, e),
+            };
+        }
+    };
+    let codes = match web.auth.new_recovery_codes(user.id).await {
+        Ok(c) => c,
+        Err(e) => return server_error(&web, e),
+    };
+    // Show the codes on the signed-in session's first page.
+    let page = codes_page(&web, codes, "/account/passkeys/");
+    let ip = web.auth.client_ip(&client);
+    match web
+        .auth
+        .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+        .await
+    {
+        Ok(t) => with_cookies(page, vec![web.auth.session_cookie(&t)]),
+        Err(e) => server_error(&web, e),
+    }
+}
+
+// ----- recovery codes -------------------------------------------------------------------
+
+fn recover_form(
+    web: &Web,
+    headers: &HeaderMap,
+    status: StatusCode,
+    email: &str,
+    error: Option<&str>,
+) -> Response {
+    let (csrf, set) = anon_csrf(web, headers);
+    let r = web.ui.page(
+        status,
+        "engine/recover.html",
+        context! { title => "recovery-sign-in", csrf, email, error },
+    );
+    with_cookies(r, set)
+}
+
+async fn recover_page(State(web): State<Web>, headers: HeaderMap) -> Response {
+    recover_form(&web, &headers, StatusCode::OK, "", None)
+}
+
+/// `POST /account/recover/`: sign in with the address and one recovery
+/// code, then land on the passkeys page to register a new one.
+async fn recover_post(
+    State(web): State<Web>,
+    client: Client,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    if !anon_csrf_ok(&web, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let email = form.get("email").unwrap_or("").trim().to_string();
+    let ip = web.auth.client_ip(&client);
+    let (status, error) = match web
+        .auth
+        .recovery_login(&email, form.get("code").unwrap_or(""), ip.as_deref())
+        .await
+    {
+        Ok(LoginResult::Ok(user)) => {
+            return signed_in(&web, &client, &user, "/account/passkeys/?done=recovered").await;
+        }
+        Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
+        Ok(LoginResult::Unverified(_)) | Ok(LoginResult::Invalid) => {
+            (StatusCode::UNAUTHORIZED, "recovery-invalid")
+        }
+        Err(e) => return server_error(&web, e),
+    };
+    recover_form(&web, &headers, status, &email, Some(error))
+}

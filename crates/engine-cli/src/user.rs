@@ -15,9 +15,9 @@ use crate::db::connect;
 
 #[derive(Subcommand)]
 pub enum UserCmd {
-    /// Create an account. Without --password-stdin it gets no usable
-    /// password and a single-use link to choose one is printed. The first
-    /// account becomes an administrator.
+    /// Create an account. Without --password-stdin it gets no password: a
+    /// single-use setup link (valid one hour) is printed, which registers a
+    /// passkey and signs in. The first account becomes an administrator.
     Create {
         #[command(flatten)]
         site: SiteArg,
@@ -40,6 +40,14 @@ pub enum UserCmd {
     },
     /// Print a single-use link (valid one hour) to set an account's password.
     ResetLink {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(long)]
+        email: String,
+    },
+    /// Print a single-use setup link (valid one hour) that registers a
+    /// passkey for an account and signs in (a new device, lost passkeys).
+    SetupLink {
         #[command(flatten)]
         site: SiteArg,
         #[arg(long)]
@@ -91,6 +99,14 @@ pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
     ))
 }
 
+fn print_setup_link(link: &str) {
+    println!(
+        "Within one hour, open this link once and add a passkey (phone, computer, password \
+         manager or security key):\n  {link}\n(on a local server, replace the host with the \
+         address `engine serve` prints; passkeys need https or localhost)"
+    );
+}
+
 fn show(e: AuthError) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
@@ -100,6 +116,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
         UserCmd::Create { site, .. }
         | UserCmd::List { site }
         | UserCmd::ResetLink { site, .. }
+        | UserCmd::SetupLink { site, .. }
         | UserCmd::Set { site, .. }
         | UserCmd::TotpOff { site, .. } => site.site.clone(),
     };
@@ -150,11 +167,8 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 eprintln!("note: the account has no roles, so it cannot use the admin yet");
             }
             if password.is_none() {
-                let link = rt.block_on(auth.reset_link(u.id))?;
-                println!(
-                    "Choose its password within one hour, once, at:\n  {link}\n(on a local server, \
-                     replace the host with the address `engine serve` prints)"
-                );
+                let link = rt.block_on(auth.setup_link(u.id))?;
+                print_setup_link(&link);
             }
         }
         UserCmd::List { .. } => {
@@ -179,6 +193,12 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 .block_on(auth.user_by_email(&email))?
                 .with_context(|| format!("no account {email}"))?;
             println!("{}", rt.block_on(auth.reset_link(u.id))?);
+        }
+        UserCmd::SetupLink { email, .. } => {
+            let u = rt
+                .block_on(auth.user_by_email(&email))?
+                .with_context(|| format!("no account {email}"))?;
+            print_setup_link(&rt.block_on(auth.setup_link(u.id))?);
         }
         UserCmd::Set {
             email,

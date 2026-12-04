@@ -73,7 +73,7 @@ engine migrate
 engine media add media-samples/harbour-at-dusk.jpg --alt "A harbour at dusk"
 engine media add media-samples/forge-yard.jpg
 engine content seed && engine build
-engine user create --email you@example.org          # prints a link to set a password
+engine user create --email you@example.org          # prints a single-use link to add a passkey
 engine serve          # serves public/, publishes changes, the admin, search
 ```
 

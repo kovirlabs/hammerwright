@@ -385,12 +385,14 @@ impl TestApp {
     #[cfg(feature = "auth")]
     pub async fn create_user(&self, email: &str, roles: &[&str]) -> engine_auth::User {
         let roles: Vec<String> = roles.iter().map(|r| r.to_string()).collect();
-        self.s
+        let user = self
+            .s
             .cx
             .auth()
             .create_user(email, "Test User", Some(PASSWORD), &roles)
             .await
-            .unwrap_or_else(|e| panic!("creating {email}: {e}"))
+            .unwrap_or_else(|e| panic!("creating {email}: {e}"));
+        enrol_passkeys(self.s.cx.auth(), user).await
     }
 
     /// A factory for `name`: the site's own (`App::factory`), else a
@@ -692,6 +694,7 @@ impl Client {
             .create_user(&email, &format!("User {n}"), Some(PASSWORD), &roles_v)
             .await
             .unwrap_or_else(|e| panic!("creating {email}: {e}"));
+        let user = enrol_passkeys(self.s.cx.auth(), user).await;
         self.login(&email, PASSWORD).await;
         user
     }
@@ -1605,6 +1608,27 @@ async fn content_item(
         .await
         .map_err(|e| anyhow::anyhow!("{ty}: {e}"))?;
     Ok(serde_json::to_value(item)?)
+}
+
+/// Register the software passkeys `[auth] admin_passkeys` asks of
+/// `user` (none unless they are an administrator), so test accounts
+/// pass the admin's gate like real ones.
+#[cfg(feature = "auth")]
+async fn enrol_passkeys(auth: &engine_auth::Auth, user: engine_auth::User) -> engine_auth::User {
+    let access = auth.access(&user).await.expect("access");
+    let need = auth.passkeys_required(access.is_admin());
+    if need == 0 {
+        return user;
+    }
+    let origin = auth.relying_party().expect("relying party").origin;
+    for _ in 0..need {
+        let opts = auth.passkey_creation_options(&user).await.expect("options");
+        let answer = engine_auth::webauthn::softkey::SoftKey::new().create(&opts, &origin);
+        auth.add_passkey(&user, &answer, "Test passkey")
+            .await
+            .unwrap_or_else(|e| panic!("passkey for {}: {e}", user.email));
+    }
+    auth.user(user.id).await.expect("user").expect("user")
 }
 
 #[cfg(test)]

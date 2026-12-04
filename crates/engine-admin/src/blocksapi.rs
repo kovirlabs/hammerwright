@@ -65,6 +65,11 @@ pub(crate) async fn gated(a: &Admin, headers: &HeaderMap) -> Result<engine_auth:
             "totp_required",
             "administrators must turn on two-step sign-in first",
         ))),
+        Err(Denied::PasskeysRequired) => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "passkeys_required",
+            "administrators must register their passkeys first (/account/passkeys/)",
+        ))),
     }
 }
 

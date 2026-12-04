@@ -79,7 +79,7 @@ realtime = ["db-postgres", "dep:engine-realtime", "engine-core/realtime"]
 # tests drive its whole server in-process on a fresh database. For
 # `[dev-dependencies]` only: production binaries never carry it. Needs a
 # database feature to do anything.
-testing = ["db-postgres", "dep:tower"]
+testing = ["db-postgres", "dep:tower", "engine-auth?/softkey"]
 # The fault-injection suite (tests/compartments.rs,
 # scripts/check-compartments.sh): hooks that put a panic, a database error,
 # a timeout, a misconfiguration or a used-up pool share into one

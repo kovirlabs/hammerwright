@@ -96,7 +96,7 @@ fn scenario(db: &str) {
         ],
         None,
     );
-    assert!(out.contains("/account/reset/confirm/?token="), "{out}");
+    assert!(out.contains("/account/setup/?token="), "{out}");
 
     let port = free_port();
     let log = dir.path().join("serve.log");

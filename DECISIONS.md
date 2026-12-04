@@ -6174,3 +6174,45 @@ organisation, a second lock behind the engine's checks.
   schema per organisation (thousands of schemas, and migrations per
   schema); filtering `engine_organisations` by membership (a sub-query in
   every policy check, for rows that are no organisation's data).
+
+### Passkeys and the first-administrator setup link (v0.9, 2026-12-04)
+
+- **Context:** the owner chose passwordless sign-in (planning questions 14,
+  16 and R16): passkeys and OIDC first, an email link as the fallback,
+  passwords locked down; administrators need two passkeys; the first
+  administrator gets a single-use setup link instead of typing a password.
+  This is part 1 of 3 (passkeys, recovery codes, setup links, the
+  two-passkey rule).
+- **Decision:** WebAuthn on `ring`, in `engine_auth::webauthn` (about 500
+  lines with a minimal CBOR reader and COSE ES256 / EdDSA / RS256), not
+  `webauthn-rs`: webauthn-rs needs OpenSSL, which `deny.toml` bans (rustls
+  and ring are the one crypto stack; the release binaries are static).
+  Attestation is not verified (off by default by policy; any format is
+  accepted and its statement ignored), user verification is required,
+  origins compare exactly, a counter that goes backwards is refused and the
+  counter update is compare-and-set. Challenges are single use (SHA-256
+  stored, five minutes, consumed by `DELETE`); sign-in uses discoverable
+  credentials and a random per-account user handle, never the account
+  number or address. A credential id is unique across accounts.
+  Recovery codes: ten 80-bit codes, SHA-256 stored (they are random, so a
+  slow hash adds nothing), compared without case or dashes, counted by the
+  sign-in limits. Setup links: one hour, single use, printed by `engine user
+  create` (without `--password-stdin`) and `engine user setup-link`; they
+  enrol a passkey, confirm the address, sign in and show recovery codes.
+  `[auth] admin_passkeys` (default 2, 0 turns it off): the admin gate sends
+  an administrator with fewer to `/account/passkeys/`, and removing a
+  passkey cannot go below it (nor below one for an account without a
+  password). The user row carries its passkey count (one indexed
+  sub-select), so the gate costs no extra query. The page script
+  (`passkey.mjs`, ~60 lines) only fetches options, runs the browser dialog
+  and fills a hidden field; every form stays a plain POST.
+- **Consequences:** "super-admin" in the owner's text maps to today's
+  administrator rights until the role set (R14) is decided. The e2e harness
+  sets `admin_passkeys = 0` in its site copies while those tests still sign
+  administrators in with passwords; the `engine test` kit enrols software
+  passkeys for administrators. A passkey sign-in is a full session (the
+  device checked its owner), also for accounts with TOTP.
+- **Rejected:** webauthn-rs (OpenSSL); verifying attestation by default
+  (needs the FIDO metadata; an optional policy later); storing challenges
+  in a signed cookie (a stolen cookie could be replayed within its life;
+  the table makes each one single use).

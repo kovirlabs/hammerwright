@@ -220,6 +220,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |
 | `engine user list` | list accounts, roles, two-factor state, last sign-in |
+| `engine user setup-link --email e` | print a single-use link (one hour) that adds a passkey and signs in |
 | `engine user reset-link --email e` | print a single-use link (one hour) to set the password |
 | `engine user set --email e [--role r]... [--no-roles] [--active true/false]` | change roles, block or unblock |
 | `engine user totp-off --email e` | turn off two-factor sign-in (lost authenticator) |
@@ -240,5 +241,9 @@ no default accounts: create the first administrator with
 engine user create --email you@example.org --name "You"
 ```
 
-which prints a link to choose the password (or pipe one in with
-`--password-stdin`).
+which prints a single-use setup link (valid one hour): open it on the
+phone or computer you will sign in with and add a passkey; no password is
+ever typed. Then add a second passkey on another device under
+`/account/passkeys/` (administrators need two by default, `[auth]
+admin_passkeys`), and keep the recovery codes it shows. Passkeys need https
+or `localhost`. `--password-stdin` still sets a password instead.
