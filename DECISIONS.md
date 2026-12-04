@@ -5237,11 +5237,24 @@ assets in engine-admin.
   thread, answering only `allow` (default: this machine). Sessions are
   in memory (a restart signs operators out; they are short anyway: 30
   minutes, 10 idle), a `__Host-` cookie with `SameSite=Strict`. Sign-in
-  is the account's password plus its TOTP code when it has one, and
-  administrators only; `require_2fa` refuses accounts without two-factor
-  sign-in. Every lever that cuts service shows its preview, then asks
-  for the password or a TOTP code again (`ControlRoom::recheck`, the
-  seam where passkeys go next). Restoring levers (bring back, resume,
+  is a passkey only, administrators only (owner's ruling on #23, D008,
+  D012; replaced the password and TOTP sign-in 2026-12-04): the door
+  hands out its own challenge (`purpose` `control` in
+  `engine_passkey_challenges`, from `POST /admin/control/passkey/`),
+  which the site's sign-in does not take and the door does not take the
+  site's. No password field, no TOTP step; `require_2fa` is kept only so
+  older `site.toml` files load (a user-verified passkey is two factors).
+  Every lever that cuts service shows its preview, then asks for a fresh
+  passkey assertion (`ControlRoom::recheck`): a new `confirm` challenge
+  bound to the operator's account each time, answered in `confirm`, and
+  only that account's passkeys count. Break-glass operators keep the
+  printed confirmation code. Passkeys are checked against the site's
+  origin (scheme, host, port), so for now a browser signs in at the
+  site's own address; the separate `listen` door needs an origin of its
+  own under the site's host name (open question for the owner).
+  The host acceptance check signs with a software passkey from
+  `engine control softkey` (debug builds with `fault-injection` only).
+  Restoring levers (bring back, resume,
   unblock, normal mode, check or limit off, no shedding, the hold) need
   no re-check: undoing must never be harder than breaking.
   `Cache-Control: no-store` and no CDN header on every answer.

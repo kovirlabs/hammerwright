@@ -85,7 +85,11 @@ testing = ["db-postgres", "dep:tower", "engine-auth?/softkey"]
 # a timeout, a misconfiguration or a used-up pool share into one
 # compartment. Compiled in only with this feature and only in debug
 # builds: a release binary never has them.
-fault-injection = ["engine-core/fault-injection", "engine-jobs?/fault-injection"]
+fault-injection = [
+  "engine-core/fault-injection",
+  "engine-jobs?/fault-injection",
+  "engine-auth?/softkey",
+]
 # Presets. `cms` is the spec's cms preset (content, publish, admin,
 # workflow, media) plus roles so several editors can have different
 # rights, search, the visual editor and `s3` (the Ingotyard bucket option),

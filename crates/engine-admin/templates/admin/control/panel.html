@@ -191,12 +191,17 @@
 <ul>
 {% for a in approvals %}
 <li>{{ a.what }}, asked by {{ a.asked_by }}
-<form method="post" action="/admin/control/approve/" class="lever">
+<form method="post" action="/admin/control/approve/" class="lever"{% if not break_glass %} data-passkey="confirm" data-passkey-options="/admin/control/passkey/" data-passkey-field="confirm"{% endif %}>
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="id" value="{{ a.id }}">
-<label for="approve-{{ a.id }}">{{ t("control-your-password-or-code") }}</label>
-<input id="approve-{{ a.id }}" name="confirm" type="password" autocomplete="current-password" required>
-<button type="submit">{{ t("control-approve") }}</button>
+{% if break_glass %}
+<label for="approve-{{ a.id }}">{{ t("control-confirmation-code") }}</label>
+<input id="approve-{{ a.id }}" name="confirm" type="password" inputmode="numeric" autocomplete="off" required>
+{% else %}
+<input type="hidden" name="confirm" value="">
+<span data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</span>
+{% endif %}
+<button type="submit">{% if break_glass %}{{ t("control-approve") }}{% else %}{{ t("control-approve-with-your-passkey") }}{% endif %}</button>
 </form>
 </li>
 {% endfor %}

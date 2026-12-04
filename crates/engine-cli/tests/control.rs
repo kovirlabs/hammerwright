@@ -48,18 +48,57 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Sign `b` in to the control room.
-async fn sign_in(b: &Client, email: &str, password: &str) -> u16 {
+/// Whose passkey answers the control room's door.
+enum Key<'a> {
+    /// The software passkey of an account `create_user` made.
+    Of(&'a str),
+    /// A passkey no account has.
+    Stranger,
+}
+
+/// The control room's own passkey challenge for `purpose` (`control`
+/// with the sign-in form's token, `confirm` with the panel's).
+async fn options(b: &Client, csrf: &str, purpose: &str) -> serde_json::Value {
+    let r = b
+        .post("/admin/control/passkey/")
+        .form(&[("_csrf", csrf), ("purpose", purpose)])
+        .send()
+        .await;
+    r.assert_status(200);
+    r.json()
+}
+
+/// Sign `b` in to the control room with a fresh passkey assertion.
+async fn sign_in(b: &Client, key: Key<'_>) -> u16 {
     let page = b.get("/admin/control/login/").await;
     page.assert_status(200);
-    let r = page
-        .form_with("password")
-        .set("email", email)
-        .set("password", password)
+    let form = page.form_with("credential");
+    let csrf = form.get("_csrf").unwrap_or_default().to_string();
+    let opts = options(b, &csrf, "control").await;
+    let answer = match key {
+        Key::Of(email) => b.passkey_answer(email, &opts),
+        Key::Stranger => b.stranger_passkey_answer(&opts),
+    };
+    let r = form
+        .set("credential", &answer)
         .request()
         .no_redirects()
         .await;
     r.status().as_u16()
+}
+
+/// A lever re-check: `signer`'s passkey answering a fresh `confirm`
+/// challenge asked by `b`'s operator session.
+async fn reassert(b: &Client, signer: &str) -> String {
+    let panel = b.get("/admin/control/").await;
+    panel.assert_status(200);
+    let csrf = panel
+        .form_with("lever")
+        .get("_csrf")
+        .unwrap_or_default()
+        .to_string();
+    let opts = options(b, &csrf, "confirm").await;
+    b.passkey_answer(signer, &opts)
 }
 
 /// Pull `lever` (form fields) from the panel, confirming with `confirm`.
@@ -113,17 +152,56 @@ async fn the_control_room() {
     assert!(r.url().ends_with("/admin/control/login/"), "{}", r.url());
     assert!(r.header("cache-control").unwrap().contains("no-store"));
     assert_eq!(
-        sign_in(&visitor, "eve@example.org", PASSWORD).await,
+        sign_in(&visitor, Key::Of("eve@example.org")).await,
         401,
         "not an operator"
     );
     assert_eq!(
-        sign_in(&visitor, "alice@example.org", "wrong password").await,
-        401
+        sign_in(&visitor, Key::Stranger).await,
+        401,
+        "a passkey no account has"
     );
+    // A password is never taken at this door (administrators have none).
+    let page = visitor.get("/admin/control/login/").await;
+    let csrf = page
+        .form_with("credential")
+        .get("_csrf")
+        .unwrap_or_default()
+        .to_string();
+    let r = visitor
+        .post("/admin/control/login/")
+        .form(&[
+            ("_csrf", csrf.as_str()),
+            ("email", "alice@example.org"),
+            ("password", PASSWORD),
+        ])
+        .send()
+        .await;
+    r.assert_status(401);
+    // Its own challenge only: an answer to the site's sign-in challenge,
+    // or one already used, is refused.
+    let site_login = visitor.get("/account/login/").await;
+    let site_csrf = site_login
+        .form_with("credential")
+        .get("_csrf")
+        .unwrap_or_default()
+        .to_string();
+    let site_opts: serde_json::Value = visitor
+        .post("/account/passkey/options/")
+        .form(&[("_csrf", site_csrf.as_str()), ("purpose", "login")])
+        .send()
+        .await
+        .json();
+    let answer = visitor.passkey_answer("alice@example.org", &site_opts);
+    let r = visitor
+        .post("/admin/control/login/")
+        .form(&[("_csrf", csrf.as_str()), ("credential", answer.as_str())])
+        .send()
+        .await;
+    r.assert_status(401);
 
     let a = app.client();
-    assert_eq!(sign_in(&a, "alice@example.org", PASSWORD).await, 303);
+    assert_eq!(sign_in(&a, Key::Of("alice@example.org")).await, 303);
     let panel = a.get("/admin/control/").await;
     panel.assert_status(200);
     assert!(panel.header("cache-control").unwrap().contains("no-store"));
@@ -158,10 +236,31 @@ async fn the_control_room() {
     .await;
     r.assert_status(403);
     assert_eq!(c.gate().mode(), Mode::Normal);
+    // Neither a password nor a two-factor code confirms a lever; nor
+    // another operator's passkey, nor an answer used once already.
+    for wrong in [PASSWORD, "123456"] {
+        let r = pull(
+            &a,
+            &[("lever", "mode"), ("mode", "files-only")],
+            Some(wrong),
+        )
+        .await;
+        r.assert_status(403);
+    }
+    let bobs = reassert(&a, "bob@example.org").await;
     let r = pull(
         &a,
         &[("lever", "mode"), ("mode", "files-only")],
-        Some(PASSWORD),
+        Some(&bobs),
+    )
+    .await;
+    r.assert_status(403);
+    assert_eq!(c.gate().mode(), Mode::Normal);
+    let mine = reassert(&a, "alice@example.org").await;
+    let r = pull(
+        &a,
+        &[("lever", "mode"), ("mode", "files-only")],
+        Some(&mine),
     )
     .await;
     assert_eq!(r.status(), 303, "{}", r.text());
@@ -282,7 +381,7 @@ async fn the_control_room() {
     let r = pull(
         &a,
         &[("lever", "switch-off"), ("compartment", "search")],
-        Some(PASSWORD),
+        Some(&reassert(&a, "alice@example.org").await),
     )
     .await;
     assert_eq!(r.status(), 303);
@@ -385,12 +484,13 @@ async fn the_control_room() {
         "not the one who asked"
     );
     let b = app.client();
-    assert_eq!(sign_in(&b, "bob@example.org", PASSWORD).await, 303);
+    assert_eq!(sign_in(&b, Key::Of("bob@example.org")).await, 303);
     let panel = b.get("/admin/control/").await;
     panel.assert_contains("Waiting for a second operator");
+    let confirm = reassert(&b, "bob@example.org").await;
     let r = panel
         .form_with("id")
-        .set("confirm", PASSWORD)
+        .set("confirm", &confirm)
         .request()
         .no_redirects()
         .await;
@@ -430,7 +530,6 @@ fn by(u: &engine_auth::User) -> By {
             name: u.email.clone(),
             user_id: Some(u.id),
             break_glass: None,
-            totp: false,
         },
         session: None,
         request_id: None,

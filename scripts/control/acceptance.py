@@ -31,7 +31,7 @@ SITE = ENV["SITE"]
 PUBLIC = ENV["PUBLIC"]  # http://127.0.0.1:PORT
 CONTROL = ENV["CONTROL"]  # http://127.0.0.1:PORT
 EMAIL = ENV["OPERATOR_EMAIL"]
-PASSWORD = ENV["OPERATOR_PASSWORD"]
+KEY = ENV["OPERATOR_KEY"]  # the operator's software passkey (engine control softkey)
 SIGN_IN_BUDGET = float(ENV.get("SIGN_IN_BUDGET_S", "5"))
 LEVER_BUDGET = float(ENV.get("LEVER_BUDGET_S", "5"))
 
@@ -123,14 +123,42 @@ def public_get(path, timeout=10):
     return s, time.monotonic() - t
 
 
+def passkey(options):
+    """The operator's software passkey answering `options` (the JSON a
+    browser would hand to navigator.credentials.get)."""
+    r = subprocess.run(
+        [ENGINE, "control", "--site", SITE, "softkey", "sign", KEY],
+        input=options, capture_output=True, text=True, timeout=30,
+    )
+    check(r.returncode == 0, f"softkey sign: {r.stdout}{r.stderr}")
+    return r.stdout.strip()
+
+
+def options(b, token, purpose):
+    """The control room's own passkey challenge (`control` for its door,
+    `confirm` for a lever's re-check)."""
+    return b.post("/admin/control/passkey/", {"_csrf": token, "purpose": purpose})
+
+
 def sign_in(b):
+    """The door: a fresh passkey assertion answering its own challenge."""
     s, _, body = b.get("/admin/control/login/")
     check(s == 200, f"sign-in page: {s}")
-    s, h, body = b.post(
-        "/admin/control/login/",
-        {"_csrf": csrf(body), "email": EMAIL, "password": PASSWORD, "code": ""},
-    )
+    token = csrf(body)
+    s, _, opts = options(b, token, "control")
+    if s != 200:
+        return s, opts
+    s, h, body = b.post("/admin/control/login/", {"_csrf": token, "credential": passkey(opts)})
     return s, body
+
+
+def reassert(b):
+    """A lever's re-check: a fresh `confirm` challenge, signed."""
+    s, _, body = b.get("/admin/control/")
+    check(s == 200, f"panel: {s}")
+    s, _, opts = options(b, csrf(body), "confirm")
+    check(s == 200, f"confirm options: {s} {opts[:300]}")
+    return passkey(opts)
 
 
 def lever(b, fields, confirm):
@@ -187,7 +215,7 @@ def flood():
     _, t_files = timed(
         "switch to published-files-only",
         LEVER_BUDGET,
-        lambda: lever(op, {"lever": "mode", "mode": "files-only"}, PASSWORD),
+        lambda: lever(op, {"lever": "mode", "mode": "files-only"}, reassert(op)),
     )
     s, _ = public_get("/search/?q=iron")
     check(s == 404, f"files-only: a request page answered {s}")
@@ -198,7 +226,7 @@ def flood():
     _, t_block = timed(
         f"block the flood's source ({source})",
         LEVER_BUDGET,
-        lambda: lever(op, {"lever": "block", "net": source}, PASSWORD),
+        lambda: lever(op, {"lever": "block", "net": source}, reassert(op)),
     )
     time.sleep(1.5)
     after = readings(op)["r"]["turned"]
@@ -246,10 +274,16 @@ def dbdown():
         check(time.monotonic() - t0 < 60, "the engine did not notice the database stop")
         time.sleep(0.5)
     print(f"  the engine sees the database down ({time.monotonic() - t0:.1f} s)")
-    # A password cannot be checked now.
+    # A passkey cannot be checked now: neither a challenge nor an answer.
     b = Browser(CONTROL)
     s, body = sign_in(b)
-    check(s != 303, "a password sign-in worked with the database down?")
+    check(s != 303, "a passkey sign-in worked with the database down?")
+    check("break-glass" in body, "the passkey options should point to break-glass")
+    s, _, page = b.get("/admin/control/login/")
+    stale = json.dumps({"publicKey": {"challenge": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                                      "rpId": "unused", "allowCredentials": []}})
+    s, _, body = b.post("/admin/control/login/", {"_csrf": csrf(page), "credential": passkey(stale)})
+    check(s != 303, "a passkey answer signed in with the database down?")
     check("break-glass" in body, "the sign-in page should point to break-glass")
     # Break-glass from the shell.
     code, out = engine("admin", "break-glass")

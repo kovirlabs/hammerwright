@@ -744,6 +744,35 @@ impl Client {
         r
     }
 
+    /// The software passkey of `email` (an account [`TestApp::create_user`]
+    /// made) answering `options` (the JSON a passkey options endpoint
+    /// sent, such as the control room's door or its lever re-check).
+    #[cfg(feature = "auth")]
+    pub fn passkey_answer(&self, email: &str, options: &Json) -> String {
+        let origin = self.passkey_origin();
+        let mut keys = self.s.keys.lock().unwrap();
+        let key = keys
+            .get_mut(email)
+            .unwrap_or_else(|| panic!("{email} was not made by create_user"));
+        key.get(options, &origin)
+    }
+
+    /// The answer of a passkey no account has registered.
+    #[cfg(feature = "auth")]
+    pub fn stranger_passkey_answer(&self, options: &Json) -> String {
+        engine_auth::webauthn::softkey::SoftKey::new().get(options, &self.passkey_origin())
+    }
+
+    #[cfg(feature = "auth")]
+    fn passkey_origin(&self) -> String {
+        self.s
+            .cx
+            .auth()
+            .relying_party()
+            .expect("relying party")
+            .origin
+    }
+
     /// Sign in with `key` through the login page's passkey form (its
     /// options request, the signed answer, the session cookie into this
     /// client's jar). Panics when the site refuses.

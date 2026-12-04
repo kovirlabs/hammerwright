@@ -166,7 +166,6 @@ async fn handle(c: &ControlRoom, ask: Ask) -> Answer {
         name: format!("{} (shell)", ask.who),
         user_id: None,
         break_glass: None,
-        totp: false,
     };
     let by = By {
         op,

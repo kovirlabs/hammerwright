@@ -58,6 +58,81 @@ pub enum LeverCmd {
     /// `clear` it (debug builds with `fault-injection` only).
     #[command(hide = true)]
     Fault { compartment: String, fault: String },
+    /// A software passkey for the control room's acceptance check: enrol
+    /// one for an account, or sign a door's or a lever's options with it.
+    /// Debug builds with `fault-injection` only, never a release.
+    #[cfg(all(feature = "fault-injection", feature = "auth", debug_assertions))]
+    #[command(hide = true, subcommand)]
+    Softkey(SoftkeyCmd),
+}
+
+/// `engine control softkey` (fault-injection builds only).
+#[cfg(all(feature = "fault-injection", feature = "auth", debug_assertions))]
+#[derive(Subcommand)]
+pub enum SoftkeyCmd {
+    /// Register a new software passkey for `email`, kept in `file`
+    /// (private key included; 0600).
+    Enrol { email: String, file: PathBuf },
+    /// Answer the options JSON on standard input with the key in `file`;
+    /// prints the credential JSON a browser would post.
+    Sign { file: PathBuf },
+}
+
+#[cfg(all(feature = "fault-injection", feature = "auth", debug_assertions))]
+fn softkey_cmd(site: &Path, cmd: SoftkeyCmd) -> Result<()> {
+    use anyhow::Context as _;
+    use engine_auth::webauthn::softkey::SoftKey;
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let write = |file: &Path, key: &SoftKey, origin: &str| -> Result<()> {
+        let mut v = key.save();
+        v["origin"] = origin.into();
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(file)
+            .with_context(|| format!("writing {}", file.display()))?;
+        std::io::Write::write_all(&mut f, v.to_string().as_bytes())?;
+        Ok(())
+    };
+    match cmd {
+        SoftkeyCmd::Enrol { email, file } => {
+            let conn = crate::db::connect(site)?;
+            let auth = crate::user::auth_for(site, conn.db.clone())?;
+            let origin = auth.relying_party()?.origin;
+            let key = conn.rt.block_on(async {
+                let user = auth
+                    .user_by_email(&email)
+                    .await?
+                    .with_context(|| format!("no account {email}"))?;
+                let opts = auth.passkey_creation_options(&user).await?;
+                let mut key = SoftKey::new();
+                let answer = key.create(&opts, &origin);
+                auth.add_passkey(&user, &answer, "Software passkey (check)")
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                anyhow::Ok(key)
+            })?;
+            write(&file, &key, &origin)
+        }
+        SoftkeyCmd::Sign { file } => {
+            let saved: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?,
+            )?;
+            let mut key = SoftKey::load(&saved).context("not a saved software passkey")?;
+            let origin = saved["origin"].as_str().unwrap_or_default().to_string();
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let options: serde_json::Value =
+                serde_json::from_str(&input).context("options: not JSON")?;
+            let answer = key.get(&options, &origin);
+            write(&file, &key, &origin)?;
+            println!("{answer}");
+            Ok(())
+        }
+    }
 }
 
 /// `engine admin`.
@@ -91,6 +166,8 @@ fn lever_of(cmd: &LeverCmd) -> Result<Option<Lever>> {
     };
     Ok(Some(match cmd {
         LeverCmd::Status | LeverCmd::Approve { .. } | LeverCmd::Fault { .. } => return Ok(None),
+        #[cfg(all(feature = "fault-injection", feature = "auth", debug_assertions))]
+        LeverCmd::Softkey(_) => return Ok(None),
         LeverCmd::SwitchOff {
             compartment,
             reason,
@@ -123,6 +200,10 @@ fn lever_of(cmd: &LeverCmd) -> Result<Option<Lever>> {
 
 /// `engine control [--site S] [--preview] <lever> ...`.
 pub fn control_cmd(site: &Path, preview: bool, cmd: LeverCmd) -> Result<()> {
+    #[cfg(all(feature = "fault-injection", feature = "auth", debug_assertions))]
+    if let LeverCmd::Softkey(cmd) = cmd {
+        return softkey_cmd(site, cmd);
+    }
     let site = canonical(site)?;
     let lever = lever_of(&cmd)?;
     let op = match (&cmd, &lever) {

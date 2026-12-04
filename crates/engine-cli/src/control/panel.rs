@@ -38,6 +38,7 @@ pub fn router(c: Arc<ControlRoom>) -> Router {
         )
         .route("/admin/control/", get(panel))
         .route("/admin/control/login/", get(login_page).post(login_post))
+        .route("/admin/control/passkey/", post(passkey_options))
         .route(
             "/admin/control/break-glass/",
             get(break_glass_page).post(break_glass_post),
@@ -165,14 +166,13 @@ fn login_form(
     c: &ControlRoom,
     headers: &HeaderMap,
     status: StatusCode,
-    email: &str,
     error: Option<&str>,
 ) -> Response {
     let (csrf, set) = anon(c).token(headers);
     let r = c.ui.page(
         status,
         "admin/control/login.html",
-        context! { title => "Control room sign-in", csrf, email, error },
+        context! { title => "Control room sign-in", csrf, error },
     );
     with_cookie(r, set)
 }
@@ -181,9 +181,56 @@ async fn login_page(State(c): C, headers: HeaderMap) -> Response {
     if session_of(&c, &headers).is_some() {
         return see_other("/admin/control/");
     }
-    login_form(&c, &headers, StatusCode::OK, "", None)
+    login_form(&c, &headers, StatusCode::OK, None)
 }
 
+/// What to say when the database cannot check a passkey.
+fn unavailable(e: anyhow::Error) -> &'static str {
+    eprintln!("control room: sign-in: {e:#}");
+    "The database cannot be reached, so accounts cannot be checked. From a shell on the host, \
+     `engine admin break-glass` gives a sign-in link that works without it."
+}
+
+/// `POST /admin/control/passkey/`: a fresh challenge of the control
+/// room's own (never the site's sign-in): `control` for its door (the
+/// sign-in form's token), `confirm` for re-checking the signed-in
+/// operator before a lever (the session's token; that account's passkeys).
+async fn passkey_options(State(c): C, headers: HeaderMap, Form(form): Form<FormData>) -> Response {
+    let refused = || {
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "refused" })),
+        )
+            .into_response()
+    };
+    let auth = c.auth();
+    let opts = match form.get("purpose") {
+        Some("control") if anon(&c).check(&headers, &form) => auth.control_request_options().await,
+        Some("confirm") => match session_of(&c, &headers) {
+            Some(s) if csrf_ok(&s, &headers, &form) => match s.op.user_id {
+                Some(id) if s.op.break_glass.is_none() => auth.confirm_options(id).await,
+                _ => return refused(),
+            },
+            _ => return refused(),
+        },
+        _ => return refused(),
+    };
+    match opts {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => {
+            let msg = unavailable(e);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({ "error": "unavailable", "message": msg })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// The door: a fresh passkey assertion answering the control room's own
+/// challenge, from an administrator. No password and no two-factor code
+/// (DECISIONS.md, "The control room"; D008, D012).
 async fn login_post(
     State(c): C,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -193,24 +240,20 @@ async fn login_post(
     if !anon(&c).check(&headers, &form) {
         return engine_auth::web::forbidden_csrf(&c.ui);
     }
-    let email = form.get("email").unwrap_or("").trim().to_string();
-    let password = form.get("password").unwrap_or("");
-    let code = form.get("code").unwrap_or("").trim();
+    let credential = form.get("credential").unwrap_or("");
     let ip = ip_of(&c, &headers, Some(peer));
     let ip_s = ip.map(|i| i.to_string());
     let auth = c.auth();
-    let unavailable = |e: anyhow::Error| {
-        eprintln!("control room: sign-in: {e:#}");
-        "The database cannot be reached, so accounts cannot be checked. From a shell on the \
-         host, `engine admin break-glass` gives a sign-in link that works without it."
-    };
-    let fail = |msg: &str| login_form(&c, &headers, StatusCode::UNAUTHORIZED, &email, Some(msg));
-    let user = match auth.login(&email, password, ip_s.as_deref()).await {
+    let fail = |msg: &str| login_form(&c, &headers, StatusCode::UNAUTHORIZED, Some(msg));
+    if credential.is_empty() {
+        return fail("Sign in with your passkey: the control room takes no password.");
+    }
+    let user = match auth.control_login(credential, ip_s.as_deref()).await {
         Ok(engine_auth::LoginResult::Ok(u)) => u,
         Ok(engine_auth::LoginResult::Limited) => {
             return fail("Too many failed sign-ins. Wait a few minutes.");
         }
-        Ok(_) => return fail("Wrong email address, password or code."),
+        Ok(_) => return fail("That passkey was not accepted. Please try again."),
         Err(e) => return fail(unavailable(e)),
     };
     let access = match auth.access(&user).await {
@@ -220,23 +263,10 @@ async fn login_post(
     if !access.is_admin() {
         return fail("Only administrators can use the control room.");
     }
-    if user.totp_enabled {
-        match auth.verify_totp(&user, code, ip_s.as_deref()).await {
-            Ok(engine_auth::LoginResult::Ok(_)) => {}
-            Ok(_) => return fail("Wrong email address, password or code."),
-            Err(e) => return fail(unavailable(e)),
-        }
-    } else if c.config().require_2fa {
-        return fail(
-            "Operators of this site must have two-factor sign-in on: turn it on in your admin \
-             profile first.",
-        );
-    }
     let op = Operator {
         name: user.email.clone(),
         user_id: Some(user.id),
         break_glass: None,
-        totp: user.totp_enabled,
     };
     signed_in(&c, op, ip, &headers).await
 }
@@ -715,7 +745,6 @@ fn preview_page(
             title => format!("Confirm: {}", p.lever),
             op => s.op.name,
             break_glass => s.op.break_glass.is_some(),
-            totp => s.op.totp,
             csrf => s.csrf,
             p,
             hidden,

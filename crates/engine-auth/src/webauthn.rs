@@ -599,6 +599,7 @@ pub mod softkey {
         pub id: Vec<u8>,
         pub user_handle: Vec<u8>,
         key: EcdsaKeyPair,
+        pkcs8: Vec<u8>,
         pub counter: u32,
         /// Flags to report (user present + verified by default).
         pub flags: u8,
@@ -616,9 +617,42 @@ pub mod softkey {
                 id: crate::secret::token().into_bytes(),
                 user_handle: Vec::new(),
                 key,
+                pkcs8: pkcs8.as_ref().to_vec(),
                 counter: 0,
                 flags: FLAG_UP | FLAG_UV,
             }
+        }
+
+        /// The key as JSON, private key included, for a test tool that
+        /// signs across runs (`engine control softkey` in fault-injection
+        /// builds); [`Self::load`] reads it back.
+        pub fn save(&self) -> serde_json::Value {
+            serde_json::json!({
+                "id": b64(&self.id),
+                "user_handle": b64(&self.user_handle),
+                "pkcs8": b64(&self.pkcs8),
+                "counter": self.counter,
+                "flags": self.flags,
+            })
+        }
+
+        pub fn load(v: &serde_json::Value) -> Option<Self> {
+            let field = |k: &str| v.get(k)?.as_str().and_then(unb64);
+            let pkcs8 = field("pkcs8")?;
+            let key = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_ASN1_SIGNING,
+                &pkcs8,
+                &SystemRandom::new(),
+            )
+            .ok()?;
+            Some(Self {
+                id: field("id")?,
+                user_handle: field("user_handle")?,
+                key,
+                pkcs8,
+                counter: u32::try_from(v.get("counter")?.as_u64()?).ok()?,
+                flags: u8::try_from(v.get("flags")?.as_u64()?).ok()?,
+            })
         }
 
         fn cose(&self) -> Vec<u8> {
@@ -774,6 +808,17 @@ mod tests {
         let stored = register(&mut key);
         assert_eq!(stored.alg, ES256);
         assert_eq!(sign_in(&mut key, &stored, "https://example.org"), Ok(1));
+    }
+
+    #[test]
+    fn a_saved_key_signs_where_it_left_off() {
+        let mut key = SoftKey::new();
+        let stored = register(&mut key);
+        assert_eq!(sign_in(&mut key, &stored, "https://example.org"), Ok(1));
+        let mut again = SoftKey::load(&key.save()).expect("loads");
+        assert_eq!(again.id, key.id);
+        assert_eq!(sign_in(&mut again, &stored, "https://example.org"), Ok(2));
+        assert!(SoftKey::load(&serde_json::json!({ "id": "x" })).is_none());
     }
 
     #[test]

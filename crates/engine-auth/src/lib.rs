@@ -87,6 +87,10 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0004_passkeys", "0004_passkeys.sql"));
     v.push(m!("auth/0005_signin", "0005_signin.sql"));
     v.push(m!("auth/0006_policy", "0006_policy.sql"));
+    v.push(m!(
+        "auth/0007_control_challenges",
+        "0007_control_challenges.sql"
+    ));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]

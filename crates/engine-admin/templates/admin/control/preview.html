@@ -9,19 +9,25 @@
 <p>{% if p.reverse %}To undo it: {{ p.reverse }}.{% else %}It cannot be undone by another lever.{% endif %}</p>
 </section>
 {% if p.available %}
-<form method="post" action="/admin/control/lever/">
+<form method="post" action="/admin/control/lever/"{% if p.dangerous and not break_glass %} data-passkey="confirm" data-passkey-options="/admin/control/passkey/" data-passkey-field="confirm"{% endif %}>
 <input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="go" value="apply">
 {% for f in hidden %}<input type="hidden" name="{{ f[0] }}" value="{{ f[1] }}">
 {% endfor %}
-{% if p.dangerous %}
+{% if p.dangerous and break_glass %}
 <p>
-<label for="confirm">{% if break_glass %}Confirmation code{% elif totp %}Your password or a two-factor code{% else %}Your password{% endif %}</label>
-<input id="confirm" name="confirm" type="password" autocomplete="{% if break_glass %}off{% else %}current-password{% endif %}" required aria-describedby="confirm-help">
-<small id="confirm-help">{% if break_glass %}The eight digits printed with the break-glass link.{% else %}Asked again before each lever that cuts service.{% endif %}</small>
+<label for="confirm">{{ t("control-confirmation-code") }}</label>
+<input id="confirm" name="confirm" type="password" inputmode="numeric" autocomplete="off" required aria-describedby="confirm-help">
+<small id="confirm-help">{{ t("control-the-eight-digits-printed-with-the-link") }}</small>
 </p>
+{% elif p.dangerous %}
+<input type="hidden" name="confirm" value="">
+<p id="confirm-help">{{ t("control-confirm-with-your-passkey") }}</p>
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
 {% endif %}
-<p><button type="submit" name="go" value="apply">{{ t("control-pull-the-lever") }}</button> <a href="/admin/control/">{{ t("admin-cancel") }}</a></p>
+<p><button type="submit">{{ t("control-pull-the-lever") }}</button> <a href="/admin/control/">{{ t("admin-cancel") }}</a></p>
 </form>
+{% if p.dangerous and not break_glass %}<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>{% endif %}
 {% else %}
 <p><strong>{{ t("control-not-available") }}</strong> <a href="/admin/control/">{{ t("control-back-to-the-control-room") }}</a></p>
 {% endif %}

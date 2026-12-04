@@ -1,10 +1,13 @@
 {#- The control room's layout: the engine layout, no htmx, two small files of
-    its own (control-1.css, control-1.mjs). Every page works without
-    scripts; the script only swaps in new readings. -#}
+    its own (control-1.css, control-1.mjs) and the engine's passkey module.
+    Pages work without scripts except for passkeys (sign-in and the lever
+    re-check need the browser's passkey dialog; break-glass needs none);
+    control-1.mjs only swaps in new readings. -#}
 {% extends "engine/base.html" %}
 {% block head %}
 <link rel="stylesheet" href="/_engine/ui/control-1.css">
 <script type="module" src="/_engine/ui/control-1.mjs"></script>
+<script type="module" src="/_engine/ui/passkey.mjs"></script>
 {% endblock %}
 {% block header %}
 <header>

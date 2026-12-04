@@ -49,6 +49,10 @@ struct PasskeyRow {
 /// Key id, account, COSE key, counter, the account's user handle.
 type LoginKeyRow = (i64, i64, Vec<u8>, i64, Vec<u8>);
 
+/// A checked passkey assertion: the signing account's id, or the refusal
+/// (`Invalid` or `Limited`).
+type Assertion = Result<i64, LoginResult>;
+
 fn bad(msg: &str) -> AuthError {
     AuthError::invalid("passkey", msg)
 }
@@ -269,14 +273,41 @@ impl Auth {
 
     /// `navigator.credentials.get` options for signing in.
     pub async fn passkey_request_options(&self) -> anyhow::Result<Value> {
+        self.request_options("login", None).await
+    }
+
+    /// Options for the control room's own door: a challenge that only
+    /// [`Self::control_login`] accepts, never the site's sign-in.
+    pub async fn control_request_options(&self) -> anyhow::Result<Value> {
+        self.request_options("control", None).await
+    }
+
+    /// Options for re-checking a signed-in operator before a lever: a
+    /// fresh challenge bound to `user_id`, offering that account's
+    /// passkeys; [`Self::confirm_passkey`] takes the answer.
+    pub async fn confirm_options(&self, user_id: i64) -> anyhow::Result<Value> {
+        self.request_options("confirm", Some(user_id)).await
+    }
+
+    async fn request_options(&self, purpose: &str, user_id: Option<i64>) -> anyhow::Result<Value> {
         let rp = self.relying_party()?;
-        let challenge = self.new_challenge("login", None).await?;
+        let challenge = self.new_challenge(purpose, user_id).await?;
+        let allow: Vec<Value> = match user_id {
+            Some(id) => sql::CREDENTIAL_IDS
+                .bind(id)
+                .fetch_all(self.db())
+                .await?
+                .into_iter()
+                .map(|(c,): (Vec<u8>,)| json!({ "type": "public-key", "id": webauthn::b64(&c) }))
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(json!({ "publicKey": {
             "challenge": challenge,
             "rpId": rp.id,
             "timeout": CHALLENGE_MINUTES * 60_000,
             "userVerification": "required",
-            "allowCredentials": [],
+            "allowCredentials": allow,
         }}))
     }
 
@@ -306,28 +337,80 @@ impl Auth {
         credential: &str,
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
+        match self.assertion(credential, ip, "login", None).await? {
+            Ok(id) => self.signed_in_user(id).await,
+            Err(refused) => Ok(refused),
+        }
+    }
+
+    /// Sign in at the control room's door with the answer to
+    /// [`Self::control_request_options`] (a site sign-in challenge is
+    /// refused). The caller checks that the account is an administrator.
+    pub async fn control_login(
+        &self,
+        credential: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        match self.assertion(credential, ip, "control", None).await? {
+            Ok(id) => self.signed_in_user(id).await,
+            Err(refused) => Ok(refused),
+        }
+    }
+
+    /// A fresh passkey assertion from `user_id`'s own account, answering
+    /// [`Self::confirm_options`]: the control room's re-check before a
+    /// lever. `Ok(user)` only when the passkey belongs to that account.
+    pub async fn confirm_passkey(
+        &self,
+        user_id: i64,
+        credential: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        match self
+            .assertion(credential, ip, "confirm", Some(user_id))
+            .await?
+        {
+            Ok(id) if id == user_id => self.signed_in_user(id).await,
+            Ok(_) => Ok(LoginResult::Invalid),
+            Err(refused) => Ok(refused),
+        }
+    }
+
+    /// Check a passkey assertion answering a challenge of `purpose`
+    /// (bound to `user_id` when given, and then only that account's
+    /// passkeys count). `Ok` carries the signing account's id.
+    async fn assertion(
+        &self,
+        credential: &str,
+        ip: Option<&str>,
+        purpose: &str,
+        user_id: Option<i64>,
+    ) -> anyhow::Result<Assertion> {
         if self.address_limited(ip).await? {
-            return Ok(LoginResult::Limited);
+            return Ok(Err(LoginResult::Limited));
         }
         let (Ok(cred), rp) = (Credential::parse(credential), self.relying_party()?) else {
-            return self.address_failure(ip).await;
+            return self.address_failure(ip).await.map(Err);
         };
         let (Ok(client), Ok(cred_id)) = (
             ClientData::parse(&cred.response.client_data_json),
             cred.raw_id(),
         ) else {
-            return self.address_failure(ip).await;
+            return self.address_failure(ip).await.map(Err);
         };
-        if !self.take_challenge(&client, "login", None).await? {
-            return self.address_failure(ip).await;
+        if !self.take_challenge(&client, purpose, user_id).await? {
+            return self.address_failure(ip).await.map(Err);
         }
         let row: Option<LoginKeyRow> = sql::PASSKEY_FOR_LOGIN
             .bind(&cred_id)
             .fetch_optional(self.db())
             .await?;
-        let Some((key_id, user_id, public_key, count, handle)) = row else {
-            return self.address_failure(ip).await;
+        let Some((key_id, owner, public_key, count, handle)) = row else {
+            return self.address_failure(ip).await.map(Err);
         };
+        if user_id.is_some_and(|u| u != owner) {
+            return self.address_failure(ip).await.map(Err);
+        }
         if let Some(h) = cred
             .response
             .user_handle
@@ -335,14 +418,14 @@ impl Auth {
             .filter(|h| !h.is_empty())
             && webauthn::unb64(h).is_none_or(|h| h != handle)
         {
-            return self.address_failure(ip).await;
+            return self.address_failure(ip).await.map(Err);
         }
         let stored = u32::try_from(count).unwrap_or(u32::MAX);
         let new_count = match webauthn::verify_assertion(&rp, &client, &cred, &public_key, stored) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("auth: passkey sign-in refused: {e}");
-                return self.address_failure(ip).await;
+                return self.address_failure(ip).await.map(Err);
             }
         };
         // Compare-and-set: two sign-ins racing with one counter value
@@ -355,9 +438,9 @@ impl Auth {
             .execute(self.db())
             .await?;
         if n != 1 {
-            return self.address_failure(ip).await;
+            return self.address_failure(ip).await.map(Err);
         }
-        self.signed_in_user(user_id).await
+        Ok(Ok(owner))
     }
 
     /// The outcome for an account whose credential checked out.

@@ -35,15 +35,30 @@ It comes with the `admin` feature, at `/admin/control/`.
 Only administrators can use it. Its sign-in is separate from the
 admin's:
 
-- `/admin/control/login/`: email address, password, and a two-factor
-  code if the account has one;
+- `/admin/control/login/`: a passkey, nothing else. The page asks the
+  control room for a challenge of its own (a challenge from the site's
+  sign-in page is refused there, and the other way round) and your
+  passkey answers it. There is no password field and no two-factor
+  code: administrators have no password, and a passkey that asks for
+  your PIN or fingerprint is already two factors;
 - sessions are short: 30 minutes at most, 10 minutes idle
   (`session_minutes`, `idle_minutes`), kept in memory;
-- each lever that cuts service shows what it will do, and asks for the
-  password or a two-factor code again before it acts.
+- each lever that cuts service shows what it will do, and asks for your
+  passkey again before it acts: a new challenge each time, answered by
+  a passkey of the account that is signed in (another operator's
+  passkey does not count). Approving another operator's lever asks the
+  same way.
 
-`require_2fa = true` refuses operators who have not turned on
-two-factor sign-in. Passkeys will be another way to confirm.
+Passkeys are checked against the site's address (`[site] base_url`,
+scheme, host name and port), so open the control room at that address,
+`/admin/control/`. A browser cannot use the site's passkeys on a page
+reached by IP address, another name or another port, which for now
+includes the separate `listen` address below. With the database down, nothing can check a passkey: use
+`engine admin break-glass` from the host. A break-glass session confirms
+levers with the eight-digit code printed beside its link.
+
+`require_2fa` is no longer used and changes nothing. It is still
+accepted, so older `site.toml` files load.
 
 ## The panel
 
@@ -147,7 +162,6 @@ allow = ["127.0.0.1", "10.8.0.0/24"]
 session_minutes = 30
 idle_minutes = 10
 two_person = false
-require_2fa = false
 reserved_connections = 2
 trusted_proxies = ["127.0.0.1", "::1"]   # see below
 proxy_hops = 1

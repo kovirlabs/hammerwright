@@ -76,7 +76,9 @@ pub struct ControlConfig {
     /// operator's approval.
     #[serde(default)]
     pub two_person: bool,
-    /// Operators must have two-factor sign-in on.
+    /// No longer used: operators always sign in with a user-verified
+    /// passkey (two factors on one device). Still accepted so older
+    /// `site.toml` files load.
     #[serde(default)]
     pub require_2fa: bool,
     /// Database connections held for the control room alone.
@@ -164,7 +166,6 @@ pub struct Operator {
     /// The break-glass link's nonce (its confirmation code re-checks).
     #[serde(skip)]
     pub break_glass: Option<String>,
-    pub totp: bool,
 }
 
 impl Operator {
@@ -696,7 +697,6 @@ impl ControlRoom {
             name: "break-glass".into(),
             user_id: None,
             break_glass: Some(nonce.clone()),
-            totp: false,
         };
         let from = from.map(|i| i.to_string()).unwrap_or_else(|| "?".into());
         alert(&format!(
@@ -738,10 +738,11 @@ impl ControlRoom {
         .await;
     }
 
-    /// Check an operator's re-entered credential before a dangerous
-    /// lever: the password, or a two-factor code (accounts that have it
-    /// on); for a break-glass operator, the confirmation code printed with
-    /// the link. Passkeys will be one more `Proof` here.
+    /// Check an operator before a dangerous lever: for an account, a
+    /// fresh passkey assertion from that same account (the JSON answer to
+    /// a `confirm` challenge, one per confirmation; never a password or a
+    /// two-factor code); for a break-glass operator, the confirmation code
+    /// printed with the link.
     pub async fn recheck(
         &self,
         op: &Operator,
@@ -749,52 +750,43 @@ impl ControlRoom {
         ip: Option<IpAddr>,
     ) -> Result<(), String> {
         let given = given.trim();
-        if given.is_empty() {
-            return Err("Enter your password (or a two-factor code) to confirm.".into());
-        }
         if let Some(nonce) = &op.break_glass {
+            if given.is_empty() {
+                return Err("Enter the confirmation code printed with the link.".into());
+            }
             return if key::same(&self.key().confirm_code(nonce), given) {
                 Ok(())
             } else {
                 Err("That is not the confirmation code printed with the break-glass link.".into())
             };
         }
+        if given.is_empty() {
+            return Err("Confirm with your passkey.".into());
+        }
         #[cfg(feature = "auth")]
         {
             let Some(id) = op.user_id else {
                 return Err("No account to check.".into());
             };
-            let auth = self.auth();
             let ip_s = ip.map(|i| i.to_string());
-            let db_down = |e: anyhow::Error| {
-                eprintln!("control room: re-check: {e:#}");
-                "The password cannot be checked: the database is unavailable. Sign in with \
-                 `engine admin break-glass` from the host."
-                    .to_string()
-            };
-            let looks_like_code = given.len() == 6 && given.bytes().all(|b| b.is_ascii_digit());
-            if looks_like_code && op.totp {
-                let user = auth
-                    .user(id)
-                    .await
-                    .map_err(db_down)?
-                    .ok_or("The account is gone.")?;
-                return match auth
-                    .verify_totp(&user, given, ip_s.as_deref())
-                    .await
-                    .map_err(db_down)?
-                {
-                    engine_auth::LoginResult::Ok(_) => Ok(()),
-                    engine_auth::LoginResult::Limited => {
-                        Err("Too many failed attempts. Wait a few minutes.".into())
-                    }
-                    _ => Err("That code is not right.".into()),
-                };
-            }
-            if auth.check_password(id, given).await.map_err(db_down)? {
-                Ok(())
-            } else {
-                Err("That password is not right.".into())
+            match self
+                .auth()
+                .confirm_passkey(id, given, ip_s.as_deref())
+                .await
+            {
+                Ok(engine_auth::LoginResult::Ok(_)) => Ok(()),
+                Ok(engine_auth::LoginResult::Limited) => {
+                    Err("Too many failed attempts. Wait a few minutes.".into())
+                }
+                Ok(_) => Err("That is not a fresh passkey answer from your account.".into()),
+                Err(e) => {
+                    eprintln!("control room: re-check: {e:#}");
+                    Err(
+                        "Your passkey cannot be checked: the database is unavailable. Sign \
+                         in with `engine admin break-glass` from the host."
+                            .into(),
+                    )
+                }
             }
         }
         #[cfg(not(feature = "auth"))]

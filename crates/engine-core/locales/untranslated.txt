@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 820
+[ar] 821
 account-profile
 add-passkey
 add-to-cart
@@ -443,6 +443,7 @@ confirm-link-invalid
 continue
 control-all-readings-as-plain-text
 control-approve
+control-approve-with-your-passkey
 control-automatic-recovery-hold
 control-back-to-the-control-room
 control-block-an-address-or-network
@@ -451,6 +452,8 @@ control-break-glass-session-confirm-each
 control-break-glass-sign-in
 control-change-to
 control-compartments
+control-confirm-with-your-passkey
+control-confirmation-code
 control-control-room
 control-control-room-sign-in
 control-countries-need-a-geoip-database-not
@@ -478,7 +481,6 @@ control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
-control-only-if-your-account-has-two-factor
 control-other-levers
 control-prints-a-one-time-sign-in-link
 control-pull-the-lever
@@ -491,17 +493,16 @@ control-set-by-hand-0-lets-the-engine-decide
 control-shedding
 control-sign-in-to-the-control-room
 control-the-database-is-down-or-you-cannot
+control-the-eight-digits-printed-with-the-link
 control-the-last-five-minutes-one-point-a
 control-the-site
 control-this-link-from-the-host-signs-you-in
 control-traffic
 control-turned-away-so-far
-control-two-factor-code
 control-under-attack-check
 control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
-control-your-password-or-code
 create-account-button
 current-password
 data
@@ -824,7 +825,7 @@ your-name
 your-orders
 your-profile
 
-[es] 560
+[es] 561
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1162,6 +1163,7 @@ checkout-provider-note
 checkout-sign-in
 control-all-readings-as-plain-text
 control-approve
+control-approve-with-your-passkey
 control-automatic-recovery-hold
 control-back-to-the-control-room
 control-block-an-address-or-network
@@ -1170,6 +1172,8 @@ control-break-glass-session-confirm-each
 control-break-glass-sign-in
 control-change-to
 control-compartments
+control-confirm-with-your-passkey
+control-confirmation-code
 control-control-room
 control-control-room-sign-in
 control-countries-need-a-geoip-database-not
@@ -1197,7 +1201,6 @@ control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
-control-only-if-your-account-has-two-factor
 control-other-levers
 control-prints-a-one-time-sign-in-link
 control-pull-the-lever
@@ -1210,17 +1213,16 @@ control-set-by-hand-0-lets-the-engine-decide
 control-shedding
 control-sign-in-to-the-control-room
 control-the-database-is-down-or-you-cannot
+control-the-eight-digits-printed-with-the-link
 control-the-last-five-minutes-one-point-a
 control-the-site
 control-this-link-from-the-host-signs-you-in
 control-traffic
 control-turned-away-so-far
-control-two-factor-code
 control-under-attack-check
 control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
-control-your-password-or-code
 email-code-again
 email-code-invalid
 email-code-label
@@ -1386,7 +1388,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 560
+[fr] 561
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1724,6 +1726,7 @@ checkout-provider-note
 checkout-sign-in
 control-all-readings-as-plain-text
 control-approve
+control-approve-with-your-passkey
 control-automatic-recovery-hold
 control-back-to-the-control-room
 control-block-an-address-or-network
@@ -1732,6 +1735,8 @@ control-break-glass-session-confirm-each
 control-break-glass-sign-in
 control-change-to
 control-compartments
+control-confirm-with-your-passkey
+control-confirmation-code
 control-control-room
 control-control-room-sign-in
 control-countries-need-a-geoip-database-not
@@ -1759,7 +1764,6 @@ control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
-control-only-if-your-account-has-two-factor
 control-other-levers
 control-prints-a-one-time-sign-in-link
 control-pull-the-lever
@@ -1772,17 +1776,16 @@ control-set-by-hand-0-lets-the-engine-decide
 control-shedding
 control-sign-in-to-the-control-room
 control-the-database-is-down-or-you-cannot
+control-the-eight-digits-printed-with-the-link
 control-the-last-five-minutes-one-point-a
 control-the-site
 control-this-link-from-the-host-signs-you-in
 control-traffic
 control-turned-away-so-far
-control-two-factor-code
 control-under-attack-check
 control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
-control-your-password-or-code
 email-code-again
 email-code-invalid
 email-code-label
@@ -1948,7 +1951,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 560
+[pt] 561
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2286,6 +2289,7 @@ checkout-provider-note
 checkout-sign-in
 control-all-readings-as-plain-text
 control-approve
+control-approve-with-your-passkey
 control-automatic-recovery-hold
 control-back-to-the-control-room
 control-block-an-address-or-network
@@ -2294,6 +2298,8 @@ control-break-glass-session-confirm-each
 control-break-glass-sign-in
 control-change-to
 control-compartments
+control-confirm-with-your-passkey
+control-confirmation-code
 control-control-room
 control-control-room-sign-in
 control-countries-need-a-geoip-database-not
@@ -2321,7 +2327,6 @@ control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
-control-only-if-your-account-has-two-factor
 control-other-levers
 control-prints-a-one-time-sign-in-link
 control-pull-the-lever
@@ -2334,17 +2339,16 @@ control-set-by-hand-0-lets-the-engine-decide
 control-shedding
 control-sign-in-to-the-control-room
 control-the-database-is-down-or-you-cannot
+control-the-eight-digits-printed-with-the-link
 control-the-last-five-minutes-one-point-a
 control-the-site
 control-this-link-from-the-host-signs-you-in
 control-traffic
 control-turned-away-so-far
-control-two-factor-code
 control-under-attack-check
 control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
-control-your-password-or-code
 email-code-again
 email-code-invalid
 email-code-label
@@ -2510,7 +2514,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 560
+[zh-Hans] 561
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2848,6 +2852,7 @@ checkout-provider-note
 checkout-sign-in
 control-all-readings-as-plain-text
 control-approve
+control-approve-with-your-passkey
 control-automatic-recovery-hold
 control-back-to-the-control-room
 control-block-an-address-or-network
@@ -2856,6 +2861,8 @@ control-break-glass-session-confirm-each
 control-break-glass-sign-in
 control-change-to
 control-compartments
+control-confirm-with-your-passkey
+control-confirmation-code
 control-control-room
 control-control-room-sign-in
 control-countries-need-a-geoip-database-not
@@ -2883,7 +2890,6 @@ control-no-flags-yet
 control-not-available
 control-nothing
 control-on-the-host-for-a-new-link
-control-only-if-your-account-has-two-factor
 control-other-levers
 control-prints-a-one-time-sign-in-link
 control-pull-the-lever
@@ -2896,17 +2902,16 @@ control-set-by-hand-0-lets-the-engine-decide
 control-shedding
 control-sign-in-to-the-control-room
 control-the-database-is-down-or-you-cannot
+control-the-eight-digits-printed-with-the-link
 control-the-last-five-minutes-one-point-a
 control-the-site
 control-this-link-from-the-host-signs-you-in
 control-traffic
 control-turned-away-so-far
-control-two-factor-code
 control-under-attack-check
 control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
-control-your-password-or-code
 email-code-again
 email-code-invalid
 email-code-label

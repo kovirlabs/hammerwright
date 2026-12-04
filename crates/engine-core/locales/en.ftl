@@ -841,6 +841,7 @@ status-published = published
 
 control-all-readings-as-plain-text = All readings as plain text
 control-approve = Approve
+control-approve-with-your-passkey = Approve with your passkey
 control-automatic-recovery-hold = Automatic recovery: hold
 control-back-to-the-control-room = Back to the control room
 control-block-an-address-or-network = Block an address or network
@@ -849,6 +850,8 @@ control-break-glass-session-confirm-each = Break-glass session: confirm each dan
 control-break-glass-sign-in = Break-glass sign-in
 control-change-to = Change to
 control-compartments = Compartments
+control-confirm-with-your-passkey = Pulling this lever asks for your passkey again: the button opens your passkey dialog.
+control-confirmation-code = Confirmation code
 control-control-room = control room
 control-control-room-sign-in = Control room sign-in
 control-countries-need-a-geoip-database-not = Countries need a GeoIP database (not yet supported).
@@ -868,7 +871,6 @@ control-needs-a-second-operator = Needs a second operator.
 control-not-available = Not available.
 control-nothing = Nothing.
 control-on-the-host-for-a-new-link = on the host for a new link.
-control-only-if-your-account-has-two-factor = Only if your account has two-factor sign-in on.
 control-other-levers = Other levers
 control-feature-flags = Feature flags
 control-feature-flags-help = Switches the site's own code reads (each change is in the audit log). A flag nobody set is off.
@@ -889,17 +891,16 @@ control-set-by-hand-0-lets-the-engine-decide = Set by hand (0 lets the engine de
 control-shedding = Shedding
 control-sign-in-to-the-control-room = Sign in to the control room
 control-the-database-is-down-or-you-cannot = The database is down, or you cannot sign in? From a shell on the host,
+control-the-eight-digits-printed-with-the-link = The eight digits printed with the break-glass link.
 control-the-last-five-minutes-one-point-a = The last five minutes, one point a second (slowest answer now:
 control-the-site = The site
 control-this-link-from-the-host-signs-you-in = This link from the host signs you in to the control room once. Its use is logged and alerted. Keep the confirmation code printed with it: dangerous levers ask for it.
 control-traffic = Traffic
 control-turned-away-so-far = Turned away so far
-control-two-factor-code = Two-factor code
 control-under-attack-check = "Under attack" check
 control-waiting-for-a-second-operator = Waiting for a second operator
 control-warning = Warning:
 control-what-it-does = What it does
-control-your-password-or-code = Your password or code
 
 ## Translations
 

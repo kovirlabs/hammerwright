@@ -94,9 +94,12 @@ export ENGINE_SECRET_KEY="control room check key, not a secret, 0123456789abcdef
 "$ENGINE" content seed --site "$SITE" >/dev/null
 "$ENGINE" build --site "$SITE" >/dev/null
 OPERATOR_EMAIL=operator@example.org
-OPERATOR_PASSWORD="control room check password 0123"
-printf '%s' "$OPERATOR_PASSWORD" |
-  "$ENGINE" user create --site "$SITE" --email "$OPERATOR_EMAIL" --password-stdin >/dev/null
+# Administrators have no password: the operator enrols a software
+# passkey (fault-injection debug builds only) and signs the door's and the
+# levers' challenges with it, as a phone would.
+OPERATOR_KEY="$WORK/operator-passkey.json"
+"$ENGINE" user create --site "$SITE" --email "$OPERATOR_EMAIL" >/dev/null
+"$ENGINE" control --site "$SITE" softkey enrol "$OPERATOR_EMAIL" "$OPERATOR_KEY"
 
 echo "== engine serve on 127.0.0.1:$APORT (CPU $ECPU), control room on 127.0.0.1:$CPORT"
 taskset -c "$ECPU" "$ENGINE" serve --site "$SITE" --port "$APORT" --no-workers \
@@ -108,7 +111,7 @@ until curl -fs -o /dev/null "http://127.0.0.1:$APORT/about/" && curl -fs -o /dev
   sleep 0.1
 done
 
-export ENGINE SITE OPERATOR_EMAIL OPERATOR_PASSWORD
+export ENGINE SITE OPERATOR_EMAIL OPERATOR_KEY
 export PUBLIC="http://127.0.0.1:$APORT" CONTROL="http://127.0.0.1:$CPORT"
 export SIGN_IN_BUDGET_S="${HAMMERWRIGHT_CONTROL_SIGN_IN_S:-5}"
 
