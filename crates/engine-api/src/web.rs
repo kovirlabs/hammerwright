@@ -236,9 +236,7 @@ impl Caller {
 
 async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Caller, ApiError> {
     let i = &api.inner;
-    let ip = client
-        .ip(i.cfg.behind_proxy)
-        .unwrap_or_else(|| "unknown".into());
+    let ip = client.net().unwrap_or_else(|| "unknown".into());
     let secret = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

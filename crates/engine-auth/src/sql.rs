@@ -186,4 +186,31 @@ engine_db::statements! {
         WHERE l.token_hash = $1 AND l.used_at IS NULL AND l.expires_at > $2 AND u.active";
     USE_SETUP_LINK = "UPDATE engine_setup_links SET used_at = $2
         WHERE token_hash = $1 AND used_at IS NULL";
+
+    // ----- holds and emailed sign-in (signin.rs) ---------------------------------
+    INSERT_HOLD = "INSERT INTO engine_auth_holds (key, reason, created_at, until)
+        SELECT $1, $2, $3, $4
+        WHERE NOT EXISTS (SELECT 1 FROM engine_auth_holds WHERE key = $1 AND until > $3)
+        RETURNING id";
+    ACTIVE_HOLD = "SELECT reason FROM engine_auth_holds WHERE key = $1 AND until > $2
+        ORDER BY until DESC LIMIT 1";
+    RECENT_HOLDS = "SELECT count(*) FROM engine_auth_holds WHERE key = $1 AND created_at > $2";
+    PRUNE_HOLDS = "DELETE FROM engine_auth_holds WHERE until < $1";
+    INSERT_EMAIL_SIGNIN = "INSERT INTO engine_email_signins
+            (browser_hash, link_hash, code_hash, user_id, expires_at)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (browser_hash) DO UPDATE SET link_hash = $2, code_hash = $3,
+            user_id = $4, attempts = 0, expires_at = $5";
+    PRUNE_EMAIL_SIGNINS = "DELETE FROM engine_email_signins WHERE expires_at < $1";
+    TRY_EMAIL_CODE = "UPDATE engine_email_signins SET attempts = attempts + 1
+        WHERE browser_hash = $1 AND expires_at > $2
+        RETURNING user_id, code_hash, attempts";
+    USE_EMAIL_CODE = "DELETE FROM engine_email_signins WHERE browser_hash = $1 AND code_hash = $2
+        RETURNING user_id";
+    DROP_EMAIL_SIGNIN = "DELETE FROM engine_email_signins WHERE browser_hash = $1";
+    USE_EMAIL_LINK = "DELETE FROM engine_email_signins
+        WHERE link_hash = $1 AND browser_hash = $2 AND expires_at > $3
+        RETURNING user_id";
+    EMAIL_LINK_EXISTS = "SELECT count(*) FROM engine_email_signins
+        WHERE link_hash = $1 AND expires_at > $2";
 }

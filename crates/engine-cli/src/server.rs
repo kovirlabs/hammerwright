@@ -156,13 +156,8 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let offline_forms = engine_forms::Forms::offline(&site, spool.clone(), rt.handle().clone())?;
     #[cfg(feature = "forms")]
     let early_app = offline_forms.as_ref().map(|f| {
-        engine_forms::web::router(
-            f.clone(),
-            Arc::new(crate::formhooks::OfflineHooks),
-            anon,
-            behind_proxy,
-        )
-        .fallback(|| async { serve::unavailable(serve::UNAVAILABLE_PAGE) })
+        engine_forms::web::router(f.clone(), Arc::new(crate::formhooks::OfflineHooks), anon)
+            .fallback(|| async { serve::unavailable(serve::UNAVAILABLE_PAGE) })
     });
     #[cfg(not(feature = "forms"))]
     let early_app = None;
@@ -1347,7 +1342,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             hooks.clone(),
         )));
         let r = cm::guard(
-            engine_forms::web::router(forms.clone(), hooks, anon, behind_proxy),
+            engine_forms::web::router(forms.clone(), hooks, anon),
             &reg,
             Compartment::Forms,
         );

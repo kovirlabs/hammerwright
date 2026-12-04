@@ -113,44 +113,45 @@ impl FormData {
     }
 }
 
-/// Who is asking: peer address, forwarded-for header, user agent.
+pub use crate::control::ClientAddr;
+
+/// Who is asking: the client's address (see [`ClientAddr`]) and user agent.
 #[derive(Debug, Clone, Default)]
 pub struct Client {
-    pub peer: Option<IpAddr>,
-    pub forwarded_for: Option<String>,
+    pub addr: Option<ClientAddr>,
     pub user_agent: String,
 }
 
 impl Client {
+    /// From the headers and the peer, with no trusted proxy: the peer is
+    /// the client (`X-Forwarded-For` is never read here).
     pub fn from_headers(headers: &HeaderMap, peer: Option<IpAddr>) -> Self {
-        let text = |n: header::HeaderName| {
-            headers
-                .get(n)
+        let trust = crate::control::Trust::default();
+        Client {
+            addr: peer.map(|p| {
+                let ip = trust.client(&HeaderMap::new(), Some(p)).unwrap_or(p);
+                ClientAddr {
+                    ip,
+                    net: trust.key(ip),
+                }
+            }),
+            user_agent: headers
+                .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
-        };
-        Client {
-            peer,
-            forwarded_for: text(header::HeaderName::from_static("x-forwarded-for")),
-            user_agent: text(header::USER_AGENT).unwrap_or_default(),
+                .unwrap_or_default(),
         }
     }
 
-    /// The client's address for rate limits: the peer, or behind a proxy
-    /// (`behind_proxy`) the last `X-Forwarded-For` entry, which is the one
-    /// the proxy itself added.
-    pub fn ip(&self, behind_proxy: bool) -> Option<String> {
-        if behind_proxy
-            && let Some(last) = self
-                .forwarded_for
-                .as_deref()
-                .and_then(|f| f.rsplit(',').next())
-                .map(str::trim)
-                .and_then(|s| s.parse::<IpAddr>().ok())
-        {
-            return Some(last.to_string());
-        }
-        self.peer.map(|p| p.to_string())
+    /// The client's address (sessions, the audit log).
+    pub fn ip(&self) -> Option<String> {
+        self.addr.map(|a| a.ip.to_string())
+    }
+
+    /// The client's network for rate limits: the address, IPv6 masked to
+    /// the trust rule's prefix (one subscriber usually holds a whole /64).
+    pub fn net(&self) -> Option<String> {
+        self.addr.map(|a| a.net.to_string())
     }
 }
 
@@ -162,7 +163,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Client {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
-        Ok(Client::from_headers(&parts.headers, peer))
+        let mut c = Client::from_headers(&parts.headers, peer);
+        if let Some(a) = parts.extensions.get::<ClientAddr>() {
+            c.addr = Some(*a);
+        }
+        Ok(c)
     }
 }
 
@@ -308,12 +313,9 @@ mod tests {
         for bad in ["//evil", "https://x", "/\\x", "/a b", "x"] {
             assert!(safe_path(Some(bad)).is_none(), "{bad}");
         }
-        let c = Client {
-            peer: Some("10.0.0.1".parse().unwrap()),
-            forwarded_for: Some("1.2.3.4, 5.6.7.8".into()),
-            user_agent: String::new(),
-        };
-        assert_eq!(c.ip(false).as_deref(), Some("10.0.0.1"));
-        assert_eq!(c.ip(true).as_deref(), Some("5.6.7.8"));
+        let c = Client::from_headers(&HeaderMap::new(), Some("10.0.0.1".parse().unwrap()));
+        assert_eq!(c.ip().as_deref(), Some("10.0.0.1"));
+        let v6 = Client::from_headers(&HeaderMap::new(), Some("2001:db8::7".parse().unwrap()));
+        assert_eq!(v6.net().as_deref(), Some("2001:db8::"));
     }
 }

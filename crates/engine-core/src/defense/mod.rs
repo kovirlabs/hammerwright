@@ -594,10 +594,12 @@ impl Reflex {
     }
 }
 
-/// Checks crawler claims ([`crawler`]): the cache is read, the verdict
-/// put in the request's extensions ([`crawler::Claim`]), and an unknown
-/// address looked up after the answer is ready.
-pub(crate) async fn crawler_layer(
+/// Puts the client's address ([`crate::control::ClientAddr`], by the trust
+/// rule) in the request's extensions, then checks crawler claims
+/// ([`crawler`]): the cache is read, the verdict put in the extensions
+/// ([`crawler::Claim`]), and an unknown address looked up after the answer
+/// is ready.
+pub(crate) async fn client_layer(
     axum::extract::State(d): axum::extract::State<Arc<Defense>>,
     mut req: Request,
     next: axum::middleware::Next,
@@ -607,10 +609,14 @@ pub(crate) async fn crawler_layer(
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .and_then(crawler::claimed);
-    let (Some(c), Some(crawler)) = (&d.crawlers, claim) else {
+    let Some(ip) = d.client(&req) else {
         return next.run(req).await;
     };
-    let Some(ip) = d.client(&req) else {
+    req.extensions_mut().insert(crate::control::ClientAddr {
+        ip,
+        net: d.trust().key(ip),
+    });
+    let (Some(c), Some(crawler)) = (&d.crawlers, claim) else {
         return next.run(req).await;
     };
     let known = c.verdict(ip);

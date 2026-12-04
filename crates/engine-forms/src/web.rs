@@ -68,12 +68,12 @@ struct Ctx {
     forms: Forms,
     hooks: Arc<dyn Hooks>,
     csrf: AnonCsrf,
-    behind_proxy: bool,
 }
 
-/// The routes. `csrf` and `behind_proxy` follow `[auth]` (cookie_secure,
-/// behind_proxy) when accounts exist.
-pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf, behind_proxy: bool) -> Router {
+/// The routes. `csrf` follows `[auth] cookie_secure` when accounts exist;
+/// the client's address comes from the front door's trust rule
+/// ([`engine_core::web::ClientAddr`]).
+pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf) -> Router {
     #[cfg(feature = "media")]
     let limit = match forms.media() {
         Some(m) => engine_media::upload::body_limit(m.config().max_bytes(), MAX_FILES),
@@ -86,12 +86,7 @@ pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf, behind_proxy:
             "/_engine/forms/{name}/",
             post(submit).layer(axum::extract::DefaultBodyLimit::max(limit)),
         )
-        .with_state(Ctx {
-            forms,
-            hooks,
-            csrf,
-            behind_proxy,
-        })
+        .with_state(Ctx { forms, hooks, csrf })
 }
 
 fn html(status: StatusCode, body: String) -> Response {
@@ -334,7 +329,7 @@ async fn submit(
     let page = safe_path(form.get("_page"))
         .map(|p| p.split('?').next().unwrap_or("/").to_string())
         .unwrap_or_else(|| "/".into());
-    let ip = client.ip(ctx.behind_proxy);
+    let ip = client.net();
     let key = ip.clone().unwrap_or_else(|| "unknown".into());
     let stamp_in = form.get("_t").unwrap_or("").to_string();
     let raw = validate::raw_values(&def, &form);

@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 777
+[ar] 805
 account-profile
 add-passkey
 add-to-cart
@@ -491,6 +491,17 @@ control-your-password-or-code
 create-account-button
 current-password
 data
+email-code-again
+email-code-invalid
+email-code-label
+email-code-limited
+email-code-sent
+email-code-title
+email-link-invalid
+email-me-a-code
+email-other-browser
+email-other-browser-title
+email-sign-in-heading
 filter
 filter-by
 form-back
@@ -508,8 +519,17 @@ home-latest
 label
 leave-empty
 link-not-valid
+login-held
+login-held-review
 login-invalid
 login-limited
+mail-code-button
+mail-code-ignore
+mail-code-link-intro
+mail-code-passkey-only
+mail-code-subject
+mail-code-text
+mail-code-title
 mail-copy-link
 mail-decision-approved-text
 mail-decision-back-text
@@ -522,6 +542,13 @@ mail-handover-text
 mail-handover-title
 mail-hello
 mail-hello-name
+mail-hold-not-you
+mail-hold-reason
+mail-hold-review
+mail-hold-step-up
+mail-hold-subject
+mail-hold-text
+mail-hold-title
 mail-ignore
 mail-invite-button
 mail-invite-subject
@@ -739,6 +766,7 @@ shop-what-happens-to-this-payment
 sign-in-to-buy
 sign-in-with
 sign-in-with-passkey
+sign-in-with-password
 something-wrong
 sso-heading
 sso-last
@@ -781,7 +809,7 @@ your-name
 your-orders
 your-profile
 
-[es] 517
+[es] 545
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1164,10 +1192,37 @@ control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
 control-your-password-or-code
+email-code-again
+email-code-invalid
+email-code-label
+email-code-limited
+email-code-sent
+email-code-title
+email-link-invalid
+email-me-a-code
+email-other-browser
+email-other-browser-title
+email-sign-in-heading
+login-held
+login-held-review
+mail-code-button
+mail-code-ignore
+mail-code-link-intro
+mail-code-passkey-only
+mail-code-subject
+mail-code-text
+mail-code-title
 mail-handover-button
 mail-handover-subject
 mail-handover-text
 mail-handover-title
+mail-hold-not-you
+mail-hold-reason
+mail-hold-review
+mail-hold-step-up
+mail-hold-subject
+mail-hold-text
+mail-hold-title
 mail-invite-button
 mail-invite-subject
 mail-invite-text
@@ -1292,6 +1347,7 @@ shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
 sign-in-with-passkey
+sign-in-with-password
 thank-you
 total
 total-to-pay
@@ -1300,7 +1356,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 517
+[fr] 545
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1683,10 +1739,37 @@ control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
 control-your-password-or-code
+email-code-again
+email-code-invalid
+email-code-label
+email-code-limited
+email-code-sent
+email-code-title
+email-link-invalid
+email-me-a-code
+email-other-browser
+email-other-browser-title
+email-sign-in-heading
+login-held
+login-held-review
+mail-code-button
+mail-code-ignore
+mail-code-link-intro
+mail-code-passkey-only
+mail-code-subject
+mail-code-text
+mail-code-title
 mail-handover-button
 mail-handover-subject
 mail-handover-text
 mail-handover-title
+mail-hold-not-you
+mail-hold-reason
+mail-hold-review
+mail-hold-step-up
+mail-hold-subject
+mail-hold-text
+mail-hold-title
 mail-invite-button
 mail-invite-subject
 mail-invite-text
@@ -1811,6 +1894,7 @@ shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
 sign-in-with-passkey
+sign-in-with-password
 thank-you
 total
 total-to-pay
@@ -1819,7 +1903,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 517
+[pt] 545
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2202,10 +2286,37 @@ control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
 control-your-password-or-code
+email-code-again
+email-code-invalid
+email-code-label
+email-code-limited
+email-code-sent
+email-code-title
+email-link-invalid
+email-me-a-code
+email-other-browser
+email-other-browser-title
+email-sign-in-heading
+login-held
+login-held-review
+mail-code-button
+mail-code-ignore
+mail-code-link-intro
+mail-code-passkey-only
+mail-code-subject
+mail-code-text
+mail-code-title
 mail-handover-button
 mail-handover-subject
 mail-handover-text
 mail-handover-title
+mail-hold-not-you
+mail-hold-reason
+mail-hold-review
+mail-hold-step-up
+mail-hold-subject
+mail-hold-text
+mail-hold-title
 mail-invite-button
 mail-invite-subject
 mail-invite-text
@@ -2330,6 +2441,7 @@ shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
 sign-in-with-passkey
+sign-in-with-password
 thank-you
 total
 total-to-pay
@@ -2338,7 +2450,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 517
+[zh-Hans] 545
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2721,10 +2833,37 @@ control-waiting-for-a-second-operator
 control-warning
 control-what-it-does
 control-your-password-or-code
+email-code-again
+email-code-invalid
+email-code-label
+email-code-limited
+email-code-sent
+email-code-title
+email-link-invalid
+email-me-a-code
+email-other-browser
+email-other-browser-title
+email-sign-in-heading
+login-held
+login-held-review
+mail-code-button
+mail-code-ignore
+mail-code-link-intro
+mail-code-passkey-only
+mail-code-subject
+mail-code-text
+mail-code-title
 mail-handover-button
 mail-handover-subject
 mail-handover-text
 mail-handover-title
+mail-hold-not-you
+mail-hold-reason
+mail-hold-review
+mail-hold-step-up
+mail-hold-subject
+mail-hold-text
+mail-hold-title
 mail-invite-button
 mail-invite-subject
 mail-invite-text
@@ -2849,6 +2988,7 @@ shop-this-checkout-is-the-engine-s-fake
 shop-what-happens-to-this-payment
 sign-in-to-buy
 sign-in-with-passkey
+sign-in-with-password
 thank-you
 total
 total-to-pay

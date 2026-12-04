@@ -1,0 +1,411 @@
+//! Sign-in throttles, holds and the emailed sign-in (passwordless sign-in,
+//! part 2; passkeys are [`crate::passkeys`]).
+//!
+//! * **Throttles.** Failed sign-ins, emailed sign-ins, resets and
+//!   registrations are counted per *target account* (`email:<address>`,
+//!   known or not) and per *network* (the address `Trust::client`
+//!   resolved, IPv6 by its /64), so attempts spread over many addresses
+//!   still add up on the account they aim at.
+//! * **Holds.** Going over a limit puts the target on hold for
+//!   [`HOLD_MINUTES`] with a reason code ([`reason`]); a hold is a row, so
+//!   each one is on record. An account's owner is told once per hold.
+//! * **Step up, don't refuse.** A held account still signs in with a
+//!   passkey, a provider (OIDC) or an emailed code (confirming by email);
+//!   only the password and recovery codes wait. The third hold in a day is
+//!   a hold for review ([`reason::REVIEW`], a day long), which also stops
+//!   emailed codes, leaving the passkey and the provider.
+//! * **Emailed sign-in.** A link and a 6-digit code, valid
+//!   [`EMAIL_MINUTES`], single use, bound to the browser that asked (a
+//!   cookie whose hash keys the row; the link works only in that browser,
+//!   the code is typed there). The answer is the same whether or not the
+//!   account exists.
+
+use engine_db::Timestamp;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::accounts::{FAILURE, LoginResult, Stage, WINDOW_MINUTES};
+use crate::{Auth, normalize_email, secret, sql};
+
+/// How long a hold lasts.
+pub const HOLD_MINUTES: i32 = WINDOW_MINUTES;
+/// How long a hold for review lasts.
+pub const REVIEW_HOURS: i64 = 24;
+/// How long an emailed link and code work.
+pub const EMAIL_MINUTES: i64 = 10;
+/// Wrong codes before an emailed sign-in is void.
+pub const CODE_TRIES: i32 = 5;
+/// Emailed sign-ins per account per [`WINDOW_MINUTES`].
+pub const EMAIL_PER_ACCOUNT: i64 = 3;
+/// Emailed sign-ins asked from one network per [`WINDOW_MINUTES`].
+pub const EMAIL_PER_NETWORK: i64 = 10;
+/// Registrations aimed at one address per hour.
+pub const REGISTER_PER_ACCOUNT: i64 = 3;
+
+pub(crate) const EMAIL_REQUEST: &str = "email_signin";
+
+/// Why a target is on hold (stored with every hold, shown to the owner).
+pub mod reason {
+    /// Failed sign-ins on one account, from anywhere.
+    pub const ACCOUNT_FAILURES: &str = "account_failures";
+    /// Failed sign-ins from one network.
+    pub const NETWORK_FAILURES: &str = "network_failures";
+    /// Emailed sign-ins, resets or registrations aimed at one account.
+    pub const ACCOUNT_REQUESTS: &str = "account_requests";
+    /// Emailed sign-ins, resets or registrations from one network.
+    pub const NETWORK_REQUESTS: &str = "network_requests";
+    /// The third hold on an account within a day: only a passkey or a
+    /// provider signs in until it ends.
+    pub const REVIEW: &str = "review";
+}
+
+/// Holds on an account in a day before one becomes a hold for review.
+const REVIEW_AFTER: i64 = 3;
+
+/// The limit key of an account.
+pub(crate) fn account_key(email: &str) -> String {
+    format!("email:{}", normalize_email(email))
+}
+
+/// The limit key of a network (`Auth::client_ip` already masks IPv6).
+pub(crate) fn net_key(ip: &str) -> String {
+    format!("ip:{ip}")
+}
+
+/// A fresh, uniformly drawn 6-digit code.
+fn six_digits() -> String {
+    loop {
+        let b = secret::random_bytes(4);
+        let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        // Reject the top sliver so every code is equally likely.
+        if n < u32::MAX - u32::MAX % 1_000_000 {
+            return format!("{:06}", n % 1_000_000);
+        }
+    }
+}
+
+/// The stored hash of a code: bound to the browser's token.
+fn code_hash(browser: &str, code: &str) -> Vec<u8> {
+    let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+    let mut h = Sha256::new();
+    h.update(browser.as_bytes());
+    h.update(b":");
+    h.update(digits.as_bytes());
+    h.finalize().to_vec()
+}
+
+/// What following an emailed link did.
+#[derive(Debug)]
+pub enum LinkResult {
+    Ok(LoginResult),
+    /// The link is live but was opened in another browser: type the code
+    /// where you asked.
+    OtherBrowser,
+    /// Unknown, used or expired.
+    Invalid,
+}
+
+impl Auth {
+    /// Put `key` on hold for `reason`, unless it already is. A new hold on
+    /// an account tells its owner; the third in a day is a hold for
+    /// review. Returns the reason recorded (or the one already active).
+    pub(crate) async fn hold(&self, key: &str, reason: &str) -> anyhow::Result<String> {
+        let now = Timestamp::now();
+        if let Some(r) = self.active_hold(key).await? {
+            return Ok(r);
+        }
+        let account = key.strip_prefix("email:");
+        let mut reason = reason;
+        let mut until = now.plus_minutes(HOLD_MINUTES.into());
+        if account.is_some()
+            && sql::RECENT_HOLDS
+                .bind(key)
+                .bind(now.minus_days(1))
+                .scalar::<i64>(self.db())
+                .await?
+                + 1
+                >= REVIEW_AFTER
+        {
+            reason = reason::REVIEW;
+            until = now.plus_minutes(REVIEW_HOURS * 60);
+        }
+        let new: Option<i64> = sql::INSERT_HOLD
+            .bind(key)
+            .bind(reason)
+            .bind(now)
+            .bind(until)
+            .scalar_opt(self.db())
+            .await?;
+        sql::PRUNE_HOLDS
+            .bind(now.minus_days(2))
+            .execute(self.db())
+            .await?;
+        eprintln!("auth: sign-in hold on {key}: {reason}");
+        if let (Some(_), Some(email)) = (new, account)
+            && let Some(user) = self.user_by_email(email).await?.filter(|u| u.active)
+        {
+            let minutes = if reason == reason::REVIEW {
+                REVIEW_HOURS * 60
+            } else {
+                HOLD_MINUTES.into()
+            };
+            let msg = crate::notify::Message {
+                to: user.email.clone(),
+                to_name: user.name.clone(),
+                template: "sign_in_hold".into(),
+                data: json!({
+                    "reason": reason,
+                    "review": reason == reason::REVIEW,
+                    "minutes": minutes,
+                    "link": format!("{}/account/login/", self.public_url()),
+                }),
+            };
+            if let Err(e) = self.notifier().send(msg).await {
+                eprintln!("auth: could not send the sign-in hold notice: {e:#}");
+            }
+        }
+        Ok(reason.to_string())
+    }
+
+    async fn active_hold(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(sql::ACTIVE_HOLD
+            .bind(key)
+            .bind(Timestamp::now())
+            .scalar_opt(self.db())
+            .await?)
+    }
+
+    /// The reason `email`'s account is on hold, if it is.
+    pub async fn account_hold(&self, email: &str) -> anyhow::Result<Option<String>> {
+        self.active_hold(&account_key(email)).await
+    }
+
+    /// Whether `email` and the network `ip` are within `max_*` events of
+    /// `kind` in the last `minutes`; over either puts it on hold (and
+    /// returns false). Records this request when within.
+    pub(crate) async fn admit(
+        &self,
+        kind: &str,
+        email: Option<&str>,
+        ip: Option<&str>,
+        minutes: i32,
+        (max_account, max_net): (i64, i64),
+    ) -> anyhow::Result<bool> {
+        let mut keys = Vec::with_capacity(2);
+        if let Some(e) = email {
+            let k = account_key(e);
+            if self.recent(kind, &k, minutes).await? >= max_account {
+                self.hold(&k, reason::ACCOUNT_REQUESTS).await?;
+                return Ok(false);
+            }
+            keys.push(k);
+        }
+        if let Some(ip) = ip {
+            let k = net_key(ip);
+            if self.recent(kind, &k, minutes).await? >= max_net {
+                self.hold(&k, reason::NETWORK_REQUESTS).await?;
+                return Ok(false);
+            }
+            keys.push(k);
+        }
+        self.record(kind, &keys).await?;
+        Ok(true)
+    }
+
+    /// Email a sign-in link and code to `email`'s owner, bound to the
+    /// browser holding `browser` (a fresh [`secret::token`] the caller
+    /// sets as a cookie). Does the same visible thing whether or not the
+    /// account exists; over the limits it quietly sends nothing.
+    /// Administrators (while `[auth] admin_passkeys` is on) and accounts
+    /// held for review get a message saying to use a passkey instead.
+    pub async fn request_email_signin(
+        &self,
+        email: &str,
+        browser: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let email = normalize_email(email);
+        if !crate::valid_email(&email) {
+            return Ok(());
+        }
+        let limits = (EMAIL_PER_ACCOUNT, EMAIL_PER_NETWORK);
+        if !self
+            .admit(EMAIL_REQUEST, Some(&email), ip, WINDOW_MINUTES, limits)
+            .await?
+        {
+            return Ok(());
+        }
+        let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
+            return Ok(());
+        };
+        let now = Timestamp::now();
+        sql::PRUNE_EMAIL_SIGNINS
+            .bind(now)
+            .execute(self.db())
+            .await?;
+        let passkey_only = self.account_hold(&email).await?.as_deref() == Some(reason::REVIEW)
+            || (self.config().admin_passkeys > 0 && self.access(&user).await?.can_use_admin());
+        let data = if passkey_only {
+            json!({ "passkey_only": true, "link": format!("{}/account/login/", self.public_url()) })
+        } else {
+            let (link, code) = (secret::token(), six_digits());
+            sql::INSERT_EMAIL_SIGNIN
+                .bind(secret::hash_token(browser))
+                .bind(secret::hash_token(&link))
+                .bind(code_hash(browser, &code))
+                .bind(user.id)
+                .bind(now.plus_minutes(EMAIL_MINUTES))
+                .execute(self.db())
+                .await?;
+            json!({
+                "passkey_only": false,
+                "code": code,
+                "link": format!("{}/account/email/link/?token={link}", self.public_url()),
+                "valid_minutes": EMAIL_MINUTES,
+            })
+        };
+        let msg = crate::notify::Message {
+            to: user.email.clone(),
+            to_name: user.name.clone(),
+            template: "sign_in_code".into(),
+            data,
+        };
+        if let Err(e) = self.notifier().send(msg).await {
+            eprintln!("auth: could not send the sign-in code: {e:#}");
+        }
+        Ok(())
+    }
+
+    /// Sign in with the code typed in the browser that asked. Wrong codes
+    /// count as failed sign-ins of the account and the network; after
+    /// [`CODE_TRIES`] the emailed sign-in is void. An account hold does
+    /// not stop it (this is the step up), a network hold or a hold for
+    /// review does.
+    pub async fn email_code_login(
+        &self,
+        browser: &str,
+        code: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        if !secret::is_token(browser) {
+            return Ok(LoginResult::Invalid);
+        }
+        if let Some(ip) = ip
+            && self.recent(FAILURE, &net_key(ip), WINDOW_MINUTES).await?
+                >= self.config().max_failures_per_address
+        {
+            self.hold(&net_key(ip), reason::NETWORK_FAILURES).await?;
+            return Ok(LoginResult::Limited);
+        }
+        let bh = secret::hash_token(browser);
+        let row: Option<(i64, Vec<u8>, i32)> = sql::TRY_EMAIL_CODE
+            .bind(&bh)
+            .bind(Timestamp::now())
+            .fetch_optional(self.db())
+            .await?;
+        let Some((user_id, stored, attempts)) = row else {
+            return Ok(LoginResult::Invalid);
+        };
+        let given = code_hash(browser, code);
+        let right = subtle::ConstantTimeEq::ct_eq(given.as_slice(), stored.as_slice()).into();
+        let used: Option<i64> = if right {
+            sql::USE_EMAIL_CODE
+                .bind(&bh)
+                .bind(&given)
+                .scalar_opt(self.db())
+                .await?
+        } else {
+            None
+        };
+        match used {
+            Some(id) => self.emailed_user(id).await,
+            None => {
+                if attempts >= CODE_TRIES {
+                    sql::DROP_EMAIL_SIGNIN.bind(&bh).execute(self.db()).await?;
+                }
+                if let Some(u) = self.user(user_id).await? {
+                    self.record_failure(&u.email, ip).await?;
+                }
+                Ok(LoginResult::Invalid)
+            }
+        }
+    }
+
+    /// Sign in with an emailed link, in the browser that asked for it.
+    pub async fn email_link_login(
+        &self,
+        browser: Option<&str>,
+        token: &str,
+    ) -> anyhow::Result<LinkResult> {
+        if !secret::is_token(token) {
+            return Ok(LinkResult::Invalid);
+        }
+        let now = Timestamp::now();
+        let lh = secret::hash_token(token);
+        if let Some(b) = browser.filter(|b| secret::is_token(b)) {
+            let id: Option<i64> = sql::USE_EMAIL_LINK
+                .bind(&lh)
+                .bind(secret::hash_token(b))
+                .bind(now)
+                .scalar_opt(self.db())
+                .await?;
+            if let Some(id) = id {
+                return Ok(LinkResult::Ok(self.emailed_user(id).await?));
+            }
+        }
+        let live: i64 = sql::EMAIL_LINK_EXISTS
+            .bind(&lh)
+            .bind(now)
+            .scalar(self.db())
+            .await?;
+        Ok(if live > 0 {
+            LinkResult::OtherBrowser
+        } else {
+            LinkResult::Invalid
+        })
+    }
+
+    /// The account an emailed sign-in belongs to: following it confirms
+    /// the address. A hold for review that began after the mail was sent
+    /// still stops it.
+    async fn emailed_user(&self, id: i64) -> anyhow::Result<LoginResult> {
+        let Some(user) = self.user(id).await?.filter(|u| u.active) else {
+            return Ok(LoginResult::Invalid);
+        };
+        if self.account_hold(&user.email).await?.as_deref() == Some(reason::REVIEW) {
+            return Ok(LoginResult::Limited);
+        }
+        if !user.email_verified {
+            self.mark_verified(user.id).await?;
+            return Ok(LoginResult::Ok(self.user(id).await?.unwrap_or(user)));
+        }
+        Ok(LoginResult::Ok(user))
+    }
+
+    /// The session stage after a password or emailed sign-in: two-factor
+    /// accounts still owe their code.
+    pub fn first_stage(user: &crate::User) -> Stage {
+        if user.totp_enabled {
+            Stage::Totp
+        } else {
+            Stage::Full
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_six_digits_and_bound_to_the_browser() {
+        for _ in 0..200 {
+            let c = six_digits();
+            assert_eq!(c.len(), 6);
+            assert!(c.chars().all(|ch| ch.is_ascii_digit()));
+        }
+        assert_eq!(code_hash("b", "123 456"), code_hash("b", "123456"));
+        assert_ne!(code_hash("b", "123456"), code_hash("c", "123456"));
+        assert_eq!(account_key(" A@x.org"), "email:a@x.org");
+    }
+}

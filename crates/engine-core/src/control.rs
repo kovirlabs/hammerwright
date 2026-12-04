@@ -254,6 +254,16 @@ impl Stats {
     }
 }
 
+/// The client's address as the front door's trust rule resolved it
+/// ([`Trust::client`]), put in the request's extensions by
+/// the defense layer, with its rate-limit key (`net`: IPv6 masked to the
+/// configured prefix). Without the layer the peer is the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientAddr {
+    pub ip: IpAddr,
+    pub net: IpAddr,
+}
+
 /// Who the client is behind a proxy, for every use of the client's
 /// address (blocks, the rate limit, the "under attack" pass, the audit
 /// log, the control listener's allow-list).

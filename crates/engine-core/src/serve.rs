@@ -251,12 +251,13 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         None => app,
     };
     let app = app.layer(axum::middleware::from_fn(cache_safety));
-    // Crawler claims are checked inside the gate: a request the gate
-    // refuses (a block, the rate limit) is not looked up.
-    let app = match cfg.defense.filter(|d| d.crawlers.is_some()) {
+    // The client's address (for every rate limit behind this layer) and
+    // crawler claims, inside the gate: a request the gate refuses (a
+    // block, the rate limit) is not looked up.
+    let app = match cfg.defense {
         Some(d) => app.layer(axum::middleware::from_fn_with_state(
             d,
-            crate::defense::crawler_layer,
+            crate::defense::client_layer,
         )),
         None => app,
     };

@@ -12,6 +12,32 @@
 <p><button type="submit">{{ t("sign-in-with-passkey") }}</button></p>
 </form>
 <p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+{% if oidc %}
+<section aria-labelledby="sso-heading">
+<h2 id="sso-heading">{{ t("or-sign-in-with") }}</h2>
+{% for p in oidc %}
+<form method="post" action="/account/oidc/{{ p.name }}/start/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<p><button type="submit">{{ t("sign-in-with", provider=p.label) }}</button></p>
+</form>
+{% endfor %}
+</section>
+{% endif %}
+<section aria-labelledby="email-heading">
+<h2 id="email-heading">{{ t("email-sign-in-heading") }}</h2>
+<form method="post" action="/account/email/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<p>
+<label for="email-code-address">{{ t("email-address") }}</label>
+<input id="email-code-address" name="email" type="email" autocomplete="username" required value="{{ email }}">
+</p>
+<p><button type="submit">{{ t("email-me-a-code") }}</button></p>
+</form>
+</section>
+<section aria-labelledby="password-heading">
+<h2 id="password-heading">{{ t("sign-in-with-password") }}</h2>
 <form method="post" action="/account/login/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ next }}">
@@ -25,17 +51,6 @@
 </p>
 <p><button type="submit">{{ t("sign-in") }}</button></p>
 </form>
-{% if oidc %}
-<section aria-labelledby="sso-heading">
-<h2 id="sso-heading">{{ t("or-sign-in-with") }}</h2>
-{% for p in oidc %}
-<form method="post" action="/account/oidc/{{ p.name }}/start/">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="next" value="{{ next }}">
-<p><button type="submit">{{ t("sign-in-with", provider=p.label) }}</button></p>
-</form>
-{% endfor %}
 </section>
-{% endif %}
 <p><a href="/account/recover/">{{ t("use-recovery-code") }}</a> · <a href="/account/reset/">{{ t("forgot-password") }}</a>{% if registration %} · <a href="/account/register/">{{ t("create-account") }}</a>{% endif %}</p>
 {% endblock %}

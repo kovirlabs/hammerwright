@@ -302,13 +302,14 @@ impl Auth {
         if self.config().registration != crate::Registration::Open {
             return Err(AuthError::invalid("email", "registration is closed"));
         }
-        if let Some(ip) = ip {
-            let key = format!("ip:{ip}");
-            if self.recent(REGISTER, &key, 60).await? >= self.config().max_registrations_per_address
-            {
-                return Err(AuthError::Limited);
-            }
-            self.record(REGISTER, &[key]).await?;
+        // Counted per target address too: sign-ups aimed at one address
+        // from many networks still add up.
+        let limits = (
+            crate::signin::REGISTER_PER_ACCOUNT,
+            self.config().max_registrations_per_address,
+        );
+        if !self.admit(REGISTER, Some(email), ip, 60, limits).await? {
+            return Err(AuthError::Limited);
         }
         let roles = self.config().default_roles.clone();
         let verify = self.config().verify_email;
@@ -560,35 +561,42 @@ impl Auth {
         Ok(())
     }
 
-    /// Whether sign-in for `email` from `ip` is currently refused.
+    /// Whether password-like sign-in (password, recovery code) for
+    /// `email` from `ip` is refused now: the account or the network is on
+    /// hold, or goes over its limit now (which puts it on hold, see
+    /// [`crate::signin`]). A held account can still step up: passkey,
+    /// provider or emailed code.
     pub async fn login_limited(&self, email: &str, ip: Option<&str>) -> anyhow::Result<bool> {
+        use crate::signin::{account_key, net_key, reason};
         let cfg = self.config();
+        let account = account_key(email);
+        // Holds for too many requests (codes, resets) only drop requests:
+        // otherwise anyone could stop an owner's password by asking.
         if self
-            .recent(
-                FAILURE,
-                &format!("email:{}", normalize_email(email)),
-                WINDOW_MINUTES,
-            )
+            .account_hold(email)
             .await?
-            >= cfg.max_failures_per_account
+            .is_some_and(|r| r != reason::ACCOUNT_REQUESTS)
         {
             return Ok(true);
         }
+        if self.recent(FAILURE, &account, WINDOW_MINUTES).await? >= cfg.max_failures_per_account {
+            self.hold(&account, reason::ACCOUNT_FAILURES).await?;
+            return Ok(true);
+        }
         if let Some(ip) = ip
-            && self
-                .recent(FAILURE, &format!("ip:{ip}"), WINDOW_MINUTES)
-                .await?
+            && self.recent(FAILURE, &net_key(ip), WINDOW_MINUTES).await?
                 >= cfg.max_failures_per_address
         {
+            self.hold(&net_key(ip), reason::NETWORK_FAILURES).await?;
             return Ok(true);
         }
         Ok(false)
     }
 
     pub(crate) async fn record_failure(&self, email: &str, ip: Option<&str>) -> anyhow::Result<()> {
-        let mut keys = vec![format!("email:{}", normalize_email(email))];
+        let mut keys = vec![crate::signin::account_key(email)];
         if let Some(ip) = ip {
-            keys.push(format!("ip:{ip}"));
+            keys.push(crate::signin::net_key(ip));
         }
         self.record(FAILURE, &keys).await
     }
@@ -918,20 +926,9 @@ impl Auth {
     /// address per hour).
     pub async fn request_reset(&self, email: &str, ip: Option<&str>) -> anyhow::Result<()> {
         let email = normalize_email(email);
-        let key = format!("email:{email}");
-        if self.recent(RESET, &key, 60).await? >= 3 {
+        if !self.admit(RESET, Some(&email), ip, 60, (3, 10)).await? {
             return Ok(());
         }
-        if let Some(ip) = ip
-            && self.recent(RESET, &format!("ip:{ip}"), 60).await? >= 10
-        {
-            return Ok(());
-        }
-        let mut keys = vec![key];
-        if let Some(ip) = ip {
-            keys.push(format!("ip:{ip}"));
-        }
-        self.record(RESET, &keys).await?;
         let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
             return Ok(());
         };

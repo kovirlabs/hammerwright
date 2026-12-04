@@ -29,6 +29,8 @@ use serde::Deserialize;
 use crate::accounts::{LoginResult, Session, Stage};
 use crate::{Auth, AuthError, secret};
 
+#[path = "email_web.rs"]
+mod email_web;
 #[path = "passkey_web.rs"]
 mod passkey_web;
 
@@ -270,10 +272,12 @@ pub fn see_other(to: &str) -> Response {
 pub use engine_core::web::{Client, FormData, cookie, same_origin, set_cookie, url_encode};
 
 impl Auth {
-    /// The client's address for rate limits: the peer, or behind a proxy
-    /// (`[auth] behind_proxy`) the last `X-Forwarded-For` entry.
+    /// The client's network for rate limits and sessions: the address the
+    /// front door's trust rule resolved (`Trust::client`, never a value
+    /// the client chose), IPv6 masked to its prefix (/64 by default), so
+    /// hopping through one subscriber's addresses counts once.
     pub fn client_ip(&self, c: &Client) -> Option<String> {
-        c.ip(self.config().behind_proxy)
+        c.net()
     }
 
     /// The session named by the request's cookie, if valid.
@@ -434,7 +438,7 @@ pub fn router(web: Web) -> Router {
             get(|| async { see_other("/account/login/") }),
         )
         .route("/_engine/ui/{file}", get(asset));
-    let r = r.merge(passkey_web::routes());
+    let r = r.merge(passkey_web::routes()).merge(email_web::routes());
     #[cfg(feature = "organisations")]
     let r = r.merge(crate::orgs::web::routes());
     r.with_state(web)
@@ -515,7 +519,7 @@ async fn login_post(
         return forbidden_csrf(&web.ui);
     }
     let explicit_next = form.get("next").filter(|n| !n.is_empty());
-    let mut next = safe_next(explicit_next, &web.home);
+    let next = safe_next(explicit_next, &web.home);
     let email = form.get("email").unwrap_or("").trim().to_string();
     let password = form.get("password").unwrap_or("");
     let ip = web.auth.client_ip(&client);
@@ -525,38 +529,7 @@ async fn login_post(
     };
     match result {
         LoginResult::Ok(user) => {
-            // Members without admin rights land on the site, not the admin.
-            if explicit_next.is_none()
-                && next.starts_with("/admin/")
-                && !web
-                    .auth
-                    .access(&user)
-                    .await
-                    .is_ok_and(|a| a.can_use_admin())
-            {
-                next = "/".into();
-            }
-            let stage = if user.totp_enabled {
-                Stage::Totp
-            } else {
-                Stage::Full
-            };
-            let token = match web
-                .auth
-                .start_session(user.id, stage, ip.as_deref(), &client.user_agent)
-                .await
-            {
-                Ok(t) => t,
-                Err(e) => return server_error(&web, e),
-            };
-            let to = if stage == Stage::Totp {
-                format!("/account/totp/?next={}", url_encode(&next))
-            } else {
-                next
-            };
-            let mut cookies = vec![web.auth.session_cookie(&token)];
-            cookies.extend(preference_cookies(&web, user.id).await);
-            with_cookies(see_other(&to), cookies)
+            begin_session(&web, &client, &user, explicit_next.is_none(), next).await
         }
         LoginResult::Invalid => login_form(
             &web,
@@ -567,15 +540,23 @@ async fn login_post(
             Some("login-invalid"),
             None,
         ),
-        LoginResult::Limited => login_form(
-            &web,
-            &headers,
-            StatusCode::TOO_MANY_REQUESTS,
-            &next,
-            &email,
-            Some("login-limited"),
-            None,
-        ),
+        LoginResult::Limited => {
+            let error = match web.auth.account_hold(&email).await {
+                Ok(Some(r)) if r == crate::signin::reason::REVIEW => "login-held-review",
+                Ok(Some(_)) => "login-held",
+                Ok(None) => "login-limited",
+                Err(e) => return server_error(&web, e),
+            };
+            login_form(
+                &web,
+                &headers,
+                StatusCode::TOO_MANY_REQUESTS,
+                &next,
+                &email,
+                Some(error),
+                None,
+            )
+        }
         LoginResult::Unverified(user) => {
             if let Err(e) = web.auth.resend_verification(&user).await {
                 return server_error(&web, e);
@@ -594,6 +575,43 @@ async fn login_post(
             )
         }
     }
+}
+
+/// Start a session after a password or emailed sign-in (two-factor
+/// accounts first owe their code) and go to `next`. `default_next`: the
+/// visitor named no page, so members without admin rights land on the
+/// site, not the admin.
+pub(crate) async fn begin_session(
+    web: &Web,
+    client: &Client,
+    user: &crate::User,
+    default_next: bool,
+    mut next: String,
+) -> Response {
+    if default_next
+        && next.starts_with("/admin/")
+        && !web.auth.access(user).await.is_ok_and(|a| a.can_use_admin())
+    {
+        next = "/".into();
+    }
+    let stage = Auth::first_stage(user);
+    let ip = web.auth.client_ip(client);
+    let token = match web
+        .auth
+        .start_session(user.id, stage, ip.as_deref(), &client.user_agent)
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => return server_error(web, e),
+    };
+    let to = if stage == Stage::Totp {
+        format!("/account/totp/?next={}", url_encode(&next))
+    } else {
+        next
+    };
+    let mut cookies = vec![web.auth.session_cookie(&token)];
+    cookies.extend(preference_cookies(web, user.id).await);
+    with_cookies(see_other(&to), cookies)
 }
 
 pub(crate) fn server_error(web: &Web, e: anyhow::Error) -> Response {

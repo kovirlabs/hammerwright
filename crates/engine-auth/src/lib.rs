@@ -50,6 +50,7 @@ pub mod password;
 #[cfg(feature = "roles")]
 pub mod roles;
 pub mod secret;
+pub mod signin;
 pub mod site;
 pub use engine_lifecycle::sitekey;
 pub mod sql;
@@ -81,6 +82,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0002_verification", "0002_verification.sql"));
     v.push(m!("auth/0003_preferences", "0003_preferences.sql"));
     v.push(m!("auth/0004_passkeys", "0004_passkeys.sql"));
+    v.push(m!("auth/0005_signin", "0005_signin.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
