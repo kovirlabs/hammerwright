@@ -55,6 +55,47 @@ The owner picks a member and offers them the organisation; they get the
 within 7 days. Accepting makes them the owner and the old owner an admin,
 in one transaction. An offer lapses when its member leaves.
 
+## An organisation's own data
+
+PostgreSQL row-level security is the second lock behind the site's own
+checks: a query that forgets its `WHERE org_id = ...` still sees only the
+current organisation's rows. A table with an `org_id` column becomes
+organisation-owned with one line in the site's migration:
+
+```sql
+CREATE TABLE projects (
+    id bigserial PRIMARY KEY,
+    org_id bigint NOT NULL REFERENCES engine_organisations (id) ON DELETE CASCADE,
+    name text NOT NULL
+);
+CREATE INDEX projects_org ON projects (org_id);
+SELECT engine_org_rows('projects');
+```
+
+Then read and write it in a transaction keyed to the organisation.
+`auth.in_organisation(org_id, &user)` checks that the account is a
+member and returns that transaction with the member's role:
+
+```rust
+let (mut tx, role) = auth.in_organisation(org_id, &user).await?;
+let names: Vec<String> = query("SELECT name FROM projects ORDER BY name")
+    .scalars(&mut tx)
+    .await?;
+tx.commit().await?;
+```
+
+The key is `SET LOCAL` in the transaction's `BEGIN` (no extra round trip)
+and ends with it, so a pooled connection never carries it to the next
+request. Without a key, or with another organisation's, the table shows
+no rows and refuses rows for another organisation. The engine's own
+member and invitation tables are filtered the same way (an account also
+sees its own memberships; an invitation link its own invitation).
+
+Row-level security filters the request login (`<site>_app`, see
+[Databases](@/docs/databases.md), "Two logins"). The owner login, which runs the
+migrations, is not filtered; with one login for both (development) the
+policies are there but nothing is filtered.
+
 ## Subscriptions
 
 `orgs::Subscriber` is who a subscription belongs to: a person

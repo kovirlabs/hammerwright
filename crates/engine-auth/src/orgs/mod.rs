@@ -32,7 +32,7 @@ pub mod sql;
 pub mod web;
 
 use anyhow::Context as _;
-use engine_db::Timestamp;
+use engine_db::{Scope, Timestamp, Tx};
 use serde::{Deserialize, Serialize};
 
 use crate::{Auth, AuthError, User, normalize_email, secret, valid_email};
@@ -271,6 +271,16 @@ struct OfferRow {
     expires_at: Timestamp,
 }
 
+/// The key of a transaction that reads or claims the invitation whose link
+/// hashes to `hash`.
+fn link_scope(hash: &[u8]) -> Scope {
+    match <[u8; 32]>::try_from(hash) {
+        Ok(h) => Scope::token(h),
+        // Not a SHA-256: no key, so no invitation matches.
+        Err(_) => Scope::default(),
+    }
+}
+
 fn forbidden() -> AuthError {
     AuthError::invalid("organisation", "is not yours to change")
 }
@@ -340,6 +350,7 @@ impl Auth {
             .bind(now)
             .scalar(&mut tx)
             .await?;
+        tx.set_org(id).await?;
         sql::INSERT_MEMBER
             .bind(id)
             .bind(owner.id)
@@ -376,7 +387,9 @@ impl Auth {
 
     /// The organisations `user_id` belongs to, by name.
     pub async fn organisations_of(&self, user_id: i64) -> anyhow::Result<Vec<Membership>> {
-        let rows: Vec<OrgRoleRow> = sql::ORGS_OF.bind(user_id).fetch_all(self.db()).await?;
+        let mut tx = self.db().begin_scoped(Scope::user(user_id)).await?;
+        let rows: Vec<OrgRoleRow> = sql::ORGS_OF.bind(user_id).fetch_all(&mut tx).await?;
+        tx.commit().await?;
         let now = Timestamp::now();
         Ok(rows
             .into_iter()
@@ -397,16 +410,55 @@ impl Auth {
     /// `user_id`'s role in `org_id`, or `None` for a non-member: the check
     /// a site's own handlers make.
     pub async fn org_role(&self, org_id: i64, user_id: i64) -> anyhow::Result<Option<String>> {
-        Ok(sql::MEMBER_ROLE
+        let mut tx = self.org_tx(org_id).await?;
+        let role = sql::MEMBER_ROLE
             .bind(org_id)
             .bind(user_id)
-            .scalar_opt(self.db())
-            .await?)
+            .scalar_opt(&mut tx)
+            .await?;
+        tx.commit().await?;
+        Ok(role)
     }
 
     /// The members of `org_id`: the owner, the admins, then by address.
     pub async fn members(&self, org_id: i64) -> anyhow::Result<Vec<Member>> {
-        Ok(sql::MEMBERS.bind(org_id).fetch_all(self.db()).await?)
+        let mut tx = self.org_tx(org_id).await?;
+        let members = sql::MEMBERS.bind(org_id).fetch_all(&mut tx).await?;
+        tx.commit().await?;
+        Ok(members)
+    }
+
+    /// A transaction keyed to `org_id` for row-level security
+    /// ([`engine_db::scope`]): it sees and writes that organisation's rows
+    /// only. The engine's own reads use it; so do a site's handlers, through
+    /// [`Auth::in_organisation`].
+    async fn org_tx(&self, org_id: i64) -> Result<Tx, sqlx::Error> {
+        self.db().begin_scoped(Scope::org(org_id)).await
+    }
+
+    /// For a site's handlers: a transaction keyed to `org_id` (its
+    /// organisation-owned tables, made with `engine_org_rows`, show that
+    /// organisation's rows only) and `user`'s role there, read in the same
+    /// transaction; refused unless `user` is an active member. Commit it
+    /// after the writes.
+    pub async fn in_organisation(
+        &self,
+        org_id: i64,
+        user: &User,
+    ) -> Result<(Tx, String), AuthError> {
+        if !user.active {
+            return Err(forbidden());
+        }
+        let mut tx = self.org_tx(org_id).await?;
+        let role: Option<String> = sql::MEMBER_ROLE
+            .bind(org_id)
+            .bind(user.id)
+            .scalar_opt(&mut tx)
+            .await?;
+        match role {
+            Some(r) => Ok((tx, r)),
+            None => Err(forbidden()),
+        }
     }
 
     /// `by`'s role when it manages `org_id`, else an error.
@@ -464,11 +516,13 @@ impl Auth {
         if !valid_email(&email) {
             return Err(AuthError::invalid("email", "is not a valid email address"));
         }
+        let mut tx = self.org_tx(org_id).await?;
         let member: i64 = sql::IS_MEMBER_EMAIL
             .bind(org_id)
             .bind(&email)
-            .scalar(self.db())
+            .scalar(&mut tx)
             .await?;
+        tx.commit().await?;
         if member > 0 {
             return Err(AuthError::invalid(
                 "email",
@@ -488,8 +542,9 @@ impl Auth {
         let now = Timestamp::now();
         let days = i64::from(cfg.invitation_days);
         let expires = now.plus_minutes(days * 24 * 60);
-        let mut tx = self.db().begin().await?;
+        let mut tx = self.org_tx(org_id).await?;
         sql::PRUNE_INVITATIONS
+            .bind(org_id)
             .bind(now.minus_days(30))
             .execute(&mut tx)
             .await?;
@@ -538,10 +593,12 @@ impl Auth {
     /// `org_id`'s invitations not accepted yet, newest first (expired ones
     /// too, marked, until they are pruned).
     pub async fn invitations(&self, org_id: i64) -> anyhow::Result<Vec<Invitation>> {
+        let mut tx = self.org_tx(org_id).await?;
         let rows: Vec<InvitationRow> = sql::OPEN_INVITATIONS
             .bind(org_id)
-            .fetch_all(self.db())
+            .fetch_all(&mut tx)
             .await?;
+        tx.commit().await?;
         let now = Timestamp::now();
         Ok(rows
             .into_iter()
@@ -564,12 +621,14 @@ impl Auth {
         invitation_id: i64,
     ) -> Result<bool, AuthError> {
         self.manager_role(org_id, by).await?;
-        Ok(sql::DELETE_INVITATION
+        let mut tx = self.org_tx(org_id).await?;
+        let n = sql::DELETE_INVITATION
             .bind(org_id)
             .bind(invitation_id)
-            .execute(self.db())
-            .await?
-            > 0)
+            .execute(&mut tx)
+            .await?;
+        tx.commit().await?;
+        Ok(n > 0)
     }
 
     /// What the invitation link `token` offers, while it is open.
@@ -577,11 +636,14 @@ impl Auth {
         if !secret::is_token(token) {
             return Ok(None);
         }
+        let hash = secret::hash_token(token);
+        let mut tx = self.db().begin_scoped(link_scope(&hash)).await?;
         let row: Option<OfferRow> = sql::INVITATION_BY_TOKEN
-            .bind(secret::hash_token(token))
+            .bind(&hash)
             .bind(Timestamp::now())
-            .fetch_optional(self.db())
+            .fetch_optional(&mut tx)
             .await?;
+        tx.commit().await?;
         Ok(row.map(|r| Offer {
             org_id: r.org_id,
             org_name: r.name,
@@ -603,9 +665,10 @@ impl Auth {
             return Err(gone());
         }
         let now = Timestamp::now();
-        let mut tx = self.db().begin().await?;
+        let hash = secret::hash_token(token);
+        let mut tx = self.db().begin_scoped(link_scope(&hash)).await?;
         let claimed: Option<(i64, String)> = sql::CLAIM_INVITATION
-            .bind(secret::hash_token(token))
+            .bind(&hash)
             .bind(now)
             .bind(user.id)
             .bind(&user.email)
@@ -614,6 +677,7 @@ impl Auth {
         let Some((org_id, role)) = claimed else {
             return Err(gone());
         };
+        tx.set_org(org_id).await?;
         sql::INSERT_MEMBER
             .bind(org_id)
             .bind(user.id)
@@ -683,12 +747,14 @@ impl Auth {
                 "admin is given or taken only by the owner",
             ));
         }
+        let mut tx = self.org_tx(org_id).await?;
         sql::SET_MEMBER_ROLE
             .bind(org_id)
             .bind(user_id)
             .bind(role)
-            .execute(self.db())
+            .execute(&mut tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -720,7 +786,7 @@ impl Auth {
                 ));
             }
         }
-        let mut tx = self.db().begin().await?;
+        let mut tx = self.org_tx(org_id).await?;
         sql::DELETE_MEMBER
             .bind(org_id)
             .bind(user_id)
@@ -819,7 +885,7 @@ impl Auth {
             return Err(forbidden());
         }
         let now = Timestamp::now();
-        let mut tx = self.db().begin().await?;
+        let mut tx = self.org_tx(org_id).await?;
         let org: OrgRow = sql::LOCK_ORG
             .bind(org_id)
             .fetch_optional(&mut tx)

@@ -24,6 +24,7 @@ fn catalogue() -> Vec<&'static Sql> {
     let mut v: Vec<&'static Sql> = Vec::new();
     for list in [
         engine_db::migrate::sql::ALL,
+        engine_db::scope::sql::ALL,
         engine_content::sql::ALL,
         engine_publish::sql::ALL,
         engine_auth::sql::ALL,

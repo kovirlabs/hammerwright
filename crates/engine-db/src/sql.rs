@@ -388,7 +388,9 @@ pub struct Tx {
 }
 
 impl Tx {
-    pub(crate) async fn begin(db: &Db) -> Result<Tx, sqlx::Error> {
+    /// `BEGIN`, or `begin` (a `BEGIN` followed by `SET LOCAL`s in the same
+    /// round trip: [`crate::Scope`]).
+    pub(crate) async fn begin(db: &Db, begin: Option<&str>) -> Result<Tx, sqlx::Error> {
         // `BEGIN` on a broken connection changes nothing: start again on a
         // fresh one (`crate::health`).
         let mut tries = 0;
@@ -396,7 +398,13 @@ impl Tx {
             if !usable(&db.health).await {
                 return Err(crate::health::unavailable());
             }
-            match fail_fast(&db.pool, &db.health, &db.shares, db.pool.begin()).await {
+            let start = async {
+                match begin {
+                    Some(b) => db.pool.begin_with(sql_text(b)).await,
+                    None => db.pool.begin().await,
+                }
+            };
+            match fail_fast(&db.pool, &db.health, &db.shares, start).await {
                 Ok(t) => break t,
                 Err(e) => {
                     if crate::health::disconnect(&e).is_none() {
@@ -422,6 +430,16 @@ impl Tx {
 
     pub async fn commit(self) -> Result<(), sqlx::Error> {
         self.inner.commit().await
+    }
+
+    /// Key the rest of this transaction to organisation `org` (row-level
+    /// security, [`crate::scope`]).
+    pub async fn set_org(&mut self, org: i64) -> Result<(), sqlx::Error> {
+        crate::scope::sql::SET_ORG
+            .bind(org.to_string())
+            .execute(&mut *self)
+            .await?;
+        Ok(())
     }
 
     /// The database this transaction belongs to.

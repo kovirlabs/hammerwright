@@ -86,6 +86,11 @@ pub fn migrations() -> Vec<Migration> {
         "organisations/0001_organisations",
         "orgs_0001_organisations.sql"
     ));
+    #[cfg(feature = "organisations")]
+    v.push(m!(
+        "organisations/0002_row_security",
+        "orgs_0002_row_security.sql"
+    ));
     v
 }
 

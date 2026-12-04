@@ -48,5 +48,5 @@ engine_db::statements! {
         WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > $2 AND email = $4
         RETURNING org_id, role";
     PRUNE_INVITATIONS = "DELETE FROM engine_org_invitations
-        WHERE expires_at < $1 AND accepted_at IS NULL";
+        WHERE org_id = $1 AND expires_at < $2 AND accepted_at IS NULL";
 }

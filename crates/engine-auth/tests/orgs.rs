@@ -47,15 +47,17 @@ async fn user(auth: &Auth, email: &str) -> User {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn members_invitations_and_handover() {
-    let Some(t) = TestDb::create("orgs_rules").await else {
+    let Some(mut t) = TestDb::create("orgs_rules").await else {
         return;
     };
     migrate::apply(&t.db, &engine_auth::migrations())
         .await
         .unwrap();
     let mail = Arc::new(MemoryNotifier::default());
+    // As the request role: row-level security filters every query.
+    let app = t.request_role().await.unwrap();
     let auth = Auth::new(
-        t.db.clone(),
+        app.clone(),
         config(""),
         "Test",
         "http://localhost",
@@ -143,12 +145,13 @@ async fn members_invitations_and_handover() {
     ));
 
     // A new account from an invitation: verified by the link.
-    let t2 = TestDb::create("orgs_rules_new").await.unwrap();
+    let mut t2 = TestDb::create("orgs_rules_new").await.unwrap();
     migrate::apply(&t2.db, &engine_auth::migrations())
         .await
         .unwrap();
+    let app2 = t2.request_role().await.unwrap();
     let auth2 = Auth::new(
-        t2.db.clone(),
+        app2.clone(),
         config(""),
         "Test",
         "http://localhost",
@@ -286,18 +289,26 @@ async fn members_invitations_and_handover() {
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].role, "owner");
     assert!(auth.organisations_of(owner.id).await.unwrap().is_empty());
+    drop(auth);
+    drop(auth2);
+    app.close().await;
+    app2.close().await;
+    t.cleanup().await;
+    t2.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn staff_only_creation_and_the_per_account_limit() {
-    let Some(t) = TestDb::create("orgs_creation").await else {
+    let Some(mut t) = TestDb::create("orgs_creation").await else {
         return;
     };
     migrate::apply(&t.db, &engine_auth::migrations())
         .await
         .unwrap();
+    // As the request role: row-level security filters every query.
+    let app = t.request_role().await.unwrap();
     let auth = Auth::new(
-        t.db.clone(),
+        app.clone(),
         config("creation = \"staff\"\nmax_per_account = 1"),
         "Test",
         "http://localhost",
@@ -312,4 +323,7 @@ async fn staff_only_creation_and_the_per_account_limit() {
     invalid(auth.create_organisation(&visitor, "Mine").await, "name");
     auth.create_organisation(&staff, "One").await.unwrap();
     invalid(auth.create_organisation(&staff, "Two").await, "name");
+    drop(auth);
+    app.close().await;
+    t.cleanup().await;
 }

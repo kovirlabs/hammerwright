@@ -9,6 +9,11 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Organisations and teams, with row-level security** (docs:
+  "Organisations and teams"): memberships, roles, invitations by email,
+  the owner hand-over; PostgreSQL row-level security keeps each
+  organisation's rows (the engine's and a site's own tables, through
+  `engine_org_rows`) out of other organisations' transactions.
 - **Closed-world routing** (docs: "The control room", "The closed
   world"): misses are sorted into typos, strays and impossible probes
   (`/wp-login.php`, `/.env`, `/.git/`, `.php`); a probe gets the site's

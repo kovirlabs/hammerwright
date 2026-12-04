@@ -54,6 +54,9 @@ pub struct TestDb {
     pub db: Db,
     admin_url: String,
     name: String,
+    /// The request role [`TestDb::request_role`] made, dropped with the
+    /// database.
+    app_role: Option<String>,
     _permit: SemaphorePermit<'static>,
 }
 
@@ -108,8 +111,40 @@ impl TestDb {
             db,
             admin_url,
             name,
+            app_role: None,
             _permit: permit,
         })
+    }
+
+    /// A pool connected as a request role of this database, like a site's
+    /// `<site>_app` (`crate::roles`): rows only, `NOSUPERUSER
+    /// NOBYPASSRLS`, so row-level security filters it (the test URL's login
+    /// usually is a superuser, which it never filters). Grants cover the
+    /// tables there now and those `self.db` makes later.
+    pub async fn request_role(&mut self) -> Result<Db> {
+        let role = format!("{}_app", self.name);
+        let password = format!("pw-{}", self.name);
+        let admin = Db::connect(&small(self.admin_url.clone(), 1)).await?;
+        exec(
+            &admin,
+            &format!(
+                "CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB \
+                 NOCREATEROLE NOBYPASSRLS"
+            ),
+        )
+        .await?;
+        admin.close().await;
+        self.app_role = Some(role.clone());
+        for st in crate::roles::grant_statements(&role)? {
+            exec(&self.db, &st).await?;
+        }
+        let (scheme, rest) = self
+            .url
+            .split_once("://")
+            .unwrap_or(("postgres", &self.url));
+        let host = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
+        let url = format!("{scheme}://{role}:{password}@{host}");
+        Db::connect(&small(url, POOL_SIZE)).await
     }
 
     /// Drop the database.
@@ -121,6 +156,9 @@ impl TestDb {
                 &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
             )
             .await;
+            if let Some(r) = &self.app_role {
+                let _ = exec(&admin, &format!("DROP ROLE IF EXISTS {r}")).await;
+            }
             admin.close().await;
         }
     }
@@ -136,6 +174,7 @@ impl TestDb {
             db,
             admin_url,
             name,
+            app_role,
             _permit,
             ..
         } = self;
@@ -152,6 +191,9 @@ impl TestDb {
                     &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
                 )
                 .await;
+                if let Some(r) = app_role {
+                    let _ = exec(&admin, &format!("DROP ROLE IF EXISTS {r}")).await;
+                }
                 admin.close().await;
                 Some(())
             })

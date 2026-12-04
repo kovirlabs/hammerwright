@@ -6117,3 +6117,60 @@ roles per organisation, the owner hand-over, `generate app
 - **Row-level security is chunk 2** (planning answer R26b): the
   organisation is the key it filters by, and the request role is already
   `NOBYPASSRLS`.
+
+### Row-level security by organisation (v0.9, 2026-12-04)
+Roadmap (f), chunk 2; planning answer R26b (left blank by the owner, so
+its recommendation): PostgreSQL filters organisation-owned rows by the
+organisation, a second lock behind the engine's checks.
+- **The key is per transaction, sent with `BEGIN`.**
+  `Db::begin_scoped(Scope)` opens a transaction with `BEGIN; SET LOCAL
+  hammerwright.org_id = '<id>'` (and `user_id`, `link_token` when given)
+  as one simple-protocol message, so keying costs no round trip of its own.
+  `SET LOCAL` ends with the transaction: a pooled connection never carries
+  one request's organisation into the next (a test checks it). Values are
+  written as digits and hex only. `Tx::set_org` re-keys a transaction
+  that learnt its organisation (a new organisation's id, a claimed link).
+- **Policies read the key through `engine_org_id()`** (and
+  `engine_user_id()`, `engine_link_token()`): inlinable `STABLE` SQL
+  functions over `current_setting(..., true)`, where unset and ended both
+  read NULL, so no key or another organisation's key matches nothing
+  (never other organisations' rows). Policies are not `FORCE`d: they bind
+  the request role (`NOBYPASSRLS`, which `engine doctor` already checks),
+  while the tables' owner (migrations, foreign-key cascades such as
+  deleting an account) is not filtered. With one login (development) the
+  policies exist but filter nothing.
+- **Which tables:** the engine's `engine_org_members` and
+  `engine_org_invitations` (`org_id = engine_org_id()` for reads and
+  writes; an account also reads its own memberships, for its list of
+  organisations; a link's holder reads and claims its own invitation,
+  before it knows the organisation, and can't delete it), and any site
+  table with an `org_id` that its migration passes to
+  `engine_org_rows('<table>')` (owner-only: `EXECUTE` revoked from
+  `PUBLIC`). `engine_organisations` itself is not filtered: it is the
+  directory the checks read (names for an invitation page, an account's
+  per-account limit), and holds no organisation's data.
+- **Every organisation query of the engine goes through it** (one code
+  path): `org_role`, members, invitations, hand-over and the rest open a
+  keyed transaction; `Auth::in_organisation(org, &user)` gives a site's
+  handlers a keyed transaction and the member's role, read in it. The
+  organisation tests now run as a request role (`TestDb::request_role`), so
+  any query missing its key fails them.
+- **Cost, measured** (`engine-auth/tests/org_rows.rs`, the member-role read,
+  300 times, debug build, the test PostgreSQL in Docker): alone 467 µs, in a
+  plain transaction 1.03 ms, in a keyed one 1.06 ms. The key and policy
+  add about 3 % to a transaction; a single read pays the transaction's
+  `BEGIN` and `COMMIT` round trips. Pages that touch no organisation table
+  are unchanged: the page query counts (`engine-cli/tests/testing.rs`) and
+  the speed check (cms preset; file 7,602, render 1,231, search 2,298
+  requests a second against floors of 4,400, 750 and 1,550, within the
+  run-to-run spread of the recorded means 7,160, 1,220 and 2,530) pass
+  unchanged.
+- **Rejected:** a session `SET` reset when the connection returns to the
+  pool (a missed reset leaks an organisation to the next request); letting
+  a dropped read-only transaction roll back lazily instead of `COMMIT`
+  (saves a round trip only if the queued `ROLLBACK` is always flushed
+  before the connection's next use; not worth the risk); `FORCE ROW LEVEL
+  SECURITY` (the owner must see everything to migrate and cascade); a
+  schema per organisation (thousands of schemas, and migrations per
+  schema); filtering `engine_organisations` by membership (a sub-query in
+  every policy check, for rows that are no organisation's data).

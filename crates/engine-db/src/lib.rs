@@ -14,6 +14,7 @@ pub mod config;
 pub mod health;
 pub mod migrate;
 pub mod roles;
+pub mod scope;
 #[doc(hidden)]
 pub mod share;
 pub mod sleep;
@@ -28,6 +29,7 @@ use anyhow::{Context, Result};
 pub use config::DbConfig;
 pub use health::Health;
 pub use migrate::Migration;
+pub use scope::Scope;
 pub use sql::{Arg, Col, Conn, Exec, FromRow, Query, Row, Sql, Tx, query};
 pub use time::Timestamp;
 
@@ -239,7 +241,15 @@ impl Db {
 
     /// Start a transaction.
     pub async fn begin(&self) -> Result<Tx, sqlx::Error> {
-        Tx::begin(self).await
+        Tx::begin(self, None).await
+    }
+
+    /// Start a transaction keyed for row-level security: `scope`'s
+    /// settings are `SET LOCAL` in the `BEGIN`'s own round trip
+    /// ([`scope`]). Every read or write of an organisation's rows goes
+    /// through one.
+    pub async fn begin_scoped(&self, scope: Scope) -> Result<Tx, sqlx::Error> {
+        Tx::begin(self, Some(&scope.begin_sql())).await
     }
 
     /// Start a transaction whose commit does not wait for the write-ahead
@@ -249,7 +259,7 @@ impl Db {
     /// and results use it; content saves, revisions, accounts and orders
     /// never do.
     pub async fn begin_relaxed(&self) -> Result<Tx, sqlx::Error> {
-        let mut tx = Tx::begin(self).await?;
+        let mut tx = Tx::begin(self, None).await?;
         crate::query("SET LOCAL synchronous_commit = off")
             .execute(&mut tx)
             .await?;
