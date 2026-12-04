@@ -113,8 +113,9 @@ pub struct AuthConfig {
     /// Idle timeout.
     #[serde(default = "default_idle_minutes")]
     pub idle_minutes: u32,
-    /// Use the last `X-Forwarded-For` address as the client's (rate
-    /// limits). Only behind a proxy that sets it.
+    /// Trust `X-Forwarded-For` from a proxy on this machine (127.0.0.0/8,
+    /// ::1): the entry it added is the client's address for every rate
+    /// limit (`Trust::client`). Only behind a proxy that sets it.
     #[serde(default)]
     pub behind_proxy: bool,
     /// Base URL for links in messages (password reset). Default: `[site]

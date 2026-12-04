@@ -37,8 +37,10 @@ async fn emailed_codes_throttles_and_holds() {
         .unwrap();
     let app = t.request_role().await.unwrap();
     let mail = Arc::new(MemoryNotifier::default());
-    let mut cfg = AuthConfig::default();
-    cfg.admin_passkeys = 0;
+    let cfg = AuthConfig {
+        admin_passkeys: 0,
+        ..Default::default()
+    };
     let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
     let ada = auth
         .create_user(

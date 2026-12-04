@@ -6220,3 +6220,53 @@ organisation, a second lock behind the engine's checks.
   (needs the FIDO metadata; an optional policy later); storing challenges
   in a signed cookie (a stolen cookie could be replayed within its life;
   the table makes each one single use).
+
+### Emailed sign-in, holds and the client address (v0.9, 2026-12-04)
+
+- **Context:** passwordless sign-in, part 2 of 3 (planning questions 14
+  and R16: passkey → OIDC → email link plus 6-digit code), and the owner's
+  cross-domain note (bank fraud checks): count attempts per target
+  account as well as per network, record a reason on every hold, step up
+  rather than refuse.
+- **Decision:** `engine_auth::signin` (migration `auth/0005_signin`).
+  - *Emailed sign-in:* `POST /account/email/` always answers the same
+    (303 to the code page, a fresh browser cookie); only an active account
+    gets mail. Link and code work ten minutes, once, and only in the
+    browser that asked: the cookie's SHA-256 keys the row, the link must
+    arrive with that cookie (elsewhere it says "type the code"; a mail
+    scanner cannot use it up), and the code's hash is SHA-256(browser
+    token, code), so six digits cannot be searched from the table alone.
+    Five wrong codes void it; wrong codes count as failed sign-ins.
+    Following it confirms the address. Two-factor accounts still owe
+    their TOTP code. Administrators (while `admin_passkeys` > 0) and
+    accounts held for review get a "use your passkey" message instead.
+  - *Throttles:* sign-in failures, emailed sign-ins (3 per account, 10
+    per network per 15 minutes), resets and registrations (also through
+    a provider) are counted per target address (`email:`, known or not)
+    and per network.
+  - *Holds:* going over a limit writes a hold row with a reason code
+    (`account_failures`, `network_failures`, `account_requests`,
+    `network_requests`, `review`) for 15 minutes; a new hold on an account
+    mails its owner (`sign_in_hold`) once. Step up: an account held for
+    failures refuses passwords and recovery codes, but signs in with a
+    passkey, a provider or an emailed code. Request holds only drop
+    requests (otherwise anyone could stop an owner's password by asking
+    for codes). The third hold in a day is `review`: a day long, passkey
+    or provider only.
+  - *Client address:* the defense layer puts the address
+    `Trust::client` resolved (with its rate-limit key, IPv6 masked to the
+    trust rule's prefix) in the request as `ClientAddr`; `Client::ip`/
+    `net` read it, and `X-Forwarded-For` is never read anywhere else.
+    Sign-in, forms and the API limit by the network key; sessions store
+    it too (an IPv6 session shows its /64).
+  - *Page order:* passkey, providers, emailed code, then the password
+    (until part 3 turns passwords off by default).
+- **Consequences:** `[auth] behind_proxy` now trusts `X-Forwarded-For`
+  only from this machine (127.0.0.0/8, ::1), as the control room's rule
+  does; `[api] behind_proxy` no longer has an effect of its own. The
+  reason codes and holds have no admin screen yet.
+- **Rejected:** a signed cookie instead of the table (could be replayed
+  within its life); an emailed link that signs in from any browser (a
+  forwarded or scanned mail would be a session); refusing outright on a
+  hold (locks owners out on an attacker's say); per-target counts only
+  for known accounts (would reveal which exist).

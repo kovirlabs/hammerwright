@@ -661,7 +661,11 @@ fn scenario(db: &str) {
         r.status, 429,
         "even the right password waits after 5 failures"
     );
-    assert!(r.body.contains("Too many failed attempts"));
+    assert!(
+        r.body.contains("emailed code"),
+        "a held account steps up: {}",
+        r.body
+    );
 
     // --- Password reset -------------------------------------------------------
     let mut forgetful = Browser::new(port);

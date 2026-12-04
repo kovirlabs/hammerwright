@@ -64,7 +64,9 @@ pub struct ApiConfig {
     /// Requests with a missing or bad token per client address per minute.
     #[serde(default = "d_bad")]
     pub bad_tokens_per_minute: u32,
-    /// Trust `X-Forwarded-For` for the client address (behind a proxy).
+    /// Accepted for old sites; no effect: the client's address comes from
+    /// the front door's trust rule (`[auth] behind_proxy` or the control
+    /// room), see `engine_core::control::ClientAddr`.
     #[serde(default)]
     pub behind_proxy: bool,
 }
