@@ -36,6 +36,7 @@
 <p><button type="submit">{{ t("email-me-a-code") }}</button></p>
 </form>
 </section>
+{% if passwords %}
 <section aria-labelledby="password-heading">
 <h2 id="password-heading">{{ t("sign-in-with-password") }}</h2>
 <form method="post" action="/account/login/">
@@ -52,5 +53,6 @@
 <p><button type="submit">{{ t("sign-in") }}</button></p>
 </form>
 </section>
-<p><a href="/account/recover/">{{ t("use-recovery-code") }}</a> · <a href="/account/reset/">{{ t("forgot-password") }}</a>{% if registration %} · <a href="/account/register/">{{ t("create-account") }}</a>{% endif %}</p>
+{% endif %}
+<p><a href="/account/recover/">{{ t("use-recovery-code") }}</a>{% if passwords %} · <a href="/account/reset/">{{ t("forgot-password") }}</a>{% endif %}{% if registration %} · <a href="/account/register/">{{ t("create-account") }}</a>{% endif %}</p>
 {% endblock %}

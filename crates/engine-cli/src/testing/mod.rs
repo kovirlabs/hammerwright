@@ -140,6 +140,9 @@ struct Shared {
     seqs: Mutex<HashMap<String, u64>>,
     #[cfg(feature = "auth")]
     users: AtomicU64,
+    /// The software passkeys of accounts [`TestApp::create_user`] made.
+    #[cfg(feature = "auth")]
+    keys: Mutex<HashMap<String, engine_auth::webauthn::softkey::SoftKey>>,
 }
 
 impl Drop for TestApp {
@@ -380,6 +383,22 @@ impl TestApp {
         self.s.mail.clear();
     }
 
+    /// Turn password sign-in on (off by default; never for
+    /// administrators), as `engine user passwords on --accept-risk` does.
+    #[cfg(feature = "auth")]
+    pub async fn passwords_on(&self) {
+        self.s
+            .cx
+            .auth()
+            .set_passwords(
+                true,
+                true,
+                &engine_lifecycle::Actor::cli(Some("engine test".into())),
+            )
+            .await
+            .expect("turning passwords on");
+    }
+
     /// An account with `roles` (`roles` feature; none without it) and
     /// [`PASSWORD`], made through the same code as `engine user create`.
     #[cfg(feature = "auth")]
@@ -392,7 +411,13 @@ impl TestApp {
             .create_user(email, "Test User", Some(PASSWORD), &roles)
             .await
             .unwrap_or_else(|e| panic!("creating {email}: {e}"));
-        enrol_passkeys(self.s.cx.auth(), user).await
+        let (user, mut keys) = enrol_passkeys(self.s.cx.auth(), user, 1).await;
+        self.s
+            .keys
+            .lock()
+            .unwrap()
+            .insert(user.email.clone(), keys.remove(0));
+        user
     }
 
     /// A factory for `name`: the site's own (`App::factory`), else a
@@ -524,6 +549,8 @@ fn wire(
         seqs: Mutex::default(),
         #[cfg(feature = "auth")]
         users: AtomicU64::new(0),
+        #[cfg(feature = "auth")]
+        keys: Mutex::default(),
     };
     Ok((Arc::new(s), w.background))
 }
@@ -694,9 +721,70 @@ impl Client {
             .create_user(&email, &format!("User {n}"), Some(PASSWORD), &roles_v)
             .await
             .unwrap_or_else(|e| panic!("creating {email}: {e}"));
-        let user = enrol_passkeys(self.s.cx.auth(), user).await;
-        self.login(&email, PASSWORD).await;
+        // Passwords are off by default (and never for administrators):
+        // sign in with a software passkey, as a phone would.
+        let (user, mut keys) = enrol_passkeys(self.s.cx.auth(), user, 1).await;
+        self.passkey_login(&email, &mut keys[0]).await;
         user
+    }
+
+    /// Sign in as an account [`TestApp::create_user`] made, with its
+    /// software passkey (passwords are off by default).
+    #[cfg(feature = "auth")]
+    pub async fn sign_in(&self, email: &str) -> TestResponse {
+        let mut key = self
+            .s
+            .keys
+            .lock()
+            .unwrap()
+            .remove(email)
+            .unwrap_or_else(|| panic!("{email} was not made by create_user"));
+        let r = self.passkey_login(email, &mut key).await;
+        self.s.keys.lock().unwrap().insert(email.to_string(), key);
+        r
+    }
+
+    /// Sign in with `key` through the login page's passkey form (its
+    /// options request, the signed answer, the session cookie into this
+    /// client's jar). Panics when the site refuses.
+    #[cfg(feature = "auth")]
+    async fn passkey_login(
+        &self,
+        email: &str,
+        key: &mut engine_auth::webauthn::softkey::SoftKey,
+    ) -> TestResponse {
+        let page = self.get("/account/login/").await;
+        page.assert_status(200);
+        let form = page.form_with("credential");
+        let csrf = form.get("_csrf").unwrap_or_default().to_string();
+        let opts: Json = self
+            .post("/account/passkey/options/")
+            .form(&[("_csrf", &csrf), ("purpose", "login")])
+            .send()
+            .await
+            .json();
+        let origin = self
+            .s
+            .cx
+            .auth()
+            .relying_party()
+            .expect("relying party")
+            .origin;
+        let answer = key.get(&opts, &origin);
+        let r = form
+            .set("credential", &answer)
+            .request()
+            .no_redirects()
+            .await;
+        let to = r.header("location").and_then(|l| self.local(l));
+        assert!(
+            r.status() == StatusCode::SEE_OTHER && r.headers().contains_key(header::SET_COOKIE),
+            "signing in as {email} with a passkey failed: {} at {}\n{}",
+            r.status(),
+            r.url,
+            excerpt(&r.text)
+        );
+        self.get(&to.unwrap_or_else(|| "/".into())).await
     }
 
     /// Follow `tags` at the engine's live endpoint (`/_engine/live`), as a
@@ -1611,24 +1699,34 @@ async fn content_item(
 }
 
 /// Register the software passkeys `[auth] admin_passkeys` asks of
-/// `user` (none unless they are an administrator), so test accounts
-/// pass the admin's gate like real ones.
+/// `user` (none unless they are an administrator), and at least `min`,
+/// so test accounts pass the admin's gate and sign in like real ones.
 #[cfg(feature = "auth")]
-async fn enrol_passkeys(auth: &engine_auth::Auth, user: engine_auth::User) -> engine_auth::User {
+async fn enrol_passkeys(
+    auth: &engine_auth::Auth,
+    user: engine_auth::User,
+    min: i64,
+) -> (
+    engine_auth::User,
+    Vec<engine_auth::webauthn::softkey::SoftKey>,
+) {
     let access = auth.access(&user).await.expect("access");
-    let need = auth.passkeys_required(access.is_admin());
+    let need = auth.passkeys_required(access.is_admin()).max(min);
     if need == 0 {
-        return user;
+        return (user, Vec::new());
     }
     let origin = auth.relying_party().expect("relying party").origin;
+    let mut keys = Vec::new();
     for _ in 0..need {
         let opts = auth.passkey_creation_options(&user).await.expect("options");
-        let answer = engine_auth::webauthn::softkey::SoftKey::new().create(&opts, &origin);
+        let mut key = engine_auth::webauthn::softkey::SoftKey::new();
+        let answer = key.create(&opts, &origin);
         auth.add_passkey(&user, &answer, "Test passkey")
             .await
             .unwrap_or_else(|e| panic!("passkey for {}: {e}", user.email));
+        keys.push(key);
     }
-    auth.user(user.id).await.expect("user").expect("user")
+    (auth.user(user.id).await.expect("user").expect("user"), keys)
 }
 
 #[cfg(test)]

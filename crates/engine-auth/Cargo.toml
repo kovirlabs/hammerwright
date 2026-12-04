@@ -50,3 +50,4 @@ toml.workspace = true
 # Its own software passkey, for the integration tests.
 engine-auth = { path = ".", features = ["softkey"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tempfile.workspace = true

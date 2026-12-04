@@ -532,9 +532,7 @@ async fn contrib_set_and_seo() {
         .assert_status(200)
         .assert_contains("Permission saved.");
     let guest = app.client();
-    guest
-        .login("guest@example.org", engine_cli::testing::PASSWORD)
-        .await;
+    guest.sign_in("guest@example.org").await;
     let theirs = guest.get("/admin/content/article/").await;
     theirs
         .assert_status(200)
@@ -665,8 +663,7 @@ async fn contrib_set_and_seo() {
         .await
         .assert_status(200);
     let pc = app.client();
-    pc.login("partial@example.org", engine_cli::testing::PASSWORD)
-        .await;
+    pc.sign_in("partial@example.org").await;
     // (2) CSV: no column, no cell of the hidden field, whatever grants
     // open; an import row that changes it is refused with the reason.
     let pexport = pc.get("/admin/content/article/export.csv").await;

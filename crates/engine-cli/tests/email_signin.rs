@@ -99,6 +99,7 @@ fn scenario(db: &str, mail: &Mailpit) {
         ],
         Some(&format!("{PW}\n")),
     );
+    passwords_on(db, &site);
     let (server, port) = serve(
         db,
         &site,

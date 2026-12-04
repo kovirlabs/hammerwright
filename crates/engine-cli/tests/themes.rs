@@ -151,7 +151,7 @@ fn dashboard_signed_in(site: &Path, db: &str) {
     let r = anon.get("/dashboard/");
     assert_eq!(r.status, 303, "signed-out visitors are sent to sign in");
     let mut b = Browser::new(port);
-    assert_eq!(b.login("dash@example.org", pw).status, 303);
+    assert_eq!(b.sign_in("dash@example.org").status, 303);
     let r = b.get("/dashboard/");
     assert_eq!(r.status, 200, "{}", r.body);
     for want in [

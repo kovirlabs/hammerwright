@@ -15,12 +15,14 @@
 <input id="email" name="email" type="email" autocomplete="email" required value="{{ email }}"{% if errors.email %} aria-invalid="true" aria-describedby="email-error"{% endif %}>
 {% if errors.email %}<small id="email-error" role="alert"><strong>{{ t("email-address") }} {{ errors.email }}.</strong></small>{% endif %}
 </p>
+{% if passwords %}
 <p>
 <label for="password">{{ t("password") }}</label>
 <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help{% if errors.password %} password-error{% endif %}"{% if errors.password %} aria-invalid="true"{% endif %}>
 <small id="password-help">{{ t("password-length-help") }}</small>
 {% if errors.password %}<small id="password-error" role="alert"><strong>{{ t("password") }} {{ errors.password }}.</strong></small>{% endif %}
 </p>
+{% endif %}
 <p hidden>
 <label for="website">{{ t("leave-empty") }}</label>
 <input id="website" name="website" tabindex="-1" autocomplete="off">

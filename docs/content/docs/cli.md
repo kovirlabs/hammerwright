@@ -224,6 +224,8 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine user reset-link --email e` | print a single-use link (one hour) to set the password |
 | `engine user set --email e [--role r]... [--no-roles] [--active true/false]` | change roles, block or unblock |
 | `engine user totp-off --email e` | turn off two-factor sign-in (lost authenticator) |
+| `engine user passwords [on\|off] [--accept-risk]` | show or change password sign-in (off by default, never for administrators; audited) |
+| `engine user breached-import <list> <out> [--min-count n]` | make the breached-password file `[auth] breached_passwords` reads |
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |
@@ -246,4 +248,5 @@ phone or computer you will sign in with and add a passkey; no password is
 ever typed. Then add a second passkey on another device under
 `/account/passkeys/` (administrators need two by default, `[auth]
 admin_passkeys`), and keep the recovery codes it shows. Passkeys need https
-or `localhost`. `--password-stdin` still sets a password instead.
+or `localhost`. `--password-stdin` stores a password, which only signs in
+while passwords are on and never for an administrator.

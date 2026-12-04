@@ -42,6 +42,17 @@ async fn emailed_codes_throttles_and_holds() {
         ..Default::default()
     };
     let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
+    // Password holds are part of what this checks: turn passwords on.
+    migrate::apply(&t.db, &engine_lifecycle::migrations())
+        .await
+        .unwrap();
+    auth.set_passwords(
+        true,
+        true,
+        &engine_lifecycle::Actor::cli(Some("test".into())),
+    )
+    .await
+    .unwrap();
     let ada = auth
         .create_user(
             "ada@example.org",

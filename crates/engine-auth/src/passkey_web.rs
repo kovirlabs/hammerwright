@@ -139,7 +139,7 @@ async fn finish_login(
         }
         Err(e) => return server_error(web, e),
     };
-    login_form(web, headers, status, next, email, Some(error), None)
+    login_form(web, headers, status, next, email, Some(error), None).await
 }
 
 /// `POST /account/passkey/login/`.

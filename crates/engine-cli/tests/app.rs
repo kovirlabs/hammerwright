@@ -164,6 +164,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     );
     let ann = Mailpit::address("ann");
     let bob = Mailpit::address("bob");
+    passwords_on(db, &site);
     let (server, port) = serve(
         db,
         &site,
@@ -751,7 +752,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
 
     // --- The admin: forms and submissions.
     let mut admin = Browser::new(port);
-    let r = admin.login(&admin_email, ADMIN_PW);
+    let r = admin.sign_in(&admin_email);
     assert_eq!(r.status, 303);
     let list = admin.get("/admin/forms/");
     assert_eq!(list.status, 200, "{}", list.body);

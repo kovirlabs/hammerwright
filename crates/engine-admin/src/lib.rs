@@ -36,6 +36,7 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+mod security;
 mod translations;
 #[cfg(feature = "jobs")]
 mod webhooks;
@@ -418,6 +419,7 @@ impl Admin {
                 taxonomy => a.can_manage_taxonomy() && reg.vocabularies().next().is_some(),
                 users => a.can_manage_users(),
                 roles => a.can_manage_users() && cfg!(feature = "roles"),
+                security => a.is_admin(),
                 forms => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 media => self.has_media() && a.can_manage_media(),
@@ -663,6 +665,7 @@ pub fn router(admin: Admin) -> Router {
         .route("/admin/users/{id}/reset/", post(people::send_reset))
         .route("/admin/users/{id}/totp-off/", post(people::user_totp_off))
         .route("/admin/profile/", get(people::profile))
+        .route("/admin/security/", get(security::page).post(security::save))
         .route("/admin/profile/password/", post(people::change_password))
         .route("/admin/profile/totp/", post(people::enable_totp))
         .route("/admin/profile/totp/disable/", post(people::disable_totp));

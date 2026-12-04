@@ -76,6 +76,31 @@ pub enum UserCmd {
         #[arg(long)]
         email: String,
     },
+    /// Show, or turn on or off, password sign-in (off by default; never
+    /// for administrators). Turning it on prints the disclosure and needs
+    /// --accept-risk; every change is written to the audit log.
+    Passwords {
+        #[command(flatten)]
+        site: SiteArg,
+        /// `on` or `off`; leave out to show the setting.
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+        /// You have read the disclosure (needed to turn passwords on).
+        #[arg(long)]
+        accept_risk: bool,
+    },
+    /// Make the breached-password list `[auth] breached_passwords` reads
+    /// from a downloaded one (`SHA1HEX:COUNT` lines sorted by hash, the
+    /// Pwned Passwords downloader's output). Works offline; needs no site.
+    BreachedImport {
+        /// The downloaded list (`-`: standard input).
+        input: std::path::PathBuf,
+        /// The file to write (replaced at the end, never half-written).
+        output: std::path::PathBuf,
+        /// Leave out passwords seen fewer times than this (a smaller file).
+        #[arg(long, default_value_t = 0)]
+        min_count: u64,
+    },
 }
 
 pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
@@ -112,13 +137,34 @@ fn show(e: AuthError) -> anyhow::Error {
 }
 
 pub fn user_cmd(cmd: UserCmd) -> Result<()> {
+    if let UserCmd::BreachedImport {
+        input,
+        output,
+        min_count,
+    } = &cmd
+    {
+        let n = if input.as_os_str() == "-" {
+            engine_auth::breached::import(std::io::stdin().lock(), output, *min_count)?
+        } else {
+            let f = std::fs::File::open(input)
+                .with_context(|| format!("opening {}", input.display()))?;
+            engine_auth::breached::import(std::io::BufReader::new(f), output, *min_count)?
+        };
+        println!(
+            "Wrote {n} breached passwords to {}. Point [auth] breached_passwords at it.",
+            output.display()
+        );
+        return Ok(());
+    }
     let site = match &cmd {
         UserCmd::Create { site, .. }
         | UserCmd::List { site }
         | UserCmd::ResetLink { site, .. }
         | UserCmd::SetupLink { site, .. }
         | UserCmd::Set { site, .. }
-        | UserCmd::TotpOff { site, .. } => site.site.clone(),
+        | UserCmd::TotpOff { site, .. }
+        | UserCmd::Passwords { site, .. } => site.site.clone(),
+        UserCmd::BreachedImport { .. } => unreachable!("handled above"),
     };
     let conn = connect(&site)?;
     conn.ensure_migrated()?;
@@ -235,12 +281,33 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 }
             );
         }
+        UserCmd::BreachedImport { .. } => unreachable!("handled above"),
         UserCmd::TotpOff { email, .. } => {
             let u = rt
                 .block_on(auth.user_by_email(&email))?
                 .with_context(|| format!("no account {email}"))?;
             rt.block_on(auth.disable_totp(u.id))?;
             println!("Two-factor sign-in is off for {}.", u.email);
+        }
+        UserCmd::Passwords {
+            state, accept_risk, ..
+        } => {
+            let Some(state) = state else {
+                let p = rt.block_on(auth.password_policy())?;
+                println!("Passwords are {}.", if p.on { "on" } else { "off" });
+                return Ok(());
+            };
+            let on = state == "on";
+            if on && !accept_risk {
+                println!("{}", engine_auth::policy::DISCLOSURE);
+                bail!("to turn passwords on, read the above and run again with --accept-risk");
+            }
+            rt.block_on(auth.set_passwords(on, accept_risk, &engine_lifecycle::Actor::cli(None)))
+                .map_err(show)?;
+            println!(
+                "Passwords are now {state} (recorded in the audit log). Administrators never \
+                 sign in with a password."
+            );
         }
     }
     Ok(())

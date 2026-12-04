@@ -7,7 +7,10 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+use engine_auth::webauthn::softkey::SoftKey;
 
 pub const ENGINE: &str = env!("CARGO_BIN_EXE_engine");
 
@@ -365,6 +368,8 @@ impl Browser {
     }
 
     /// Sign in; returns the final response of the sign-in POST.
+    /// Sign in with a password (only for accounts that may use one:
+    /// passwords on, not an administrator).
     pub fn login(&mut self, email: &str, password: &str) -> Resp {
         let page = self.get("/account/login/");
         let csrf = hidden(&page.body, "_csrf");
@@ -378,7 +383,95 @@ impl Browser {
             ],
         )
     }
+
+    /// Sign `email` in with a software passkey, going to `/admin/` (a 303
+    /// on success). The first time on this server, a setup link from
+    /// `engine user setup-link` enrols the passkey.
+    pub fn sign_in(&mut self, email: &str) -> Resp {
+        let origin = format!("http://localhost:{}", self.port);
+        let id = (self.port, email.to_string());
+        let mut key = KEYS.lock().unwrap().remove(&id);
+        if key.is_none() {
+            key = Some(self.enrol(email));
+            // The setup link signed in; start again signed out.
+            self.jar.clear();
+        }
+        let mut key = key.unwrap();
+        let page = self.get("/account/login/");
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "login")],
+        );
+        assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let credential = key.get(&opts, &origin);
+        let r = self.post(
+            "/account/passkey/login/",
+            &[
+                ("_csrf", &csrf),
+                ("credential", &credential),
+                ("next", "/admin/"),
+            ],
+        );
+        KEYS.lock().unwrap().insert(id, key);
+        r
+    }
+
+    /// Register a software passkey for `email` through a setup link.
+    fn enrol(&mut self, email: &str) -> SoftKey {
+        let (db, site) = SITES
+            .lock()
+            .unwrap()
+            .get(&self.port)
+            .cloned()
+            .expect("sign_in needs a server started by `serve`");
+        let out = engine(
+            &db,
+            &[
+                "user",
+                "setup-link",
+                "--site",
+                site.to_str().unwrap(),
+                "--email",
+                email,
+            ],
+            None,
+        );
+        let token = out
+            .split("token=")
+            .nth(1)
+            .and_then(|t| t.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no setup link for {email}: {out}"))
+            .to_string();
+        let page = self.get(&format!("/account/setup/?token={token}"));
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "setup"), ("token", &token)],
+        );
+        assert_eq!(opts.status, 200, "setup options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let mut key = SoftKey::new();
+        let credential = key.create(&opts, &format!("http://localhost:{}", self.port));
+        let r = self.post(
+            "/account/setup/",
+            &[
+                ("_csrf", &csrf),
+                ("token", &token),
+                ("credential", &credential),
+                ("name", "test key"),
+            ],
+        );
+        assert!(r.status < 400, "setup for {email}: {} {}", r.status, r.body);
+        key
+    }
 }
+
+/// Software passkeys of test accounts, by server port and address.
+static KEYS: LazyLock<Mutex<BTreeMap<(u16, String), SoftKey>>> = LazyLock::new(Default::default);
+/// The database and site of each server [`serve_on`] started, by port.
+static SITES: LazyLock<Mutex<BTreeMap<u16, (String, PathBuf)>>> = LazyLock::new(Default::default);
 
 /// Value of a hidden input `name` in a page.
 pub fn hidden(html: &str, name: &str) -> String {
@@ -480,6 +573,7 @@ pub fn serve_on(
         cmd.env(k, v);
     }
     let child = cmd.spawn().unwrap();
+    served(port, db, site);
     let server = Server {
         child,
         log: log.to_path_buf(),
@@ -498,4 +592,32 @@ pub fn serve_on(
     // waits for the start, so it is done when this returns.
     let _ = Browser::new(port).get("/_engine/health");
     (server, port)
+}
+
+/// Turn password sign-in on for a site (off by default; never for
+/// administrators), for tests whose other accounts sign in with one.
+pub fn passwords_on(db: &str, site: &Path) {
+    engine(
+        db,
+        &[
+            "user",
+            "passwords",
+            "--site",
+            site.to_str().unwrap(),
+            "on",
+            "--accept-risk",
+        ],
+        None,
+    );
+}
+
+/// Note a server a test started itself, so [`Browser::sign_in`] can make
+/// setup links for it ([`serve_on`] does this).
+pub fn served(port: u16, db: &str, site: &Path) {
+    SITES
+        .lock()
+        .unwrap()
+        .insert(port, (db.to_string(), site.to_path_buf()));
+    // A new server on this port has new accounts.
+    KEYS.lock().unwrap().retain(|(p, _), _| *p != port);
 }

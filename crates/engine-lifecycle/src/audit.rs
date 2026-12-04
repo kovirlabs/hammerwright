@@ -165,28 +165,53 @@ pub async fn record_operator(
                 .bind(note)
                 .bind(at)
                 .execute(&mut tx)
-                .await?
+                .await?;
         }
         None => {
-            sql::INSERT_AUDIT
-                .bind(actor.kind.as_str())
-                .bind(actor.name.as_deref())
-                .bind(actor.request_id.as_deref())
-                .bind(action)
-                .bind("control")
-                .bind(object_type)
-                .bind(object_id)
-                .bind(Json::Object(changes))
-                .bind(note)
-                .bind(actor.batch.as_deref())
-                // No language or translation group: an operator's lever.
-                .bind(None::<String>)
-                .bind(None::<String>)
-                .execute(&mut tx)
-                .await?
+            write_operator(
+                &mut tx,
+                actor,
+                action,
+                object_type,
+                object_id,
+                changes,
+                note.as_deref(),
+            )
+            .await?;
         }
     };
     tx.commit().await?;
+    Ok(())
+}
+
+/// [`record_operator`] (now) in the caller's transaction, with the change
+/// it records: `source` `control`.
+pub async fn write_operator(
+    tx: &mut Tx,
+    actor: &crate::Actor,
+    action: &str,
+    object_type: &str,
+    object_id: &str,
+    changes: Map<String, Json>,
+    note: Option<&str>,
+) -> anyhow::Result<()> {
+    let note = note.map(|n| n.chars().take(MAX_VALUE_CHARS).collect::<String>());
+    sql::INSERT_AUDIT
+        .bind(actor.kind.as_str())
+        .bind(actor.name.as_deref())
+        .bind(actor.request_id.as_deref())
+        .bind(action)
+        .bind("control")
+        .bind(object_type)
+        .bind(object_id)
+        .bind(Json::Object(changes))
+        .bind(note)
+        .bind(actor.batch.as_deref())
+        // No language or translation group: an operator's lever.
+        .bind(None::<String>)
+        .bind(None::<String>)
+        .execute(&mut *tx)
+        .await?;
     Ok(())
 }
 

@@ -34,6 +34,11 @@ engine_db::statements! {
     VOID_RESETS = "UPDATE engine_password_resets SET used_at = $2
         WHERE user_id = $1 AND used_at IS NULL";
     PASSWORD_HASH = "SELECT password_hash FROM engine_users WHERE id = $1";
+    // ----- password policy -----------------------------------------------------
+    PASSWORD_POLICY = "SELECT passwords, disclosure, changed_by, changed_at
+        FROM engine_auth_policy WHERE id";
+    SET_PASSWORD_POLICY = "UPDATE engine_auth_policy SET passwords = $1, disclosure = $2,
+            changed_by = $3, changed_at = $4 WHERE id";
 
     // ----- rate limits -----------------------------------------------------------
     RECENT_EVENTS = "SELECT count(*) FROM engine_auth_events

@@ -1,0 +1,30 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-security") }}</h1>
+{% if notice %}<p role="status">{{ t("admin-security-" ~ notice) }}</p>{% endif %}
+<section aria-labelledby="passwords-heading">
+<h2 id="passwords-heading">{{ t("admin-passwords") }}</h2>
+<p>{% if passwords %}{{ t("admin-passwords-are-on") }}{% else %}{{ t("admin-passwords-are-off") }}{% endif %}{% if changed_by %} <small>({{ t("admin-changed-by", who=changed_by, at=changed_at) }})</small>{% endif %}</p>
+<p>{{ t("admin-passwords-never-privileged") }}</p>
+<form method="post" action="/admin/security/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if passwords %}
+<input type="hidden" name="passwords" value="off">
+<p><button type="submit">{{ t("admin-turn-passwords-off") }}</button></p>
+{% else %}
+<input type="hidden" name="passwords" value="on">
+<div id="passwords-disclosure"><p>{{ t("passwords-disclosure") }}</p></div>
+<p>
+<input id="acknowledge" name="acknowledge" type="checkbox" value="yes" required aria-describedby="passwords-disclosure{% if errors.acknowledge %} acknowledge-error{% endif %}"{% if errors.acknowledge %} aria-invalid="true"{% endif %}>
+<label for="acknowledge">{{ t("admin-passwords-acknowledge") }}</label>
+{% if errors.acknowledge %}<small id="acknowledge-error" role="alert"><strong>{{ errors.acknowledge }}.</strong></small>{% endif %}
+</p>
+<p><button type="submit">{{ t("admin-turn-passwords-on") }}</button></p>
+{% endif %}
+</form>
+</section>
+<section aria-labelledby="breached-heading">
+<h2 id="breached-heading">{{ t("admin-breached-passwords") }}</h2>
+<p>{% if breached %}{{ t("admin-breached-list", count=breached) }}{% else %}{{ t("admin-breached-none") }}{% endif %}</p>
+</section>
+{% endblock %}

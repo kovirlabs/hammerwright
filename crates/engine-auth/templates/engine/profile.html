@@ -41,6 +41,7 @@
 <p><button type="submit">{{ t("profile-save-language") }}</button></p>
 </form>
 </section>
+{% if passwords %}
 <section aria-labelledby="pw-heading">
 <h2 id="pw-heading">{{ t("change-your-password") }}</h2>
 <form method="post" action="/account/profile/">
@@ -66,6 +67,7 @@
 <p><button type="submit">{{ t("change-password") }}</button></p>
 </form>
 </section>
+{% endif %}
 <section aria-labelledby="totp-heading">
 <h2 id="totp-heading">{{ t("totp-heading") }}</h2>
 {% if account.totp_enabled %}

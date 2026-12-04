@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 805
+[ar] 820
 account-profile
 add-passkey
 add-to-cart
@@ -51,6 +51,9 @@ admin-back-to-the-list
 admin-back-to-the-redirects
 admin-background-work-email-and-the-engine
 admin-batch
+admin-breached-list
+admin-breached-none
+admin-breached-passwords
 admin-bulk-action
 admin-button-text
 admin-buyer
@@ -58,6 +61,7 @@ admin-by
 admin-cancel
 admin-change
 admin-changed
+admin-changed-by
 admin-changed-by-both-of-you
 admin-check-and-import
 admin-choices-select-and-radio-one-per
@@ -261,6 +265,11 @@ admin-own-rules-for-this-type-otherwise
 admin-pages
 admin-pages-that-show-this-file-lose-it
 admin-part-of-an-email-or-a-name
+admin-passwords
+admin-passwords-acknowledge
+admin-passwords-are-off
+admin-passwords-are-on
+admin-passwords-never-privileged
 admin-pdfs
 admin-preview
 admin-preview-draft
@@ -301,6 +310,9 @@ admin-saved-pages-showing-this-file-are
 admin-scopes
 admin-search-addresses
 admin-search-titles
+admin-security
+admin-security-passwords-off
+admin-security-passwords-on
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-select
@@ -363,6 +375,8 @@ admin-translations-back
 admin-translations-caption
 admin-translations-of
 admin-translations-side-by-side
+admin-turn-passwords-off
+admin-turn-passwords-on
 admin-two-factor
 admin-unpublish
 admin-updated
@@ -705,6 +719,7 @@ passkeys-intro
 passkeys-required
 password-help-words
 password-length-help
+passwords-disclosure
 pay-amount
 placed
 previous
@@ -809,7 +824,7 @@ your-name
 your-orders
 your-profile
 
-[es] 545
+[es] 560
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -848,12 +863,16 @@ admin-back-to-the-list
 admin-back-to-the-redirects
 admin-background-work-email-and-the-engine
 admin-batch
+admin-breached-list
+admin-breached-none
+admin-breached-passwords
 admin-bulk-action
 admin-button-text
 admin-buyer
 admin-by
 admin-change
 admin-changed
+admin-changed-by
 admin-changed-by-both-of-you
 admin-check-and-import
 admin-choices-select-and-radio-one-per
@@ -1014,6 +1033,11 @@ admin-own-rules-for-this-type-otherwise
 admin-pages
 admin-pages-that-show-this-file-lose-it
 admin-part-of-an-email-or-a-name
+admin-passwords
+admin-passwords-acknowledge
+admin-passwords-are-off
+admin-passwords-are-on
+admin-passwords-never-privileged
 admin-pdfs
 admin-private-a-form-attachment-only
 admin-provider
@@ -1041,6 +1065,9 @@ admin-save-form
 admin-saved-pages-showing-this-file-are
 admin-scopes
 admin-search-addresses
+admin-security
+admin-security-passwords-off
+admin-security-passwords-on
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -1092,6 +1119,8 @@ admin-translations-back
 admin-translations-caption
 admin-translations-of
 admin-translations-side-by-side
+admin-turn-passwords-off
+admin-turn-passwords-on
 admin-two-factor
 admin-upload
 admin-uploaded
@@ -1313,6 +1342,7 @@ passkey-unverified
 passkeys
 passkeys-intro
 passkeys-required
+passwords-disclosure
 pay-amount
 placed
 price
@@ -1356,7 +1386,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 545
+[fr] 560
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1395,12 +1425,16 @@ admin-back-to-the-list
 admin-back-to-the-redirects
 admin-background-work-email-and-the-engine
 admin-batch
+admin-breached-list
+admin-breached-none
+admin-breached-passwords
 admin-bulk-action
 admin-button-text
 admin-buyer
 admin-by
 admin-change
 admin-changed
+admin-changed-by
 admin-changed-by-both-of-you
 admin-check-and-import
 admin-choices-select-and-radio-one-per
@@ -1561,6 +1595,11 @@ admin-own-rules-for-this-type-otherwise
 admin-pages
 admin-pages-that-show-this-file-lose-it
 admin-part-of-an-email-or-a-name
+admin-passwords
+admin-passwords-acknowledge
+admin-passwords-are-off
+admin-passwords-are-on
+admin-passwords-never-privileged
 admin-pdfs
 admin-private-a-form-attachment-only
 admin-provider
@@ -1588,6 +1627,9 @@ admin-save-form
 admin-saved-pages-showing-this-file-are
 admin-scopes
 admin-search-addresses
+admin-security
+admin-security-passwords-off
+admin-security-passwords-on
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -1639,6 +1681,8 @@ admin-translations-back
 admin-translations-caption
 admin-translations-of
 admin-translations-side-by-side
+admin-turn-passwords-off
+admin-turn-passwords-on
 admin-two-factor
 admin-upload
 admin-uploaded
@@ -1860,6 +1904,7 @@ passkey-unverified
 passkeys
 passkeys-intro
 passkeys-required
+passwords-disclosure
 pay-amount
 placed
 price
@@ -1903,7 +1948,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 545
+[pt] 560
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1942,12 +1987,16 @@ admin-back-to-the-list
 admin-back-to-the-redirects
 admin-background-work-email-and-the-engine
 admin-batch
+admin-breached-list
+admin-breached-none
+admin-breached-passwords
 admin-bulk-action
 admin-button-text
 admin-buyer
 admin-by
 admin-change
 admin-changed
+admin-changed-by
 admin-changed-by-both-of-you
 admin-check-and-import
 admin-choices-select-and-radio-one-per
@@ -2108,6 +2157,11 @@ admin-own-rules-for-this-type-otherwise
 admin-pages
 admin-pages-that-show-this-file-lose-it
 admin-part-of-an-email-or-a-name
+admin-passwords
+admin-passwords-acknowledge
+admin-passwords-are-off
+admin-passwords-are-on
+admin-passwords-never-privileged
 admin-pdfs
 admin-private-a-form-attachment-only
 admin-provider
@@ -2135,6 +2189,9 @@ admin-save-form
 admin-saved-pages-showing-this-file-are
 admin-scopes
 admin-search-addresses
+admin-security
+admin-security-passwords-off
+admin-security-passwords-on
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -2186,6 +2243,8 @@ admin-translations-back
 admin-translations-caption
 admin-translations-of
 admin-translations-side-by-side
+admin-turn-passwords-off
+admin-turn-passwords-on
 admin-two-factor
 admin-upload
 admin-uploaded
@@ -2407,6 +2466,7 @@ passkey-unverified
 passkeys
 passkeys-intro
 passkeys-required
+passwords-disclosure
 pay-amount
 placed
 price
@@ -2450,7 +2510,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 545
+[zh-Hans] 560
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2489,12 +2549,16 @@ admin-back-to-the-list
 admin-back-to-the-redirects
 admin-background-work-email-and-the-engine
 admin-batch
+admin-breached-list
+admin-breached-none
+admin-breached-passwords
 admin-bulk-action
 admin-button-text
 admin-buyer
 admin-by
 admin-change
 admin-changed
+admin-changed-by
 admin-changed-by-both-of-you
 admin-check-and-import
 admin-choices-select-and-radio-one-per
@@ -2655,6 +2719,11 @@ admin-own-rules-for-this-type-otherwise
 admin-pages
 admin-pages-that-show-this-file-lose-it
 admin-part-of-an-email-or-a-name
+admin-passwords
+admin-passwords-acknowledge
+admin-passwords-are-off
+admin-passwords-are-on
+admin-passwords-never-privileged
 admin-pdfs
 admin-private-a-form-attachment-only
 admin-provider
@@ -2682,6 +2751,9 @@ admin-save-form
 admin-saved-pages-showing-this-file-are
 admin-scopes
 admin-search-addresses
+admin-security
+admin-security-passwords-off
+admin-security-passwords-on
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -2733,6 +2805,8 @@ admin-translations-back
 admin-translations-caption
 admin-translations-of
 admin-translations-side-by-side
+admin-turn-passwords-off
+admin-turn-passwords-on
 admin-two-factor
 admin-upload
 admin-uploaded
@@ -2954,6 +3028,7 @@ passkey-unverified
 passkeys
 passkeys-intro
 passkeys-required
+passwords-disclosure
 pay-amount
 placed
 price

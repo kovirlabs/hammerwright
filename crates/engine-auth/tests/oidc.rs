@@ -215,6 +215,16 @@ async fn identities_never_take_over_accounts() {
 
     // An account on hold after failed passwords from many networks still
     // signs in through its provider (a step up, like a passkey).
+    migrate::apply(&t.db, &engine_lifecycle::migrations())
+        .await
+        .unwrap();
+    auth.set_passwords(
+        true,
+        true,
+        &engine_lifecycle::Actor::cli(Some("test".into())),
+    )
+    .await
+    .unwrap();
     for i in 0..6 {
         auth.login(&alice.email, "wrong", Some(&format!("198.51.100.{i}")))
             .await

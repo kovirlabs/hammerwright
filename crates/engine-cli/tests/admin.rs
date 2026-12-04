@@ -98,7 +98,9 @@ fn scenario(db: &str) {
     );
     assert!(out.contains("/account/setup/?token="), "{out}");
 
+    passwords_on(db, Path::new(s));
     let port = free_port();
+    served(port, db, Path::new(s));
     let log = dir.path().join("serve.log");
     let logf = std::fs::File::create(&log).unwrap();
     let child = Command::new(ENGINE)
@@ -140,7 +142,7 @@ fn scenario(db: &str) {
 
     // --- Sign-in, cookie flags --------------------------------------------
     let mut admin = Browser::new(port);
-    let r = admin.login("admin@example.org", ADMIN_PW);
+    let r = admin.sign_in("admin@example.org");
     assert_eq!(r.status, 303, "{}", r.body);
     assert_eq!(r.location(), "/admin/");
     let session_cookie = admin
@@ -746,33 +748,12 @@ fn scenario(db: &str) {
         &[("_csrf", &csrf), ("secret", &secret), ("code", &code)],
     );
     assert_eq!(r.status, 303, "{}", r.body);
+    // A passkey sign-in is a full session, also with two-factor on (the
+    // device checked its owner); administrators have no password step.
     let mut second = Browser::new(port);
-    let r = second.login("admin@example.org", ADMIN_PW);
+    let r = second.sign_in("admin@example.org");
     assert_eq!(r.status, 303);
-    assert!(
-        r.location().starts_with("/account/totp/"),
-        "{}",
-        r.location()
-    );
-    assert_eq!(
-        second.get("/admin/").status,
-        303,
-        "half signed in is not signed in"
-    );
-    let page = second.get(r.location());
-    let tc = hidden(&page.body, "_csrf");
-    let r = second.post(
-        "/account/totp/",
-        &[("_csrf", &tc), ("code", "000000"), ("next", "/admin/")],
-    );
-    assert_eq!(r.status, 401);
-    // The code used to switch it on cannot be replayed; the next one works.
-    let next = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step() + 1).unwrap();
-    let r = second.post(
-        "/account/totp/",
-        &[("_csrf", &tc), ("code", &next), ("next", "/admin/")],
-    );
-    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(r.location(), "/admin/");
     assert_eq!(second.get("/admin/").status, 200);
 
     // --- Sign out ------------------------------------------------------------------

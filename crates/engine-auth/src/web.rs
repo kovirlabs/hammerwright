@@ -451,7 +451,7 @@ async fn asset(
     web.ui.asset_response(&file)
 }
 
-fn login_form(
+pub(crate) async fn login_form(
     web: &Web,
     headers: &HeaderMap,
     status: StatusCode,
@@ -463,10 +463,14 @@ fn login_form(
     let (csrf, set) = anon_csrf(web, headers);
     let registration = web.auth.config().registration == crate::Registration::Open;
     let oidc = sso_buttons(&web.auth);
+    let passwords = match web.auth.passwords_on().await {
+        Ok(v) => v,
+        Err(e) => return server_error(web, e),
+    };
     let r = web.ui.page(
         status,
         "engine/login.html",
-        context! { title => "sign-in", csrf, next, email, error, notice, registration, oidc },
+        context! { title => "sign-in", csrf, next, email, error, notice, registration, oidc, passwords },
     );
     with_cookies(allow_sso_form_action(&web.auth, r), set)
 }
@@ -486,7 +490,7 @@ async fn login_page(
         Some("verified") => Some("notice-verified"),
         _ => None,
     };
-    login_form(&web, &headers, StatusCode::OK, &next, "", None, notice)
+    login_form(&web, &headers, StatusCode::OK, &next, "", None, notice).await
 }
 
 /// `/account/verify/?token=...`: the link from the welcome message.
@@ -531,15 +535,18 @@ async fn login_post(
         LoginResult::Ok(user) => {
             begin_session(&web, &client, &user, explicit_next.is_none(), next).await
         }
-        LoginResult::Invalid => login_form(
-            &web,
-            &headers,
-            StatusCode::UNAUTHORIZED,
-            &next,
-            &email,
-            Some("login-invalid"),
-            None,
-        ),
+        LoginResult::Invalid => {
+            login_form(
+                &web,
+                &headers,
+                StatusCode::UNAUTHORIZED,
+                &next,
+                &email,
+                Some("login-invalid"),
+                None,
+            )
+            .await
+        }
         LoginResult::Limited => {
             let error = match web.auth.account_hold(&email).await {
                 Ok(Some(r)) if r == crate::signin::reason::REVIEW => "login-held-review",
@@ -556,6 +563,7 @@ async fn login_post(
                 Some(error),
                 None,
             )
+            .await
         }
         LoginResult::Unverified(user) => {
             if let Err(e) = web.auth.resend_verification(&user).await {
@@ -573,6 +581,7 @@ async fn login_post(
                 ),
                 None,
             )
+            .await
         }
     }
 }
@@ -716,6 +725,9 @@ async fn logout(
 }
 
 async fn reset_page(State(web): State<Web>, headers: HeaderMap) -> Response {
+    if !matches!(web.auth.passwords_on().await, Ok(true)) {
+        return not_found(&web);
+    }
     let (csrf, set) = anon_csrf(&web, &headers);
     with_cookies(
         web.ui.page(
@@ -837,7 +849,7 @@ pub(crate) fn not_found(web: &Web) -> Response {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn register_form(
+async fn register_form(
     web: &Web,
     headers: &HeaderMap,
     status: StatusCode,
@@ -848,11 +860,15 @@ fn register_form(
     errors: BTreeMap<String, String>,
 ) -> Response {
     let (csrf, set) = anon_csrf(web, headers);
+    let passwords = match web.auth.passwords_on().await {
+        Ok(v) => v,
+        Err(e) => return server_error(web, e),
+    };
     with_cookies(
         web.ui.page(
             status,
             "engine/register.html",
-            context! { title => "create-account", csrf, next, name, email, error, errors },
+            context! { title => "create-account", csrf, next, name, email, error, errors, passwords },
         ),
         set,
     )
@@ -880,6 +896,7 @@ async fn register_page(
         None,
         BTreeMap::new(),
     )
+    .await
 }
 
 async fn register_post(
@@ -909,7 +926,8 @@ async fn register_post(
             &email,
             Some("form-not-accepted"),
             BTreeMap::new(),
-        );
+        )
+        .await;
     }
     let ip = web.auth.client_ip(&client);
     let password = form.get("password").unwrap_or("");
@@ -941,26 +959,32 @@ async fn register_post(
             };
             with_cookies(see_other(&next), [web.auth.session_cookie(&token)])
         }
-        Err(AuthError::Invalid(errs)) => register_form(
-            &web,
-            &headers,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &next,
-            &name,
-            &email,
-            None,
-            errs.into_iter().collect(),
-        ),
-        Err(AuthError::Limited) => register_form(
-            &web,
-            &headers,
-            StatusCode::TOO_MANY_REQUESTS,
-            &next,
-            &name,
-            &email,
-            Some("register-limited"),
-            BTreeMap::new(),
-        ),
+        Err(AuthError::Invalid(errs)) => {
+            register_form(
+                &web,
+                &headers,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &next,
+                &name,
+                &email,
+                None,
+                errs.into_iter().collect(),
+            )
+            .await
+        }
+        Err(AuthError::Limited) => {
+            register_form(
+                &web,
+                &headers,
+                StatusCode::TOO_MANY_REQUESTS,
+                &next,
+                &name,
+                &email,
+                Some("register-limited"),
+                BTreeMap::new(),
+            )
+            .await
+        }
         Err(e) => server_error(&web, e.into_anyhow()),
     }
 }
@@ -991,6 +1015,11 @@ async fn profile_view(
         Ok(v) => v,
         Err(e) => return server_error(web, e),
     };
+    // The change-password form: only for accounts that may use one.
+    let passwords = match web.auth.may_use_password(&s.user).await {
+        Ok(v) => v && has_password,
+        Err(e) => return server_error(web, e),
+    };
     let (locale, time_zone) = match web.auth.preferences(s.user.id).await {
         Ok(v) => v,
         Err(e) => return server_error(web, e.into()),
@@ -1017,7 +1046,7 @@ async fn profile_view(
             languages, prefs => context! { locale, time_zone },
             csrf => s.csrf, account => s.user, next, notice, errors,
             totp_secret => secret, totp_uri => uri, totp_qr => qr,
-            totp_available => web.auth.totp_available(), sso, has_password,
+            totp_available => web.auth.totp_available(), sso, has_password, passwords,
         },
     );
     allow_sso_form_action(&web.auth, r)

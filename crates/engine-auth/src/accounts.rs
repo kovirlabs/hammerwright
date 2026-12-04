@@ -98,6 +98,12 @@ pub struct UserChanges {
     pub roles: Option<Vec<String>>,
 }
 
+/// A new password found on the breached-password list.
+pub const BREACHED: &str =
+    "appears in a list of passwords exposed in data breaches; choose another";
+/// Passwords are off, or the account is privileged.
+pub const PASSWORDS_REFUSED: &str = "cannot be used: this account signs in without a password";
+
 pub(crate) const FAILURE: &str = "login_failure";
 const RESET: &str = "reset_request";
 pub(crate) const REGISTER: &str = "register";
@@ -244,7 +250,7 @@ impl Auth {
         }
         check_name(&name, &mut errs);
         if let Some(p) = password
-            && let Some(m) = password::check_policy(p, &email)
+            && let Some(m) = self.password_problem(p, &email).await?
         {
             errs.push(("password".into(), m));
         }
@@ -312,9 +318,19 @@ impl Auth {
             return Err(AuthError::Limited);
         }
         let roles = self.config().default_roles.clone();
+        // With passwords off the account signs in by passkey, provider or
+        // emailed code; the address is confirmed by the welcome link.
+        let password = if self.passwords_on().await? {
+            if password.is_empty() {
+                return Err(AuthError::invalid("password", "is required"));
+            }
+            Some(password)
+        } else {
+            None
+        };
         let verify = self.config().verify_email;
         let user = self
-            .create_account(email, name, Some(password), &roles, !verify)
+            .create_account(email, name, password, &roles, !verify)
             .await?;
         let data = if verify {
             let link = self.verification_link(user.id).await?;
@@ -458,6 +474,27 @@ impl Auth {
         self.user(id).await?.ok_or(AuthError::NotFound)
     }
 
+    /// Why `password` is refused as a new password for `email`, if it is:
+    /// the length rules, then the breached-password list (read on this
+    /// machine; nothing leaves it).
+    pub async fn password_problem(
+        &self,
+        password: &str,
+        email: &str,
+    ) -> anyhow::Result<Option<String>> {
+        if let Some(m) = password::check_policy(password, email) {
+            return Ok(Some(m));
+        }
+        let Some(list) = self.config().breached.clone() else {
+            return Ok(None);
+        };
+        let p = password.to_string();
+        let found = tokio::task::spawn_blocking(move || list.contains(&p))
+            .await?
+            .context("reading the breached-password list")?;
+        Ok(found.then(|| BREACHED.to_string()))
+    }
+
     /// Set a new password (policy checked) and sign the account out
     /// everywhere except `keep_session`.
     pub async fn set_password(
@@ -467,7 +504,10 @@ impl Auth {
         keep_session: Option<&Session>,
     ) -> Result<(), AuthError> {
         let user = self.user(id).await?.ok_or(AuthError::NotFound)?;
-        if let Some(m) = password::check_policy(new_password, &user.email) {
+        if !self.may_use_password(&user).await? {
+            return Err(AuthError::invalid("password", PASSWORDS_REFUSED));
+        }
+        if let Some(m) = self.password_problem(new_password, &user.email).await? {
             return Err(AuthError::invalid("password", m));
         }
         let p = new_password.to_string();
@@ -613,6 +653,10 @@ impl Auth {
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
         let email = normalize_email(email);
+        // Off for everyone: nothing to check, nothing counted.
+        if !self.passwords_on().await? {
+            return Ok(LoginResult::Invalid);
+        }
         if self.login_limited(&email, ip).await? {
             return Ok(LoginResult::Limited);
         }
@@ -634,6 +678,12 @@ impl Auth {
                     .execute(self.db())
                     .await?;
                 let user = self.user(id).await?.context("user vanished")?;
+                // Privileged accounts never sign in with a password; the
+                // answer is the same as a wrong one (and counted like it).
+                if crate::policy::privileged(&self.access(&user).await?) {
+                    self.record_failure(&email, ip).await?;
+                    return Ok(LoginResult::Invalid);
+                }
                 if !user.email_verified && self.config().verify_email {
                     return Ok(LoginResult::Unverified(user));
                 }
@@ -932,6 +982,11 @@ impl Auth {
         let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
             return Ok(());
         };
+        // No mail for accounts that may not use a password (the page
+        // answers the same either way).
+        if !self.may_use_password(&user).await? {
+            return Ok(());
+        }
         let link = self.reset_link(user.id).await?;
         let msg = crate::notify::Message {
             to: user.email.clone(),
@@ -968,7 +1023,10 @@ impl Auth {
             .reset_user(token)
             .await?
             .ok_or_else(|| AuthError::invalid("token", "is invalid, used or expired"))?;
-        if let Some(m) = password::check_policy(new_password, &user.email) {
+        if !self.may_use_password(&user).await? {
+            return Err(AuthError::invalid("password", PASSWORDS_REFUSED));
+        }
+        if let Some(m) = self.password_problem(new_password, &user.email).await? {
             return Err(AuthError::invalid("password", m));
         }
         // Claim the token first, so it works once even under races.

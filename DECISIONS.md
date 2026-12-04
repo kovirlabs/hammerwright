@@ -6270,3 +6270,45 @@ organisation, a second lock behind the engine's checks.
   forwarded or scanned mail would be a session); refusing outright on a
   hold (locks owners out on an attacker's say); per-target counts only
   for known accounts (would reveal which exist).
+
+### Passwords off by default, breached-password list (v0.9, 2026-12-04)
+
+- **Context:** passwordless sign-in, part 3 of 3 (planning questions 14
+  and R16): passwords are off; turning them on needs a super-admin, a
+  written disclosure they acknowledge and an audit entry; privileged roles
+  never use passwords. New passwords are checked against a breached list
+  kept on the server.
+- **Decision:**
+  - *Policy:* one row in `engine_auth_policy` (migration
+    `auth/0006_policy`), `passwords` false by default, with the disclosure
+    version, who and when. `engine_auth::policy`: each process caches it
+    for 10 seconds (one primary-key read at most per 10 s for sign-in
+    pages; the CLI's change shows within that time). Turning on needs the
+    acknowledgement; on and off both write an audit row (`source`
+    `control`, object `auth_policy/passwords`) in the same transaction
+    (`audit::write_operator`). Front ends: `/admin/security/`
+    (administrators; the disclosure and a required checkbox) and `engine
+    user passwords on --accept-risk` (host shell, prints the disclosure).
+  - *Privileged:* `policy::privileged` is `Access::is_admin()` until R14
+    adds super-admin and developer. Their password sign-in answers like a
+    wrong password (and counts as a failure); setting or resetting a
+    password is refused; reset mails are not sent.
+  - *Off:* the login page has no password form or "forgot password" link,
+    `/account/reset/` is a 404, registration takes no password (the
+    account signs in by passkey, provider or emailed code), `login()`
+    refuses before any check (nothing counted).
+  - *Breached list:* `[auth] breached_passwords` names a file made by
+    `engine user breached-import` from the Pwned Passwords downloader's
+    sorted `SHA1:COUNT` output: a 16-byte header and sorted 8-byte SHA-1
+    prefixes (8 bytes per password; false matches under one in a billion
+    at a billion entries). Lookup is a binary search with `pread`, no
+    memory map and nothing loaded; import streams and checks the order.
+    Checked on create, register, set and reset. Nothing leaves the server.
+  - *Tests:* the e2e harness signs administrators in with a software
+    passkey (`Browser::sign_in`: a setup link from `engine user
+    setup-link` the first time); tests whose editors use passwords turn
+    them on with `passwords_on`.
+- **Rejected:** a `site.toml` switch (no super-admin, disclosure or audit
+  entry); the k-anonymity range API (sends a hash prefix out); a Bloom
+  filter (smaller, but its false positives refuse good passwords and it
+  must be loaded into memory); honeywords or decoy passwords (patented).

@@ -134,6 +134,7 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | `default_roles` | `[]` | Roles of accounts made by registration (never `admin`) |
 | `max_registrations_per_address` | 5 | Accounts made from one client address per hour |
 | `verify_email` | true | Registered accounts follow an emailed link before they can sign in |
+| `breached_passwords` | none | A breached-password file made by `engine user breached-import`; new passwords on it are refused (see [admin](/docs/admin/#breached-passwords)) |
 
 ## [cache]
 

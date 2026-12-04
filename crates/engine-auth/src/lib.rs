@@ -27,6 +27,7 @@
 //! public_url = "https://example.org"   # for links in messages
 //! require_totp_for_admins = false
 //! admin_passkeys = 2         # passkeys an administrator must have (0: no rule)
+//! breached_passwords = "/var/lib/hammerwright/breached.bin"  # refuse listed passwords
 //! cookie_secure = true        # false only for plain-http development off localhost
 //! secret_key_file = "/run/secrets/hammerwright_key"   # or ENGINE_SECRET_KEY
 //! registration = "closed"     # "open": anyone may create an account (needs `roles`)
@@ -39,6 +40,7 @@
 
 pub mod access;
 mod accounts;
+pub mod breached;
 pub mod notify;
 #[cfg(feature = "roles")]
 pub mod objects;
@@ -47,6 +49,7 @@ pub mod oidc;
 pub mod orgs;
 mod passkeys;
 pub mod password;
+pub mod policy;
 #[cfg(feature = "roles")]
 pub mod roles;
 pub mod secret;
@@ -83,6 +86,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0003_preferences", "0003_preferences.sql"));
     v.push(m!("auth/0004_passkeys", "0004_passkeys.sql"));
     v.push(m!("auth/0005_signin", "0005_signin.sql"));
+    v.push(m!("auth/0006_policy", "0006_policy.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
@@ -161,6 +165,10 @@ pub struct AuthConfig {
     /// in. Accounts made by administrators or the CLI are trusted.
     #[serde(default = "yes")]
     pub verify_email: bool,
+    /// A breached-password list made by `engine user breached-import`
+    /// (see [`breached`]): new passwords on it are refused.
+    #[serde(default)]
+    pub breached_passwords: Option<String>,
     /// Single sign-on providers (`[[auth.oidc]]`, `oidc` feature).
     #[serde(default)]
     pub oidc: Vec<oidc::ProviderConfig>,
@@ -172,6 +180,9 @@ pub struct AuthConfig {
     /// The loaded site key (from the environment or `secret_key_file`).
     #[serde(skip)]
     pub site_key: Option<sitekey::SiteKey>,
+    /// The opened `breached_passwords` list.
+    #[serde(skip)]
+    pub breached: Option<Arc<breached::BreachedList>>,
 }
 
 /// Who may create accounts.
@@ -250,6 +261,11 @@ impl AuthConfig {
         #[cfg(feature = "organisations")]
         cfg.organisations.check()?;
         cfg.site_key = sitekey::SiteKey::load(cfg.secret_key_file.as_deref())?;
+        if let Some(p) = &cfg.breached_passwords {
+            let list = breached::BreachedList::open(std::path::Path::new(p))
+                .map_err(|e| anyhow::anyhow!("[auth] breached_passwords: {e:#}"))?;
+            cfg.breached = Some(Arc::new(list));
+        }
         if cfg.require_totp_for_admins && cfg.site_key.is_none() {
             anyhow::bail!(
                 "[auth] require_totp_for_admins needs a site key to encrypt two-factor secrets: \
@@ -332,6 +348,7 @@ struct Inner {
     site_name: String,
     public_url: String,
     notifier: Arc<dyn AccountNotifier>,
+    policy: policy::Cache,
 }
 
 impl Auth {
@@ -357,6 +374,7 @@ impl Auth {
                 site_name: site_name.to_string(),
                 public_url,
                 notifier,
+                policy: policy::Cache::default(),
             }),
         }
     }
@@ -372,6 +390,10 @@ impl Auth {
 
     pub fn db(&self) -> &Db {
         &self.inner.db
+    }
+
+    pub(crate) fn policy_cache(&self) -> &policy::Cache {
+        &self.inner.policy
     }
 
     pub fn site_name(&self) -> &str {

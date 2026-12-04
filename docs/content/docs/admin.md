@@ -26,9 +26,15 @@ Then run `engine serve` and open `/admin/`.
 
 ## Signing in
 
-`/account/login/` asks for email and password. Passwords are hashed with
-Argon2id and need at least 12 characters (length, not symbols, makes them
-strong). Sessions are stored in the database; the browser only holds a
+`/account/login/` offers a passkey, the site's sign-in providers and an
+emailed code. **Passwords are off by default.** An administrator can turn
+them on at `/admin/security/` (or `engine user passwords on --accept-risk`
+in the host shell): the page shows a disclosure that must be
+acknowledged, and the change is written to the [audit log](#audit-log-and-webhooks).
+Accounts with administrator rights never sign in with a password, whatever
+the setting; they use a passkey or a recovery code. With passwords on,
+they are hashed with Argon2id and need at least 12 characters (length,
+not symbols, makes them strong). Sessions are stored in the database; the browser only holds a
 random token in a cookie that is `Secure`, `HttpOnly`, `SameSite=Lax` and
 `__Host-` prefixed. Sessions end after `[auth] session_hours` (12) or
 `idle_minutes` (120) without a request, and on sign-out.
@@ -50,6 +56,26 @@ link is written to the server's log (`auth: password reset requested for
 new password signs the account out everywhere. Administrators can also send
 a link from the account's admin page, and `engine user reset-link` prints
 one.
+
+### Breached passwords
+
+New passwords are refused if they are on a list of passwords exposed in
+data breaches. The list is kept on the server: no password, hash or hash
+prefix is ever sent anywhere. To set it up, download the Pwned Passwords
+list with its official downloader (an open-source .NET tool from the
+`HaveIBeenPwned/PwnedPasswordsDownloader` project; it writes
+`SHA1HEX:COUNT` lines sorted by hash, about 40 GB), then convert it:
+
+```sh
+haveibeenpwned-downloader pwnedpasswords            # writes pwnedpasswords.txt
+engine user breached-import pwnedpasswords.txt /var/lib/hammerwright/breached.bin --min-count 10
+```
+
+and point `[auth] breached_passwords` at the result. The file keeps the
+first 8 bytes of each SHA-1 (8 bytes per password; `--min-count` leaves out
+rarely seen ones for a smaller file) and is searched with a few positioned
+reads, never loaded into memory. Refresh it now and then the same way.
+`/admin/security/` shows how many passwords the list holds.
 
 ### Registration and the profile page
 

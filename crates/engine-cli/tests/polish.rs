@@ -180,6 +180,7 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     assert!(article.contains("alt=\"A harbour at dusk\""));
     assert!(article.contains("More on these topics") || !article.contains("related-title"));
 
+    passwords_on(db, site);
     let (server, port) = serve(db, site, &site.join("serve.log"), &[]);
     let mut anon = Browser::new(port);
 
@@ -216,7 +217,7 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
 
     // --- The admin's library: uploads checked by content ---------------------
     let mut admin = Browser::new(port);
-    assert_eq!(admin.login(ADMIN, ADMIN_PW).status, 303);
+    assert_eq!(admin.sign_in(ADMIN).status, 303);
     let lib = admin.get("/admin/media/");
     assert_eq!(lib.status, 200, "{}", lib.body);
     let csrf = hidden(&lib.body, "_csrf");

@@ -198,12 +198,14 @@ fn scenario(db: &str) {
 
     // (a), (b), (d) with the default settings.
     {
+        passwords_on(db, &site);
         let (_server, port) = serve(db, &site, &dir.path().join("serve1.log"), &[]);
         let mut anon = Browser::new(port);
         let mut member = Browser::new(port);
-        assert_eq!(member.login("member@example.org", MEMBER_PW).status, 303);
+        let r = member.login("member@example.org", MEMBER_PW);
+        assert_eq!(r.status, 303, "{}\n{}", r.body, _server.log());
         let mut admin = Browser::new(port);
-        assert_eq!(admin.login("admin@example.org", ADMIN_PW).status, 303);
+        assert_eq!(admin.sign_in("admin@example.org").status, 303);
         for (m, p) in &routes {
             let r = send(&mut anon, m, p, None);
             assert!(refused(&r), "{m} {p} without a session: {}", r.status);
@@ -242,7 +244,7 @@ fn scenario(db: &str) {
     std::fs::write(&cfg, text).unwrap();
     let (_server, port) = serve(db, &site, &dir.path().join("serve2.log"), &[]);
     let mut admin = Browser::new(port);
-    assert_eq!(admin.login("admin@example.org", ADMIN_PW).status, 303);
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
     for (m, p) in routes
         .iter()
         .filter(|(_, p)| !p.starts_with("/admin/profile/"))

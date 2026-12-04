@@ -155,7 +155,7 @@ fn scenario(db: &str) {
     );
 
     let mut b = Browser::new(port);
-    assert_eq!(b.login("ann@example.org", PW).status, 303);
+    assert_eq!(b.sign_in("ann@example.org").status, 303);
     let shop = b.get("/shop/");
     assert!(shop.body.contains("Add to cart"), "{}", shop.body);
     let csrf = hidden(&shop.body, "_csrf");
