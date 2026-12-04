@@ -47,8 +47,8 @@ async function signIn(email, pwEnv) {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: throttle });
   }
   await page.goto(new URL("/account/login/", base).href);
-  await page.fill('input[name="email"]', email);
-  await page.fill('input[name="password"]', process.env[pwEnv] ?? "");
+  await page.fill('form[action="/account/login/"] input[name="email"]', email);
+  await page.fill('form[action="/account/login/"] input[name="password"]', process.env[pwEnv] ?? "");
   await Promise.all([page.waitForLoadState("load"), page.click('form[action="/account/login/"] button[type="submit"]')]);
   return page;
 }

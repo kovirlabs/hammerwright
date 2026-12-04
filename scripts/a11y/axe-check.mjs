@@ -64,8 +64,8 @@ let failures = 0;
 if (login) {
   const page = await context.newPage();
   await page.goto(new URL("/account/login/", base).href);
-  await page.fill('input[name="email"]', login);
-  await page.fill('input[name="password"]', process.env[passwordEnv] ?? "");
+  await page.fill('form[action="/account/login/"] input[name="email"]', login);
+  await page.fill('form[action="/account/login/"] input[name="password"]', process.env[passwordEnv] ?? "");
   await Promise.all([page.waitForLoadState("load"), page.click('form[action="/account/login/"] button[type="submit"]')]);
   if (new URL(page.url()).pathname.startsWith("/account/login/")) {
     console.error(`axe-check: could not sign in as ${login}`);
