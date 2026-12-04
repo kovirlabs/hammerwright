@@ -36,8 +36,8 @@ not compiled at all.
 | `engine-realtime` | `realtime` | live regions: server-sent events at `/_engine/live`, an in-memory fan-out fed by the change feed and `NOTIFY engine_realtime`, the `live_region` component |
 | `engine-cli` | — | the `engine` binary and the App crate API (`engine_cli::App`, a library): commands, feature wiring, the server |
 
-Single sign-on (`oidc`) is a module of `engine-auth` behind its `oidc`
-feature. Templates are minijinja only; an `askama` compiled-template path
+Single sign-on (`oidc`) and organisations and teams (`organisations`) are
+modules of `engine-auth` behind features of those names. Templates are minijinja only; an `askama` compiled-template path
 is deferred until there is a library API for site crates (see
 DECISIONS.md).
 

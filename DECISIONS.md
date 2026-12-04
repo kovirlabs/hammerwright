@@ -6071,3 +6071,49 @@ above (row-level security arrives with organisations).
   design: right for the site's own secrets, but a server compromise would
   read every user); client-side-only encryption (server-rendered pages,
   mail and orders need the server to seal and, within a session, open).
+
+### Organisations and teams (v0.9, 2026-12-04)
+Roadmap (f), chunk 1: accounts in organisations, invitations by email,
+roles per organisation, the owner hand-over, `generate app
+--organisations`; subscriptions get only a hook.
+- **A module of `engine-auth`, a feature of its own.** `orgs` behind
+  `organisations` (like `oidc`): memberships are about accounts, the pages
+  live in the account area and its compartment (sign-in), and a site
+  without the feature compiles none of it. It needs `roles`, because
+  without roles every account is an administrator and invitations make
+  accounts. It is in no preset; `generate app --organisations` adds it
+  with `mail`.
+- **Roles: two of the engine's, the rest the site's.** `owner` (exactly
+  one: the engine's rule, and a partial unique index so the database never
+  holds two) and `admin` manage; `[auth.organisations] roles` (default
+  `member`) are names the site's code checks with `Auth::org_role`. Only
+  the owner makes admins, so an admin can't promote a friend over the
+  owner's head. Organisation roles are separate from site roles and give
+  no admin rights.
+- **Invitations are reset-style links**: a random token, its SHA-256
+  stored, single use, expiring (`invitation_days`), claimed by one `UPDATE
+  ... WHERE email = <the account's>` so the claim and the address check are
+  one atomic step. One open invitation per address and organisation
+  (inviting again replaces it, so an old link dies). A per-organisation
+  hourly limit on the auth event log. Following a link signed out with no
+  account creates the account there, even with registration closed (the
+  invitation is the permission), with `default_roles` and the address
+  verified (the link proves it). `safe_next` now lets sign-in return to the
+  invitation and organisation pages only, so a signed-out invitee comes
+  back after signing in.
+- **The hand-over is offered, then accepted.** The owner offers to a
+  member (`handover_to`, 7 days); the member accepts on the
+  organisation's page, and one transaction locks the row, demotes the old
+  owner to admin and promotes the new one (in that order, for the unique
+  index). An offer lapses when its member leaves; the owner withdraws, the
+  member declines. Rejected: an instant transfer (a mis-click or a stolen
+  session would give the organisation away without the receiver knowing).
+- **Subscriptions: a hook only.** `orgs::Subscriber` (person or
+  organisation) is what `payments` will key plans by, and
+  `Auth::may_manage_subscription` the rule (a person their own, an
+  organisation's only its owner). No tables until plans exist.
+- **IDs stay `bigserial` for now**; D004's cross-cell UUIDv7 records are
+  placed in v0.1.x and will cover organisations with the other records.
+- **Row-level security is chunk 2** (planning answer R26b): the
+  organisation is the key it filters by, and the request role is already
+  `NOBYPASSRLS`.

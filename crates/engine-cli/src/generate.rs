@@ -151,6 +151,11 @@ pub enum GenerateCmd {
         /// features, comma-separated).
         #[arg(long, default_value = "app", value_delimiter = ',')]
         features: Vec<String>,
+        /// Organisations and teams: the `organisations` and `mail`
+        /// features, `[auth.organisations]` (commented, the defaults) in
+        /// site.toml and a test of an invitation.
+        #[arg(long)]
+        organisations: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -214,6 +219,7 @@ pub fn run(cmd: GenerateCmd) -> Result<()> {
             name,
             engine_path,
             features,
+            organisations,
             common,
         } => apply(
             app_plan(
@@ -221,6 +227,7 @@ pub fn run(cmd: GenerateCmd) -> Result<()> {
                 name.as_deref(),
                 engine_path.as_deref(),
                 &features,
+                organisations,
             )?,
             &common,
         ),
@@ -1192,6 +1199,7 @@ fn implied(f: &str) -> &'static [&'static str] {
         "mail" => &["jobs"],
         "payments" => &["auth", "jobs"],
         "roles" | "oidc" => &["auth"],
+        "organisations" => &["auth", "roles"],
         _ => &[],
     }
 }
@@ -1811,16 +1819,42 @@ const FEATURES: &[&str] = &[
     "s3",
     "payments",
     "visual-editor",
+    "organisations",
     "cms",
     "app",
 ];
+
+/// `[auth.organisations]` as `generate app --organisations` appends it:
+/// commented, so the site's settings stay the defaults until edited (and
+/// a binary without the feature reads the file as before).
+const ORGANISATIONS_TOML: &str = "
+# Organisations and teams (`organisations` feature): accounts belong to
+# organisations, people are invited by email, the owner hands over. The
+# defaults; uncomment to change them.
+# [auth.organisations]
+# creation = \"anyone\"          # or \"staff\": only site administrators create organisations
+# roles = [\"member\"]           # the site's roles besides owner and admin; the first is the default
+# invitation_days = 7
+# max_invitations_per_hour = 20   # per organisation
+# max_per_account = 10         # organisations one account may create
+";
 
 fn app_plan(
     site: &Path,
     name: Option<&str>,
     engine_path: Option<&Path>,
     features: &[String],
+    organisations: bool,
 ) -> Result<Plan> {
+    let mut features = features.to_vec();
+    if organisations {
+        for f in ["organisations", "mail"] {
+            if !has_feature(&features, f) {
+                features.push(f.to_string());
+            }
+        }
+    }
+    let features = &features[..];
     let (cfg, _) = builder::load_config(site)?;
     let folder = std::fs::canonicalize(site)?
         .file_name()
@@ -1915,6 +1949,19 @@ fn app_plan(
             &vars,
         ),
     );
+    if organisations {
+        plan.create(
+            "tests/organisations.rs",
+            fill("app/organisations_test.rs", &vars),
+        );
+        let text = std::fs::read_to_string(site.join("site.toml"))?;
+        if !text.contains("auth.organisations]") {
+            plan.edit(
+                "site.toml",
+                format!("{}\n{ORGANISATIONS_TOML}", text.trim_end()),
+            );
+        }
+    }
     let ignore = std::fs::read_to_string(site.join(".gitignore")).unwrap_or_default();
     if !ignore
         .lines()

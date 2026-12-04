@@ -60,7 +60,7 @@ required, and `arg` is what the type needs:
 | `generate form <name> [fields]` | `forms/<name>.toml` (with spam limits), `templates/<name>.html` with the form component, a `request` route at `/<name>/` |
 | `generate seed <name> [--type t]... [--sql]` | `seed/<name>.toml` with one example item of each content type (or the `--type` ones), every field filled in or commented; `--sql` writes `seed/<name>.sql` instead. Run by `engine db seed` ([seeds](/docs/console/#seeds-development-data)) |
 | `generate mailer <name> [fields]` | `templates/mail/<name>.txt` and `.html`; in an app crate also `src/mailers/<name>.rs`: a `send` function and a data struct, with a test that renders the templates, and (with `mail`) `tests/mailer_<name>.rs`, which sends it through the queue and reads the delivered mail |
-| `generate app` | `Cargo.toml` (with `engine-cli`'s `testing` feature as a dev-dependency), `src/lib.rs` (the `App` with the registrations), `src/main.rs`, `tests/app.rs`, `/target/` in `.gitignore` |
+| `generate app` | `Cargo.toml` (with `engine-cli`'s `testing` feature as a dev-dependency), `src/lib.rs` (the `App` with the registrations), `src/main.rs`, `tests/app.rs`, `/target/` in `.gitignore`; with `--organisations` also the `organisations` and `mail` features, `[auth.organisations]` (commented: the defaults) in `site.toml` and `tests/organisations.rs` (an organisation made and a colleague invited by mail) |
 | `generate handler <name>` | `src/handlers/<name>.rs` registered with `App::route`, `tests/handler_<name>.rs`; for `GET` (the default) a template it renders, for `--method post\|put\|patch\|delete` a JSON handler with the same-origin check |
 | `generate job <kind> [fields]` | `src/jobs/<module>.rs` with the payload struct and a test, registered with `App::job`, and `tests/job_<module>.rs`, which queues one and runs it |
 
@@ -90,6 +90,7 @@ one, `generate handler` and `generate job` stop with a message pointing at
 ```sh
 engine generate app                         # engine-cli from crates.io, features ["app"]
 engine generate app --features jobs,mail    # a smaller engine: only what the site uses
+engine generate app --organisations         # accounts in organisations, invitations by email
 engine generate app --engine-path ../hammerwright/crates/engine-cli
 cargo test
 cargo run -- routes
