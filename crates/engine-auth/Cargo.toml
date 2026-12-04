@@ -12,6 +12,9 @@ repository.workspace = true
 # administrator.
 roles = []
 # Single sign-on with OpenID Connect providers (see `oidc`).
+# Organisations and teams: memberships, invitations, the owner hand-over
+# (see `orgs`). Needs roles: without them every account is an administrator.
+organisations = ["roles", "engine-core/organisations"]
 oidc = ["dep:reqwest", "dep:ring", "engine-core/oidc"]
 
 [dependencies]

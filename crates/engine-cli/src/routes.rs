@@ -416,6 +416,24 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
         "account pages' assets",
     ),
     (
+        "organisations",
+        &["GET", "POST"],
+        "/account/organisations/",
+        "",
+    ),
+    (
+        "organisations",
+        &["GET", "POST"],
+        "/account/organisations/{id}/",
+        "",
+    ),
+    (
+        "organisations",
+        &["GET", "POST"],
+        "/account/invitation/",
+        "invitation links",
+    ),
+    (
         "oidc",
         &["POST"],
         "/account/oidc/{name}/start/",

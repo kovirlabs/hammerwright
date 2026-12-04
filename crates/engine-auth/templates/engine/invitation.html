@@ -1,0 +1,38 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("org-invitation") }}</h1>
+<p>{{ t("org-invitation-text", organisation=offer.org_name, email=offer.email) }}</p>
+{% if errors %}<div role="alert">{% for field, msg in errors|items %}<p><strong>{{ field }} {{ msg }}.</strong></p>{% endfor %}</div>{% endif %}
+{% if signed_in %}
+{% if matches %}
+<form id="org-join" method="post" action="/account/invitation/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="join">
+<input type="hidden" name="token" value="{{ token }}">
+<p><button type="submit">{{ t("org-join") }}</button></p>
+</form>
+{% else %}
+<p>{{ t("org-invitation-other", email=offer.email) }}</p>
+{% endif %}
+{% elif has_account %}
+<p><a href="{{ login }}">{{ t("org-sign-in-to-join") }}</a></p>
+{% else %}
+<h2>{{ t("create-account") }}</h2>
+<form id="org-create-account" method="post" action="/account/invitation/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="create">
+<input type="hidden" name="token" value="{{ token }}">
+<p>{{ t("email-address") }}: {{ offer.email }}</p>
+<p>
+<label for="name">{{ t("your-name") }}</label>
+<input id="name" name="name" autocomplete="name" maxlength="100" value="{{ name }}">
+</p>
+<p>
+<label for="password">{{ t("password") }}</label>
+<input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help">
+<small id="password-help">{{ t("password-length-help") }}</small>
+</p>
+<p><button type="submit">{{ t("org-create-and-join") }}</button></p>
+</form>
+{% endif %}
+{% endblock %}

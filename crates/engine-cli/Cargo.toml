@@ -54,6 +54,10 @@ api = ["auth", "content", "dep:engine-api", "engine-core/api", "engine-admin?/ap
 # Single sign-on through OpenID Connect providers (needs accounts). Not in a
 # preset: it adds an HTTP client and is only useful with a provider.
 oidc = ["auth", "engine-auth/oidc", "engine-core/oidc"]
+# Organisations and teams (`[auth.organisations]`): accounts belong to
+# organisations, invitations by email, roles per organisation, the owner
+# hand-over. Invitations are mailed with `mail`.
+organisations = ["roles", "engine-auth/organisations", "engine-core/organisations"]
 # `[publish] target = "s3"`: pages (and public media) in an S3-compatible
 # bucket behind a CDN, with invalidation of the changed paths. Needs no
 # database: a static site built with `--features s3` uploads from

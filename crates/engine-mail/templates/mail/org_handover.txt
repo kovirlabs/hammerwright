@@ -1,0 +1,8 @@
+{% block subject %}{{ t("mail-handover-subject", owner=owner, organisation=organisation) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-handover-text", owner=owner, organisation=organisation, days=valid_days) }}
+
+{{ link }}
+{% endblock %}

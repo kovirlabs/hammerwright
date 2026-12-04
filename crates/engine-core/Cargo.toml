@@ -38,6 +38,7 @@ search = ["content"]
 api = ["auth"]
 # Single sign-on through OpenID Connect providers.
 oidc = ["auth"]
+organisations = ["roles"]
 # Publishing to an S3-compatible bucket with CDN invalidation (engine-s3).
 # Works without `publish` too: a static site uploaded by `engine build`.
 s3 = ["targets"]

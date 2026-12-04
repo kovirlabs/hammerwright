@@ -344,8 +344,15 @@ pub fn csrf_ok(session: &Session, headers: &HeaderMap, form: &FormData) -> bool 
 pub fn safe_next(next: Option<&str>, default: &str) -> String {
     // The engine's one check of a path to return to, and never back into
     // the account pages.
+    // The organisation pages (an invitation link followed signed out) are
+    // the exception.
     engine_core::routes::safe_path(next)
-        .filter(|n| !n.starts_with("/account/"))
+        .filter(|n| {
+            !n.starts_with("/account/")
+                || (cfg!(feature = "organisations")
+                    && (n.starts_with("/account/invitation/")
+                        || n.starts_with("/account/organisations/")))
+        })
         .unwrap_or_else(|| default.to_string())
 }
 
@@ -402,7 +409,7 @@ pub(crate) fn with_cookies(
 
 /// The `/account/` routes and `/_engine/ui/` assets.
 pub fn router(web: Web) -> Router {
-    Router::new()
+    let r = Router::new()
         .route("/account/login/", get(login_page).post(login_post))
         .route("/account/totp/", get(totp_page).post(totp_post))
         .route("/account/logout/", post(logout))
@@ -418,8 +425,10 @@ pub fn router(web: Web) -> Router {
             "/account/login",
             get(|| async { see_other("/account/login/") }),
         )
-        .route("/_engine/ui/{file}", get(asset))
-        .with_state(web)
+        .route("/_engine/ui/{file}", get(asset));
+    #[cfg(feature = "organisations")]
+    let r = r.merge(crate::orgs::web::routes());
+    r.with_state(web)
 }
 
 async fn asset(
@@ -792,7 +801,7 @@ fn registration_open(web: &Web) -> bool {
     web.auth.config().registration == crate::Registration::Open
 }
 
-fn not_found(web: &Web) -> Response {
+pub(crate) fn not_found(web: &Web) -> Response {
     web.ui.page(
         StatusCode::NOT_FOUND,
         "engine/message.html",

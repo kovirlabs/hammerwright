@@ -364,6 +364,9 @@ pub fn reserved_paths() -> Vec<&'static str> {
     if features::has_feature("oidc") {
         v.push("/account/oidc/");
     }
+    if features::has_feature("organisations") {
+        v.extend(["/account/organisations/", "/account/invitation/"]);
+    }
     if features::has_feature("admin") {
         v.push("/admin/");
     }

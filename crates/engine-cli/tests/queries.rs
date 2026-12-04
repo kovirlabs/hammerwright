@@ -42,6 +42,8 @@ fn catalogue() -> Vec<&'static Sql> {
     }
     #[cfg(feature = "payments")]
     v.extend(engine_payments::sql::ALL.iter().copied());
+    #[cfg(feature = "organisations")]
+    v.extend(engine_auth::orgs::sql::ALL.iter().copied());
     v
 }
 

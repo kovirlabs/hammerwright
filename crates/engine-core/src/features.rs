@@ -4,7 +4,7 @@
 //! `content`, `publish` (v0.2), `request`, `auth`, `roles`, `admin` (v0.3),
 //! `workflow`, `forms`, `jobs` and `mail` (v0.4), `media`,
 //! `search` and `api` (v0.5), `oidc` and `payments` (v0.6), `visual-editor`
-//! (v0.7) and `realtime` (v0.8) are marker features of this
+//! (v0.7), `realtime` (v0.8) and `organisations` (v0.9) are marker features of this
 //! crate that the CLI switches on together with the crates that implement
 //! them.
 //! [`ensure_mode`] and [`ensure_feature`] are the single place where "not in
@@ -47,6 +47,7 @@ pub const KNOWN_FEATURES: &[&str] = &[
     "oidc",
     "visual-editor",
     "realtime",
+    "organisations",
 ];
 
 /// Features compiled into this binary.
@@ -95,6 +96,8 @@ pub fn compiled() -> Vec<&'static str> {
     v.push("visual-editor");
     #[cfg(feature = "realtime")]
     v.push("realtime");
+    #[cfg(feature = "organisations")]
+    v.push("organisations");
     v
 }
 

@@ -31,6 +31,7 @@
 //! verify_email = true         # registered accounts confirm their address before signing in
 //!
 //! [[auth.oidc]]               # single sign-on providers (`oidc` feature, see [`oidc`])
+//! [auth.organisations]         # organisations and teams (`organisations` feature, see `orgs`)
 //! ```
 
 pub mod access;
@@ -39,6 +40,8 @@ pub mod notify;
 #[cfg(feature = "roles")]
 pub mod objects;
 pub mod oidc;
+#[cfg(feature = "organisations")]
+pub mod orgs;
 pub mod password;
 #[cfg(feature = "roles")]
 pub mod roles;
@@ -77,6 +80,11 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!(
         "roles/0002_object_grants",
         "roles_0002_object_grants.sql"
+    ));
+    #[cfg(feature = "organisations")]
+    v.push(m!(
+        "organisations/0001_organisations",
+        "orgs_0001_organisations.sql"
     ));
     v
 }
@@ -135,6 +143,11 @@ pub struct AuthConfig {
     /// Single sign-on providers (`[[auth.oidc]]`, `oidc` feature).
     #[serde(default)]
     pub oidc: Vec<oidc::ProviderConfig>,
+    /// Organisations and teams (`[auth.organisations]`, `organisations`
+    /// feature).
+    #[cfg(feature = "organisations")]
+    #[serde(default)]
+    pub organisations: orgs::OrgConfig,
     /// The loaded site key (from the environment or `secret_key_file`).
     #[serde(skip)]
     pub site_key: Option<sitekey::SiteKey>,
@@ -210,6 +223,8 @@ impl AuthConfig {
         }
         let open = cfg.registration == Registration::Open;
         oidc::check_providers(&mut cfg.oidc, open)?;
+        #[cfg(feature = "organisations")]
+        cfg.organisations.check()?;
         cfg.site_key = sitekey::SiteKey::load(cfg.secret_key_file.as_deref())?;
         if cfg.require_totp_for_admins && cfg.site_key.is_none() {
             anyhow::bail!(
