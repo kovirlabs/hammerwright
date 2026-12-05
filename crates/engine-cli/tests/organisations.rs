@@ -109,15 +109,19 @@ async fn organisations_invitations_roles_and_handover() {
         .and_then(|a| a.attr("href"))
         .map(str::to_string)
         .expect("a sign-in link");
-    let back = bob
-        .get(&sign_in)
-        .await
-        .form_with("password")
-        .set("email", "bob@example.org")
-        .set("password", PASSWORD)
-        .submit()
-        .await;
+    assert!(
+        sign_in.contains("next=/account/invitation/"),
+        "the sign-in link returns to the invitation: {sign_in}"
+    );
+    // Bob signs in with his passkey from that link and lands back on the
+    // invitation.
+    let back = bob.sign_in_at(&sign_in, "bob@example.org").await;
     back.assert_status(200);
+    assert!(
+        back.url().starts_with("/account/invitation/"),
+        "{}",
+        back.url()
+    );
     back.form("#org-join")
         .submit()
         .await

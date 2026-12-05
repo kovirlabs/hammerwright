@@ -724,7 +724,8 @@ impl Client {
         // Passwords are off by default (and never for administrators):
         // sign in with a software passkey, as a phone would.
         let (user, mut keys) = enrol_passkeys(self.s.cx.auth(), user, 1).await;
-        self.passkey_login(&email, &mut keys[0]).await;
+        self.passkey_login("/account/login/", &email, &mut keys[0])
+            .await;
         user
     }
 
@@ -732,6 +733,14 @@ impl Client {
     /// software passkey (passwords are off by default).
     #[cfg(feature = "auth")]
     pub async fn sign_in(&self, email: &str) -> TestResponse {
+        self.sign_in_at("/account/login/", email).await
+    }
+
+    /// [`Client::sign_in`] from the login page at `login_path`, such as a
+    /// sign-in link carrying `?next=`: its hidden fields are kept, so the
+    /// response is the page the link returns to.
+    #[cfg(feature = "auth")]
+    pub async fn sign_in_at(&self, login_path: &str, email: &str) -> TestResponse {
         let mut key = self
             .s
             .keys
@@ -739,7 +748,7 @@ impl Client {
             .unwrap()
             .remove(email)
             .unwrap_or_else(|| panic!("{email} was not made by create_user"));
-        let r = self.passkey_login(email, &mut key).await;
+        let r = self.passkey_login(login_path, email, &mut key).await;
         self.s.keys.lock().unwrap().insert(email.to_string(), key);
         r
     }
@@ -773,16 +782,18 @@ impl Client {
             .origin
     }
 
-    /// Sign in with `key` through the login page's passkey form (its
+    /// Sign in with `key` through the passkey form of the login page at
+    /// `login_path` (its
     /// options request, the signed answer, the session cookie into this
     /// client's jar). Panics when the site refuses.
     #[cfg(feature = "auth")]
     async fn passkey_login(
         &self,
+        login_path: &str,
         email: &str,
         key: &mut engine_auth::webauthn::softkey::SoftKey,
     ) -> TestResponse {
-        let page = self.get("/account/login/").await;
+        let page = self.get(login_path).await;
         page.assert_status(200);
         let form = page.form_with("credential");
         let csrf = form.get("_csrf").unwrap_or_default().to_string();
