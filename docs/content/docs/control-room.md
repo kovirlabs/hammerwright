@@ -299,6 +299,45 @@ caller's user id, and every request must carry the credential.
   monitor to watch. Mail and notification alerts come with the
   notifications feature.
 
+## On a host: one control room for every site
+
+On a host, the control room runs as its own process, outside every
+site and outside the sites' share of the machine, so it answers while
+every site on the host is stopped or starved. A host with no sites runs
+it alone.
+
+- **Its own store.** Operators, their passkeys, the devices allowed in
+  and the audit log live in the room's state folder
+  (`/var/lib/hammerwright/control-room`, 0700), not in any site's
+  database. Sign-in is a passkey only; levers that cut service ask for a
+  fresh passkey assertion.
+- **A WireGuard door only.** The room listens on its WireGuard
+  interface (`hwcr0` by default) and nowhere else. The public address
+  never answers on its port, and without WireGuard the room does not
+  start.
+- **Each site's socket.** The room reads every site's gauges and pulls
+  its levers through the site's control socket, asking all sites at
+  once and waiting at most two seconds: a site that does not answer is
+  shown as such, and the rest of the panel still works.
+- **https.** Browsers only offer passkeys on https, so the room serves
+  its origin's certificate (`--tls-cert`, `--tls-key`); the name must
+  resolve to the room's WireGuard address.
+
+```sh
+engine control-room init --origin https://control.example.org:8443 \
+    --endpoint host.example.org:51820 \
+    --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key
+wg-quick up /var/lib/hammerwright/control-room/hwcr0.conf
+engine control-room site add blog /srv/blog
+engine control-room operator add ana      # prints a setup link
+engine control-room peer add "ana's phone" # a WireGuard config and QR code
+engine control-room serve                  # or the systemd unit
+engine control-room break-glass            # from a shell on the host
+```
+
+The unit `deploy/systemd/hammerwright-control-room.service` runs it
+with a watchdog, `Restart=always` and `OOMScoreAdjust=-1000`.
+
 ## Checking it
 
 `scripts/check-control-room.sh` runs the spec's two acceptance tests

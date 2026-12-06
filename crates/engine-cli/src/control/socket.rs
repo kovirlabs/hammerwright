@@ -5,9 +5,10 @@
 //! once (the result of the lever, or why it was refused), nothing is
 //! polled, and the kernel tells the server who is calling. Three checks:
 //! the socket file is 0600 in the 0700 `.engine/` folder, the caller's
-//! user id (`SO_PEERCRED`) must be the owner of the host credential, and
-//! every request carries that credential. Nothing here needs the
-//! database.
+//! user id (`SO_PEERCRED`) must be the owner of the host credential (or
+//! root: the control room's host process, D010, reads every site's
+//! readings and pulls its levers here), and every request carries that
+//! credential. Nothing here needs the database.
 //!
 //! One JSON object per line each way.
 
@@ -143,7 +144,7 @@ async fn one(c: Arc<ControlRoom>, stream: tokio::net::UnixStream, owner: u32) ->
     tokio::io::BufReader::new(r.take(64 * 1024))
         .read_line(&mut line)
         .await?;
-    let a = if uid != Some(owner) {
+    let a = if uid != Some(owner) && uid != Some(0) {
         answer(Err("refused: not the site's owner".into()))
     } else {
         match serde_json::from_str::<Ask>(&line) {
@@ -246,6 +247,18 @@ fn fault_op(_: &ControlRoom, _: &str, _: &str) -> Result<String, String> {
 /// Send one request to the running server of `site`. `Ok(None)`: no
 /// server answers there.
 pub fn ask(site: &Path, op: Op) -> Result<Option<Answer>> {
+    ask_within(site, op, &local_user(), std::time::Duration::from_secs(60))
+}
+
+/// [`ask`] for the control room's host process: `who` names the operator
+/// in the site's audit log, and a site that does not answer within
+/// `wait` (starved, stopped mid-way) is an error, not a hang.
+pub fn ask_within(
+    site: &Path,
+    op: Op,
+    who: &str,
+    wait: std::time::Duration,
+) -> Result<Option<Answer>> {
     let p = path(site);
     let mut s = match std::os::unix::net::UnixStream::connect(&p) {
         Ok(s) => s,
@@ -254,12 +267,13 @@ pub fn ask(site: &Path, op: Op) -> Result<Option<Answer>> {
     let key = key::HostKey::load(site)?;
     let ask = Ask {
         key: key.text(),
-        who: local_user(),
+        who: who.to_string(),
         op,
     };
     let mut line = serde_json::to_vec(&ask)?;
     line.push(b'\n');
-    s.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+    s.set_read_timeout(Some(wait))?;
+    s.set_write_timeout(Some(wait))?;
     s.write_all(&line)?;
     let mut out = String::new();
     std::io::BufReader::new(s).read_line(&mut out)?;

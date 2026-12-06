@@ -5178,6 +5178,12 @@ wiring is `engine-cli/src/compartments.rs` and `server.rs`.
   or job after the wait; health shows when); webhooks in the fault matrix.
 
 ### The control room (2026-11-30)
+**Superseded in part (2026-12-06) by "The control room as a host
+process (D010)" below**: the room's door, sign-in store and host-level
+readings move to one host process; the site keeps its gate and its
+socket. The in-site door below stays until the next capsule chunk
+removes it.
+
 Roadmap v0.9, "The control room: the capsule": the operators' panel,
 reserved capacity, its own door, break-glass, the levers, manual over
 automatic and the two-person rule, on top of the compartments core.
@@ -6518,3 +6524,71 @@ organisation, a second lock behind the engine's checks.
   ceremony proves anyway, and they match on real sites); a passkey
   sign-up that registers the passkey before the address is confirmed
   (anyone could then squat an address).
+
+### The control room as a host process (D010) (v0.1.1, 2026-12-06)
+Owner decision D010 (with D011's hard reserve): the control room must
+stay up while every site on the host is starved, so it cannot live in a
+site's process. It is now one host process, `engine control-room
+serve` (`control::capsule`), supersedes the door, sessions and sign-in
+store of "The control room" above, and keeps everything else there
+(the gate, the levers, break-glass, manual over automatic).
+- **One host process, outside the sites' slice.** The unit
+  (`deploy/systemd/hammerwright-control-room.service`) is `Type=notify`
+  with `WatchdogSec=10`, `Restart=always`, `OOMScoreAdjust=-1000` and
+  `Slice=system.slice`; D011's `hammerwright-sites.slice` with its hard
+  limits comes in a later chunk. One current-thread runtime: the
+  watchdog ping comes from the same runtime that serves the door, so a
+  wedged room stops pinging and systemd restarts it.
+- **Its own store, no database.** Operators, passkeys, setup links
+  (hashed), WireGuard peers: `state.json` (0600) in the state folder
+  (0700, refused otherwise), replaced whole (write beside, sync, rename)
+  because it is tiny and rarely written. The audit log is
+  `audit.jsonl`, appended and synced before the answer; a failed write
+  alerts but never undoes the action. Files, not PostgreSQL: the
+  owner's "no site Postgres dependency", and a database of its own would
+  be one more thing to keep alive inside the reserve. PostgreSQL stays
+  the only database for site data.
+- **Passkeys only.** Sign-in and lever re-checks use
+  `engine_auth::webauthn` (pure functions, no database) against the
+  room's own relying party, `[door] origin`. Challenges are in memory
+  (at most 256, five minutes, one use, bound to purpose and operator);
+  sessions in memory (64, 30 minutes, 10 idle, `SameSite=Strict`,
+  `__Host-` on https). Every POST must carry the room's own `Origin`.
+  Operators get their first passkey from a one-time setup link printed
+  by `engine control-room operator add` on the host. This replaces
+  D013's `[control] origin` once the in-site door is removed.
+- **The WireGuard door.** The room binds its address on the WireGuard
+  interface with `SO_BINDTODEVICE`, so the same address reached through
+  the public interface finds no socket; it refuses to start when the
+  interface is not WireGuard (`DEVTYPE=wireguard` in sysfs), never
+  falling back to another address. This is the owner's "black hole
+  except to holders of a key": without a peer key nothing answers at
+  all. Peers are made by the room: an X25519 pair (`x25519-dalek`,
+  audited, BSD-3), the next free address, a client config shown once as
+  a QR code (terminal or SVG) whose private key is never kept, and the
+  door's side written as `<state>/<interface>.conf` for `wg-quick`.
+  Applying peers to the kernel through netlink is left for later: the
+  host already needs `wg-quick` to bring the interface up.
+- **Each site's socket.** The room asks every site's existing control
+  socket (`Op::Status`, `Op::Lever`) in parallel with
+  `socket::ask_within` (2 s for readings, 30 s for levers), so a stopped
+  site shows "not running" and a starved one "not answering" while the
+  rest of the panel works. The socket now also accepts root, which is
+  what the room runs as (root can read every site's key anyway). The
+  gate's fast path stays in the site process.
+- **Break-glass from a host shell** signs a link with the room's own
+  host credential (`<state>/.engine/control.key`, same format and checks
+  as a site's); each nonce works once, across restarts. Cutting levers
+  then take the printed eight-digit code instead of a passkey.
+- **Pages.** Plain HTML rendered by the room with the engine's
+  `passkey.mjs`, readable on a phone over a slow tunnel; the full panel
+  (gauges, graphs, previews, every lever) moves over in a later chunk.
+- **TLS on the door.** Browsers only offer passkeys on https (or
+  localhost), so an https `[door] origin` needs `tls_cert` and `tls_key`
+  (PEM; rustls with ring, already in the tree), and a plain http origin
+  is refused unless it is `localhost` (a tunnel, the tests). Handshakes
+  run in their own tasks with a 10 s limit, so a slow peer never holds
+  the accept loop. How the certificate is obtained and renewed for a
+  name that resolves to a WireGuard address (DNS-01 through the host's
+  Caddy, or a private CA on the operators' devices) is an owner question;
+  a renewed certificate is picked up on restart.

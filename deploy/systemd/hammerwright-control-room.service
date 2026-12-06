@@ -1,0 +1,48 @@
+# The control room's host process (DECISIONS.md, "The control room as a
+# host process (D010)"). It runs outside the sites' slice so it stays up
+# and quick while every site on the host is starved or stopped.
+#
+# Install: copy to /etc/systemd/system/, then
+#   engine control-room init --origin https://control.example.org:8443 \
+#       --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key \
+#       --endpoint host.example.org:51820
+#   systemctl enable --now wg-quick@hwcr0   (link /var/lib/hammerwright/control-room/hwcr0.conf
+#                                            to /etc/wireguard/hwcr0.conf)
+#   systemctl enable --now hammerwright-control-room
+[Unit]
+Description=Hammerwright control room
+After=network-online.target wg-quick@hwcr0.service
+Wants=network-online.target
+Requires=wg-quick@hwcr0.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/engine control-room serve --state /var/lib/hammerwright/control-room
+# Root reads every site's host credential to use its control socket.
+User=root
+StateDirectory=hammerwright/control-room
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=1
+WatchdogSec=10
+# Never the kernel's choice under memory pressure; the sites are.
+OOMScoreAdjust=-1000
+# Outside the sites' slice (hammerwright-sites.slice, D011).
+Slice=system.slice
+CPUWeight=1000
+IOWeight=1000
+MemoryLow=64M
+TasksMax=256
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

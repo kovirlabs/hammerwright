@@ -560,6 +560,17 @@ enum Cmd {
         #[command(subcommand)]
         lever: control::cli::LeverCmd,
     },
+    /// The control room's host process (D010): `engine control-room
+    /// init`, `serve` (the systemd unit), `site add`, `operator add`,
+    /// `peer add` (a WireGuard config as a QR code), `break-glass`.
+    #[cfg(feature = "admin")]
+    ControlRoom {
+        /// The room's state folder (config, operators, keys, audit log).
+        #[arg(long, default_value = control::capsule::DEFAULT_STATE, global = true)]
+        state: PathBuf,
+        #[command(subcommand)]
+        cmd: control::capsule::RoomCmd,
+    },
     /// Operator access: `engine admin break-glass` prints a one-time
     /// sign-in link to the control room.
     #[cfg(feature = "admin")]
@@ -950,6 +961,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             preview,
             lever,
         } => control::cli::control_cmd(&site, preview, lever)?,
+        #[cfg(feature = "admin")]
+        Cmd::ControlRoom { state, cmd } => control::capsule::room_cmd(&state, cmd)?,
         #[cfg(feature = "admin")]
         Cmd::Admin { cmd } => control::cli::admin_cmd(cmd)?,
         #[cfg(feature = "jobs")]
