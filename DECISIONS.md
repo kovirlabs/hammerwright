@@ -2536,6 +2536,7 @@ below is one of them.
   host's PostgreSQL needs `max_connections` above 100 for 20 sites.
 - **Guard:** `scripts/check-memory.sh` fails above 28,672 KiB (the
   measurement plus 18 %), run by the `memory-budget` job in host.yml.
+  (Superseded below: the gate is now anonymous memory, D024.)
 - **g1c over the budget (2026-12-06, medic).** host.yml read 28,180 KiB
   (anon 5,148) at 901c333, 28,472 (anon 5,148) at b634245 and 28,816
   (anon 5,280) at c95977a. The file-backed part moves by about 300 KiB
@@ -2558,6 +2559,25 @@ below is one of them.
   also read 31,132 and 31,092 KiB here, and c95977a 30,988 and 31,296 KiB.
   So check-memory.sh can't pass on the factory host at any of these
   commits. The budget was not raised; the next steps are the owner's call.
+- **Gate on anonymous memory (2026-12-06, D024 / Q28).** At 4b0899e the
+  host.yml runner (run 47670310063) still read RSS 29,248 KiB, anon 5,128
+  KiB, against 28,672: the compact catalogues cut anonymous memory, but the
+  file-backed part of total RSS (the binary's pages mapped from disk,
+  shared between engine processes) moves by hundreds of KiB between runs
+  and sits about 2.5 MB higher on the factory host, so a total-RSS gate
+  measured the host and kernel, not the engine. The owner chose to gate
+  the part the engine controls. `scripts/check-memory.sh` now fails only
+  when idle RssAnon (from `/proc/<pid>/status`, same cms preset, warm-up
+  and settle) exceeds `HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB`, default
+  **6,144 KiB**; host.yml passes the repository variable of the same name
+  when set. Total RSS is still measured and printed against the old 28,672
+  KiB figure (`HAMMERWRIGHT_MEMORY_BUDGET_KIB`), with a WARNING line when
+  over it, never a failure. The step stays in host.yml and is not
+  skippable (D014). Measured at 4b0899e, release build: host.yml runner
+  anon 5,128 / RSS 29,248 KiB; factory host anon 5,392 / 5,568 / 5,572 /
+  5,432 / 5,436 KiB with RSS 30,816–31,224 KiB. 6,144 KiB leaves about
+  10 % over the factory host's highest reading and 20 % over the runner;
+  raise it only with a reason recorded here.
 
 ### Roadmap after v1.0: enterprise gaps as v1.1 to v1.6 (owner, 2026-11-27)
 - **Decided by the owner:** v1.0 ships first with no new features beyond

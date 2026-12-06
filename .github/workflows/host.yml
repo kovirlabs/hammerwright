@@ -60,11 +60,16 @@ jobs:
             echo "== $c"; docker logs --tail 100 "$c" || true
           done
 
-  # Idle memory of the `cms` preset on PostgreSQL must stay under the
-  # recorded budget (scripts/check-memory.sh; DECISIONS.md).
+  # Idle anonymous memory (RssAnon) of the `cms` preset on PostgreSQL must
+  # stay under the recorded budget; total RSS is printed as an advisory
+  # warning only, since its file-backed pages vary by host (D024;
+  # scripts/check-memory.sh; DECISIONS.md, "Engine memory budget"). A
+  # runner can set its own anon budget with the repository variable below.
   memory-budget:
     name: idle memory budget (cms preset, PostgreSQL)
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB: ${{ vars.HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB }}
     steps:
       - uses: actions/checkout@v5
         with:
