@@ -32,11 +32,10 @@ E=$ROOT/target/debug/engine
 rm -rf "$WORK"
 mkdir -p "$WORK/site"
 (cd examples/cms-site && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$WORK/site" && tar -xf -)
-# Both editors sign in with a passkey (scripts/a11y/passkey.mjs); one
-# passkey is enough for the administrator in this copy (DECISIONS.md,
-# "Passkeys and the first-administrator setup link"). Passkeys need a host
-# name, so the server's public address is localhost.
-no_admin_passkeys "$WORK/site/site.toml"
+# Both editors sign in with a passkey (scripts/a11y/passkey.mjs). The admin
+# passkey rule stays on: the administrator registers as many passkeys as the
+# site asks for (DECISIONS.md, D014). Passkeys need a host name, so the
+# server's public address is localhost.
 check_pg_ready
 SERVER=""
 cleanup() {

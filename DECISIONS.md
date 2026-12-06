@@ -6222,14 +6222,19 @@ organisation, a second lock behind the engine's checks.
 - **Consequences:** "super-admin" in the owner's text maps to today's
   administrator rights until the role set (R14) is decided. The e2e harness
   sets `admin_passkeys = 0` in its site copies, so one software passkey
-  signs an administrator in; `scripts/check-a11y.sh` (its admin crawl) and
-  `scripts/check-editor.sh` do the same through `no_admin_passkeys` in
-  `scripts/lib.sh`, and the a11y crawl checks `/account/passkeys/`. Their
-  browser scripts sign in with a passkey too (administrators never use a
-  password): `scripts/a11y/passkey.mjs` gives Chromium a virtual
-  authenticator (the DevTools WebAuthn domain), opens the account's setup
-  link once, saves the credential (with its signature counter) for later
-  runs and signs in on `/account/login/`; the servers' public address is
+  signs an administrator in. The browser checks (`scripts/check-a11y.sh`,
+  its admin crawl, and `scripts/check-editor.sh`) keep the rule on (D014;
+  the `no_admin_passkeys` opt-out is gone) and sign in as a real
+  administrator does (never with a password): `scripts/a11y/passkey.mjs`
+  gives Chromium a virtual authenticator (the DevTools WebAuthn domain),
+  opens the account's setup link once, then opens `/admin/` and, while the
+  gate sends it to `/account/passkeys/`, registers one more passkey on the
+  same authenticator (Chromium holds one discoverable credential per account
+  and site, so the earlier one is set aside for the ceremony). It saves the
+  first credential (with its signature counter) for later runs, which sign
+  in on `/account/login/`; the a11y crawl checks `/account/passkeys/`. When
+  D008's backup step lands (job 079), passkey.mjs must finish it too
+  (recovery codes shown, one typed back). The servers' public address is
   `http://localhost:PORT`, since a relying party cannot be an IP address.
   The `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
   device checked its owner), also for accounts with TOTP.

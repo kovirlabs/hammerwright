@@ -154,10 +154,6 @@ check_site() {
   else
     unset ENGINE_PUBLIC_URL
   fi
-  # One passkey is enough for the check's administrator: turn off the
-  # two-passkey rule for this copy (DECISIONS.md, "Passkeys and the
-  # first-administrator setup link").
-  if [ "$kind" = db+admin ]; then no_admin_passkeys "$site/site.toml"; fi
   "$E" build --site "$site" >/dev/null
   out=$site/public
   "$E" check --site "$site" --dir "$out" || fail "$name: TagCheck"
