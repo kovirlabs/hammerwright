@@ -42,6 +42,9 @@ pub fn migrations_for(site: &Path) -> Result<Vec<Migration>> {
     // A site crate's own (App::migration), then the site folder's.
     all.extend(crate::app::registry().server.migrations.iter().cloned());
     all.extend(migrate::site_migrations(site)?);
+    // Shared migrations (`records/`) come with several features: once.
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|m| seen.insert(m.id.clone()));
     Ok(all)
 }
 

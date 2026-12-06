@@ -60,10 +60,18 @@ pub use store::{Media, MediaError, MediaStore, Upload};
 
 /// The `media` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "media/0001_media",
-        include_str!("../migrations/postgres/0001_media.sql"),
-    )]
+    let mut all = engine_db::records::migrations();
+    all.extend([
+        Migration::new(
+            "media/0001_media",
+            include_str!("../migrations/postgres/0001_media.sql"),
+        ),
+        Migration::new(
+            "media/0003_records",
+            include_str!("../migrations/postgres/0003_records.sql"),
+        ),
+    ]);
+    all
 }
 
 /// With `content`: media changes feed the change log, so pages showing an

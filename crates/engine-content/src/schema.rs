@@ -7,7 +7,9 @@
 //!
 //! * new type: `CREATE TABLE content_<type>` with the built-in columns
 //!   (`id`, `slug`, `status`, `version`, timestamps), one column per field,
-//!   and the change trigger that feeds publishing;
+//!   the change trigger that feeds publishing, and the records columns
+//!   (`record_id`, `origin_cell`, `hlc`, `deleted`, `owner`, `published`;
+//!   see `engine_db::records`);
 //! * new field: `ALTER TABLE ... ADD COLUMN`;
 //! * removed field or type: `DROP` (only with `--allow-drop`, as it deletes
 //!   data);
@@ -247,6 +249,15 @@ fn create_table_pg(t: &TypeDef, default_locale: &str) -> String {
         "CREATE TRIGGER {table}_changes\n    AFTER INSERT OR UPDATE OR DELETE ON {table}\n    \
          FOR EACH ROW EXECUTE FUNCTION engine_record_change('{}');\n",
         t.name
+    ));
+    // Federation-ready records (D004): record id, origin cell, clock,
+    // delete marker, owner and `published` (from the status).
+    sql.push_str(&engine_db::records::adopt_sql(
+        &table,
+        "created_at",
+        "updated_at",
+        Some("status = 'published'"),
+        false,
     ));
     sql
 }

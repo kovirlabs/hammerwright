@@ -13,6 +13,7 @@
 pub mod config;
 pub mod health;
 pub mod migrate;
+pub mod records;
 pub mod roles;
 pub mod scope;
 #[doc(hidden)]

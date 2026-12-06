@@ -9,6 +9,12 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Federation-ready records, part 1** (D004): each site has a cell
+  identity, and terms, redirects, media, form entries and content types
+  get `record_id` (UUIDv7), `origin_cell`, a hybrid-logical-clock `hlc`,
+  `deleted`, `owner` and `published`. A trigger stamps every write, and
+  existing rows are backfilled by reversible migrations
+  (`content/0004_records`, `media/0003_records`, `forms/0003_records`).
 - **Organisations and teams, with row-level security** (docs:
   "Organisations and teams"): memberships, roles, invitations by email,
   the owner hand-over; PostgreSQL row-level security keeps each

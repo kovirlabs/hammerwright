@@ -6329,3 +6329,60 @@ organisation, a second lock behind the engine's checks.
   entry); the k-anonymity range API (sends a hash prefix out); a Bloom
   filter (smaller, but its false positives refuse good passwords and it
   must be loaded into memory); honeywords or decoy passwords (patented).
+
+### Federation-ready records, part 1: cell, record ids, clock (v0.1, 2026-12-06)
+
+D004 makes a site's data syncable later without changing its tables
+again. This part adds the identity and the clock; delete markers in
+every read path, the purge command and the signed sync format come next.
+
+- **The cell.** `records/0001_cell` generates the site's identity once
+  (`engine_cell`, a UUIDv7) with the site's owning organisation (`owner`,
+  NULL while the site belongs to none). A restored backup is the same
+  cell; a copy turned into a new site will need a new identity (not built).
+- **Records columns** on every site-data table: terms, redirects, media,
+  form entries and each content type's table (settings have no table yet;
+  they live in the site's files). `record_id` uuid (UUIDv7, unique, the
+  identity for sync and the API), `origin_cell`, `hlc`, `deleted`,
+  `owner` (bigint, the organisation key `engine_org_id()` uses) and
+  `published`. `bigserial id` stays the local join key; no foreign key
+  moves. Content's `published` is a generated column (`status =
+  'published'`) and media's (`NOT private`), so there is one source of
+  truth and no handler changes; terms and redirects default to true, form
+  entries to false. Cell-local tables (sessions, jobs, rate limits,
+  webhook deliveries, audit) are left alone.
+- **One code path for the stamp.** A `BEFORE INSERT OR UPDATE` trigger
+  (`engine_record_stamp`) fills the columns on every write, whatever wrote
+  it: new rows get an id, this cell, the owner and a timestamp unless the
+  writer gave them (a sync apply will); an update keeps the id and origin
+  and moves the clock past the row's last value. Rejected: setting them in
+  each store's SQL (several paths to keep in step) and column defaults
+  (cannot keep an update's clock above the old row's).
+- **The hybrid logical clock** is one bigint, Unix ms << 16 | counter,
+  sorting in time order (`engine_db::records::Hlc`). It is a PostgreSQL
+  sequence: persisted and never going back across restarts or crashes,
+  even if the wall clock steps back. Most calls are one `nextval`; when
+  the wall clock passes the counter, the jump takes a session advisory
+  lock for one `setval` and releases it at once, never held to the end of
+  the transaction, so writers do not queue. `engine_hlc_observe(remote)`
+  is the receive rule for sync. Two rows can, very rarely, share a value
+  (only after 65536 writes in one millisecond); order ties by
+  `(hlc, origin_cell, record_id)`. Rejected: a clock row updated per write
+  (its row lock serialises every writing transaction until commit) and an
+  in-process clock (two processes of one site during a handover would
+  disagree).
+- **UUIDv7 in SQL** (`engine_uuidv7()`), since the target PostgreSQL 17
+  has no `uuidv7()`; one code path on 18 too. Backfilled ids carry the
+  row's `created_at`, backfilled clocks its `updated_at`.
+- **Backfill** is `engine_records_adopt(table, …)`, run by the owner login
+  in each feature's migration (`content/0004_records`,
+  `media/0003_records`, `forms/0003_records`), with down steps
+  (`engine_records_drop`), so `engine migrate rollback` undoes it. User
+  triggers are off during the backfill update, so it writes no change-log
+  rows and re-renders nothing. Content tables made by a site's older
+  generated migrations (after the engine's) are adopted by
+  `engine_records_ensure()`, which `migrate::apply` calls after every run
+  (a catalog read when nothing is missing); `engine types sync` now
+  writes the adopt call into new migrations.
+- **Branch.** This work is stacked on the v0.9 stack (`v0.9-auth`), not on
+  `main`, because the redirects table and organisations exist only there.
