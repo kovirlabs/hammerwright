@@ -482,7 +482,10 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     assert_eq!(admin.get(&format!("/admin/media/{mid}/file")).status, 409);
     let q = admin.get("/admin/moderation/");
     assert_eq!(q.status, 200);
-    assert!(q.body.contains(&format!("/admin/moderation/files/{mid}/release/")));
+    assert!(
+        q.body
+            .contains(&format!("/admin/moderation/files/{mid}/release/"))
+    );
     let csrf = hidden(&q.body, "_csrf");
     let r = admin.post(
         &format!("/admin/moderation/files/{mid}/release/"),
