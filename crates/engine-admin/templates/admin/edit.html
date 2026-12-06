@@ -148,7 +148,7 @@
 <thead><tr><th scope="col">Field</th><th scope="col">Your version</th><th scope="col">Current version</th></tr></thead>
 <tbody>
 {% for r in conflict.rows %}
-<tr><th scope="row">{{ r.label }}{% if r.both %} <small>(changed by both of you)</small>{% endif %}</th><td><pre tabindex="0">{{ r.yours }}</pre></td><td><pre tabindex="0">{{ r.theirs }}</pre></td></tr>
+<tr><th scope="row">{{ r.label }}{% if r.both %} <small>(changed by both of you)</small>{% endif %}</th><td data-label="Your version"><pre tabindex="0">{{ r.yours }}</pre></td><td data-label="Current version"><pre tabindex="0">{{ r.theirs }}</pre></td></tr>
 {% endfor %}
 </tbody>
 </table>

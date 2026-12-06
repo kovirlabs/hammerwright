@@ -1,0 +1,49 @@
+{#- The component kit's server-rendered partials (phone first, D005), styled
+    by assets/kit.css. Import with
+    {% import "engine/kit/macros.html" as kit %}. They need no JavaScript.
+
+    Tables need no macro: a <table> in <main> becomes cards on a narrow
+    screen; give every <td> a `data-label` (its column heading) and the row
+    heading <th scope="row">. -#}
+
+{#- Previous/next links for a `Pager` (`prev`, `next`, `page`, `pages`). -#}
+{% macro pager(p, prev="Previous page", next="Next page", show_page=false) %}
+{% if p.pages > 1 %}
+<nav aria-label="Pages" class="kit-pager">
+<ul>
+{% if p.prev %}<li><a href="{{ p.prev }}" rel="prev">{{ prev }}</a></li>{% endif %}
+{% if show_page %}<li>Page {{ p.page }} of {{ p.pages }}</li>{% endif %}
+{% if p.next %}<li><a href="{{ p.next }}" rel="next">{{ next }}</a></li>{% endif %}
+</ul>
+</nav>
+{% endif %}
+{% endmacro %}
+
+{#- Select mode: a 44 px checkbox for one row, submitted with the bulk form
+    `form_id` (it sits outside it, so row forms stay valid HTML). -#}
+{% macro row_check(form_id, value, label) %}
+<label class="kit-check kit-row-check"><input type="checkbox" name="id" value="{{ value }}" form="{{ form_id }}"> <span>{{ label }}</span></label>
+{% endmacro %}
+
+{#- The bulk-action bar: sticky at the bottom of the screen in select mode.
+    `fields`: hidden name/value pairs (the filter); `actions`: value/label
+    pairs for the ticked rows; `all_actions`: value/label pairs applied to
+    everything matching the filter (by convention the value ends in
+    `-all`), shown when `total` > 0. -#}
+{% macro bulk_bar(form_id, action, csrf, fields, actions, all_actions, total, done_href) %}
+<form id="{{ form_id }}" method="post" action="{{ action }}" class="kit-bar">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% for f in fields %}<input type="hidden" name="{{ f[0] }}" value="{{ f[1] }}">{% endfor %}
+<fieldset>
+<legend>Ticked</legend>
+{% for a in actions %}<button type="submit" name="action" value="{{ a[0] }}">{{ a[1] }}</button>{% endfor %}
+</fieldset>
+{% if total > 0 %}
+<fieldset>
+<legend>Everything matching this filter ({{ total }})</legend>
+{% for a in all_actions %}<button type="submit" name="action" value="{{ a[0] }}" class="outline">{{ a[1] }}</button>{% endfor %}
+</fieldset>
+{% endif %}
+<a href="{{ done_href }}" class="kit-tap">Done selecting</a>
+</form>
+{% endmacro %}

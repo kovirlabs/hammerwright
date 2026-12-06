@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>Media</h1>
 {% if notice == "uploaded" %}<p role="status"><strong>Uploaded.</strong></p>{% endif %}
@@ -35,23 +36,16 @@
 <tbody>
 {% for m in items %}
 <tr>
-<td>{% if m.is_image and m.thumb %}<img src="{{ m.thumb }}" alt="" width="80" loading="lazy">{% elif m.is_image %}image{% else %}PDF{% endif %}</td>
+<td data-label="Preview">{% if m.is_image and m.thumb %}<img src="{{ m.thumb }}" alt="" width="80" loading="lazy">{% elif m.is_image %}image{% else %}PDF{% endif %}</td>
 <th scope="row"><a href="/admin/media/{{ m.id }}/">{{ m.name }}</a> <small>#{{ m.id }}</small></th>
-<td>{{ m.alt or "—" }}</td>
-<td>{% if m.width %}{{ m.width }}×{{ m.height }}, {% endif %}{{ m.kb }} KB</td>
-<td><time datetime="{{ m.created_at }}">{{ m.created_at }}</time></td>
+<td data-label="Description">{{ m.alt or "—" }}</td>
+<td data-label="Size">{% if m.width %}{{ m.width }}×{{ m.height }}, {% endif %}{{ m.kb }} KB</td>
+<td data-label="Uploaded"><time datetime="{{ m.created_at }}">{{ m.created_at }}</time></td>
 </tr>
 {% else %}
 <tr><td colspan="5">No files yet.</td></tr>
 {% endfor %}
 </tbody>
 </table>
-{% if pager.pages > 1 %}
-<nav aria-label="Pages">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
-</ul>
-</nav>
-{% endif %}
+{{ kit.pager(pager) }}
 {% endblock %}

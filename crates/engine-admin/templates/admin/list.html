@@ -1,9 +1,10 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>{{ ty.label }}</h1>
 {% if can_create %}<p><a href="/admin/content/{{ ty.name }}/new/">New {{ ty.label | lower }}</a></p>{% endif %}
 <search>
-<form method="get" action="/admin/content/{{ ty.name }}/" hx-get="/admin/content/{{ ty.name }}/" hx-trigger="input changed delay:300ms from:#q, change from:#status" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true">
+<form class="kit-filter" method="get" action="/admin/content/{{ ty.name }}/" hx-get="/admin/content/{{ ty.name }}/" hx-trigger="input changed delay:300ms from:#q, change from:#status" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true">
 <p>
 <label for="q">Search titles</label>
 <input id="q" name="q" type="search" value="{{ q }}">
@@ -26,22 +27,15 @@
 {% for r in rows %}
 <tr>
 <th scope="row"><a href="{{ r.edit }}">{{ r.title }}</a></th>
-<td>{{ r.status }}</td>
-<td><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
-<td>{{ r.version }}</td>
-<td>{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>not published</small>{% endif %}</td>
+<td data-label="Status">{{ r.status }}</td>
+<td data-label="Updated"><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
+<td data-label="Version">{{ r.version }}</td>
+<td data-label="On the site">{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>not published</small>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
-{% if pager.pages > 1 %}
-<nav aria-label="Pages">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
-</ul>
-</nav>
-{% endif %}
+{{ kit.pager(pager) }}
 {% else %}
 <p>No items{% if q or status %} match{% endif %}.</p>
 {% endif %}

@@ -142,11 +142,14 @@
     bar.className = "hammerwright-frame-toolbar";
     bar.setAttribute("role", "toolbar");
     bar.setAttribute("aria-label", `${ed.label(where.block)}: move`);
-    const button = (text: string, label: string, act: () => void, disabled = false) => {
+    // Every icon carries its text label (phone first, D005).
+    const button = (icon: string, label: string, act: () => void, disabled = false) => {
       const b = doc.createElement("button");
       b.type = "button";
-      b.textContent = text;
-      b.setAttribute("aria-label", label);
+      const i = doc.createElement("span");
+      i.setAttribute("aria-hidden", "true");
+      i.textContent = icon;
+      b.append(i, label);
       b.disabled = disabled;
       b.addEventListener("click", (e) => {
         e.preventDefault();
@@ -159,7 +162,7 @@
     const n = ed.fields[where.field].length;
     button("↑", "Move up", () => ed.moveTo(id, where.index - 1), where.index === 0);
     button("↓", "Move down", () => ed.moveTo(id, where.index + 1), where.index === n - 1);
-    const handle = button("⠿ Drag", "Drag to move", () => {});
+    const handle = button("⠿", "Drag to move", () => {});
     handle.draggable = true;
     handle.addEventListener("dragstart", (e) => {
       dragId = id;
@@ -172,9 +175,10 @@
     });
     const r = at.getBoundingClientRect();
     const win = doc.defaultView!;
-    bar.style.top = `${Math.max(0, r.top + win.scrollY - 36)}px`;
     bar.style.left = `${Math.max(0, r.left + win.scrollX)}px`;
     doc.body.append(bar);
+    // Above the block, by the toolbar's own (wrapped) height.
+    bar.style.top = `${Math.max(0, r.top + win.scrollY - bar.offsetHeight - 4)}px`;
   }
 
   function clearDrop(): void {

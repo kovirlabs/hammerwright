@@ -60,6 +60,17 @@ fn tagbrush() -> UiAsset {
     }
 }
 
+include!(concat!(env!("OUT_DIR"), "/kit_asset.rs"));
+
+/// The component kit (phone first, D005): `assets/kit.css`, with the
+/// partials in `templates/engine/kit/`. Every engine page loads it after
+/// TagBrush.
+pub const KIT_CSS: UiAsset = UiAsset {
+    name: KIT_CSS_NAME,
+    body: include_bytes!("../assets/kit.css"),
+    content_type: "text/css; charset=utf-8",
+};
+
 fn tagaction() -> UiAsset {
     let a = *engine_core::ui::TAGACTION_JS;
     UiAsset {
@@ -110,20 +121,21 @@ impl Ui {
                 _ => s,
             }
         });
-        let mut all = vec![tagbrush(), tagaction()];
+        let mut all = vec![tagbrush(), tagaction(), KIT_CSS];
         all.extend_from_slice(assets);
         let css = format!("{ASSETS}{}", all[0].name);
         let js = format!("{ASSETS}{}", all[1].name);
+        let kit = format!("{ASSETS}{}", all[2].name);
         // Classic scripts every page loads; `.mjs` modules are loaded only
         // by the page that needs them (the visual editor).
-        let extra_js: Vec<String> = all[2..]
+        let extra_js: Vec<String> = all[3..]
             .iter()
             .filter(|a| a.content_type.starts_with("text/javascript") && !a.name.ends_with(".mjs"))
             .map(|a| format!("{ASSETS}{}", a.name))
             .collect();
         env.add_global(
             "ui",
-            context! { css => css, js => js, extra_js => extra_js },
+            context! { css => css, kit => kit, js => js, extra_js => extra_js },
         );
         env.add_global("site_name", site_name.to_string());
         Ui {

@@ -15,8 +15,12 @@ engine_db::statements! {
             ORDER BY id DESC LIMIT $2 OFFSET $3";
     COUNTS = "SELECT status, count(*) FROM engine_jobs GROUP BY status ORDER BY status";
     RETRY = "UPDATE engine_jobs SET status = 'queued', attempts = 0, run_at = now(),
-            finished_at = NULL WHERE id = $1 AND status = 'dead'";
-    DELETE = "DELETE FROM engine_jobs WHERE id = $1 AND status <> 'running'";
+            finished_at = NULL
+            WHERE status = 'dead' AND ($2 OR id = ANY($1))
+              AND ($3::text IS NULL OR status = $3)";
+    DELETE = "DELETE FROM engine_jobs
+            WHERE status <> 'running' AND ($2 OR id = ANY($1))
+              AND ($3::text IS NULL OR status = $3)";
     PRUNE = "DELETE FROM engine_jobs
             WHERE (status = 'done' AND finished_at < now() - make_interval(secs => $1))
                OR (status = 'dead' AND finished_at < now() - make_interval(secs => $2))";

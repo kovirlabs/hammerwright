@@ -9,10 +9,10 @@
 {% for i in items %}
 <tr>
 <th scope="row"><a href="/admin/content/{{ i.ty }}/{{ i.id }}/">{{ i.title }}</a>{% if i.mine %} <small>(yours)</small>{% endif %}</th>
-<td>{{ i.type_label }}</td>
-<td>{{ i.by or "someone" }}</td>
-<td><time datetime="{{ i.at }}">{{ i.at | date }}</time></td>
-<td>{{ i.note }}</td>
+<td data-label="Type">{{ i.type_label }}</td>
+<td data-label="Sent by">{{ i.by or "someone" }}</td>
+<td data-label="Since"><time datetime="{{ i.at }}">{{ i.at | date }}</time></td>
+<td data-label="Note">{{ i.note }}</td>
 </tr>
 {% endfor %}
 </tbody>

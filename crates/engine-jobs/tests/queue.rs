@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use engine_db::testing::TestDb;
 use engine_db::{Db, DbConfig, migrate};
-use engine_jobs::{Handlers, JobContext, Jobs, Schedule, WorkerOptions};
+use engine_jobs::{Handlers, JobContext, Jobs, Pick, Schedule, WorkerOptions};
 use serde_json::json;
 
 fn options(lease: f64) -> WorkerOptions {
@@ -486,5 +486,49 @@ async fn merged_jobs_batch_until_they_run() {
         jobs.job(c).await.unwrap().unwrap().payload,
         json!({ "keys": ["z"] })
     );
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_retry_and_delete_by_ids_or_filter() {
+    let Some((t, db)) = setup("bulk_retry_and_delete_by_ids_or_filter").await else {
+        return;
+    };
+    let jobs = Jobs::new(db.clone());
+    let later = engine_jobs::Enqueue {
+        delay: Duration::from_secs(3600),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(
+            jobs.enqueue_with("test.bulk", json!({ "i": i }), later.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    // Three dead, one running, one still queued.
+    sqlx::query("UPDATE engine_jobs SET status = 'dead', finished_at = now() WHERE id = ANY($1)")
+        .bind(&ids[..3])
+        .execute(pool(&db))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE engine_jobs SET status = 'running' WHERE id = $1")
+        .bind(ids[3])
+        .execute(pool(&db))
+        .await
+        .unwrap();
+    // Selected: only the dead ones among them are queued again.
+    let picked = Pick::Ids(vec![ids[0], ids[3], ids[4]]);
+    assert_eq!(jobs.retry_many(&picked).await.unwrap(), 1);
+    assert_eq!(status_count(&db, "dead").await, 2);
+    // Everything matching the filter.
+    let dead = Pick::Status(Some("dead".into()));
+    assert_eq!(jobs.retry_many(&dead).await.unwrap(), 2);
+    assert_eq!(status_count(&db, "dead").await, 0);
+    // Delete never touches a running job, even with no filter.
+    assert_eq!(jobs.delete_many(&Pick::Status(None)).await.unwrap(), 4);
+    assert_eq!(status_count(&db, "running").await, 1);
+    assert!(!jobs.delete(ids[3]).await.unwrap());
     t.cleanup().await;
 }

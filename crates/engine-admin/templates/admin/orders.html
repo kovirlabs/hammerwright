@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>Orders</h1>
 <p>Orders from the shop. Payments are confirmed by the payment provider's webhooks; an order is <em>flagged</em> when the money received does not match it, and waits here for you to check with the provider.</p>
@@ -17,22 +18,15 @@
 {% for o in orders %}
 <tr>
 <th scope="row"><a href="/admin/orders/{{ o.id }}/"><code>{{ o.public_id }}</code></a></th>
-<td>{{ o.created_at | date }}</td>
-<td>{% for l in o.lines %}{{ l.quantity }} × {{ l.name }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-<td>{{ o.total_display }}</td>
-<td>{{ o.status }}{% if o.note %}: {{ o.note }}{% endif %}</td>
+<td data-label="Placed">{{ o.created_at | date }}</td>
+<td data-label="Items">{% for l in o.lines %}{{ l.quantity }} × {{ l.name }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+<td data-label="Total">{{ o.total_display }}</td>
+<td data-label="Status">{{ o.status }}{% if o.note %}: {{ o.note }}{% endif %}</td>
 </tr>
 {% else %}
 <tr><td colspan="5">No {% if status != "all" %}{{ status }} {% endif %}orders.</td></tr>
 {% endfor %}
 </tbody>
 </table>
-{% if pager.pages > 1 %}
-<nav aria-label="Pages">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
-</ul>
-</nav>
-{% endif %}
+{{ kit.pager(pager) }}
 {% endblock %}

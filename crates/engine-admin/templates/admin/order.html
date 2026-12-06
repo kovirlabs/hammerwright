@@ -16,10 +16,10 @@
 <thead><tr><th scope="col">Product</th><th scope="col">Price</th><th scope="col">Quantity</th><th scope="col">Amount</th></tr></thead>
 <tbody>
 {% for l in order.lines %}
-<tr><th scope="row">{{ l.name }} <small><code>{{ l.product }}</code></small></th><td>{{ l.unit_display }}</td><td>{{ l.quantity }}</td><td>{{ l.amount_display }}</td></tr>
+<tr><th scope="row">{{ l.name }} <small><code>{{ l.product }}</code></small></th><td data-label="Price">{{ l.unit_display }}</td><td data-label="Quantity">{{ l.quantity }}</td><td data-label="Amount">{{ l.amount_display }}</td></tr>
 {% endfor %}
 </tbody>
-<tfoot><tr><th scope="row" colspan="3">Total</th><td>{{ order.total_display }}</td></tr></tfoot>
+<tfoot><tr><th scope="row" colspan="3">Total</th><td data-label="">{{ order.total_display }}</td></tr></tfoot>
 </table>
 <table>
 <caption>Provider events</caption>
@@ -27,11 +27,11 @@
 <tbody>
 {% for e in events %}
 <tr>
-<td>{{ e.received_at | date }}</td>
+<td data-label="Received">{{ e.received_at | date }}</td>
 <th scope="row"><code>{{ e.event_id }}</code> <small>{{ e.provider_type }}</small></th>
-<td>{{ e.kind }}</td>
-<td>{{ e.amount_display or "—" }}</td>
-<td>{{ e.status }}{% if e.note %}: {{ e.note }}{% endif %}</td>
+<td data-label="Kind">{{ e.kind }}</td>
+<td data-label="Amount">{{ e.amount_display or "—" }}</td>
+<td data-label="Result">{{ e.status }}{% if e.note %}: {{ e.note }}{% endif %}</td>
 </tr>
 {% else %}
 <tr><td colspan="5">No events yet.</td></tr>

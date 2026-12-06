@@ -154,7 +154,7 @@ try {
   // Move it back down one with the toolbar inside the preview.
   await a.evaluate(() => {
     const doc = document.querySelector(".preview iframe:not(.standby)").contentDocument;
-    doc.querySelector('.hammerwright-frame-toolbar button[aria-label="Move down"]').click();
+    [...doc.querySelectorAll('.hammerwright-frame-toolbar button')].find((b) => b.textContent.includes('Move down')).click();
   });
   await a.waitForTimeout(500);
   await previewSettled(a);

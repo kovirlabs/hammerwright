@@ -22,9 +22,10 @@
 <p><label for="success">Message after sending</label><input id="success" name="success" value="{{ draft.success }}" maxlength="300"></p>
 <p><label for="redirect">Or go to this page after sending (optional)</label><input id="redirect" name="redirect" value="{{ draft.redirect }}" placeholder="/thanks/" maxlength="200"></p>
 <p><input type="hidden" name="store" value="false"><input id="store" name="store" type="checkbox" value="true"{% if draft.store %} checked{% endif %}> <label for="store">Keep submissions</label></p>
-<p><label for="unique">Store each value of this field once (optional, e.g. an email address for a newsletter)</label><input id="unique" name="unique" value="{{ draft.unique }}" maxlength="40"></p>
-<p><label for="receipt_to">Email a receipt to the address in this field (optional; an email field's name)</label><input id="receipt_to" name="receipt_to" value="{{ draft.receipt_to }}" maxlength="40"></p>
-<p><label for="notify_to">Email new submissions to (optional, addresses separated by commas)</label><input id="notify_to" name="notify_to" value="{{ draft.notify_to }}" maxlength="500"></p>
+<p><label for="unique">Store each value of this field once (optional, e.g. an email address for a newsletter)</label><input id="unique" name="unique" list="field-names" value="{{ draft.unique }}" maxlength="40"></p>
+<p><label for="receipt_to">Email a receipt to the address in this field (optional; an email field's name)</label><input id="receipt_to" name="receipt_to" list="field-names" value="{{ draft.receipt_to }}" maxlength="40"></p>
+<datalist id="field-names">{% for r in draft.rows %}{% if r.name %}<option value="{{ r.name }}">{% endif %}{% endfor %}</datalist>
+<p><label for="notify_to">Email new submissions to (optional, addresses separated by commas)</label><input id="notify_to" name="notify_to" inputmode="email" autocomplete="off" value="{{ draft.notify_to }}" maxlength="500"></p>
 </fieldset>
 <fieldset>
 <legend>Spam guard</legend>

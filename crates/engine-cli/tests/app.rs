@@ -814,6 +814,79 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         403,
         "administrators only"
     );
+    // Bulk actions: select mode ticks jobs, or applies to the whole filter.
+    let dead_ids: Vec<i64> = (0..3)
+        .map(|_| {
+            count(
+                db,
+                "WITH j AS (INSERT INTO engine_jobs (kind, payload, status, attempts, \
+                 max_attempts, finished_at) VALUES ('test.bulk', '{}', 'dead', 5, 5, now()) \
+                 RETURNING id) SELECT id FROM j",
+            )
+        })
+        .collect();
+    let select = admin.get("/admin/jobs/?status=dead&select=1");
+    assert_eq!(select.status, 200, "{}", select.body);
+    assert!(
+        select
+            .body
+            .contains(&format!("name=\"id\" value=\"{}\"", dead_ids[0])),
+        "{}",
+        select.body
+    );
+    let one = dead_ids[0].to_string();
+    let r = admin.post(
+        "/admin/jobs/bulk/",
+        &[
+            ("_csrf", &csrf(&select)),
+            ("status", "dead"),
+            ("id", &one),
+            ("action", "delete"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(
+        count(
+            db,
+            "SELECT count(*) FROM engine_jobs WHERE kind = 'test.bulk'"
+        ),
+        2
+    );
+    let r = admin.post(
+        "/admin/jobs/bulk/",
+        &[
+            ("_csrf", &csrf(&select)),
+            ("status", "dead"),
+            ("action", "retry-all"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(
+        count(
+            db,
+            "SELECT count(*) FROM engine_jobs WHERE kind = 'test.bulk' AND status = 'queued'"
+        ),
+        2
+    );
+    let r = admin.post(
+        "/admin/jobs/bulk/",
+        &[
+            ("_csrf", &csrf(&select)),
+            ("status", "dead"),
+            ("action", "retry"),
+        ],
+    );
+    assert_eq!(r.status, 400, "nothing ticked: {}", r.body);
+    assert_eq!(
+        forgetful
+            .post(
+                "/admin/jobs/bulk/",
+                &[("status", "all"), ("action", "delete-all")],
+            )
+            .status,
+        403,
+        "administrators only"
+    );
     // Members cannot see submissions (Ann is signed in again in
     // `forgetful`; the reset signed her out everywhere else).
     assert_eq!(forgetful.get("/admin/forms/support/").status, 403);

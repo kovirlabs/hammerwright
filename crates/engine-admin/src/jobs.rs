@@ -2,7 +2,8 @@
 //!
 //! Counts per status, the queue filtered by status with paging, a job's
 //! details (attempts, last error, times) and, for dead or failed-and-waiting
-//! jobs, *retry* (a fresh set of attempts) and *delete*. Payloads are not
+//! jobs, *retry* (a fresh set of attempts) and *delete*, one at a time or in
+//! bulk (select mode: the ticked jobs, or everything the filter shows). Payloads are not
 //! shown: a queued email holds a whole message, reset links included.
 //! Administrators only.
 
@@ -26,6 +27,10 @@ pub(crate) struct ListQ {
     status: Option<String>,
     page: Option<i64>,
     notice: Option<String>,
+    /// How many jobs a bulk action changed (with its notice).
+    n: Option<u64>,
+    /// Select mode: a checkbox on every job, and the bulk actions.
+    select: Option<String>,
 }
 
 fn allowed(a: &Admin, s: &Session) -> Result<(), Refusal> {
@@ -77,8 +82,9 @@ pub(crate) async fn list(
         Some(f) => count(f),
         None => counts.iter().map(|(_, n)| n).sum(),
     };
+    let select = if q.select.is_some() { "&select=1" } else { "" };
     let pager = Pager::new(q.page.unwrap_or(1), total, |p| {
-        format!("/admin/jobs/?status={status}&page={p}")
+        format!("/admin/jobs/?status={status}&page={p}{select}")
     });
     let list = match jobs.page(filter, PER_PAGE, pager.offset()).await {
         Ok(l) => l,
@@ -109,7 +115,10 @@ pub(crate) async fn list(
         StatusCode::OK,
         "admin/jobs.html",
         a.base(&s, "Jobs"),
-        context! { jobs => list, tabs, status, pager, notice => q.notice },
+        context! {
+            jobs => list, tabs, status, pager, notice => q.notice, n => q.n,
+            select => q.select.is_some(),
+        },
     )
 }
 
@@ -196,9 +205,83 @@ pub(crate) async fn delete(
     }
 }
 
+/// What a bulk action does and to which jobs: `retry`/`delete` the ticked
+/// ones (`id`), `retry-all`/`delete-all` every job the status filter shows.
+fn pick(form: &FormData) -> Option<(&str, engine_jobs::Pick, &str)> {
+    let status = form
+        .get("status")
+        .filter(|s| STATUSES.contains(s) || *s == "all")?;
+    let action = form.get("action")?;
+    let (verb, pick) = match action.strip_suffix("-all") {
+        Some(verb) => (
+            verb,
+            engine_jobs::Pick::Status((status != "all").then(|| status.to_string())),
+        ),
+        None => {
+            let ids: Vec<i64> = form
+                .all("id")
+                .iter()
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            if ids.is_empty() {
+                return None;
+            }
+            (action, engine_jobs::Pick::Ids(ids))
+        }
+    };
+    Some((verb, pick, status))
+}
+
+/// `POST /admin/jobs/bulk/`: retry or delete many jobs at once (select
+/// mode on the list). One statement either way, whatever the count.
+pub(crate) async fn bulk(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Err(r) = allowed(&a, &s) {
+        return *r;
+    }
+    let Some(jobs) = a.jobs() else {
+        return a.not_found(&s);
+    };
+    let Some((verb, pick, status)) = pick(&form) else {
+        return a.message(
+            &s,
+            StatusCode::BAD_REQUEST,
+            "Nothing selected",
+            "Tick the jobs to change, or choose everything matching the filter.",
+        );
+    };
+    let (done, notice) = match verb {
+        "retry" => (jobs.retry_many(&pick).await, "jobs-retried"),
+        "delete" => (jobs.delete_many(&pick).await, "jobs-deleted"),
+        _ => {
+            return a.message(
+                &s,
+                StatusCode::BAD_REQUEST,
+                "Unknown action",
+                "Choose retry or delete.",
+            );
+        }
+    };
+    match done {
+        Ok(n) => see_other(&format!(
+            "/admin/jobs/?status={status}&notice={notice}&n={n}"
+        )),
+        Err(e) => a.error(&s, e),
+    }
+}
+
 pub(crate) fn routes(r: Router<Admin>) -> Router<Admin> {
     r.route("/admin/jobs/", get(list))
         .route("/admin/jobs/{id}/", get(item))
         .route("/admin/jobs/{id}/retry/", post(retry))
         .route("/admin/jobs/{id}/delete/", post(delete))
+        .route("/admin/jobs/bulk/", post(bulk))
 }

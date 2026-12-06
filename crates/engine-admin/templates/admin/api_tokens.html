@@ -17,12 +17,12 @@
 {% for t in tokens %}
 <tr>
 <th scope="row">{{ t.name }}</th>
-{% if all %}<td>{{ t.owner or "?" }}</td>{% endif %}
-<td><code>{{ t.prefix }}…</code></td>
-<td>{{ t.scopes }}</td>
-<td>{% if t.last_used_at %}<time datetime="{{ t.last_used_at }}">{{ t.last_used_at }}</time>{% else %}never{% endif %}</td>
-<td>{% if t.expires_at %}<time datetime="{{ t.expires_at }}">{{ t.expires_at }}</time>{% else %}never{% endif %}</td>
-<td>{% if t.revoked_at %}revoked{% else %}
+{% if all %}<td data-label="Account">{{ t.owner or "?" }}</td>{% endif %}
+<td data-label="Starts with"><code>{{ t.prefix }}…</code></td>
+<td data-label="Scopes">{{ t.scopes }}</td>
+<td data-label="Last used">{% if t.last_used_at %}<time datetime="{{ t.last_used_at }}">{{ t.last_used_at }}</time>{% else %}never{% endif %}</td>
+<td data-label="Expires">{% if t.expires_at %}<time datetime="{{ t.expires_at }}">{{ t.expires_at }}</time>{% else %}never{% endif %}</td>
+<td data-label="State">{% if t.revoked_at %}revoked{% else %}
 <form method="post" action="/admin/api-tokens/{{ t.id }}/revoke/"><input type="hidden" name="_csrf" value="{{ csrf }}"><button type="submit" class="outline">Revoke “{{ t.name }}”</button></form>
 {% endif %}</td>
 </tr>
@@ -43,7 +43,7 @@
 <p><input id="sc-w-{{ t.name }}" type="checkbox" name="scope" value="write:{{ t.name }}"> <label for="sc-w-{{ t.name }}">Write {{ t.label }} only</label></p>
 {% endfor %}
 </fieldset>
-<p><label for="days">Expires after (days)</label> <input id="days" name="days" type="number" min="1" max="3650" value="90" aria-describedby="days-help"> <small id="days-help">Leave empty for a token that works until it is revoked.</small></p>
+<p><label for="days">Expires after (days)</label> <input id="days" name="days" type="number" inputmode="numeric" min="1" max="3650" value="90" list="days-choices" aria-describedby="days-help"><datalist id="days-choices"><option value="7"><option value="30"><option value="90"><option value="365"></datalist> <small id="days-help">Leave empty for a token that works until it is revoked.</small></p>
 <p><button type="submit">Create token</button></p>
 </form>
 {% endblock %}

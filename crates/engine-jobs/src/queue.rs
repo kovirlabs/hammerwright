@@ -188,13 +188,37 @@ impl Jobs {
     /// Queue a dead job again with a fresh set of attempts. `false` if it
     /// is not dead.
     pub async fn retry(&self, id: i64) -> Result<bool> {
-        Ok(sql::RETRY.bind(id).execute(&self.db).await? == 1)
+        Ok(self.retry_many(&Pick::Ids(vec![id])).await? == 1)
     }
 
     /// Delete a job that is not running (dead or done ones, or a queued one
     /// that should not run). `false` if it is running or gone.
     pub async fn delete(&self, id: i64) -> Result<bool> {
-        Ok(sql::DELETE.bind(id).execute(&self.db).await? == 1)
+        Ok(self.delete_many(&Pick::Ids(vec![id])).await? == 1)
+    }
+
+    /// [`Jobs::retry`] for many jobs in one statement: the dead ones among
+    /// `pick`. Returns how many were queued again.
+    pub async fn retry_many(&self, pick: &Pick) -> Result<u64> {
+        let (ids, by_filter, status) = pick.binds();
+        Ok(sql::RETRY
+            .bind(ids)
+            .bind(by_filter)
+            .bind(status)
+            .execute(&self.db)
+            .await?)
+    }
+
+    /// [`Jobs::delete`] for many jobs in one statement: the ones among
+    /// `pick` that are not running. Returns how many were deleted.
+    pub async fn delete_many(&self, pick: &Pick) -> Result<u64> {
+        let (ids, by_filter, status) = pick.binds();
+        Ok(sql::DELETE
+            .bind(ids)
+            .bind(by_filter)
+            .bind(status)
+            .execute(&self.db)
+            .await?)
     }
 
     /// Delete finished jobs: `done` older than `done_after`, `dead` older
@@ -217,4 +241,25 @@ async fn enqueue_on(ex: impl Exec, kind: &str, payload: Json, opts: &Enqueue) ->
         .bind(opts.delay.as_secs_f64())
         .scalar(ex)
         .await?)
+}
+
+/// Which jobs a bulk action ([`Jobs::retry_many`], [`Jobs::delete_many`])
+/// applies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// These jobs.
+    Ids(Vec<i64>),
+    /// Every job with this status (`None`: every job), as the admin's
+    /// filter shows them at the moment the statement runs.
+    Status(Option<String>),
+}
+
+impl Pick {
+    /// `id = ANY($1)` unless `$2` (by filter), and `$3` the status filter.
+    fn binds(&self) -> (&[i64], bool, Option<&str>) {
+        match self {
+            Pick::Ids(ids) => (ids.as_slice(), false, None),
+            Pick::Status(s) => (&[], true, s.as_deref()),
+        }
+    }
 }
