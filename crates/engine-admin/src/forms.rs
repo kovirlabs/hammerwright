@@ -515,7 +515,7 @@ type = "blocks"
                  "fields": {"author": "read", "featured": "none"}}}}"#,
         )
         .unwrap();
-        Access::from_roles([("contributor", false, &g)])
+        Access::from_roles([("contributor", engine_auth::Privilege::None, &g)])
     }
 
     #[test]

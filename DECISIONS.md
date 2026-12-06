@@ -6391,3 +6391,62 @@ organisation, a second lock behind the engine's checks.
   `admin_passkeys` switch for the emailed-code rule (the owner made it
   unconditional for administrators); blocking editors after an emailed
   sign-in until they add a passkey (a prompt, not a block).
+
+### Roles and confirmations (g2a; R13–R15, R17) (v0.9, 2026-12-06)
+
+- **Context:** job 080. R14 (role set), R15 (single-admin confirmation),
+  R17 (publish re-check) and R13 (one email per account) were unanswered;
+  the recommendations were taken as reversible defaults, shaped by Q11 and
+  Q13's answers and D008/D009/D012.
+- **Role set:** migration `roles/0003_role_set` adds
+  `engine_roles.privilege` (`super_admin`, `admin`, `developer`) and seeds
+  `super_admin`, `developer`, `contributor` (create and edit, no publish)
+  and `member` beside `admin` and `editor`. Privileged roles cannot be
+  edited or deleted, and an account holds privileged roles or content
+  roles, never both (Q11: separate accounts). `is_admin` stays and means
+  "administers settings and accounts" (super-admin, admin).
+  `Access::from_roles` takes a `Privilege`; a privileged role clears every
+  content right (`can`, fields, taxonomy, media, object grants) — only
+  `Access::full()` (no `roles` feature) still edits everything
+  (`sees_all_content`). Super-admin: security policy, the control room,
+  administrator roles. Admin: settings, accounts below administrator,
+  developer roles, audit. Developer (`can_develop`): models, redirects,
+  webhooks, jobs. The CLI's first account is now `super_admin`.
+- **Per-role sign-in rules (D008/D009/D012 revisited):** the passkey rule
+  and the emailed-code refusal cover every privileged role, developers
+  included; the confirmed-backup step stays with administrators
+  (`is_admin`); passwords never for privileged roles.
+- **Upgrade:** accounts that held the old all-powerful `admin` get
+  `engine_user_roles.choose = true` (on the role row, so the per-request
+  roles query carries it free). The admin gate sends them to
+  `/admin/role-choice/` (JSON: `role_choice_required`) to pick
+  super-admin, admin, developer or editor after a fresh check; no second
+  person, since their old role already had every right.
+- **Confirmations (R15):** a change that adds or removes a privileged role
+  is never applied directly from the admin: it becomes a row of
+  `engine_role_requests` (one per account, 24 h). When another active
+  account could approve (a super-admin for administrator roles, an
+  administrator or super-admin for developer), it waits for that person
+  (`/admin/role-requests/`); the requester and the account changed never
+  approve. Otherwise the requester confirms with a second credential
+  distinct from the one their session was re-checked with, at least one
+  a passkey (another passkey, or a recovery code after a passkey, used
+  up). A change never leaves the site without an active administrator,
+  nor without a super-admin once it has one. Every applied change is
+  audited (`user_roles`). The CLI (host shell) stays the break-glass path
+  and sets roles directly.
+- **Fresh credential checks (R17):** `engine_sessions.checked_at` /
+  `checked_with` (sign-in sets the time; `/account/recheck/` with a
+  passkey — the `confirm` challenge — or a recovery code sets both).
+  Publishing (create or edit to published, review approval, the visual
+  editor's JSON: `recheck_required`) needs a check within
+  `engine_auth_policy.recheck_minutes` (default 240, 15–720, set on
+  `/admin/security/`, audited). Role and security changes need one within
+  5 minutes (`recheck::CHANGE_MINUTES`). Accounts without a passkey
+  re-check by signing in again.
+- **R13:** emails were already unique per account (`engine_users.email`
+  UNIQUE, lower-case); no change.
+- **Rejected:** a host-shell confirmation code as the single admin's
+  second credential (R15 rec; needs a CLI round-trip, kept for later);
+  TOTP as a second credential (privileged roles never use TOTP, D012);
+  letting privileged accounts keep content rights (R14: no content).

@@ -142,8 +142,8 @@ async fn the_control_room() {
         std::time::Duration::ZERO,
     ));
     c.set_purger(recorder.clone());
-    let alice = app.create_user("alice@example.org", &["admin"]).await;
-    app.create_user("bob@example.org", &["admin"]).await;
+    let alice = app.create_user("alice@example.org", &["super_admin"]).await;
+    app.create_user("bob@example.org", &["super_admin"]).await;
     app.create_user("eve@example.org", &["editor"]).await;
 
     // --- Its own door: signed out, the panel sends you to its sign-in.

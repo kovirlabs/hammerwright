@@ -4,7 +4,7 @@
 
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use engine_auth::roles::{RoleChange, UPGRADE_CHOICES};
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{AuthError, Proof, Session};
@@ -180,6 +180,15 @@ pub(crate) async fn confirm_page(
         Err(r) => return *r,
     };
     if let Some(r) = Admin::change_recheck(&s, uri.path()) {
+        return r;
+    }
+    // The passkey script loads only on a full page: a boosted (htmx)
+    // request is told to navigate here for real.
+    if headers.contains_key("hx-request") {
+        let mut r = StatusCode::OK.into_response();
+        if let Ok(v) = axum::http::HeaderValue::from_str(uri.path()) {
+            r.headers_mut().insert("hx-redirect", v);
+        }
         return r;
     }
     confirm_view(&a, &s, id, StatusCode::OK, None).await

@@ -630,6 +630,19 @@ async fn recheck_page(
         return see_other("/account/login/");
     };
     let next = safe_next(q.next.as_deref(), &web.home);
+    // Reached from the admin's boosted (htmx) forms: the passkey script
+    // loads only on a full page, so navigate for real.
+    if headers.contains_key("hx-request") {
+        let mut r = StatusCode::OK.into_response();
+        let to = format!(
+            "/account/recheck/?next={}",
+            engine_core::web::url_encode(&next)
+        );
+        if let Ok(v) = header::HeaderValue::from_str(&to) {
+            r.headers_mut().insert("hx-redirect", v);
+        }
+        return r;
+    }
     recheck_view(&web, &s, StatusCode::OK, &next, None).await
 }
 

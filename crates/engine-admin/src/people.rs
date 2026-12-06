@@ -306,6 +306,7 @@ pub(crate) async fn save_user(
     if let Err(r) = guard_target(&a, &s, &u).await {
         return *r;
     }
+    #[cfg_attr(not(feature = "roles"), allow(unused_mut))]
     let mut roles = roles_from(&form);
     // Privileged roles change through a request (R15); the other fields
     // are saved first.
