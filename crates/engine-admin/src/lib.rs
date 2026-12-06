@@ -31,6 +31,8 @@ mod formsadmin;
 pub mod jobs;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "forms")]
+mod moderation;
 #[cfg(feature = "payments")]
 mod orders;
 mod people;
@@ -435,6 +437,7 @@ impl Admin {
                 roles => a.can_manage_users() && cfg!(feature = "roles"),
                 security => a.is_admin(),
                 forms => self.has_forms() && a.can_manage_forms(),
+                moderation => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 media => self.has_media() && a.can_manage_media(),
                 jobs => self.has_jobs() && a.can_develop(),
@@ -764,6 +767,8 @@ pub fn router(admin: Admin) -> Router {
             "/admin/forms/{name}/submissions/{id}/delete/",
             post(formsadmin::delete_submission),
         );
+    #[cfg(feature = "forms")]
+    let r = moderation::routes(r);
     #[cfg(feature = "media")]
     let r = match admin.media() {
         Some(m) => media::routes(r, m.config().max_bytes()),

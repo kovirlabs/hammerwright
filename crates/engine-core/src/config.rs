@@ -176,6 +176,10 @@ pub struct SiteConfig {
     /// fake-crawler check ([`crate::defense`]).
     #[serde(default, skip_serializing)]
     pub defense: crate::defense::Config,
+    /// `[security]`: the security contact in `/.well-known/security.txt`
+    /// ([`crate::securitytxt`]).
+    #[serde(default, skip_serializing)]
+    pub security: crate::securitytxt::Config,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -636,6 +640,16 @@ impl SiteConfig {
 
         crate::ui::UiProviders::from_config(&self.ui)?;
         self.seo.validate().map_err(ConfigError::Invalid)?;
+        if let Some(p) = self.security.problems().into_iter().next() {
+            return Err(ConfigError::Invalid(p));
+        }
+        if self.security.contact.is_empty() && self.site.base_url.starts_with("https://") {
+            warnings.push(
+                "[security] contact is not set: security.txt names only the engine's own \
+                 reporting address; add the address where people reach you"
+                    .to_string(),
+            );
+        }
         // A broken `[i18n]` does not stop the site: it is served in its
         // `[site] language` alone and the problem is reported.
         if let Err(e) = crate::i18n::Locales::from_config(&self.site.language, &self.i18n) {

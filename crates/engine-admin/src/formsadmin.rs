@@ -26,7 +26,11 @@ pub(crate) struct PageQ {
     notice: Option<String>,
 }
 
-async fn guard(a: &Admin, headers: &HeaderMap, uri: &Uri) -> Result<(Session, Forms), Refusal> {
+pub(crate) async fn guard(
+    a: &Admin,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Result<(Session, Forms), Refusal> {
     let s = a.require(headers, uri).await?;
     let Some(f) = a.forms().cloned() else {
         return Err(Box::new(a.not_found(&s)));
@@ -37,7 +41,7 @@ async fn guard(a: &Admin, headers: &HeaderMap, uri: &Uri) -> Result<(Session, Fo
     Ok((s, f))
 }
 
-async fn guard_post(
+pub(crate) async fn guard_post(
     a: &Admin,
     headers: &HeaderMap,
     uri: &Uri,
@@ -515,6 +519,9 @@ impl Draft {
                 to: notify,
                 template: "form_notification".into(),
             }),
+            // The builder offers no choice yet: the default (a new
+            // account's first posts wait for a moderator).
+            moderation: Default::default(),
             spam: Spam {
                 min_seconds: num(&self.min_seconds, "Minimum seconds")?.unwrap_or(3) as u64,
                 max_per_hour: num(&self.max_per_hour, "Per hour")?.unwrap_or(10),

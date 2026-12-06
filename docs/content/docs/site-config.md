@@ -284,3 +284,19 @@ verify_crawlers = true   # reverse-DNS check of claimed search crawlers
 
 Probe classes: `wordpress`, `db-admin`, `vcs`, `secrets`, `php`, `asp`,
 `jsp`, `cgi`.
+
+## `[security]`
+
+What `/.well-known/security.txt` says. The build writes that file for
+every site (unless `static/.well-known/security.txt` exists), with an
+`Expires` date 180 days after the build.
+
+```toml
+[security]
+contact = ["mailto:security@example.org"]       # mailto:, https:// or tel:
+policy = "https://example.org/security-policy/"  # optional
+languages = ["en"]                               # optional
+```
+
+Without `contact` the file names only the engine's own reporting address,
+and `engine check` reminds you to add yours.

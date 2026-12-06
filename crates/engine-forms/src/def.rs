@@ -278,9 +278,37 @@ pub struct FormDef {
     pub notify: Option<Notify>,
     #[serde(default)]
     pub spam: Spam,
+    /// Which posts wait in the moderation queue before they have any
+    /// effect ([`Moderation`]).
+    #[serde(default, skip_serializing_if = "Moderation::is_default")]
+    pub moderation: Moderation,
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+}
+
+/// `moderation = "..."` on a form: which posts are held in the queue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Moderation {
+    /// A signed-in account's first [`FIRST_POSTS`] published posts (on any
+    /// form) are held; anonymous posts and trusted accounts are not.
+    #[default]
+    FirstPosts,
+    /// Every post is held (comments, reviews and the like, shown to other
+    /// visitors).
+    All,
+    /// Nothing is held (the site's own sign-ups, say).
+    None,
+}
+
+/// How many published posts make an account trusted.
+pub const FIRST_POSTS: i64 = 3;
+
+impl Moderation {
+    fn is_default(&self) -> bool {
+        *self == Moderation::FirstPosts
+    }
 }
 
 fn d_submit() -> String {

@@ -320,6 +320,23 @@ pub(crate) async fn file(
     if !ok {
         return a.forbidden(&s, "open this file");
     }
+    // Held until a scan or a moderator clears it: nobody downloads it.
+    if m.quarantine.is_some() {
+        return a.message(
+            &s,
+            StatusCode::CONFLICT,
+            "In quarantine",
+            "This file is in quarantine: release it from the moderation queue \
+             (/admin/moderation/) before it can be downloaded.",
+        );
+    }
+    // A visitor's file is handed out from the user-content origin when
+    // there is one: never from the admin's own origin.
+    if m.private
+        && let Some(link) = store.user_content_link(&m)
+    {
+        return see_other(&link);
+    }
     let Some(kind) = m.kind() else {
         return a.not_found(&s);
     };

@@ -191,6 +191,10 @@ pub struct ServeConfig {
     /// The separate admin origin's black-hole door ([`crate::door`]):
     /// sorts every request by host before anything else.
     pub door: Option<Arc<crate::door::Door>>,
+    /// The user-content origin ([`crate::usercontent`]): outside even the
+    /// door, its host reaches only visitors' files.
+    #[cfg(feature = "media")]
+    pub user_content: Option<Arc<crate::usercontent::UserContent>>,
 }
 
 struct AppState {
@@ -279,13 +283,22 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
     }));
     // The door is outermost: a request it swallows meets nothing else, so
     // the black hole reads the same whatever the name.
-    Ok(match cfg.door {
+    let app = match cfg.door {
         Some(d) => app.layer(axum::middleware::from_fn_with_state(
             (d, refuse),
             crate::door::layer,
         )),
         None => app,
-    })
+    };
+    #[cfg(feature = "media")]
+    let app = match cfg.user_content {
+        Some(uc) => app.layer(axum::middleware::from_fn_with_state(
+            uc,
+            crate::usercontent::layer,
+        )),
+        None => app,
+    };
+    Ok(app)
 }
 
 /// `Cache-Control: private, no-store` for every response that is personal

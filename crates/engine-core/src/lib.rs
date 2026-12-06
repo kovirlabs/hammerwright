@@ -43,6 +43,7 @@ pub mod precompress;
 pub mod redirects;
 pub mod resources;
 pub mod routes;
+pub mod securitytxt;
 pub mod seo;
 pub mod serve;
 pub mod tags;
@@ -51,6 +52,8 @@ pub mod target;
 pub mod templates;
 pub mod timings;
 pub mod ui;
+#[cfg(feature = "media")]
+pub mod usercontent;
 #[cfg(feature = "request")]
 pub mod web;
 

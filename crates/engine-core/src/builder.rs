@@ -767,6 +767,20 @@ pub fn build_site_with(
                 language_chooser(&cfg, locales).as_bytes(),
             )?;
         }
+        // security.txt for every site, unless the site ships its own.
+        if !staging.join(crate::securitytxt::PATH).exists() {
+            let txt = crate::securitytxt::render(
+                &cfg.security,
+                &cfg.site.base_url,
+                jiff::Timestamp::now(),
+            );
+            write_published(
+                &staging,
+                &output,
+                Path::new(crate::securitytxt::PATH),
+                txt.as_bytes(),
+            )?;
+        }
         if !cfg.site.base_url.is_empty() {
             for (rel, xml) in sitemaps(
                 &cfg.site.base_url,

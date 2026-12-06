@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 874
+[ar] 897
 account-profile
 add-passkey
 add-to-cart
@@ -190,6 +190,29 @@ admin-message-after-sending
 admin-mode-request
 admin-model
 admin-model-2
+admin-moderation
+admin-moderation-account
+admin-moderation-already-decided
+admin-moderation-content
+admin-moderation-decision
+admin-moderation-file
+admin-moderation-files
+admin-moderation-files-caption
+admin-moderation-held-scan-failed
+admin-moderation-held-unscanned
+admin-moderation-intro
+admin-moderation-no-files
+admin-moderation-no-posts
+admin-moderation-open-or-delete
+admin-moderation-posts
+admin-moderation-posts-caption
+admin-moderation-publish
+admin-moderation-published
+admin-moderation-reject
+admin-moderation-rejected
+admin-moderation-release
+admin-moderation-released
+admin-moderation-why
 admin-move-down
 admin-move-up
 admin-name
@@ -878,7 +901,7 @@ your-name
 your-orders
 your-profile
 
-[es] 614
+[es] 637
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1032,6 +1055,29 @@ admin-message-after-sending
 admin-mode-request
 admin-model
 admin-model-2
+admin-moderation
+admin-moderation-account
+admin-moderation-already-decided
+admin-moderation-content
+admin-moderation-decision
+admin-moderation-file
+admin-moderation-files
+admin-moderation-files-caption
+admin-moderation-held-scan-failed
+admin-moderation-held-unscanned
+admin-moderation-intro
+admin-moderation-no-files
+admin-moderation-no-posts
+admin-moderation-open-or-delete
+admin-moderation-posts
+admin-moderation-posts-caption
+admin-moderation-publish
+admin-moderation-published
+admin-moderation-reject
+admin-moderation-rejected
+admin-moderation-release
+admin-moderation-released
+admin-moderation-why
 admin-name
 admin-new-account
 admin-new-form
@@ -1494,7 +1540,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 614
+[fr] 637
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1648,6 +1694,29 @@ admin-message-after-sending
 admin-mode-request
 admin-model
 admin-model-2
+admin-moderation
+admin-moderation-account
+admin-moderation-already-decided
+admin-moderation-content
+admin-moderation-decision
+admin-moderation-file
+admin-moderation-files
+admin-moderation-files-caption
+admin-moderation-held-scan-failed
+admin-moderation-held-unscanned
+admin-moderation-intro
+admin-moderation-no-files
+admin-moderation-no-posts
+admin-moderation-open-or-delete
+admin-moderation-posts
+admin-moderation-posts-caption
+admin-moderation-publish
+admin-moderation-published
+admin-moderation-reject
+admin-moderation-rejected
+admin-moderation-release
+admin-moderation-released
+admin-moderation-why
 admin-name
 admin-new-account
 admin-new-form
@@ -2110,7 +2179,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 614
+[pt] 637
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2264,6 +2333,29 @@ admin-message-after-sending
 admin-mode-request
 admin-model
 admin-model-2
+admin-moderation
+admin-moderation-account
+admin-moderation-already-decided
+admin-moderation-content
+admin-moderation-decision
+admin-moderation-file
+admin-moderation-files
+admin-moderation-files-caption
+admin-moderation-held-scan-failed
+admin-moderation-held-unscanned
+admin-moderation-intro
+admin-moderation-no-files
+admin-moderation-no-posts
+admin-moderation-open-or-delete
+admin-moderation-posts
+admin-moderation-posts-caption
+admin-moderation-publish
+admin-moderation-published
+admin-moderation-reject
+admin-moderation-rejected
+admin-moderation-release
+admin-moderation-released
+admin-moderation-why
 admin-name
 admin-new-account
 admin-new-form
@@ -2726,7 +2818,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 614
+[zh-Hans] 637
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2880,6 +2972,29 @@ admin-message-after-sending
 admin-mode-request
 admin-model
 admin-model-2
+admin-moderation
+admin-moderation-account
+admin-moderation-already-decided
+admin-moderation-content
+admin-moderation-decision
+admin-moderation-file
+admin-moderation-files
+admin-moderation-files-caption
+admin-moderation-held-scan-failed
+admin-moderation-held-unscanned
+admin-moderation-intro
+admin-moderation-no-files
+admin-moderation-no-posts
+admin-moderation-open-or-delete
+admin-moderation-posts
+admin-moderation-posts-caption
+admin-moderation-publish
+admin-moderation-published
+admin-moderation-reject
+admin-moderation-rejected
+admin-moderation-release
+admin-moderation-released
+admin-moderation-why
 admin-name
 admin-new-account
 admin-new-form

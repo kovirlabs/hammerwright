@@ -1,0 +1,54 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-moderation") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+<p>{{ t("admin-moderation-intro") }}</p>
+<h2>{{ t("admin-moderation-posts") }}</h2>
+<table tabindex="0">
+<caption>{{ t("admin-moderation-posts-caption") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-form") }}</th><th scope="col">{{ t("admin-received") }}</th><th scope="col">{{ t("admin-moderation-content") }}</th><th scope="col">{{ t("admin-moderation-decision") }}</th></tr></thead>
+<tbody>
+{% for p in posts %}
+<tr>
+<th scope="row"><a href="/admin/forms/{{ p.form }}/submissions/{{ p.id }}/">{{ p.form }} #{{ p.id }}</a></th>
+<td><time datetime="{{ p.at }}">{{ p.at | date }}</time>{% if p.user %} ({{ t("admin-moderation-account") }} {{ p.user }}){% endif %}</td>
+<td>{{ p.preview }}</td>
+<td>
+<form method="post" action="/admin/moderation/posts/{{ p.id }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit" name="action" value="publish">{{ t("admin-moderation-publish") }}</button>
+<button type="submit" name="action" value="reject">{{ t("admin-moderation-reject") }}</button>
+</form>
+</td>
+</tr>
+{% else %}
+<tr><td colspan="4">{{ t("admin-moderation-no-posts") }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% if has_media %}
+<h2>{{ t("admin-moderation-files") }}</h2>
+<table tabindex="0">
+<caption>{{ t("admin-moderation-files-caption") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-moderation-file") }}</th><th scope="col">{{ t("admin-received") }}</th><th scope="col">{{ t("admin-moderation-why") }}</th><th scope="col">{{ t("admin-moderation-decision") }}</th></tr></thead>
+<tbody>
+{% for f in files %}
+<tr>
+<th scope="row">{{ f.original or f.name }} <small>(#{{ f.id }}, {{ f.bytes }} bytes)</small></th>
+<td><time datetime="{{ f.at }}">{{ f.at | date }}</time></td>
+<td>{{ t(f.reason) }}{% if f.note %} <small>{{ f.note }}</small>{% endif %}</td>
+<td>
+<form method="post" action="/admin/moderation/files/{{ f.id }}/release/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit">{{ t("admin-moderation-release") }}</button>
+</form>
+<a href="/admin/media/{{ f.id }}/">{{ t("admin-moderation-open-or-delete") }}</a>
+</td>
+</tr>
+{% else %}
+<tr><td colspan="4">{{ t("admin-moderation-no-files") }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endblock %}

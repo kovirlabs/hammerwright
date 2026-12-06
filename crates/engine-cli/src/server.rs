@@ -1378,6 +1378,13 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let _ = behind_proxy;
     #[cfg(feature = "media")]
     if let Some(m) = &extras.media {
+        if let Some((url, _)) = m.user_content() {
+            config.user_content = engine_core::usercontent::UserContent::new(
+                url,
+                engine_media::web::user_content_router(m.clone()),
+            )
+            .map(Arc::new);
+        }
         let r = engine_media::web::router(m.clone());
         app_router = Some(match app_router {
             Some(a) => a.merge(r),

@@ -477,6 +477,18 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     assert_eq!(data["portfolio"]["name"], "work.jpg");
     // Private: not public, downloadable from the admin only.
     assert_eq!(anon.get(&format!("/media/{mid}/work.jpg")).status, 404);
+    // A visitor's file is held in quarantine (no scanner here) until a
+    // moderator releases it: not even the admin can download it before.
+    assert_eq!(admin.get(&format!("/admin/media/{mid}/file")).status, 409);
+    let q = admin.get("/admin/moderation/");
+    assert_eq!(q.status, 200);
+    assert!(q.body.contains(&format!("/admin/moderation/files/{mid}/release/")));
+    let csrf = hidden(&q.body, "_csrf");
+    let r = admin.post(
+        &format!("/admin/moderation/files/{mid}/release/"),
+        &[("_csrf", &csrf)],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
     let r = admin.get(&format!("/admin/media/{mid}/file"));
     assert_eq!(r.status, 200);
     assert!(

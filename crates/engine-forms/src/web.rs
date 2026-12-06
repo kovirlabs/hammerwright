@@ -81,6 +81,7 @@ pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf) -> Router {
     };
     #[cfg(not(feature = "media"))]
     let limit = 2 * 1024 * 1024;
+    forms.set_hooks(hooks.clone());
     Router::new()
         .route(
             "/_engine/forms/{name}/",
@@ -584,6 +585,28 @@ async fn submit(
     let Some(store) = store else {
         return unavailable(30);
     };
+    // A post that waits in the moderation queue is stored now and has its
+    // effects when a moderator publishes it (only stored posts can wait).
+    let held = if def.store {
+        match crate::hold_reason(
+            store.db(),
+            def.moderation,
+            visitor.as_ref().map(|v| v.user_id),
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                return failed(
+                    &e,
+                    &format!("forms: moderating `{name}`"),
+                    "The form could not be saved.",
+                );
+            }
+        }
+    } else {
+        None
+    };
     let id = if def.store {
         match FormStore::insert_keyed(
             store.db(),
@@ -594,6 +617,7 @@ async fn submit(
             visitor.as_ref().map(|v| v.user_id),
             ip.as_deref(),
             &client.user_agent,
+            held,
         )
         .await
         {
@@ -637,11 +661,13 @@ async fn submit(
         user_id: visitor.as_ref().map(|v| v.user_id),
         ip,
         created_at: now_utc(),
+        status: if held.is_some() { "held" } else { "published" }.into(),
     };
-    if let Err(e) = ctx
-        .hooks
-        .submitted(&def, &sub, visitor.as_ref(), None)
-        .await
+    if held.is_none()
+        && let Err(e) = ctx
+            .hooks
+            .submitted(&def, &sub, visitor.as_ref(), None)
+            .await
     {
         eprintln!("forms: after `{name}` submission {}: {e:#}", sub.id);
     }
@@ -821,6 +847,10 @@ async fn replay_one(
         // Replayed before (a crash after the commit): nothing to do.
         return Ok(());
     }
+    let held = match &def {
+        Some(d) if post.store => crate::hold_reason(&mut tx, d.moderation, post.user_id).await?,
+        _ => None,
+    };
     let id = if post.store {
         match FormStore::insert_keyed(
             &mut tx,
@@ -831,6 +861,7 @@ async fn replay_one(
             post.user_id,
             post.ip.as_deref(),
             &post.user_agent,
+            held,
         )
         .await?
         {
@@ -878,10 +909,13 @@ async fn replay_one(
                     user_id: post.user_id,
                     ip: post.ip.clone(),
                     created_at: post.created_at.clone(),
+                    status: if held.is_some() { "held" } else { "published" }.into(),
                 };
-                if let Err(err) = hooks
-                    .submitted(def, &sub, visitor.as_ref(), Some(&mut tx))
-                    .await
+                // Held: its effects wait for a moderator.
+                if held.is_none()
+                    && let Err(err) = hooks
+                        .submitted(def, &sub, visitor.as_ref(), Some(&mut tx))
+                        .await
                 {
                     if engine_db::health::is_unavailable_any(&err) {
                         return Err(err);

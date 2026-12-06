@@ -6619,3 +6619,58 @@ possible: without `admin_url` nothing changes. Code: `engine_core::door`
   skipped for the admin name only.
 - Client certificates and a device-key app are later (backlog). Rotating
   the admin's name is on the stay-out list (moving-target defence).
+
+### Uploads: user-content origin, scans, quarantine and moderation (g3; Q29, Q36) (v0.9, 2026-12-06)
+
+- **User-content origin (Q36).** `[media] user_content_url` names a host of
+  its own for visitors' uploads (form attachments, the private files). The
+  admin's download link for such a file answers `303` to
+  `<user_content_url>/_engine/uc/<id>/<file>?e=..&s=..`: an HMAC-SHA256
+  link for that file alone, live for five minutes, keyed from the site key
+  under the label `hammerwright user content v1`. The outermost layer
+  (outside even the admin door) sorts by host: on the user-content host
+  only `/_engine/uc/` exists (anything else is an empty `404`), and
+  `/_engine/uc/` is an empty `404` on every other host. The host holds no
+  cookies and no session, so a file a browser misreads there can act as
+  nobody. Without the setting, the fallback is the strict headers the
+  admin already sent: `Content-Security-Policy: ... sandbox`,
+  `Content-Disposition: attachment`, `nosniff`. Editors' public `/media/`
+  files stay on the site origin for now (follow-up).
+- **Type by content** was already the rule (`engine_media::sniff`: magic
+  bytes, markup refused, re-encoding); unchanged and still the one path
+  for the admin library, form fields and the CLI.
+- **Malware scan hook.** `engine_media::Scanner` is a trait; the one
+  implementation is a `clamd` client (`INSTREAM`, `tcp://` or `unix:`),
+  configured by `[media] clamav`, off by default, 20 s timeout. It runs on
+  the bytes as sent, after the type check and before decoding. A match
+  refuses the upload (nothing written, for editors and visitors alike). A
+  scanner that cannot decide refuses an editor's upload ("try again") and
+  holds a visitor's in quarantine. Tests use a fake `Scanner` and a fake
+  daemon on a local socket; no real ClamAV in CI.
+- **Quarantine ("isolate until proven clean").** Every visitor upload is
+  stored with `engine_media.quarantine` set (`unscanned` without a
+  scanner, `scan_failed` when it could not decide) unless a scan passed
+  it. A held file is never handed out, not even to the admin (`409`), and
+  is never public (visitor files are private). A moderator releases it
+  from `/admin/moderation/` (`cleared_by`, `cleared_at` kept).
+- **Moderation queue.** `engine_form_submissions.status` is `published`,
+  `held` or `rejected`. A form's `moderation` decides what waits:
+  `first_posts` (default: a signed-in account with fewer than three
+  published posts on any form), `all` (every post: comments, reviews,
+  anything shown to other visitors) or `none`. Anonymous posts to the
+  default forms are not held, so contact forms keep working. A held post
+  is stored but has none of its effects (receipt, notifications, app
+  hooks) until a moderator publishes it, which runs them then; rejecting
+  runs none. Forms that do not store posts cannot hold them. The spool
+  replay makes the same decision. Comments and reviews do not exist as
+  features yet; they are forms with `moderation = "all"` until they do,
+  and a later feature reuses the same status column and queue page.
+- **security.txt (Q29).** The build writes `/.well-known/security.txt` for
+  every site (served by the engine and by any plain server of the output)
+  unless the site ships its own in `static/`. `[security] contact`,
+  `policy`, `languages`; without a contact it names the engine's GitHub
+  private-reporting address with a comment saying so, and `engine check`
+  warns for https sites. `Expires` is the build time plus 180 days, so
+  every publish renews it. SECURITY.md points at GitHub private
+  vulnerability reporting (no email address) and has a safe-harbour
+  section.

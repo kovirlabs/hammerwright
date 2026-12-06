@@ -28,6 +28,11 @@ footer_nav = [
   ] },
 ]
 
+# security.txt: the project's private vulnerability reporting (SECURITY.md).
+[security]
+contact = ["https://github.com/kovirlabs/hammerwright/security/advisories/new"]
+policy = "https://github.com/kovirlabs/hammerwright/blob/main/SECURITY.md"
+
 [render]
 default = "build"
 

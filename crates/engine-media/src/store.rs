@@ -8,6 +8,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::process::{self, ProcessError};
+use crate::scan::{Clamd, ClamdAddr, Scanner, Verdict};
 use crate::sniff::{self, Kind};
 use crate::storage::{Public, PublicStorage};
 use crate::{MediaConfig, sql};
@@ -34,6 +35,37 @@ pub struct Media {
     pub version: i32,
     pub created_at: String,
     pub updated_at: String,
+    /// Why the file is held, if it is ([`Quarantine`]). A held file is
+    /// never handed out.
+    pub quarantine: Option<Quarantine>,
+    /// `clean` after a passing scan; the scanner's error after a failed one.
+    pub scan_note: String,
+}
+
+/// Why a stored file is held until a moderator (or a scan) clears it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quarantine {
+    /// No scanner is configured: a person has to look first.
+    Unscanned,
+    /// The scanner could not decide (down, timeout, size limit).
+    ScanFailed,
+}
+
+impl Quarantine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Quarantine::Unscanned => "unscanned",
+            Quarantine::ScanFailed => "scan_failed",
+        }
+    }
+
+    fn from_db(s: Option<&str>) -> Option<Self> {
+        match s? {
+            "unscanned" => Some(Quarantine::Unscanned),
+            _ => Some(Quarantine::ScanFailed),
+        }
+    }
 }
 
 impl Media {
@@ -143,6 +175,8 @@ struct Row {
     version: i32,
     created_at: Timestamp,
     updated_at: Timestamp,
+    quarantine: Option<String>,
+    scan_note: String,
 }
 
 impl From<Row> for Media {
@@ -164,6 +198,8 @@ impl From<Row> for Media {
             version: r.version,
             created_at: r.created_at.iso(),
             updated_at: r.updated_at.iso(),
+            quarantine: Quarantine::from_db(r.quarantine.as_deref()),
+            scan_note: r.scan_note,
         }
     }
 }
@@ -205,17 +241,66 @@ pub struct MediaStore {
     cfg: Arc<MediaConfig>,
     dir: PathBuf,
     public: Public,
+    scanner: Option<Arc<dyn Scanner>>,
+    /// The key that signs user-content links (from the site key).
+    uc_key: Option<Arc<[u8; 32]>>,
 }
 
 impl MediaStore {
     /// `dir` is the media folder (`MediaConfig::dir_for(site)`).
+    /// With `[media] clamav`, uploads are scanned by that daemon.
     pub fn new(db: Db, cfg: MediaConfig, dir: PathBuf) -> Self {
+        let scanner = cfg
+            .clamav
+            .as_deref()
+            .and_then(|a| ClamdAddr::parse(a).ok())
+            .map(|a| Arc::new(Clamd::new(a)) as Arc<dyn Scanner>);
         MediaStore {
             db,
             cfg: Arc::new(cfg),
             dir,
             public: Public::default(),
+            scanner,
+            uc_key: None,
         }
+    }
+
+    /// Scan uploads with `scanner` (tests, other scanners).
+    pub fn with_scanner(mut self, scanner: Arc<dyn Scanner>) -> Self {
+        self.scanner = Some(scanner);
+        self
+    }
+
+    /// Hand visitors' files out from `[media] user_content_url`, with
+    /// links signed by `key`.
+    pub fn with_user_content_key(mut self, key: [u8; 32]) -> Self {
+        self.uc_key = Some(Arc::new(key));
+        self
+    }
+
+    /// The user-content origin and its link key, when both are set.
+    pub fn user_content(&self) -> Option<(&str, &[u8; 32])> {
+        Some((
+            self.cfg.user_content_url.as_deref()?.trim_end_matches('/'),
+            self.uc_key.as_deref()?,
+        ))
+    }
+
+    /// A short-lived link to private file `m` on the user-content origin.
+    pub fn user_content_link(&self, m: &Media) -> Option<String> {
+        let (url, key) = self.user_content()?;
+        let now = Timestamp::now().unix();
+        Some(format!(
+            "{url}{}{}/{}?{}",
+            engine_core::usercontent::PREFIX,
+            m.id,
+            m.file_name(),
+            engine_core::usercontent::sign(key, m.id, now)
+        ))
+    }
+
+    pub fn scans(&self) -> bool {
+        self.scanner.is_some()
     }
 
     /// Also keep public files in `storage` (the `s3` feature's bucket).
@@ -304,6 +389,35 @@ impl MediaStore {
                 "the description is longer than 500 characters".into(),
             ));
         }
+        // The scan sees the bytes as sent, before anything decodes them.
+        // An editor's upload is refused unless proven clean; a visitor's
+        // (private) one is stored but held until a scan or a moderator
+        // clears it.
+        let (quarantine, scan_note) = match &self.scanner {
+            None if up.private => (Some(Quarantine::Unscanned), String::new()),
+            None => (None, String::new()),
+            Some(sc) => match sc.scan(up.bytes).await {
+                Ok(Verdict::Clean) => (None, "clean".to_string()),
+                Ok(Verdict::Infected(sig)) => {
+                    eprintln!("media: upload refused by the malware scan: {sig}");
+                    return Err(MediaError::Refused(
+                        "the file was refused by the malware scan".into(),
+                    ));
+                }
+                Err(e) if up.private => {
+                    eprintln!("media: scan failed, upload held: {e}");
+                    let note: String = e.chars().take(300).collect();
+                    (Some(Quarantine::ScanFailed), note)
+                }
+                Err(e) => {
+                    eprintln!("media: scan failed, upload refused: {e}");
+                    return Err(MediaError::Refused(
+                        "the malware scan could not check the file; try again in a few minutes"
+                            .into(),
+                    ));
+                }
+            },
+        };
         let bytes = up.bytes.to_vec();
         let cfg = self.cfg.clone();
         // Decoding and resizing is heavy: a background thread (lower
@@ -336,6 +450,8 @@ impl MediaStore {
             .bind(up.private)
             .bind(up.uploaded_by)
             .bind(Timestamp::now())
+            .bind(quarantine.map(Quarantine::as_str))
+            .bind(scan_note.as_str())
             .scalar(&mut tx)
             .await?;
         let probe = Media {
@@ -355,6 +471,8 @@ impl MediaStore {
             version: 1,
             created_at: String::new(),
             updated_at: String::new(),
+            quarantine,
+            scan_note: String::new(),
         };
         let folder = self.folder(&probe);
         let written = write_files(&folder, &probe, &p).await;
@@ -410,6 +528,27 @@ impl MediaStore {
     }
 
     /// Change the description of a file read at `expected` version.
+    /// Files held in quarantine, newest first.
+    pub async fn quarantined(&self, limit: i64) -> anyhow::Result<Vec<Media>> {
+        let rows: Vec<Row> = sql::QUARANTINED.bind(limit).fetch_all(&self.db).await?;
+        Ok(rows.into_iter().map(Media::from).collect())
+    }
+
+    pub async fn quarantined_count(&self) -> anyhow::Result<i64> {
+        Ok(sql::QUARANTINED_COUNT.q().scalar(&self.db).await?)
+    }
+
+    /// A moderator releases a held file. `false` if it was not held.
+    pub async fn release(&self, id: i64, by: Option<i64>) -> anyhow::Result<bool> {
+        let v: Option<i32> = sql::RELEASE
+            .bind(id)
+            .bind(by)
+            .bind(Timestamp::now())
+            .scalar_opt(&self.db)
+            .await?;
+        Ok(v.is_some())
+    }
+
     pub async fn set_alt(&self, id: i64, expected: i32, alt: &str) -> Result<Media, MediaError> {
         let alt = alt.trim();
         if alt.chars().count() > 500 {
