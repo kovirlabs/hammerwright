@@ -72,7 +72,7 @@ if [ ! -f "$TOOLS/node_modules/@axe-core/playwright/package.json" ] ||
     "playwright@$PLAYWRIGHT_VERSION" "@axe-core/playwright@$AXE_PLAYWRIGHT_VERSION" >/dev/null
 fi
 (cd "$TOOLS" && npx --no-install playwright install --only-shell chromium >/dev/null)
-cp scripts/a11y/axe-check.mjs "$TOOLS/axe-check.mjs"
+cp scripts/a11y/axe-check.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 # Only the tools (for scripts/check-editor.sh and check-caching.sh in CI).
 if [ "${HAMMERWRIGHT_A11Y_INSTALL_ONLY:-}" = 1 ]; then
   echo "== Playwright and Chromium are installed in $TOOLS"
@@ -145,7 +145,17 @@ check_site() {
       ;;
     *) unset ENGINE_DATABASE_URL ;;
   esac
-  # The admin crawl signs in by password (DECISIONS.md, "Passkeys and the
+  # The admin crawl signs in with a passkey (Chromium's virtual
+  # authenticator, scripts/a11y/passkey.mjs): passkeys need a host name, not
+  # 127.0.0.1, so the server's public address is localhost on this port.
+  if [ "$kind" = db+admin ]; then
+    ENGINE_PUBLIC_URL="http://localhost:$PORT"
+    export ENGINE_PUBLIC_URL
+  else
+    unset ENGINE_PUBLIC_URL
+  fi
+  # One passkey is enough for the check's administrator: turn off the
+  # two-passkey rule for this copy (DECISIONS.md, "Passkeys and the
   # first-administrator setup link").
   if [ "$kind" = db+admin ]; then no_admin_passkeys "$site/site.toml"; fi
   "$E" build --site "$site" >/dev/null
@@ -174,10 +184,14 @@ check_site() {
 
   if [ "$kind" = db+admin ]; then
     echo "== $name admin (signed in)"
-    A11Y_PASSWORD="a11y check password, long enough"
-    export A11Y_PASSWORD
-    printf '%s' "$A11Y_PASSWORD" |
-      "$E" user create --site "$site" --email a11y@example.org --name "A11y Check" --password-stdin >/dev/null
+    # No password: `user create` prints a setup link, which the first
+    # signed-in run below opens to add a passkey; it saves the passkey in
+    # $site/a11y.passkey for the later runs.
+    SETUP=$("$E" user create --site "$site" --email a11y@example.org --name "A11y Check" |
+      sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1)
+    [ -n "$SETUP" ] || fail "$name: no setup link for the administrator"
+    SETUP="http://localhost:$PORT$SETUP"
+    rm -f "$site/a11y.passkey"
     printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/search/?q=iron\n' > "$site/admin-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then
@@ -192,7 +206,7 @@ check_site() {
     echo /admin/control/ >> "$site/admin-paths.txt"
     LINK=$("$E" admin break-glass --site "$site" 2>/dev/null | head -1)
     # The link names the site's public address: the same path here.
-    LINK="http://127.0.0.1:$PORT/admin/control/${LINK#*/admin/control/}"
+    LINK="http://localhost:$PORT/admin/control/${LINK#*/admin/control/}"
     # The contrib set's pages (DECISIONS.md, "Contrib set and SEO"): the
     # redirects manager, imports, a list filtered from its URL, editing in
     # place, an item's permissions; and the answers to posts (a bulk
@@ -211,8 +225,8 @@ check_site() {
       POSTS=""
     fi
     # shellcheck disable=SC2086
-    node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-paths.txt" \
-      --login a11y@example.org --password-env A11Y_PASSWORD --control-link "$LINK" \
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
+      --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" --control-link "$LINK" \
       --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
@@ -225,8 +239,8 @@ check_site() {
         "/admin/content/article/?l=$lang" "/admin/content/article/1/?l=$lang" \
         "/admin/content/article/1/revisions/?l=$lang" "/account/profile/?l=$lang" \
         "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
-      node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-$lang-paths.txt" \
-        --login a11y@example.org --password-env A11Y_PASSWORD --expect-lang "$lang" \
+      node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-$lang-paths.txt" \
+        --login a11y@example.org --passkey "$site/a11y.passkey" --expect-lang "$lang" \
         --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
       "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
     done

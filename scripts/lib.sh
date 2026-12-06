@@ -163,7 +163,7 @@ drop_check_dbs() {
   CHECK_DBS=""
 }
 
-# A site copy whose checks sign an administrator in with a password: turn
+# A site copy whose checks sign an administrator in with one passkey: turn
 # off the two-passkey rule (`[auth] admin_passkeys = 0`) for that copy only.
 # The engine's default stays 2; the e2e harness does the same (DECISIONS.md,
 # "Passkeys and the first-administrator setup link"). Adds the key under the

@@ -3,14 +3,14 @@
 // (installed by the script into its tools folder).
 //
 //   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
-//        [--login email --password-env VAR] [--control-link URL]
+//        [--login email --passkey FILE [--setup-link URL]] [--control-link URL]
 //        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
 // A and AA. `--crawl` follows
 // same-origin links under that prefix from the paths given (signed in
-// first with `--login`). `--save` writes each page's server HTML (as
+// first with `--login`, by passkey: passkey.mjs). `--save` writes each page's server HTML (as
 // fetched, before scripts) under that folder, for TagCheck.
 // `--control-link` signs in to the control room with a break-glass link
 // (`engine admin break-glass`) after `--login`. Exit code 1 when axe
@@ -23,6 +23,7 @@ import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { passkeySignIn } from "./passkey.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (name) => {
@@ -32,7 +33,8 @@ const opt = (name) => {
 const base = opt("--base");
 const pathsFile = opt("--paths");
 const login = opt("--login");
-const passwordEnv = opt("--password-env");
+const passkeyFile = opt("--passkey");
+const setupLink = opt("--setup-link");
 const crawl = opt("--crawl");
 const controlLink = opt("--control-link");
 const save = opt("--save");
@@ -62,16 +64,12 @@ const context = await browser.newContext();
 let failures = 0;
 
 if (login) {
-  const page = await context.newPage();
-  await page.goto(new URL("/account/login/", base).href);
-  await page.fill('form[action="/account/login/"] input[name="email"]', login);
-  await page.fill('form[action="/account/login/"] input[name="password"]', process.env[passwordEnv] ?? "");
-  await Promise.all([page.waitForLoadState("load"), page.click('form[action="/account/login/"] button[type="submit"]')]);
-  if (new URL(page.url()).pathname.startsWith("/account/login/")) {
-    console.error(`axe-check: could not sign in as ${login}`);
+  try {
+    await passkeySignIn(context, base, { setupLink, keyFile: passkeyFile, label: login });
+  } catch (e) {
+    console.error(`axe-check: ${e.message}`);
     process.exit(2);
   }
-  await page.close();
 }
 
 if (controlLink) {
