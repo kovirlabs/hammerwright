@@ -452,7 +452,13 @@ async fn profile_page(
     notice: Option<String>,
     errors: BTreeMap<String, String>,
 ) -> Response {
-    let (secret, uri, qr) = if s.user.totp_enabled || !a.auth().totp_available() {
+    // Passwords and TOTP: only while the policy is on, never for
+    // privileged accounts (D012).
+    let passwords = match a.auth().may_use_password(&s.user).await {
+        Ok(v) => v,
+        Err(e) => return a.error(s, e),
+    };
+    let (secret, uri, qr) = if !passwords || s.user.totp_enabled || !a.auth().totp_available() {
         (None, None, None)
     } else {
         let secret = totp::new_secret();
@@ -468,7 +474,7 @@ async fn profile_page(
             account => s.user, notice, errors, totp_secret => secret, totp_uri => uri,
             totp_qr => qr, totp_available => a.auth().totp_available(),
             totp_key_env => engine_auth::sitekey::KEY_ENV,
-            totp_required => a.auth().config().require_totp_for_admins && s.access.is_admin(),
+            passwords,
         },
     )
 }
@@ -552,6 +558,14 @@ pub(crate) async fn enable_totp(
         Ok(s) => s,
         Err(r) => return *r,
     };
+    if !matches!(a.auth().may_use_totp(&s.user).await, Ok(true)) {
+        return a.message(
+            &s,
+            StatusCode::FORBIDDEN,
+            "Not changed",
+            "Two-factor codes are off on this site: they follow the password policy.",
+        );
+    }
     let secret = form.get("secret").unwrap_or("");
     if engine_auth::secret::base32_decode(secret).is_none_or(|k| k.len() < 16) {
         return a.message(

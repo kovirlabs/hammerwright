@@ -2,9 +2,10 @@
 {% block main %}
 <h1>{{ t("create-account") }}</h1>
 {% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
-<form method="post" action="/account/register/">
+<form id="register" method="post" action="/account/register/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ next }}">
+<p>{{ t("register-passkey-intro") }}</p>
 <p>
 <label for="name">{{ t("your-name") }}</label>
 <input id="name" name="name" autocomplete="name" maxlength="100" value="{{ name }}"{% if errors.name %} aria-invalid="true" aria-describedby="name-error"{% endif %}>
@@ -15,19 +16,36 @@
 <input id="email" name="email" type="email" autocomplete="email" required value="{{ email }}"{% if errors.email %} aria-invalid="true" aria-describedby="email-error"{% endif %}>
 {% if errors.email %}<small id="email-error" role="alert"><strong>{{ t("email-address") }} {{ errors.email }}.</strong></small>{% endif %}
 </p>
-{% if passwords %}
-<p>
-<label for="password">{{ t("password") }}</label>
-<input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="password-help{% if errors.password %} password-error{% endif %}"{% if errors.password %} aria-invalid="true"{% endif %}>
-<small id="password-help">{{ t("password-length-help") }}</small>
-{% if errors.password %}<small id="password-error" role="alert"><strong>{{ t("password") }} {{ errors.password }}.</strong></small>{% endif %}
-</p>
-{% endif %}
 <p hidden>
 <label for="website">{{ t("leave-empty") }}</label>
 <input id="website" name="website" tabindex="-1" autocomplete="off">
 </p>
-<p><button type="submit">{{ t("create-account-button") }}</button></p>
+<p><button type="submit" name="method" value="passkey"{% if verify %} aria-describedby="passkey-email"{% endif %}>{{ t("register-passkey-button") }}</button></p>
+{% if verify %}<p id="passkey-email"><small>{{ t("register-passkey-email") }}</small></p>{% endif %}
 </form>
+{% if oidc %}
+<section aria-labelledby="sso-heading">
+<h2 id="sso-heading">{{ t("register-providers") }}</h2>
+{% for p in oidc %}
+<form method="post" action="/account/oidc/{{ p.name }}/start/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<p><button type="submit">{{ t("sign-in-with", provider=p.label) }}</button></p>
+</form>
+{% endfor %}
+</section>
+{% endif %}
+{% if passwords %}
+<section aria-labelledby="password-heading">
+<h2 id="password-heading">{{ t("register-password-heading") }}</h2>
+<p>
+<label for="password">{{ t("password") }}</label>
+<input id="password" name="password" form="register" type="password" autocomplete="new-password" minlength="12" aria-describedby="password-help{% if errors.password %} password-error{% endif %}"{% if errors.password %} aria-invalid="true"{% endif %}>
+<small id="password-help">{{ t("password-length-help") }}</small>
+{% if errors.password %}<small id="password-error" role="alert"><strong>{{ t("password") }} {{ errors.password }}.</strong></small>{% endif %}
+</p>
+<p><button type="submit" form="register" name="method" value="password">{{ t("register-password-button") }}</button></p>
+</section>
+{% endif %}
 <p>{{ t("have-account") }} <a href="/account/login/">{{ t("sign-in") }}</a></p>
 {% endblock %}

@@ -397,13 +397,15 @@ impl Auth {
     }
 
     /// The session stage after a password or emailed sign-in: two-factor
-    /// accounts still owe their code.
-    pub fn first_stage(user: &crate::User) -> Stage {
-        if user.totp_enabled {
+    /// accounts still owe their code while the password policy is on and
+    /// the account is not privileged (D012; a stored secret is otherwise
+    /// kept but not asked for).
+    pub async fn first_stage(&self, user: &crate::User) -> anyhow::Result<Stage> {
+        Ok(if user.totp_enabled && self.may_use_totp(user).await? {
             Stage::Totp
         } else {
             Stage::Full
-        }
+        })
     }
 }
 

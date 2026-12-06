@@ -2,10 +2,10 @@
 //! the admin's router source (so a route added later is covered without
 //! touching this test), filled with sample parameters, and each one must
 //! refuse: (a) no session, (b) a signed-in member without admin access,
-//! (c) an administrator who has not turned on TOTP while
-//! `require_totp_for_admins` is set (profile pages excepted, that is where
-//! they enrol), and (d) a state-changing request (POST/PUT) without the
-//! CSRF token, from an administrator who is otherwise allowed.
+//! and (d) a state-changing request (POST/PUT) without the CSRF token, from
+//! an administrator who is otherwise allowed. ((c), the retired
+//! `require_totp_for_admins`, went with D012: administrators never use
+//! TOTP.)
 //!
 //! Needs the `cms` features (`--all-features`) and ENGINE_TEST_DATABASE_URL.
 
@@ -231,39 +231,6 @@ fn scenario(db: &str) {
                     r.body
                 );
             }
-        }
-    }
-
-    // (c) administrators must enrol in TOTP first.
-    let cfg = site.join("site.toml");
-    let text = std::fs::read_to_string(&cfg).unwrap().replace(
-        "require_totp_for_admins = false",
-        "require_totp_for_admins = true",
-    );
-    assert!(text.contains("require_totp_for_admins = true"));
-    std::fs::write(&cfg, text).unwrap();
-    let (_server, port) = serve(db, &site, &dir.path().join("serve2.log"), &[]);
-    let mut admin = Browser::new(port);
-    assert_eq!(admin.sign_in("admin@example.org").status, 303);
-    for (m, p) in routes
-        .iter()
-        .filter(|(_, p)| !p.starts_with("/admin/profile/"))
-    {
-        let r = send(&mut admin, m, p, None);
-        assert!(
-            refused(&r),
-            "{m} {p} by an admin without TOTP: {}",
-            r.status
-        );
-        if r.status == 303 {
-            assert!(
-                r.location().contains("totp-required") || m != "GET",
-                "{m} {p}: {}",
-                r.location()
-            );
-        }
-        if p.starts_with("/admin/api/") {
-            assert!(r.body.contains("totp_required"), "{m} {p}: {}", r.body);
         }
     }
 }

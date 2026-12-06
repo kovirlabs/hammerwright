@@ -122,7 +122,6 @@ pub(crate) enum Denied {
     /// The session could not be read: the database is unavailable.
     Unavailable,
     NoAdminAccess(Box<Session>),
-    TotpRequired,
     /// An administrator with fewer passkeys than `[auth] admin_passkeys`.
     PasskeysRequired,
     /// An administrator with the passkeys but no confirmed backup (D008):
@@ -349,9 +348,6 @@ impl Admin {
                 "No access",
                 "Your account has no rights in the admin. Ask an administrator for a role.",
             ))),
-            Err(Denied::TotpRequired) => {
-                Err(Box::new(see_other("/admin/profile/?notice=totp-required")))
-            }
             Err(Denied::PasskeysRequired) => Err(Box::new(see_other("/account/passkeys/"))),
             Err(Denied::BackupRequired) => {
                 let next = uri
@@ -369,10 +365,7 @@ impl Admin {
     }
 
     /// The one admin gate, shared by the HTML admin and its JSON endpoints:
-    /// a session, admin access (`can_use_admin`), and, when
-    /// `require_totp_for_admins` is on, an administrator enrolled in TOTP
-    /// (only the profile pages, where they enrol, are open before that),
-    /// and an administrator with the passkeys `[auth] admin_passkeys`
+    /// a session, admin access (`can_use_admin`), and an administrator with the passkeys `[auth] admin_passkeys`
     /// asks for (they add them under `/account/passkeys/`) and a confirmed
     /// backup (D008, the step at `/account/backup/`).
     /// Per-type and per-field rights are checked by each handler on top.
@@ -391,13 +384,6 @@ impl Admin {
         };
         if !s.access.can_use_admin() {
             return Err(Denied::NoAdminAccess(Box::new(s)));
-        }
-        if self.auth().config().require_totp_for_admins
-            && s.access.is_admin()
-            && !s.user.totp_enabled
-            && !path.starts_with("/admin/profile/")
-        {
-            return Err(Denied::TotpRequired);
         }
         // Every privileged role (developers too) needs the passkey rule;
         // the backup step is for administrators (D008, D012).
@@ -447,7 +433,7 @@ impl Admin {
                 taxonomy => a.can_manage_taxonomy() && reg.vocabularies().next().is_some(),
                 users => a.can_manage_users(),
                 roles => a.can_manage_users() && cfg!(feature = "roles"),
-                security => a.is_super_admin(),
+                security => a.is_admin(),
                 forms => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 media => self.has_media() && a.can_manage_media(),

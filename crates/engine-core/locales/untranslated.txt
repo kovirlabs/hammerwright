@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 865
+[ar] 874
 account-profile
 add-passkey
 add-to-cart
@@ -239,7 +239,6 @@ admin-notice-submitted
 admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
-admin-notice-totp-required
 admin-notice-withdrawn
 admin-number
 admin-off-two-factor-sign-in-is-not
@@ -269,12 +268,17 @@ admin-passwords
 admin-passwords-acknowledge
 admin-passwords-are-off
 admin-passwords-are-on
+admin-passwords-host-forbids
 admin-passwords-never-privileged
+admin-passwords-passkey-hint
+admin-passwords-phrase
 admin-pdfs
 admin-preview
 admin-preview-draft
 admin-previous-page
 admin-private-a-form-attachment-only
+admin-profile-passkeys-link
+admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish
@@ -298,7 +302,6 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
-admin-required-for-administrators-of-this
 admin-result
 admin-retry
 admin-review
@@ -793,6 +796,12 @@ recovery-intro
 recovery-invalid
 recovery-sign-in
 register-limited
+register-passkey-button
+register-passkey-email
+register-passkey-intro
+register-password-button
+register-password-heading
+register-providers
 related
 remove
 remove-passkey
@@ -869,7 +878,7 @@ your-name
 your-orders
 your-profile
 
-[es] 605
+[es] 614
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1055,7 +1064,6 @@ admin-notice-submission-deleted
 admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
-admin-notice-totp-required
 admin-number
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
@@ -1082,9 +1090,14 @@ admin-passwords
 admin-passwords-acknowledge
 admin-passwords-are-off
 admin-passwords-are-on
+admin-passwords-host-forbids
 admin-passwords-never-privileged
+admin-passwords-passkey-hint
+admin-passwords-phrase
 admin-pdfs
 admin-private-a-form-attachment-only
+admin-profile-passkeys-link
+admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
@@ -1102,7 +1115,6 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
-admin-required-for-administrators-of-this
 admin-result
 admin-retry
 admin-review-history
@@ -1449,6 +1461,12 @@ recovery-codes-once
 recovery-intro
 recovery-invalid
 recovery-sign-in
+register-passkey-button
+register-passkey-email
+register-passkey-intro
+register-password-button
+register-password-heading
+register-providers
 remove-passkey
 setup-intro
 setup-link
@@ -1476,7 +1494,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 605
+[fr] 614
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1662,7 +1680,6 @@ admin-notice-submission-deleted
 admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
-admin-notice-totp-required
 admin-number
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
@@ -1689,9 +1706,14 @@ admin-passwords
 admin-passwords-acknowledge
 admin-passwords-are-off
 admin-passwords-are-on
+admin-passwords-host-forbids
 admin-passwords-never-privileged
+admin-passwords-passkey-hint
+admin-passwords-phrase
 admin-pdfs
 admin-private-a-form-attachment-only
+admin-profile-passkeys-link
+admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
@@ -1709,7 +1731,6 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
-admin-required-for-administrators-of-this
 admin-result
 admin-retry
 admin-review-history
@@ -2056,6 +2077,12 @@ recovery-codes-once
 recovery-intro
 recovery-invalid
 recovery-sign-in
+register-passkey-button
+register-passkey-email
+register-passkey-intro
+register-password-button
+register-password-heading
+register-providers
 remove-passkey
 setup-intro
 setup-link
@@ -2083,7 +2110,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 605
+[pt] 614
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2269,7 +2296,6 @@ admin-notice-submission-deleted
 admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
-admin-notice-totp-required
 admin-number
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
@@ -2296,9 +2322,14 @@ admin-passwords
 admin-passwords-acknowledge
 admin-passwords-are-off
 admin-passwords-are-on
+admin-passwords-host-forbids
 admin-passwords-never-privileged
+admin-passwords-passkey-hint
+admin-passwords-phrase
 admin-pdfs
 admin-private-a-form-attachment-only
+admin-profile-passkeys-link
+admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
@@ -2316,7 +2347,6 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
-admin-required-for-administrators-of-this
 admin-result
 admin-retry
 admin-review-history
@@ -2663,6 +2693,12 @@ recovery-codes-once
 recovery-intro
 recovery-invalid
 recovery-sign-in
+register-passkey-button
+register-passkey-email
+register-passkey-intro
+register-password-button
+register-password-heading
+register-providers
 remove-passkey
 setup-intro
 setup-link
@@ -2690,7 +2726,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 605
+[zh-Hans] 614
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2876,7 +2912,6 @@ admin-notice-submission-deleted
 admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
-admin-notice-totp-required
 admin-number
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
@@ -2903,9 +2938,14 @@ admin-passwords
 admin-passwords-acknowledge
 admin-passwords-are-off
 admin-passwords-are-on
+admin-passwords-host-forbids
 admin-passwords-never-privileged
+admin-passwords-passkey-hint
+admin-passwords-phrase
 admin-pdfs
 admin-private-a-form-attachment-only
+admin-profile-passkeys-link
+admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
@@ -2923,7 +2963,6 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
-admin-required-for-administrators-of-this
 admin-result
 admin-retry
 admin-review-history
@@ -3270,6 +3309,12 @@ recovery-codes-once
 recovery-intro
 recovery-invalid
 recovery-sign-in
+register-passkey-button
+register-passkey-email
+register-passkey-intro
+register-password-button
+register-password-heading
+register-providers
 remove-passkey
 setup-intro
 setup-link

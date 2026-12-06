@@ -741,17 +741,23 @@ fn scenario(db: &str) {
         303
     );
 
-    // --- Two-factor sign-in ------------------------------------------------------
+    // --- Two-factor sign-in: never for administrators (D012) ----------------------
     let prof = admin.get("/admin/profile/");
-    let secret = hidden(&prof.body, "secret");
+    assert!(!prof.body.contains("name=\"secret\""), "{}", prof.body);
+    assert!(
+        !prof.body.contains("/admin/profile/password/"),
+        "{}",
+        prof.body
+    );
+    let secret = engine_auth::totp::new_secret();
     let code = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step()).unwrap();
     let r = admin.post(
         "/admin/profile/totp/",
         &[("_csrf", &acsrf), ("secret", &secret), ("code", &code)],
     );
-    assert_eq!(r.status, 303, "{}", r.body);
-    // A passkey sign-in is a full session, also with two-factor on (the
-    // device checked its owner); administrators have no password step.
+    assert_eq!(r.status, 403, "{}", r.body);
+    // A passkey sign-in is a full session; administrators have no password
+    // or TOTP step.
     let mut second = Browser::new(port);
     let r = second.sign_in("admin@example.org");
     assert_eq!(r.status, 303);

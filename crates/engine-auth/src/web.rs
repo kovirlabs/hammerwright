@@ -535,7 +535,7 @@ async fn login_post(
     };
     match result {
         LoginResult::Ok(user) => {
-            begin_session(&web, &client, &user, explicit_next.is_none(), next, false).await
+            begin_session(&web, &client, &user, explicit_next.is_none(), next).await
         }
         LoginResult::Invalid => {
             login_form(
@@ -598,7 +598,6 @@ pub(crate) async fn begin_session(
     user: &crate::User,
     default_next: bool,
     mut next: String,
-    emailed: bool,
 ) -> Response {
     if default_next
         && next.starts_with("/admin/")
@@ -606,7 +605,10 @@ pub(crate) async fn begin_session(
     {
         next = "/".into();
     }
-    let stage = Auth::first_stage(user);
+    let stage = match web.auth.first_stage(user).await {
+        Ok(st) => st,
+        Err(e) => return server_error(web, e),
+    };
     let ip = web.auth.client_ip(client);
     let token = match web
         .auth
@@ -616,9 +618,9 @@ pub(crate) async fn begin_session(
         Ok(t) => t,
         Err(e) => return server_error(web, e),
     };
-    // Signed in by emailed code without a passkey yet: suggest one first,
-    // a page they may skip (D009).
-    if emailed && user.passkeys == 0 {
+    // Signed in by password or emailed code without a passkey yet:
+    // suggest one first, a page they may skip (D005, D009, D012).
+    if user.passkeys == 0 {
         next = format!("/account/passkey-prompt/?next={}", url_encode(&next));
     }
     let to = if stage == Stage::Totp {
@@ -872,14 +874,19 @@ async fn register_form(
         Ok(v) => v,
         Err(e) => return server_error(web, e),
     };
-    with_cookies(
-        web.ui.page(
-            status,
-            "engine/register.html",
-            context! { title => "create-account", csrf, next, name, email, error, errors, passwords },
-        ),
-        set,
-    )
+    // Passkey first, then the sign-in providers, then (policy on) a
+    // password: the page's order (D012).
+    let oidc = sso_buttons(&web.auth);
+    let verify = web.auth.config().verify_email;
+    let r = web.ui.page(
+        status,
+        "engine/register.html",
+        context! {
+            title => "create-account", csrf, next, name, email, error, errors, passwords,
+            oidc, verify,
+        },
+    );
+    with_cookies(allow_sso_form_action(&web.auth, r), set)
 }
 
 async fn register_page(
@@ -938,7 +945,11 @@ async fn register_post(
         .await;
     }
     let ip = web.auth.client_ip(&client);
-    let password = form.get("password").unwrap_or("");
+    // The passkey button comes first and is the form's default; the
+    // password button names itself.
+    let password =
+        (form.get("method") == Some("password")).then(|| form.get("password").unwrap_or(""));
+    let passkey = password.is_none();
     match web
         .auth
         .register(&email, &name, password, ip.as_deref())
@@ -951,11 +962,16 @@ async fn register_post(
                 title => "check-email",
                 message => format!(
                     "We sent a link to {} to confirm the address. Follow it to finish \
-                     creating your account, then sign in.",
+                     creating your account.",
                     user.email
                 ),
             },
         ),
+        // No address to confirm: straight on to adding the passkey.
+        Ok(user) if passkey => match web.auth.setup_path(user.id).await {
+            Ok(path) => see_other(&path),
+            Err(e) => server_error(&web, e),
+        },
         Ok(user) => {
             let token = match web
                 .auth
@@ -965,7 +981,9 @@ async fn register_post(
                 Ok(t) => t,
                 Err(e) => return server_error(&web, e),
             };
-            with_cookies(see_other(&next), [web.auth.session_cookie(&token)])
+            // A password account: suggest a passkey (a prompt, not a block).
+            let to = format!("/account/passkey-prompt/?next={}", url_encode(&next));
+            with_cookies(see_other(&to), [web.auth.session_cookie(&token)])
         }
         Err(AuthError::Invalid(errs)) => {
             register_form(
@@ -1005,9 +1023,19 @@ async fn profile_view(
     notice: Option<&str>,
     errors: BTreeMap<String, String>,
 ) -> Response {
-    // Two-factor sign-in for every account (members too): a fresh key is
-    // offered until it is turned on.
-    let (secret, uri, qr) = if s.user.totp_enabled || !web.auth.totp_available() {
+    // The change-password form and two-factor codes: only for accounts
+    // that may use a password (the policy is on, the account is not
+    // privileged; TOTP follows the same switch, D012). A fresh key is
+    // offered until TOTP is turned on.
+    let has_password = match web.auth.has_password(s.user.id).await {
+        Ok(v) => v,
+        Err(e) => return server_error(web, e),
+    };
+    let passwords = match web.auth.may_use_password(&s.user).await {
+        Ok(v) => v && has_password,
+        Err(e) => return server_error(web, e),
+    };
+    let (secret, uri, qr) = if !passwords || s.user.totp_enabled || !web.auth.totp_available() {
         (None, None, None)
     } else {
         let secret = crate::totp::new_secret();
@@ -1017,15 +1045,6 @@ async fn profile_view(
     };
     let sso = match sso_view(&web.auth, s.user.id).await {
         Ok(v) => v,
-        Err(e) => return server_error(web, e),
-    };
-    let has_password = match web.auth.has_password(s.user.id).await {
-        Ok(v) => v,
-        Err(e) => return server_error(web, e),
-    };
-    // The change-password form: only for accounts that may use one.
-    let passwords = match web.auth.may_use_password(&s.user).await {
-        Ok(v) => v && has_password,
         Err(e) => return server_error(web, e),
     };
     let (locale, time_zone) = match web.auth.preferences(s.user.id).await {
@@ -1297,6 +1316,20 @@ async fn profile_post(
             }
         }
         Some("totp_on") => {
+            if !matches!(web.auth.may_use_totp(&s.user).await, Ok(true)) {
+                return profile_view(
+                    &web,
+                    &s,
+                    StatusCode::FORBIDDEN,
+                    &next,
+                    None,
+                    fail(
+                        "code",
+                        "cannot be used: two-factor codes are off on this site",
+                    ),
+                )
+                .await;
+            }
             let secret = form.get("secret").unwrap_or("");
             if crate::secret::base32_decode(secret).is_none_or(|k| k.len() < 16) {
                 return profile_view(

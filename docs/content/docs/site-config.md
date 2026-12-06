@@ -123,7 +123,7 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | --- | --- | --- |
 | `session_hours` | 12 | Sessions end this long after sign-in |
 | `idle_minutes` | 120 | ... or after this long without a request |
-| `require_totp_for_admins` | false | Administrators must turn on two-factor sign-in before using the admin |
+| `require_totp_for_admins` | false | Retired (D012): `true` is refused; administrators never use TOTP, which follows the password policy |
 | `public_url` | `[site] base_url` | Base of links in messages (password reset); `ENGINE_PUBLIC_URL` overrides `base_url` too |
 | `behind_proxy` | false | Take the client address for rate limits from `X-Forwarded-For` (only behind Caddy or nginx) |
 | `cookie_secure` | true | `Secure` cookies with the `__Host-` prefix. Leave on: browsers and curl accept them on `http://localhost` |

@@ -60,11 +60,6 @@ pub(crate) async fn gated(a: &Admin, headers: &HeaderMap) -> Result<engine_auth:
             "this account has no rights in the admin",
         ))),
         Err(Denied::Unavailable) => Err(Box::new(server_error(engine_db::health::unavailable()))),
-        Err(Denied::TotpRequired) => Err(Box::new(error(
-            StatusCode::FORBIDDEN,
-            "totp_required",
-            "administrators must turn on two-step sign-in first",
-        ))),
         Err(Denied::PasskeysRequired) => Err(Box::new(error(
             StatusCode::FORBIDDEN,
             "passkeys_required",

@@ -1,7 +1,12 @@
-//! `/admin/security/`: the site's sign-in policy (administrators only).
-//! Passwords are off by default; turning them on shows the disclosure,
-//! which the administrator must acknowledge, and is written to the audit
-//! log (see `engine_auth::policy`).
+//! `/admin/security/`: the site's sign-in policy (the site's administrators
+//! and super-admins; the publish re-check, super-admins only).
+//! Passwords + TOTP are one switch, off by default (D012). Turning it on
+//! takes, in one POST: the disclosure acknowledged, the confirmation phrase
+//! typed (the site's domain) and a fresh passkey assertion (a new `confirm`
+//! challenge, not the session's earlier check). Turning it off takes
+//! nothing more. Both are written to the audit log in the same
+//! transaction (see `engine_auth::policy`). When the host file forbids
+//! passwords the switch is shown read-only and refused.
 
 use std::collections::BTreeMap;
 
@@ -21,10 +26,9 @@ pub(crate) struct NoticeQ {
     notice: Option<String>,
 }
 
-/// The "super-admin" of the owner's policy: administrator rights until
-/// the role set has its own.
+/// The site's administrators and super-admins (D012).
 fn allowed(a: &Admin, s: &Session) -> Result<(), Box<Response>> {
-    if s.access.is_super_admin() {
+    if s.access.is_admin() {
         Ok(())
     } else {
         Err(Box::new(a.forbidden(s, "change the sign-in policy")))
@@ -46,12 +50,19 @@ async fn view(
         Ok(m) => m,
         Err(e) => return a.error(s, e),
     };
+    let phrase = match a.auth().confirmation_phrase() {
+        Ok(p) => p,
+        Err(e) => return a.error(s, e),
+    };
     a.page(
         status,
         "admin/security.html",
         a.base(s, "Sign-in security"),
         context! {
             passwords => policy.on,
+            host_forbids => policy.host_forbids,
+            phrase,
+            super_admin => s.access.is_super_admin(),
             changed_by => policy.changed_by,
             changed_at => policy.changed_at.map(|t| t.to_string()),
             breached => a.auth().config().breached.as_ref().map(|l| l.entries()),
@@ -76,12 +87,14 @@ pub(crate) async fn page(
     view(&a, &s, StatusCode::OK, q.notice, BTreeMap::new()).await
 }
 
-/// `POST /admin/security/`: `passwords` = `on` (with `acknowledge`) or
-/// `off`.
+/// `POST /admin/security/`: `passwords` = `on` (with `acknowledge`,
+/// `phrase` and `credential`, a passkey's answer to a fresh `confirm`
+/// challenge) or `off`; or `recheck_minutes` (super-admins).
 pub(crate) async fn save(
     State(a): State<Admin>,
     headers: HeaderMap,
     uri: Uri,
+    client: engine_auth::web::Client,
     Form(form): Form<FormData>,
 ) -> Response {
     let s = match a.require_post(&headers, &uri, &form).await {
@@ -91,11 +104,14 @@ pub(crate) async fn save(
     if let Err(r) = allowed(&a, &s) {
         return *r;
     }
-    // A security change: always a fresh credential check (g2a).
-    if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
-        return r;
-    }
     if let Some(m) = form.get("recheck_minutes") {
+        if !s.access.is_super_admin() {
+            return a.forbidden(&s, "change the publish re-check");
+        }
+        // A security change: always a fresh credential check (g2a).
+        if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
+            return r;
+        }
         let minutes = m.trim().parse::<i64>().unwrap_or(0);
         return match a
             .auth()
@@ -117,12 +133,23 @@ pub(crate) async fn save(
         };
     }
     let on = form.get("passwords") == Some("on");
-    let acknowledged = form.get("acknowledge") == Some("yes");
-    match a
-        .auth()
-        .set_passwords(on, acknowledged, &Admin::actor(&s, &headers))
-        .await
-    {
+    let actor = Admin::actor(&s, &headers);
+    let res = if on {
+        // The ceremony carries its own fresh passkey check (D012).
+        let turn = engine_auth::policy::TurnOn {
+            acknowledged: form.get("acknowledge") == Some("yes"),
+            phrase: form.get("phrase").unwrap_or(""),
+            credential: form.get("credential").unwrap_or(""),
+        };
+        let ip = a.auth().client_ip(&client);
+        a.auth()
+            .turn_passwords_on(&s, turn, ip.as_deref(), &actor)
+            .await
+    } else {
+        // Off: the safer side, no ceremony.
+        a.auth().set_passwords(false, false, &actor).await
+    };
+    match res {
         Ok(()) => see_other(&format!(
             "/admin/security/?notice={}",
             if on { "passwords-on" } else { "passwords-off" }

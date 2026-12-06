@@ -317,7 +317,7 @@ impl Auth {
         &self,
         email: &str,
         name: &str,
-        password: &str,
+        password: Option<&str>,
         ip: Option<&str>,
     ) -> Result<User, AuthError> {
         if self.config().registration != crate::Registration::Open {
@@ -333,23 +333,36 @@ impl Auth {
             return Err(AuthError::Limited);
         }
         let roles = self.config().default_roles.clone();
-        // With passwords off the account signs in by passkey, provider or
-        // emailed code; the address is confirmed by the welcome link.
-        let password = if self.passwords_on().await? {
-            if password.is_empty() {
+        // `None`: a passkey sign-up (D012, always offered first): the
+        // account gets no password and adds its passkey through a setup
+        // link, which the welcome message carries when the address must be
+        // confirmed (opening it confirms the address). A password only
+        // while the policy is on.
+        if let Some(p) = password {
+            if !self.passwords_on().await? {
+                return Err(AuthError::invalid(
+                    "password",
+                    "cannot be used on this site",
+                ));
+            }
+            if p.is_empty() {
                 return Err(AuthError::invalid("password", "is required"));
             }
-            Some(password)
-        } else {
-            None
-        };
+        }
         let verify = self.config().verify_email;
         let user = self
             .create_account(email, name, password, &roles, !verify)
             .await?;
         let data = if verify {
-            let link = self.verification_link(user.id).await?;
-            serde_json::json!({ "verify_link": link, "valid_hours": VERIFY_HOURS })
+            let (link, hours) = if password.is_some() {
+                (self.verification_link(user.id).await?, VERIFY_HOURS)
+            } else {
+                (
+                    self.setup_link(user.id).await?,
+                    crate::passkeys::SETUP_MINUTES / 60,
+                )
+            };
+            serde_json::json!({ "verify_link": link, "valid_hours": hours })
         } else {
             serde_json::json!({})
         };
@@ -791,6 +804,16 @@ impl Auth {
         secret_b32: &str,
         code: &str,
     ) -> anyhow::Result<bool> {
+        // TOTP follows the password policy and is never for privileged
+        // accounts (D012); the pages hide the form, this is the backstop.
+        let Some(user) = self.user(user_id).await? else {
+            return Ok(false);
+        };
+        if !self.may_use_totp(&user).await? {
+            anyhow::bail!(
+                "two-factor codes are off on this site (they follow the password policy)"
+            );
+        }
         let Some(key) = &self.config().site_key else {
             anyhow::bail!(
                 "two-factor sign-in needs a site key to encrypt its secrets: set {} (32+ random \

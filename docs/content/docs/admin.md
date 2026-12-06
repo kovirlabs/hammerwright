@@ -27,12 +27,32 @@ Then run `engine serve` and open `/admin/`.
 ## Signing in
 
 `/account/login/` offers a passkey, the site's sign-in providers and an
-emailed code. **Passwords are off by default.** An administrator can turn
-them on at `/admin/security/` (or `engine user passwords on --accept-risk`
-in the host shell): the page shows a disclosure that must be
-acknowledged, and the change is written to the [audit log](#audit-log-and-webhooks).
-Accounts with administrator rights never sign in with a password, whatever
-the setting; they use a passkey or a recovery code. With passwords on,
+emailed code. **Passwords and two-factor codes (TOTP) are one policy, off
+by default.** The site's administrators (or a super-admin) can turn it on
+at `/admin/security/`, in one step: acknowledge the disclosure, type the
+confirmation phrase (the site's domain) and confirm with one of their
+passkeys (a fresh check, not the session's). Turning it off needs none of
+that. Both are written to the [audit log](#audit-log-and-webhooks); the
+host shell can also use `engine user passwords on --accept-risk`. The
+hosting admin can forbid passwords for every site on the host with
+`[auth] passwords = "forbid"` in `/etc/hammerwright/host.toml`: the switch
+is then shown read-only and refused, and a site is never looser than its
+host. Super-admins, administrators and developers never sign in with a
+password or a two-factor code, whatever the setting; they use a passkey or
+a recovery code, and so does the [control room](/docs/control-room/).
+
+`/account/register/` (with `[auth] registration = "open"`) always leads
+with a passkey and the site's sign-in providers; with passwords on, a
+password is offered after them. A passkey sign-up goes straight to adding
+the passkey, or, when the address must be confirmed, the welcome email
+carries the link that does (valid one hour). Accounts signed in with a
+password or an emailed code and no passkey yet are offered one first (a
+page they may skip).
+
+A known limit: a person who uses the same password on two sites can be
+caught on the second when the first leaks. The breached-password list and
+the sign-in limits below reduce it; sites with passwords off are immune.
+With passwords on,
 they are hashed with Argon2id and need at least 12 characters (length,
 not symbols, makes them strong). Sessions are stored in the database; the browser only holds a
 random token in a cookie that is `Secure`, `HttpOnly`, `SameSite=Lax` and
@@ -95,21 +115,23 @@ not the admin, after signing in.
 
 ### Two-factor sign-in
 
-Every account can turn on two-factor sign-in: people with admin access on
-their admin profile page (`/admin/profile/`), members on the site's
-`/account/profile/` page (or the `profile_form` component). Scan the QR code (drawn by the server; the secret
+While passwords are on, every account that may use one (not super-admins,
+administrators or developers) can turn on two-factor sign-in: editors and
+contributors on their admin profile page (`/admin/profile/`), members on
+the site's `/account/profile/` page (or the `profile_form` component). With
+passwords off, enrolment is hidden and sign-in asks for no code; stored
+secrets are kept for when the policy comes back on. Scan the QR code (drawn by the server; the secret
 goes to no one else) or type the key into an authenticator app, and enter
 the code it shows. From then on, signing in also asks for the current code;
-codes cannot be reused. `[auth] require_totp_for_admins = true` makes it
-compulsory for administrators. A lost device: `engine user totp-off --email
+codes cannot be reused. (`[auth] require_totp_for_admins` is retired:
+`true` is a config error, since administrators never use TOTP.) A lost device: `engine user totp-off --email
 ...` or the account's admin page.
 
 Two-factor secrets are stored encrypted (ChaCha20-Poly1305) with a site key
 that is not in the database: set `ENGINE_SECRET_KEY` to 32 or more random
 characters (`openssl rand -base64 48`), or point `[auth] secret_key_file` at
 a file holding it. Without a key, two-factor sign-in cannot be turned on
-(the profile page says so), `require_totp_for_admins` is refused, and
-`engine serve` will not start while any account uses it. Secrets stored by
+(the profile page says so), and `engine serve` will not start while any account uses it. Secrets stored by
 0.3 are encrypted the first time the server starts with a key. Keep the key
 with your other secrets: losing it means turning two-factor sign-in off and
 on again for every account.

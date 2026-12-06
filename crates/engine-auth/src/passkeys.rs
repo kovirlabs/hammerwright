@@ -624,6 +624,16 @@ impl Auth {
     /// `user_id` and signs in: how the first administrator gets in, with no
     /// password ever typed.
     pub async fn setup_link(&self, user_id: i64) -> anyhow::Result<String> {
+        Ok(format!(
+            "{}{}",
+            self.public_url(),
+            self.setup_path(user_id).await?
+        ))
+    }
+
+    /// [`Self::setup_link`] without the site's address: where a passkey
+    /// sign-up goes on when the address needs no confirming.
+    pub async fn setup_path(&self, user_id: i64) -> anyhow::Result<String> {
         let token = secret::token();
         let now = Timestamp::now();
         sql::INSERT_SETUP_LINK
@@ -633,10 +643,7 @@ impl Auth {
             .bind(now.plus_minutes(SETUP_MINUTES))
             .execute(self.db())
             .await?;
-        Ok(format!(
-            "{}/account/setup/?token={token}",
-            self.public_url()
-        ))
+        Ok(format!("/account/setup/?token={token}"))
     }
 
     /// The account of a valid, unused setup link.

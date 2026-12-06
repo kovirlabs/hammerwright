@@ -2,6 +2,7 @@
 {% block content %}
 <h1>{{ t("your-profile") }}</h1>
 <p>{{ account.email }}{% if account.name %} ({{ account.name }}){% endif %}</p>
+{% if passwords %}
 <section aria-labelledby="pw-heading">
 <h2 id="pw-heading">{{ t("change-your-password") }}</h2>
 <form method="post" action="/admin/profile/password/">
@@ -41,7 +42,6 @@
 {% elif not totp_available %}
 <p>{{ t("admin-off-two-factor-sign-in-is-not") }} <code>{{ totp_key_env }}</code> {{ t("admin-32-or-more-random-characters-or") }} <code>{{ t("admin-auth-secret-key-file") }}</code> {{ t("admin-and-restarts-the-server") }}</p>
 {% else %}
-{% if totp_required %}<p role="alert"><strong>{{ t("admin-required-for-administrators-of-this") }}</strong></p>{% endif %}
 <p>{{ t("totp-off-text") }}</p>
 {% if totp_qr %}<figure>{{ totp_qr }}<figcaption>{{ t("totp-qr-caption") }}</figcaption></figure>{% endif %}
 <p>{{ t("totp-key") }} <code>{{ totp_secret }}</code></p>
@@ -58,4 +58,7 @@
 </form>
 {% endif %}
 </section>
+{% else %}
+<p>{{ t("admin-profile-passkeys-only") }} <a href="/account/passkeys/">{{ t("admin-profile-passkeys-link") }}</a></p>
+{% endif %}
 {% endblock %}

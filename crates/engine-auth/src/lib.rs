@@ -25,7 +25,6 @@
 //! idle_minutes = 120          # sign out after this long without a request
 //! behind_proxy = false        # trust X-Forwarded-For (only behind Caddy/nginx)
 //! public_url = "https://example.org"   # for links in messages
-//! require_totp_for_admins = false
 //! admin_passkeys = 1         # passkeys an administrator must have, plus a backup (0: no rule)
 //! breached_passwords = "/var/lib/hammerwright/breached.bin"  # refuse listed passwords
 //! cookie_secure = true        # false only for plain-http development off localhost
@@ -136,10 +135,16 @@ pub struct AuthConfig {
     /// base_url`, else the address `engine serve` listens on.
     #[serde(default)]
     pub public_url: Option<String>,
-    /// Accounts with administrator rights must turn on two-factor sign-in
-    /// before they can use the admin.
+    /// Retired (D012): privileged accounts never use TOTP, which follows
+    /// the password policy. `false` is still accepted so older `site.toml`
+    /// files load; `true` is a config error.
     #[serde(default)]
     pub require_totp_for_admins: bool,
+    /// Set from the host file (`[auth] passwords = "forbid"`, see
+    /// `engine_core::host`), never from `site.toml`: no password or TOTP
+    /// on this site, whatever its own policy says (D012).
+    #[serde(skip)]
+    pub host_forbids_passwords: bool,
     /// Passkeys an account with administrator rights must have registered
     /// before it can use the admin, plus a confirmed backup (one passkey
     /// more, or a recovery code set confirmed by typing one code back), so
@@ -278,13 +283,14 @@ impl AuthConfig {
                 .map_err(|e| anyhow::anyhow!("[auth] breached_passwords: {e:#}"))?;
             cfg.breached = Some(Arc::new(list));
         }
-        if cfg.require_totp_for_admins && cfg.site_key.is_none() {
+        if cfg.require_totp_for_admins {
             anyhow::bail!(
-                "[auth] require_totp_for_admins needs a site key to encrypt two-factor secrets: \
-                 set {} (32+ random characters) or [auth] secret_key_file",
-                sitekey::KEY_ENV
+                "[auth] require_totp_for_admins is retired: administrators sign in with a \
+                 passkey only, and two-factor codes follow the site's password policy \
+                 (DECISIONS.md D012); remove the line"
             );
         }
+        cfg.host_forbids_passwords = engine_core::host::passwords_forbidden()?;
         Ok(cfg)
     }
 

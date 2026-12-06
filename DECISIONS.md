@@ -6457,3 +6457,64 @@ organisation, a second lock behind the engine's checks.
   second credential (R15 rec; needs a CLI round-trip, kept for later);
   TOTP as a second credential (privileged roles never use TOTP, D012);
   letting privileged accounts keep content rights (R14: no content).
+
+### Passwords + TOTP as one site policy with a step-up switch; passkey or provider first at sign-up (D012) (v0.9, 2026-12-06)
+
+- **Context:** job g1c rework after g2a, from D012 (issue #24 and the
+  owner's revision: the switch stays at the site's `/admin/security/`, not
+  the control room; the host always wins). Refines "Passwords off by
+  default" above.
+- **Decision:**
+  - *One switch:* the `engine_auth_policy.passwords` row now governs TOTP
+    too. `Auth::may_use_totp` = `may_use_password` (policy on, account not
+    privileged). Off: no TOTP enrolment on `/account/profile/` or
+    `/admin/profile/` (forms hidden, POSTs refused; `enable_totp` refuses
+    as the backstop) and no TOTP step at sign-in (`Auth::first_stage` is
+    async and reads the policy). Stored secrets stay, unused; `totp-off`
+    and `engine user totp-off` still work.
+  - *Switch ceremony:* `/admin/security/` is for `is_admin()` (the site's
+    administrators and super-admins); the publish re-check form stays
+    super-admin only. Turning on is one POST (`policy::TurnOn`,
+    `Auth::turn_passwords_on`): the disclosure acknowledged, the phrase
+    typed (`confirmation_phrase()`: the passkey domain, the site's domain;
+    trimmed, case-insensitive) and `credential`, a passkey assertion
+    answering a new `confirm` challenge bound to the account
+    (`check_credential`). The session's own re-check does not count (the
+    5-minute `change_recheck` no longer guards this form: the assertion
+    is fresher). Phrase and acknowledgement are checked first, so a typo
+    does not spend the challenge. Off: no ceremony. Audit row in the same
+    transaction as before; disclosure version `2026-12-06` (now mentions
+    TOTP, developers and password reuse).
+  - *Host forbid:* `[auth] passwords = "forbid"` in the host file
+    (`engine_core::host::passwords_forbidden`, read in
+    `AuthConfig::from_site` into `host_forbids_passwords`, never from
+    `site.toml`). `passwords_on()` is then false without a query, the
+    switch is shown read-only, and `set_passwords(true)` (admin and
+    `engine user passwords on`) is refused.
+  - *Sign-up:* `register.html` leads with name, email and "Create account
+    with a passkey" (the form's default button), then the providers, then
+    (policy on) the password with its own `method=password` button
+    (`form=` attribute, one set of fields). `Auth::register` takes
+    `Option<&str>`: `None` is a passkey sign-up. It reuses the setup-link
+    flow (`webauthn` registration, `finish_setup` confirms the address):
+    with `verify_email` the welcome mail carries the setup link (1 hour)
+    instead of the verify link; without, the page redirects to it
+    (`Auth::setup_path`).
+  - *Nudge:* every password or emailed-code sign-in of an account without
+    a passkey, and a password sign-up, goes through
+    `/account/passkey-prompt/` first (skippable).
+  - *Privileged:* unchanged and tested per role: super-admin, admin and
+    developer get no password and no TOTP whatever the policy; the
+    control room stays passkey-only. `require_totp_for_admins` is retired:
+    `false` still loads, `true` is a config error; the admin gate's TOTP
+    step and `Denied::TotpRequired` are gone.
+  - *Known limit (documented in the admin guide):* a password reused on
+    two sites can be caught on the second when the first leaks. The
+    breached list and sign-in limits reduce it; sites with passwords off
+    are immune.
+- **Rejected:** a separate TOTP switch (D012: one policy); moving the
+  switch to the control room (replaced by the owner's revision); checking
+  the phrase against `[site] base_url` (the passkey domain is what the
+  ceremony proves anyway, and they match on real sites); a passkey
+  sign-up that registers the passkey before the address is confirmed
+  (anyone could then squat an address).

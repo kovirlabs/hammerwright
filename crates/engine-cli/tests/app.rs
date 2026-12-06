@@ -50,7 +50,7 @@ async fn small_app_runs_logins_a_form_and_an_emailed_receipt() {
     // TOTP secrets are stored encrypted.
     let stored = engine_db::testing::query_text(
         &t.db,
-        &format!("SELECT totp_secret FROM engine_users WHERE email = '{admin_email}'"),
+        "SELECT totp_secret FROM engine_users WHERE totp_secret IS NOT NULL LIMIT 1",
     )
     .await
     .unwrap();
@@ -189,6 +189,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             ("next", "/me/"),
             ("name", "Ann Example"),
             ("email", &ann),
+            ("method", "password"),
             ("password", ANN_PW),
             ("website", ""),
         ],
@@ -254,7 +255,8 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
-    assert_eq!(r.location(), "/me/");
+    // No passkey yet: a prompt first, which the member may skip (D012).
+    assert_eq!(r.location(), "/account/passkey-prompt/?next=/me/");
     let me = a.get("/me/");
     assert_eq!(me.status, 200);
     assert!(
@@ -281,11 +283,16 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
-    assert_eq!(
-        r.location(),
-        "/me/",
-        "members land on the site, not the admin"
+    // A password sign-in without a passkey: a prompt first (not a block),
+    // then on to the site, not the admin.
+    assert!(
+        r.location().starts_with("/account/passkey-prompt/?next=") && r.location().contains("me"),
+        "{}",
+        r.location()
     );
+    let prompt = a.get(r.location());
+    assert_eq!(prompt.status, 200, "{}", prompt.body);
+    assert!(prompt.body.contains("/me/"), "{}", prompt.body);
     assert_eq!(a.get("/admin/").status, 403, "no admin rights");
 
     // --- Two-factor sign-in for a member (no admin rights), on the site's
@@ -612,6 +619,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             ("next", "/status/"),
             ("name", "Bob Other"),
             ("email", &bob),
+            ("method", "password"),
             ("password", BOB_PW),
             ("website", ""),
         ],
@@ -977,9 +985,35 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         "{decided:?}"
     );
 
-    // --- TOTP for the admin: a QR code, then secrets stored encrypted
-    // (checked after the scenario).
+    // --- No TOTP for the admin, ever (D012): no form, and the POST is
+    // refused.
     let prof = admin.get("/admin/profile/");
+    assert!(!prof.body.contains("name=\"secret\""), "{}", prof.body);
+    let secret = engine_auth::totp::new_secret();
+    let code = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step()).unwrap();
+    let r = admin.post(
+        "/admin/profile/totp/",
+        &[
+            ("_csrf", &csrf(&prof)),
+            ("secret", &secret),
+            ("code", &code),
+        ],
+    );
+    assert_eq!(r.status, 403, "{}", r.body);
+    // The member turns TOTP on again: a QR code, then the secret stored
+    // encrypted (checked after the scenario).
+    let mut a = Browser::new(port);
+    let page = a.get("/login/");
+    let r = a.post(
+        "/account/login/",
+        &[
+            ("_csrf", &csrf(&page)),
+            ("email", &ann),
+            ("password", "a brand new password"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let prof = a.get("/account/profile/");
     assert!(
         prof.body.contains("<svg role=\"img\" aria-label=\"QR code"),
         "{}",
@@ -987,10 +1021,11 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     );
     let secret = hidden(&prof.body, "secret");
     let code = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step()).unwrap();
-    let r = admin.post(
-        "/admin/profile/totp/",
+    let r = a.post(
+        "/account/profile/",
         &[
             ("_csrf", &csrf(&prof)),
+            ("action", "totp_on"),
             ("secret", &secret),
             ("code", &code),
         ],

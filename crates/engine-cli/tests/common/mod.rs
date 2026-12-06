@@ -420,6 +420,29 @@ impl Browser {
         r
     }
 
+    /// A fresh passkey assertion from `email`'s software passkey (enrolled
+    /// by [`Self::sign_in`]) answering a `confirm` challenge: a step-up
+    /// check such as turning passwords on. `csrf`: the session's token.
+    #[allow(dead_code)]
+    pub fn confirm(&mut self, email: &str, csrf: &str) -> String {
+        let origin = format!("http://localhost:{}", self.port);
+        let id = (self.port, email.to_string());
+        let mut key = KEYS
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .expect("sign in with `sign_in` first");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", csrf), ("purpose", "confirm")],
+        );
+        assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let credential = key.get(&opts, &origin);
+        KEYS.lock().unwrap().insert(id, key);
+        credential
+    }
+
     /// Register a software passkey for `email` through a setup link.
     fn enrol(&mut self, email: &str) -> SoftKey {
         let (db, site) = SITES
