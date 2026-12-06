@@ -26,10 +26,14 @@ use std::sync::Arc;
 
 use super::plural::{Category, Operands};
 
-/// One piece of a pattern.
+/// One piece of a pattern. Kept small (40 bytes): every catalogue holds
+/// about a thousand of them for the life of the process, so the rare
+/// select expression keeps its parts behind pointers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seg {
-    Text(Box<str>),
+    /// Text; shared with [`Entry::simple`] when it is a message's whole
+    /// value.
+    Text(Arc<str>),
     /// A variable: `{ $name }`.
     Var(Box<str>),
     /// A message (`term: false`) or term reference, maybe of an attribute.
@@ -39,8 +43,8 @@ pub enum Seg {
         attr: Option<Box<str>>,
     },
     Select {
-        selector: Selector,
-        variants: Vec<(Key, Pattern)>,
+        selector: Box<Selector>,
+        variants: Box<[(Key, Pattern)]>,
         default: usize,
     },
 }
@@ -64,14 +68,25 @@ pub enum Key {
 pub type Pattern = Vec<Seg>;
 
 /// A message or term: its value and attributes. A message whose value is
-/// plain text keeps it ready to hand out (`simple`).
+/// plain text hands it out as it is ([`Entry::simple`]). Small (48 bytes):
+/// a catalogue's map holds one per message, with room for an eighth more.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub value: Option<Pattern>,
-    pub attrs: Vec<(Box<str>, Pattern)>,
-    pub simple: Option<Arc<str>>,
+    pub attrs: Box<[(Box<str>, Pattern)]>,
     /// The line it starts on (for reports).
-    pub line: usize,
+    pub line: u32,
+}
+
+impl Entry {
+    /// The value's text when it is plain text (no placeables): handed out
+    /// without formatting, shared, not copied.
+    pub fn simple(&self) -> Option<&Arc<str>> {
+        match self.value.as_deref() {
+            Some([Seg::Text(t)]) => Some(t),
+            _ => None,
+        }
+    }
 }
 
 /// A parsed file: messages and terms by id.
@@ -267,19 +282,13 @@ fn entry(lines: &[&str], line_no: usize) -> Result<(bool, String, Entry), String
     if term && value.is_none() {
         return Err(format!("the term `{full_id}` needs a value"));
     }
-    out_attrs.shrink_to_fit();
-    let simple = match value.as_deref() {
-        Some([Seg::Text(t)]) => Some(Arc::from(&**t)),
-        _ => None,
-    };
     Ok((
         term,
         id.to_string(),
         Entry {
             value,
-            attrs: out_attrs,
-            simple,
-            line: line_no,
+            attrs: out_attrs.into_boxed_slice(),
+            line: u32::try_from(line_no).unwrap_or(u32::MAX),
         },
     ))
 }
@@ -482,8 +491,8 @@ impl P<'_> {
             self.skip_ws();
             self.expect(b'}')?;
             return Ok(Seg::Select {
-                selector,
-                variants,
+                selector: Box::new(selector),
+                variants: variants.into_boxed_slice(),
                 default,
             });
         }
@@ -774,7 +783,7 @@ pub fn variables(p: &[Seg], out: &mut Vec<String>) {
             Seg::Select {
                 selector, variants, ..
             } => {
-                if let Selector::Var(v) = selector {
+                if let Selector::Var(v) = &**selector {
                     out.push(v.to_string());
                 }
                 for (_, p) in variants {
@@ -873,10 +882,38 @@ it = { -brand.gender ->
             "Hello, Ada! and Sign in to Hammerwright"
         );
         assert_eq!(fmt(&res, "it", &[], "en"), "It works");
-        assert_eq!(res.messages["login"].simple.as_deref(), Some("Sign in"));
-        assert!(res.messages["hello"].simple.is_none());
+        assert_eq!(
+            res.messages["login"].simple().map(|t| &**t),
+            Some("Sign in")
+        );
+        assert!(res.messages["hello"].simple().is_none());
         // A missing variable shows its name, as Fluent does.
         assert_eq!(fmt(&res, "hello", &[], "en"), "Hello, {$name}!");
+    }
+
+    /// The parsed catalogues stay for the life of the process (English is
+    /// read at the first engine page), so their pieces stay small: the
+    /// idle memory budget (scripts/check-memory.sh) has little headroom.
+    /// A plain-text message's text is held once, by its value.
+    #[test]
+    fn parsed_catalogues_stay_compact() {
+        assert!(
+            std::mem::size_of::<Seg>() <= 40,
+            "{}",
+            std::mem::size_of::<Seg>()
+        );
+        assert!(
+            std::mem::size_of::<Entry>() <= 48,
+            "{}",
+            std::mem::size_of::<Entry>()
+        );
+        let (res, _) = parse("login = Sign in\n");
+        let e = &res.messages["login"];
+        let Some([Seg::Text(t)]) = e.value.as_deref() else {
+            panic!("plain text value");
+        };
+        assert!(Arc::ptr_eq(t, e.simple().expect("simple")));
+        assert_eq!(Arc::strong_count(t), 1);
     }
 
     #[test]

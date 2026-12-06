@@ -2536,6 +2536,28 @@ below is one of them.
   host's PostgreSQL needs `max_connections` above 100 for 20 sites.
 - **Guard:** `scripts/check-memory.sh` fails above 28,672 KiB (the
   measurement plus 18 %), run by the `memory-budget` job in host.yml.
+- **g1c over the budget (2026-12-06, medic).** host.yml read 28,180 KiB
+  (anon 5,148) at 901c333, 28,472 (anon 5,148) at b634245 and 28,816
+  (anon 5,280) at c95977a. The file-backed part moves by about 300 KiB
+  between runs with the same anonymous memory; the real growth was the
+  anonymous +132 KiB. Cause: g1c took the English catalogue from 901 to
+  909 messages, past the 896 that fit a 1,024-bucket table (7/8 load), so
+  its map doubled to 2,048 buckets of 88 bytes (+88 KiB), plus the new
+  messages. Fix, no behaviour change: the parsed catalogue is compact.
+  A plain-text message holds its text once (`Seg::Text` is an `Arc<str>`,
+  and `Entry::simple()` hands that out instead of a second copy). The rare
+  select expression's parts sit behind pointers, so `Seg` is 40 bytes, not
+  72. Attributes are a boxed slice and the line a `u32`, so `Entry` is 48
+  bytes, not 72. A unit test holds those sizes. Parsing en.ftl now
+  allocates 285 KiB, not 409 KiB (counted with an allocator in a
+  throwaway test). On the factory host, three alternating runs each of the
+  c95977a binary and the fixed one gave anon 5,696 / 5,604 / 5,536 KiB
+  against 5,608 / 5,444 / 5,356 KiB (about −140 KiB). RSS was 30,180 /
+  28,992 / 30,120 KiB against 29,716 / 29,900 / 28,732 KiB. On this host
+  the file-backed pages run about 2.5 MB above the host.yml runner: 901c333
+  also read 31,132 and 31,092 KiB here, and c95977a 30,988 and 31,296 KiB.
+  So check-memory.sh can't pass on the factory host at any of these
+  commits. The budget was not raised; the next steps are the owner's call.
 
 ### Roadmap after v1.0: enterprise gaps as v1.1 to v1.6 (owner, 2026-11-27)
 - **Decided by the owner:** v1.0 ships first with no new features beyond
