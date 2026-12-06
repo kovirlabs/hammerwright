@@ -6386,3 +6386,27 @@ every read path, the purge command and the signed sync format come next.
   writes the adopt call into new migrations.
 - **Branch.** This work is stacked on the v0.9 stack (`v0.9-auth`), not on
   `main`, because the redirects table and organisations exist only there.
+
+### The sync record format (v0.1, 2026-12-06)
+
+`engine_db::sync_format` defines what a records row looks like between
+cells (D004); no network sync yet.
+
+- **Record:** table, `record_id`, `origin_cell`, `hlc`, `deleted`,
+  `owner`, `published`, the row's fields as JSON (`payload`) and
+  `payload_hash` (hex SHA-256 of the payload's canonical JSON: keys
+  sorted, no spaces, so the hash does not depend on `serde_json`'s map
+  order). A delete marker has no payload and no hash; sealing or opening
+  one with content fails, so a marker never carries what was deleted.
+- **Envelope:** `format` (1), the sending `cell`, the record and an
+  Ed25519 signature (ring, already in the tree) over the envelope's
+  canonical JSON without the signature. Opening refuses an unknown
+  format, a payload that doesn't match its hash and a signature that
+  doesn't match the cell's public key. Signing goes through a
+  `CellSigner` trait: where a cell keeps its key (D010's capsule store or
+  the site's key store) is not decided here, and the tests use a
+  throwaway in-memory key.
+- **Order:** last writer wins by `(hlc, origin_cell, record_id)`.
+- JSON, not a binary format: readable, the same in the API, and fast
+  enough for records of a few kilobytes. A later format version can
+  change that; `format` is checked first.

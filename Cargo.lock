@@ -906,6 +906,7 @@ dependencies = [
  "chrono",
  "engine-core",
  "futures-core",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",

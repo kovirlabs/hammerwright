@@ -20,6 +20,7 @@ pub mod scope;
 pub mod share;
 pub mod sleep;
 pub mod sql;
+pub mod sync_format;
 pub mod testing;
 mod time;
 
