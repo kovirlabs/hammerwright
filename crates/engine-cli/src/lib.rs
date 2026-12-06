@@ -84,6 +84,8 @@ mod db;
 mod dev;
 mod devtools;
 mod doctor;
+#[cfg(feature = "auth")]
+mod door;
 /// Seeds and fixtures: data a site declares, loaded into its database
 /// (`engine db seed`, `engine db fixtures load`, [`fixtures::FixtureDb`]
 /// in tests).
@@ -546,6 +548,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: user::UserCmd,
     },
+    /// The separate admin origin's black-hole door: `engine door enrol`
+    /// prints a one-time enrolment link (break-glass), `list`, `revoke`.
+    #[cfg(feature = "auth")]
+    Door {
+        #[command(subcommand)]
+        cmd: door::DoorCmd,
+    },
     /// The control room's levers from a shell on the host (works while
     /// the database is down): `engine control status`, `engine control
     /// mode files-only`, `engine control block 203.0.113.0/24`...
@@ -944,6 +953,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Rebuild { site, tags } => cms::rebuild(&site.site, &tags)?,
         #[cfg(feature = "auth")]
         Cmd::User { cmd } => user::user_cmd(cmd)?,
+        #[cfg(feature = "auth")]
+        Cmd::Door { cmd } => door::door_cmd(cmd)?,
         #[cfg(feature = "admin")]
         Cmd::Control {
             site,

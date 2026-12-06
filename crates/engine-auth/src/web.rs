@@ -440,7 +440,10 @@ pub fn router(web: Web) -> Router {
             get(|| async { see_other("/account/login/") }),
         )
         .route("/_engine/ui/{file}", get(asset));
-    let r = r.merge(passkey_web::routes()).merge(email_web::routes());
+    let r = r
+        .merge(passkey_web::routes())
+        .merge(email_web::routes())
+        .merge(crate::door::routes());
     #[cfg(feature = "organisations")]
     let r = r.merge(crate::orgs::web::routes());
     r.with_state(web)

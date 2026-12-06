@@ -29,6 +29,7 @@ pub mod content;
 pub mod control;
 pub mod defense;
 pub mod dev;
+pub mod door;
 pub mod features;
 #[cfg(feature = "request")]
 pub mod flash;

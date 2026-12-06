@@ -241,6 +241,21 @@ engine_db::statements! {
     USE_SETUP_LINK = "UPDATE engine_setup_links SET used_at = $2
         WHERE token_hash = $1 AND used_at IS NULL";
 
+    // ----- the black-hole door (door.rs) ------------------------------------------
+    INSERT_DOOR_LINK = "INSERT INTO engine_door_links
+            (id, next, via, created_by, created_at, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6)";
+    USE_DOOR_LINK = "UPDATE engine_door_links SET used_at = $2
+        WHERE id = $1 AND used_at IS NULL AND expires_at > $2
+        RETURNING next, via, created_by";
+    INSERT_DOOR_DEVICE = "INSERT INTO engine_door_devices (id, label, via, created_by, created_at)
+        VALUES ($1, $2, $3, $4, $5)";
+    LIVE_DOOR_DEVICES = "SELECT id FROM engine_door_devices WHERE revoked_at IS NULL";
+    DOOR_DEVICES = "SELECT id, label, via, created_by, created_at, revoked_at
+        FROM engine_door_devices ORDER BY created_at DESC";
+    REVOKE_DOOR_DEVICE = "UPDATE engine_door_devices SET revoked_at = $2, revoked_by = $3
+        WHERE id = $1 AND revoked_at IS NULL";
+
     // ----- holds and emailed sign-in (signin.rs) ---------------------------------
     INSERT_HOLD = "INSERT INTO engine_auth_holds (key, reason, created_at, until)
         SELECT $1, $2, $3, $4

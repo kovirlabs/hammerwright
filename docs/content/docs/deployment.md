@@ -164,6 +164,60 @@ and form rate limits see the client's address, and `ENGINE_PUBLIC_URL` (or
 an SMTP server, password-reset links are written to the engine's log; treat
 the log as secret.
 
+## A separate admin origin
+
+The admin can live on a name of its own, with its own cookies, and the
+public origin then refuses every `/admin` path with the site's ordinary
+404. This is the recommended set-up, and the default in the Ingotyard
+hosting templates; leaving `admin_url` unset keeps the admin on the public
+origin.
+
+```toml
+[auth]
+admin_url = "https://k7q2-desk.example.org"   # a non-obvious name
+door = true                                    # the default
+```
+
+The admin's host must be the public host or a name under it (passkeys are
+bound to the public host and work on both). Cookies are host-only
+(`__Host-`), so a session on one origin never reaches the other.
+
+**The black-hole door.** With `door = true` (it needs the site key,
+`ENGINE_SECRET_KEY`), the admin origin answers only devices that hold a
+door cookie. Anything else (no cookie, a forged or revoked one) gets the
+same answer as a host name the engine does not serve: `421`, no body, the
+same headers, through the same code path, with no database work. A wrong
+cookie or enrolment link puts the client on the closed world's reflex list
+(probe class `door`). A passkey is still needed behind the door. Devices
+are enrolled by a one-time link:
+
+* the first administrator's setup link (`engine user create`,
+  `engine user setup-link`) enrols the browser that opens it;
+* `engine door enrol --site .` prints a break-glass link in the host shell;
+* `engine door list` and `engine door revoke <id>` manage devices (other
+  engine processes see a revocation within a minute).
+
+For the door to be indistinguishable from nothing, the front door must send
+the admin's name, and every other name under the wildcard, to the engine
+with nothing in between: no file serving, and a wildcard certificate
+(DNS-01) with wildcard DNS so Certificate Transparency and DNS don't list
+the admin's name.
+
+```text
+example.org {
+	import hammerwright_site
+}
+*.example.org {
+	tls {
+		dns <provider> {env.DNS_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:4400
+}
+```
+
+Never rotate the admin's name to hide it: moving the door is not a defence
+the engine relies on.
+
 ## An app behind Caddy
 
 An `app` site is the same picture: Caddy serves the files `engine build` and
