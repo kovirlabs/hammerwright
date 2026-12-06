@@ -6371,8 +6371,8 @@ organisation, a second lock behind the engine's checks.
   runs when the code is asked for and again when the code or link is used
   (a passkey added or an admin role given in between wins). Without the
   `roles` feature every account is an administrator, so no emailed code.
-  After a sign-in by emailed code or password, an account without a
-  passkey first sees `/account/passkey-prompt/` (add one, or "Not now" to
+  After a sign-in by emailed code, an account without a passkey first
+  sees `/account/passkey-prompt/` (add one, or "Not now" to
   where it was going); `safe_next` allows that one account path. The
   redirect checks in `web.rs` (`begin_session`) and `oidc/web.rs` only
   choose `/` over `/admin/` for accounts without admin access; they need

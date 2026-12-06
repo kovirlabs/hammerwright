@@ -166,7 +166,7 @@ async fn finish(
 ) -> Response {
     let (status, error) = match r {
         LoginResult::Ok(user) => {
-            let r = begin_session(web, client, &user, default_next, next).await;
+            let r = begin_session(web, client, &user, default_next, next, true).await;
             // The emailed sign-in is used up: forget the browser's cookie.
             return with_cookies(r, [browser_cookie(web, "", 0)]);
         }

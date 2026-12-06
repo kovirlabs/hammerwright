@@ -428,8 +428,8 @@ async fn backup_post(
     }
 }
 
-/// `GET /account/passkey-prompt/?next=`: after a sign-in by emailed code
-/// (or password), a gentle suggestion to add a passkey; "Not now" goes
+/// `GET /account/passkey-prompt/?next=`: after a sign-in by emailed code,
+/// a gentle suggestion to add a passkey; "Not now" goes
 /// on to `next` (D009). Accounts with a passkey go straight on.
 async fn prompt_page(
     State(web): State<Web>,

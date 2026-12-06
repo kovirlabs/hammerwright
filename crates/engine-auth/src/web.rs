@@ -535,7 +535,7 @@ async fn login_post(
     };
     match result {
         LoginResult::Ok(user) => {
-            begin_session(&web, &client, &user, explicit_next.is_none(), next).await
+            begin_session(&web, &client, &user, explicit_next.is_none(), next, false).await
         }
         LoginResult::Invalid => {
             login_form(
@@ -598,6 +598,7 @@ pub(crate) async fn begin_session(
     user: &crate::User,
     default_next: bool,
     mut next: String,
+    emailed: bool,
 ) -> Response {
     if default_next
         && next.starts_with("/admin/")
@@ -615,8 +616,9 @@ pub(crate) async fn begin_session(
         Ok(t) => t,
         Err(e) => return server_error(web, e),
     };
-    // No passkey yet: suggest one first, a page they may skip (D009).
-    if user.passkeys == 0 {
+    // Signed in by emailed code without a passkey yet: suggest one first,
+    // a page they may skip (D009).
+    if emailed && user.passkeys == 0 {
         next = format!("/account/passkey-prompt/?next={}", url_encode(&next));
     }
     let to = if stage == Stage::Totp {
