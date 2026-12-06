@@ -26,7 +26,7 @@
 //! behind_proxy = false        # trust X-Forwarded-For (only behind Caddy/nginx)
 //! public_url = "https://example.org"   # for links in messages
 //! require_totp_for_admins = false
-//! admin_passkeys = 2         # passkeys an administrator must have (0: no rule)
+//! admin_passkeys = 1         # passkeys an administrator must have, plus a backup (0: no rule)
 //! breached_passwords = "/var/lib/hammerwright/breached.bin"  # refuse listed passwords
 //! cookie_secure = true        # false only for plain-http development off localhost
 //! secret_key_file = "/run/secrets/hammerwright_key"   # or ENGINE_SECRET_KEY
@@ -91,6 +91,7 @@ pub fn migrations() -> Vec<Migration> {
         "auth/0007_control_challenges",
         "0007_control_challenges.sql"
     ));
+    v.push(m!("auth/0008_recovery_backup", "0008_recovery_backup.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
@@ -135,9 +136,11 @@ pub struct AuthConfig {
     #[serde(default)]
     pub require_totp_for_admins: bool,
     /// Passkeys an account with administrator rights must have registered
-    /// (on different devices) before it can use the admin; 0 turns the
-    /// rule off. Two by default, so losing one device never locks the
-    /// site's administrators out.
+    /// before it can use the admin, plus a confirmed backup (one passkey
+    /// more, or a recovery code set confirmed by typing one code back), so
+    /// losing one device never locks the site's administrators out
+    /// (DECISIONS.md D008). One by default; 0 turns off both the rule and
+    /// the backup step.
     #[serde(default = "default_admin_passkeys")]
     pub admin_passkeys: i64,
     /// `Secure` cookies (and the `__Host-` prefix). Browsers and curl treat
@@ -203,7 +206,7 @@ fn default_registrations() -> i64 {
 }
 
 fn default_admin_passkeys() -> i64 {
-    2
+    1
 }
 fn default_session_hours() -> u32 {
     12

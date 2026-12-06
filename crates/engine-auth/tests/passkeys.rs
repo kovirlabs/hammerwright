@@ -92,9 +92,9 @@ async fn passkeys_recovery_codes_and_setup_links() {
         LoginResult::Invalid
     );
 
-    // One passkey is not enough for an administrator; the second one
-    // cannot be the same credential.
-    assert_eq!(auth.passkeys_required(true), 2);
+    // An administrator needs one passkey and a backup (tests/backup.rs);
+    // a second passkey cannot be the same credential.
+    assert_eq!(auth.passkeys_required(true), 1);
     assert_eq!(auth.passkeys_required(false), 0);
     let opts = auth.passkey_creation_options(&ada).await.unwrap();
     assert_eq!(
@@ -120,8 +120,9 @@ async fn passkeys_recovery_codes_and_setup_links() {
     let keys = auth.passkeys(ada.id).await.unwrap();
     assert_eq!(keys.len(), 2);
 
-    // Removal keeps the floor: two for an administrator, one for an
-    // account without a password; another account's key is not found.
+    // Removal keeps the floor: one and the backup passkey for an
+    // administrator without confirmed recovery codes, one for an account
+    // without a password; another account's key is not found.
     refused(auth.remove_passkey(&ada, true, k2.id).await);
     auth.remove_passkey(&ada, false, k2.id).await.unwrap();
     refused(auth.remove_passkey(&ada, false, keys[0].id).await);
@@ -170,8 +171,9 @@ async fn passkeys_recovery_codes_and_setup_links() {
         LoginResult::Invalid
     );
     assert_eq!(auth.recovery_codes_left(ada.id).await.unwrap(), 9);
-    // New codes replace the old ones.
-    auth.new_recovery_codes(ada.id).await.unwrap();
+    // New codes replace the old ones once one is typed back.
+    let new = auth.new_recovery_codes(ada.id).await.unwrap();
+    assert!(auth.confirm_recovery_code(ada.id, &new[0]).await.unwrap());
     assert_eq!(
         auth.recovery_login("ada@example.org", &codes[1], None)
             .await

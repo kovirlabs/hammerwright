@@ -1,0 +1,46 @@
+{% extends "engine/base.html" %}
+{% block head %}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
+{% block main %}
+<h1>{{ t("backup-title") }}</h1>
+{% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
+{% if due %}<p role="alert"><strong>{{ t("backup-required") }}</strong></p>{% endif %}
+<p>{{ t("backup-intro") }}</p>
+<h2>{{ t("backup-passkey") }}</h2>
+<p>{{ t("backup-passkey-hint") }}</p>
+<form method="post" action="/account/backup/" data-passkey="register">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="add">
+<input type="hidden" name="next" value="{{ next }}">
+<input type="hidden" name="credential" value="">
+<p>
+<label for="name">{{ t("passkey-name") }}</label>
+<input id="name" name="name" maxlength="60" autocomplete="off">
+</p>
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p><button type="submit">{{ t("backup-passkey") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+<h2>{{ t("backup-codes") }}</h2>
+<p>{{ t("backup-codes-hint") }}</p>
+<form method="post" action="/account/backup/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="codes">
+<input type="hidden" name="next" value="{{ next }}">
+<p><button type="submit">{{ t("backup-codes") }}</button></p>
+</form>
+{% if pending %}
+<h2>{{ t("backup-confirm") }}</h2>
+<p>{{ t("backup-confirm-old") }}</p>
+<form method="post" action="/account/backup/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="confirm">
+<input type="hidden" name="next" value="{{ next }}">
+<p>
+<label for="code">{{ t("backup-confirm-hint") }}</label>
+<input id="code" name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false">
+</p>
+<p><button type="submit">{{ t("backup-confirm-button") }}</button></p>
+</form>
+{% endif %}
+{% if not due %}<p><a href="{{ next }}">{{ t("backup-later") }}</a></p>{% endif %}
+{% endblock %}

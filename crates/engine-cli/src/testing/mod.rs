@@ -1740,6 +1740,7 @@ async fn content_item(
 
 /// Register the software passkeys `[auth] admin_passkeys` asks of
 /// `user` (none unless they are an administrator), and at least `min`,
+/// then confirm a recovery code set when the backup step is due (D008),
 /// so test accounts pass the admin's gate and sign in like real ones.
 #[cfg(feature = "auth")]
 async fn enrol_passkeys(
@@ -1766,6 +1767,16 @@ async fn enrol_passkeys(
             .unwrap_or_else(|e| panic!("passkey for {}: {e}", user.email));
         keys.push(key);
     }
+    let user = auth.user(user.id).await.expect("user").expect("user");
+    if !auth.backup_step_due(&user, access.is_admin()) {
+        return (user, keys);
+    }
+    let codes = auth.new_recovery_codes(user.id).await.expect("codes");
+    assert!(
+        auth.confirm_recovery_code(user.id, &codes[0])
+            .await
+            .expect("confirm")
+    );
     (auth.user(user.id).await.expect("user").expect("user"), keys)
 }
 

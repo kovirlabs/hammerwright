@@ -95,6 +95,10 @@ fn scenario(db: &str, mail: &Mailpit) {
             &ann,
             "--name",
             "Ann",
+            // An editor without a passkey may sign in by emailed code;
+            // administrators never may (D009).
+            "--role",
+            "editor",
             "--password-stdin",
         ],
         Some(&format!("{PW}\n")),

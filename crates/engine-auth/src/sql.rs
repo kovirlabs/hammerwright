@@ -8,12 +8,18 @@ engine_db::statements! {
     // ----- accounts ------------------------------------------------------------
     USER_BY_ID = "SELECT id, email, name, active, totp_secret, version, created_at,
             last_login_at, email_verified_at,
-            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys,
+            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = engine_users.id
+                AND NOT r.pending AND r.confirmed_at IS NOT NULL AND r.used_at IS NULL)
+                AS backup_codes
         FROM engine_users WHERE id = $1";
     USER_ID_BY_EMAIL = "SELECT id FROM engine_users WHERE email = $1";
     USERS = "SELECT id, email, name, active, totp_secret, version, created_at,
             last_login_at, email_verified_at,
-            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys,
+            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = engine_users.id
+                AND NOT r.pending AND r.confirmed_at IS NOT NULL AND r.used_at IS NULL)
+                AS backup_codes
         FROM engine_users ORDER BY email";
     USER_COUNT = "SELECT count(*) FROM engine_users";
     ACTIVE_COUNT = "SELECT count(*) FROM engine_users WHERE active";
@@ -175,14 +181,26 @@ engine_db::statements! {
         WHERE p.credential_id = $1";
     USE_PASSKEY = "UPDATE engine_passkeys SET sign_count = $3, last_used_at = $4
         WHERE id = $1 AND sign_count = $2";
-    DELETE_RECOVERY_CODES = "DELETE FROM engine_recovery_codes WHERE user_id = $1";
-    INSERT_RECOVERY_CODE = "INSERT INTO engine_recovery_codes (code_hash, user_id, created_at)
-        VALUES ($1, $2, $3)";
+    DELETE_PENDING_CODES = "DELETE FROM engine_recovery_codes WHERE user_id = $1 AND pending";
+    // A new set goes live at once only when no live code is left.
+    INSERT_RECOVERY_CODE = "INSERT INTO engine_recovery_codes (code_hash, user_id, created_at, pending)
+        VALUES ($1, $2, $3, $4)";
     RECOVERY_CODES_LEFT = "SELECT count(*) FROM engine_recovery_codes
-        WHERE user_id = $1 AND used_at IS NULL";
+        WHERE user_id = $1 AND NOT pending AND used_at IS NULL";
+    PENDING_CODES = "SELECT count(*) FROM engine_recovery_codes
+        WHERE user_id = $1 AND pending";
+    // Typing one code back: does not use it. `pending` of the matched code.
+    MATCH_RECOVERY_CODE = "SELECT pending FROM engine_recovery_codes
+        WHERE code_hash = $1 AND user_id = $2 AND used_at IS NULL";
+    DELETE_LIVE_CODES = "DELETE FROM engine_recovery_codes WHERE user_id = $1 AND NOT pending";
+    PROMOTE_PENDING_CODES = "UPDATE engine_recovery_codes SET pending = false
+        WHERE user_id = $1 AND pending";
+    CONFIRM_RECOVERY_CODES = "UPDATE engine_recovery_codes SET confirmed_at = $2
+        WHERE user_id = $1 AND NOT pending AND confirmed_at IS NULL";
     USE_RECOVERY_CODE = "UPDATE engine_recovery_codes r SET used_at = $3
         FROM engine_users u
-        WHERE r.code_hash = $1 AND r.user_id = u.id AND u.email = $2 AND r.used_at IS NULL
+        WHERE r.code_hash = $1 AND r.user_id = u.id AND u.email = $2
+          AND r.used_at IS NULL AND NOT r.pending
         RETURNING u.id";
     INSERT_SETUP_LINK = "INSERT INTO engine_setup_links (token_hash, user_id, created_at, expires_at)
         VALUES ($1, $2, $3, $4)";

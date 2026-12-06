@@ -188,7 +188,7 @@ check_site() {
     [ -n "$SETUP" ] || fail "$name: no setup link for the administrator"
     SETUP="http://localhost:$PORT$SETUP"
     rm -f "$site/a11y.passkey"
-    printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/backup/\n/search/?q=iron\n' > "$site/admin-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/admin-paths.txt"

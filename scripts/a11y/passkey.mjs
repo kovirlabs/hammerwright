@@ -12,12 +12,12 @@
 // secure context and a host name (not an IP address) as relying party:
 // `base` is http://localhost:PORT, the server's ENGINE_PUBLIC_URL.
 //
-// The admin passkey rule stays on (`[auth] admin_passkeys`, default 2;
-// DECISIONS.md, D014): after the setup link the account opens /admin/, and
-// while the admin gate sends it to /account/passkeys/ it registers one more
-// passkey on the same virtual authenticator, as a real administrator would.
-// TODO(job 079, D008): finish the backup step there too (recovery codes
-// shown, one typed back) once the setup workflow asks for it.
+// The admin passkey rule stays on (`[auth] admin_passkeys`, default 1;
+// DECISIONS.md, D014): after the setup link the account opens /admin/.
+// While the admin gate sends it to /account/passkeys/ it registers one more
+// passkey on the same virtual authenticator; while it sends it to the
+// backup step (/account/backup/, D008) it saves recovery codes and types
+// one back, as a real administrator would.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -55,24 +55,32 @@ export async function passkeySignIn(context, base, { setupLink, keyFile, label =
     await page.goto(setupLink);
     await page.fill('form[data-passkey="setup"] input[name="name"]', "browser check");
     await page.click('form[data-passkey="setup"] button[type="submit"]');
-    // The answer (still at /account/setup/) shows the recovery codes once
-    // and signs in: wait for it, then open the passkeys page, which only a
-    // signed-in session sees.
-    await page.locator("ol li code").first().waitFor({ state: "attached", timeout: 15000 }).catch(() => {});
+    // The answer signs in and goes on to the backup step: wait for it.
+    await page
+      .waitForURL((u) => !u.pathname.startsWith("/account/setup/"), { timeout: 15000 })
+      .catch(() => {});
   }
   // The credential this sign-in used (the only one so far).
   const first = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
   if (first.length !== 1) throw new Error(`passkey: ${label} has ${first.length} credentials`);
   // Open the admin; the gate sends an administrator short of the rule's
-  // passkeys to /account/passkeys/. A plain account is refused or sent
-  // elsewhere, which is not the login page either.
-  for (let added = 0; ; added++) {
+  // passkeys to /account/passkeys/ and one without a backup to
+  // /account/backup/. A plain account is refused or sent elsewhere, which
+  // is not the login page either.
+  for (let step = 0; ; step++) {
     await page.goto(new URL("/admin/", base).href);
     await page.waitForLoadState("load");
-    if (!new URL(page.url()).pathname.startsWith("/account/passkeys/")) break;
-    if (added >= 3) throw new Error(`passkey: ${label} still needs passkeys after adding ${added}`);
-    await addPasskey(page, cdp, authenticatorId, `browser check ${added + 2}`);
-    console.error(`# passkey: ${label} registered passkey ${added + 2} (admin passkey rule)`);
+    const path = new URL(page.url()).pathname;
+    if (step >= 4) throw new Error(`passkey: ${label} still stopped at ${path} after ${step} steps`);
+    if (path.startsWith("/account/passkeys/")) {
+      await addPasskey(page, cdp, authenticatorId, `browser check ${step + 2}`);
+      console.error(`# passkey: ${label} registered passkey ${step + 2} (admin passkey rule)`);
+    } else if (path.startsWith("/account/backup/")) {
+      await confirmCodes(page);
+      console.error(`# passkey: ${label} saved and confirmed recovery codes (backup step)`);
+    } else {
+      break;
+    }
   }
   const at = new URL(page.url()).pathname;
   // Save the credential after every sign-in: its signature counter moved
@@ -107,4 +115,23 @@ async function addPasskey(page, cdp, authenticatorId, name) {
     page.click('form[data-passkey="register"] button[type="submit"]'),
   ]);
   await page.waitForLoadState("load");
+}
+
+// The backup step: make recovery codes (shown once) and type the first one
+// back, which confirms the set without using the code up.
+async function confirmCodes(page) {
+  await Promise.all([
+    page.waitForResponse(
+      (r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/account/backup/",
+      { timeout: 15000 },
+    ),
+    page.click('form:has(input[name="action"][value="codes"]) button[type="submit"]'),
+  ]);
+  await page.waitForLoadState("load");
+  const code = (await page.locator("ol li code").first().textContent({ timeout: 15000 })).trim();
+  await page.fill('form:has(input[name="action"][value="confirm"]) input[name="code"]', code);
+  await Promise.all([
+    page.waitForURL((u) => !u.pathname.startsWith("/account/backup/"), { timeout: 15000 }),
+    page.click('form:has(input[name="action"][value="confirm"]) button[type="submit"]'),
+  ]);
 }

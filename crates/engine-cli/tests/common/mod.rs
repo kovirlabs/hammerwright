@@ -29,7 +29,9 @@ pub fn copy_dir(from: &Path, to: &Path) {
             copy_dir(&e.path(), &to.join(&name));
         } else if name == "site.toml" {
             // These tests sign administrators in with passwords; the
-            // two-passkey rule has its own test (`passkeys` in engine-auth).
+            // passkey and backup rule (D008) has its own tests (`passkeys`
+            // and `backup` in engine-auth). Administrators still never
+            // sign in by emailed code (D009).
             let t = std::fs::read_to_string(e.path()).unwrap();
             let t = if t.contains("[auth]\n") {
                 t.replacen("[auth]\n", "[auth]\nadmin_passkeys = 0\n", 1)

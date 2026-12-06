@@ -25,6 +25,9 @@ pub struct User {
     pub email_verified: bool,
     /// Registered passkeys.
     pub passkeys: i64,
+    /// Unused recovery codes of a set the owner confirmed by typing one
+    /// back (the backup of DECISIONS.md D008).
+    pub backup_codes: i64,
     /// Role names (always empty without the `roles` feature).
     pub roles: Vec<String>,
 }
@@ -123,6 +126,7 @@ struct UserRow {
     last_login_at: Option<Timestamp>,
     email_verified_at: Option<Timestamp>,
     passkeys: i64,
+    backup_codes: i64,
 }
 
 impl UserRow {
@@ -138,6 +142,7 @@ impl UserRow {
             last_login_at: self.last_login_at.map(|t| t.iso()),
             email_verified: self.email_verified_at.is_some(),
             passkeys: self.passkeys,
+            backup_codes: self.backup_codes,
             roles,
         }
     }

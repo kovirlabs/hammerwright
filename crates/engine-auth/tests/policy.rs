@@ -1,7 +1,8 @@
 //! The password policy: off by default, on only with the disclosure
 //! acknowledged and an audit entry, never for administrators; the
 //! breached-password list. Needs ENGINE_TEST_DATABASE_URL; skipped
-//! otherwise.
+//! otherwise. Needs `roles` (it gives accounts the admin and editor roles).
+#![cfg(feature = "roles")]
 
 use std::sync::Arc;
 

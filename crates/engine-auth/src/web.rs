@@ -361,6 +361,8 @@ pub fn safe_next(next: Option<&str>, default: &str) -> String {
     engine_core::routes::safe_path(next)
         .filter(|n| {
             !n.starts_with("/account/")
+                // The passkey suggestion only ever goes on to its own `next`.
+                || n.starts_with("/account/passkey-prompt/")
                 || (cfg!(feature = "organisations")
                     && (n.starts_with("/account/invitation/")
                         || n.starts_with("/account/organisations/")))
@@ -613,6 +615,10 @@ pub(crate) async fn begin_session(
         Ok(t) => t,
         Err(e) => return server_error(web, e),
     };
+    // No passkey yet: suggest one first, a page they may skip (D009).
+    if user.passkeys == 0 {
+        next = format!("/account/passkey-prompt/?next={}", url_encode(&next));
+    }
     let to = if stage == Stage::Totp {
         format!("/account/totp/?next={}", url_encode(&next))
     } else {

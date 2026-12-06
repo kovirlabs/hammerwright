@@ -6212,7 +6212,7 @@ organisation, a second lock behind the engine's checks.
   sign-in limits. Setup links: one hour, single use, printed by `engine user
   create` (without `--password-stdin`) and `engine user setup-link`; they
   enrol a passkey, confirm the address, sign in and show recovery codes.
-  `[auth] admin_passkeys` (default 2, 0 turns it off): the admin gate sends
+  `[auth] admin_passkeys` (default 2 then; 1 since D008, below; 0 turns it off): the admin gate sends
   an administrator with fewer to `/account/passkeys/`, and removing a
   passkey cannot go below it (nor below one for an account without a
   password). The user row carries its passkey count (one indexed
@@ -6232,9 +6232,10 @@ organisation, a second lock behind the engine's checks.
   same authenticator (Chromium holds one discoverable credential per account
   and site, so the earlier one is set aside for the ceremony). It saves the
   first credential (with its signature counter) for later runs, which sign
-  in on `/account/login/`; the a11y crawl checks `/account/passkeys/`. When
-  D008's backup step lands (job 079), passkey.mjs must finish it too
-  (recovery codes shown, one typed back). The servers' public address is
+  in on `/account/login/`; the a11y crawl checks `/account/passkeys/`.
+  Since D008 (below) it also finishes the backup step while the gate sends
+  it to `/account/backup/`: recovery codes shown, the first typed back.
+  The servers' public address is
   `http://localhost:PORT`, since a relying party cannot be an IP address.
   The `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
   device checked its owner), also for accounts with TOTP.
@@ -6260,8 +6261,9 @@ organisation, a second lock behind the engine's checks.
     token, code), so six digits cannot be searched from the table alone.
     Five wrong codes void it; wrong codes count as failed sign-ins.
     Following it confirms the address. Two-factor accounts still owe
-    their TOTP code. Administrators (while `admin_passkeys` > 0) and
-    accounts held for review get a "use your passkey" message instead.
+    their TOTP code. Administrators (whatever `admin_passkeys` says),
+    other admin-area accounts with a passkey (D009, below) and accounts
+    held for review get a "use your passkey" message instead.
   - *Throttles:* sign-in failures, emailed sign-ins (3 per account, 10
     per network per 15 minutes), resets and registrations (also through
     a provider) are counted per target address (`email:`, known or not)
@@ -6334,3 +6336,58 @@ organisation, a second lock behind the engine's checks.
   entry); the k-anonymity range API (sends a hash prefix out); a Bloom
   filter (smaller, but its false positives refuse good passwords and it
   must be loaded into memory); honeywords or decoy passwords (patented).
+
+### One passkey plus a confirmed backup (D008); emailed code by role (D009) (v0.9, 2026-12-06)
+
+- **Context:** owner answers to Q10 and Q11 (planning questions): two
+  passkeys are hard to get for a phone-only administrator, and the
+  emailed-code refusal covered editors and contributors who had no other
+  way in.
+- **Decision (D008):** `[auth] admin_passkeys` defaults to 1. An
+  administrator also needs a *confirmed backup*: more passkeys than the
+  rule asks for, or unused codes of a recovery code set they confirmed by
+  typing one code back (checking does not use it). Migration
+  `auth/0008_recovery_backup` adds `pending` and `confirmed_at` to
+  `engine_recovery_codes`; the user row carries the count of confirmed
+  unused codes (`User::backup_codes`, one more indexed sub-select), so the
+  admin gate still costs no extra query. A new set waits (`pending`) beside
+  the old one, which keeps signing in, until one of its codes is typed
+  back; only then does it replace the old set (a first set, or one after
+  every code is used, is live at once but still unconfirmed). A newer set
+  replaces a waiting one. The step is `/account/backup/` (server-rendered,
+  phone-first: add a second passkey or hardware key, or save recovery
+  codes and type one back); setup links and the first passkey added on
+  `/account/passkeys/` lead there, and the admin gate sends an
+  administrator without a backup there (`Denied::BackupRequired`; JSON:
+  `backup_required`), existing administrators included on their next
+  visit. Accounts that are not administrators see it with "Not now".
+  Removing a passkey keeps one more than the rule while the account has no
+  confirmed codes. `admin_passkeys = 0` turns off both the rule and the
+  step (setup links then go to `/account/passkeys/`).
+- **Decision (D009):** `Auth::email_code_refused`: administrators never
+  sign in by emailed code (whatever `admin_passkeys` says); other accounts
+  that can open the admin (editors, contributors) may until they register
+  their first passkey; accounts held for review stay refused. The check
+  runs when the code is asked for and again when the code or link is used
+  (a passkey added or an admin role given in between wins). Without the
+  `roles` feature every account is an administrator, so no emailed code.
+  After a sign-in by emailed code or password, an account without a
+  passkey first sees `/account/passkey-prompt/` (add one, or "Not now" to
+  where it was going); `safe_next` allows that one account path. The
+  redirect checks in `web.rs` (`begin_session`) and `oidc/web.rs` only
+  choose `/` over `/admin/` for accounts without admin access; they need
+  no change for D009.
+- **Consequences:** the engine-cli harness confirms a recovery code set
+  after enrolling an administrator's software passkey; its site copies keep
+  `admin_passkeys = 0`. `scripts/a11y/passkey.mjs` finishes the backup step
+  in its redirect loop. The emailed sign-in e2e signs in an editor (the
+  first CLI account is an administrator). New English strings
+  (`backup-*`, `notice-backup-done`, `passkey-prompt-*`) and the reworded
+  `passkeys-required` are untranslated. Per-role requirements are revisited
+  with roles (R14, job 080).
+- **Rejected:** deleting the old recovery codes when new ones are made
+  (could leave an administrator with no backup); using up the typed-back
+  code (the owner would hold nine of ten without knowing which); an
+  `admin_passkeys` switch for the emailed-code rule (the owner made it
+  unconditional for administrators); blocking editors after an emailed
+  sign-in until they add a passkey (a prompt, not a block).

@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::{
     Client, FormData, Web, anon_csrf, anon_csrf_ok, csrf_ok, forbidden_csrf, login_form,
-    preference_cookies, safe_next, see_other, server_error, with_cookies,
+    preference_cookies, safe_next, see_other, server_error, url_encode, with_cookies,
 };
 use crate::AuthError;
 use crate::accounts::{LoginResult, Stage, User};
@@ -37,6 +37,11 @@ pub(super) fn routes() -> Router<Web> {
             "/account/setup/",
             axum::routing::get(setup_page).post(setup_post),
         )
+        .route(
+            "/account/backup/",
+            axum::routing::get(backup_page).post(backup_post),
+        )
+        .route("/account/passkey-prompt/", axum::routing::get(prompt_page))
         .route(
             "/account/recover/",
             axum::routing::get(recover_page).post(recover_post),
@@ -184,12 +189,13 @@ async fn passkeys_view(
     };
     let required = web.auth.passkeys_required(s.access.is_admin());
     let missing = (required - keys.len() as i64).max(0);
+    let backup_due = web.auth.backup_step_due(&s.user, s.access.is_admin());
     web.ui.page(
         status,
         "engine/passkeys.html",
         context! {
             title => "passkeys", csrf => s.csrf, passkeys => keys, required, missing,
-            codes_left => left, notice, error,
+            backup_due, codes_left => left, notice, error,
         },
     )
 }
@@ -207,6 +213,7 @@ async fn passkeys_page(
         Some("added") => Some("notice-passkey-added"),
         Some("removed") => Some("notice-passkey-removed"),
         Some("recovered") => Some("notice-recovered"),
+        Some("backup") => Some("notice-backup-done"),
         _ => None,
     };
     passkeys_view(&web, &s, StatusCode::OK, notice, None).await
@@ -233,15 +240,26 @@ async fn passkeys_post(
         return forbidden_csrf(&web.ui);
     }
     let r = match form.get("action") {
-        Some("add") => web
-            .auth
-            .add_passkey(
-                &s.user,
-                form.get("credential").unwrap_or(""),
-                form.get("name").unwrap_or(""),
-            )
-            .await
-            .map(|_| "added"),
+        Some("add") => {
+            let added = web
+                .auth
+                .add_passkey(
+                    &s.user,
+                    form.get("credential").unwrap_or(""),
+                    form.get("name").unwrap_or(""),
+                )
+                .await;
+            let next = form.get("next").filter(|n| !n.is_empty());
+            match added {
+                // The first passkey leads to the backup step (D008).
+                Ok(_) if s.user.passkeys == 0 && web.auth.backup_step_on() => {
+                    let next = safe_next(next, "/account/passkeys/?done=added");
+                    return see_other(&format!("/account/backup/?next={}", url_encode(&next)));
+                }
+                Ok(_) if next.is_some() => return see_other(&safe_next(next, &web.home)),
+                r => r.map(|_| "added"),
+            }
+        }
         Some("remove") => {
             let id = form.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
             web.auth
@@ -250,10 +268,7 @@ async fn passkeys_post(
                 .map(|()| "removed")
         }
         Some("codes") => {
-            return match web.auth.new_recovery_codes(s.user.id).await {
-                Ok(codes) => codes_page(&web, codes, "/account/passkeys/"),
-                Err(e) => server_error(&web, e),
-            };
+            return codes_page(&web, &s, "/account/passkeys/?done=backup").await;
         }
         _ => return (StatusCode::BAD_REQUEST, "Unknown action\n").into_response(),
     };
@@ -269,12 +284,169 @@ async fn passkeys_post(
     }
 }
 
-/// The recovery codes, shown once.
-fn codes_page(web: &Web, codes: Vec<String>, next: &str) -> Response {
+/// A new recovery code set, shown once, with the form that confirms it
+/// by one code typed back (D008); `next` follows the confirmation.
+async fn codes_page(web: &Web, s: &crate::Session, next: &str) -> Response {
+    let codes = match web.auth.new_recovery_codes(s.user.id).await {
+        Ok(c) => c,
+        Err(e) => return server_error(web, e),
+    };
+    confirm_view(web, s, StatusCode::OK, codes, next, None).await
+}
+
+/// `old`: an older set keeps signing in until this one is confirmed.
+async fn confirm_view(
+    web: &Web,
+    s: &crate::Session,
+    status: StatusCode,
+    codes: Vec<String>,
+    next: &str,
+    error: Option<&str>,
+) -> Response {
+    let old = match web.auth.recovery_codes_pending(s.user.id).await {
+        Ok(p) => p,
+        Err(e) => return server_error(web, e),
+    };
+    web.ui.page(
+        status,
+        "engine/recovery_codes.html",
+        context! { title => "recovery-codes", csrf => s.csrf, codes, old, next, error },
+    )
+}
+
+// ----- the backup step (D008) and the passkey prompt ------------------------------
+
+#[derive(Deserialize)]
+struct NextQuery {
+    next: Option<String>,
+}
+
+/// Where the backup step goes when done: `next` (the admin page the gate
+/// stopped), else the passkeys page.
+fn backup_next(next: Option<&str>) -> String {
+    safe_next(
+        next.filter(|n| !n.is_empty()),
+        "/account/passkeys/?done=backup",
+    )
+}
+
+/// `GET /account/backup/?next=`: after the first passkey, choose a backup:
+/// a second passkey or hardware key, or recovery codes confirmed by one
+/// typed back. Administrators cannot use the admin until it is done.
+async fn backup_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/passkeys/");
+    };
+    backup_view(
+        &web,
+        &s,
+        StatusCode::OK,
+        &backup_next(q.next.as_deref()),
+        None,
+    )
+    .await
+}
+
+async fn backup_view(
+    web: &Web,
+    s: &crate::Session,
+    status: StatusCode,
+    next: &str,
+    error: Option<String>,
+) -> Response {
+    let pending = match web.auth.recovery_codes_pending(s.user.id).await {
+        Ok(p) => p,
+        Err(e) => return server_error(web, e),
+    };
+    let due = web.auth.backup_step_due(&s.user, s.access.is_admin());
+    web.ui.page(
+        status,
+        "engine/backup.html",
+        context! { title => "backup-title", csrf => s.csrf, due, pending, next, error },
+    )
+}
+
+/// `POST /account/backup/`: `action` = `add` (a second passkey, with
+/// `credential` and `name`), `codes` (a new set, shown once with the
+/// confirm form) or `confirm` (with `code`, which stays usable).
+async fn backup_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/passkeys/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let next = backup_next(form.get("next"));
+    match form.get("action") {
+        Some("add") => {
+            let added = web
+                .auth
+                .add_passkey(
+                    &s.user,
+                    form.get("credential").unwrap_or(""),
+                    form.get("name").unwrap_or(""),
+                )
+                .await;
+            match added {
+                Ok(_) => see_other(&next),
+                Err(e) => match invalid_text(&e) {
+                    Some(msg) => {
+                        backup_view(&web, &s, StatusCode::BAD_REQUEST, &next, Some(msg)).await
+                    }
+                    None => server_error(&web, e.into_anyhow()),
+                },
+            }
+        }
+        Some("codes") => codes_page(&web, &s, &next).await,
+        Some("confirm") => {
+            let code = form.get("code").unwrap_or("");
+            match web.auth.confirm_recovery_code(s.user.id, code).await {
+                Ok(true) => see_other(&next),
+                Ok(false) => {
+                    confirm_view(
+                        &web,
+                        &s,
+                        StatusCode::BAD_REQUEST,
+                        Vec::new(),
+                        &next,
+                        Some("backup-confirm-invalid"),
+                    )
+                    .await
+                }
+                Err(e) => server_error(&web, e),
+            }
+        }
+        _ => (StatusCode::BAD_REQUEST, "Unknown action\n").into_response(),
+    }
+}
+
+/// `GET /account/passkey-prompt/?next=`: after a sign-in by emailed code
+/// (or password), a gentle suggestion to add a passkey; "Not now" goes
+/// on to `next` (D009). Accounts with a passkey go straight on.
+async fn prompt_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let next = safe_next(q.next.as_deref(), &web.home);
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other(&next);
+    };
+    if s.user.passkeys > 0 {
+        return see_other(&next);
+    }
     web.ui.page(
         StatusCode::OK,
-        "engine/recovery_codes.html",
-        context! { title => "recovery-codes", codes, next },
+        "engine/passkey_prompt.html",
+        context! { title => "passkey-prompt-title", csrf => s.csrf, next },
     )
 }
 
@@ -324,8 +496,8 @@ async fn setup_page(
     }
 }
 
-/// `POST /account/setup/`: enrol the passkey, sign in, and show the
-/// recovery codes once.
+/// `POST /account/setup/`: enrol the passkey, sign in, and go on to the
+/// backup step.
 async fn setup_post(
     State(web): State<Web>,
     client: Client,
@@ -365,12 +537,13 @@ async fn setup_post(
             };
         }
     };
-    let codes = match web.auth.new_recovery_codes(user.id).await {
-        Ok(c) => c,
-        Err(e) => return server_error(&web, e),
+    // The signed-in session's first page: the backup step (D008), or with
+    // the rule off the passkeys page, where recovery codes are made.
+    let page = if web.auth.backup_step_on() {
+        see_other("/account/backup/")
+    } else {
+        see_other("/account/passkeys/")
     };
-    // Show the codes on the signed-in session's first page.
-    let page = codes_page(&web, codes, "/account/passkeys/");
     let ip = web.auth.client_ip(&client);
     match web
         .auth

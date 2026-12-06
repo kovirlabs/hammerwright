@@ -24,7 +24,7 @@ use engine_db::Timestamp;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::accounts::{FAILURE, LoginResult, Stage, WINDOW_MINUTES};
+use crate::accounts::{FAILURE, LoginResult, Stage, User, WINDOW_MINUTES};
 use crate::{Auth, normalize_email, secret, sql};
 
 /// How long a hold lasts.
@@ -212,12 +212,22 @@ impl Auth {
         Ok(true)
     }
 
+    /// Whether `user` may not sign in by emailed code (DECISIONS.md D009):
+    /// administrators never may, whatever `[auth] admin_passkeys` says, so
+    /// a hijacked mailbox never reaches the admin; other accounts that can
+    /// open the admin (editors, contributors) may until they register
+    /// their first passkey.
+    pub async fn email_code_refused(&self, user: &User) -> anyhow::Result<bool> {
+        let access = self.access(user).await?;
+        Ok(access.is_admin() || (access.can_use_admin() && user.passkeys > 0))
+    }
+
     /// Email a sign-in link and code to `email`'s owner, bound to the
     /// browser holding `browser` (a fresh [`secret::token`] the caller
     /// sets as a cookie). Does the same visible thing whether or not the
     /// account exists; over the limits it quietly sends nothing.
-    /// Administrators (while `[auth] admin_passkeys` is on) and accounts
-    /// held for review get a message saying to use a passkey instead.
+    /// Accounts [`Self::email_code_refused`] and accounts held for review
+    /// get a message saying to use a passkey instead (DECISIONS.md D009).
     pub async fn request_email_signin(
         &self,
         email: &str,
@@ -244,7 +254,7 @@ impl Auth {
             .execute(self.db())
             .await?;
         let passkey_only = self.account_hold(&email).await?.as_deref() == Some(reason::REVIEW)
-            || (self.config().admin_passkeys > 0 && self.access(&user).await?.can_use_admin());
+            || self.email_code_refused(&user).await?;
         let data = if passkey_only {
             json!({ "passkey_only": true, "link": format!("{}/account/login/", self.public_url()) })
         } else {
@@ -367,11 +377,15 @@ impl Auth {
 
     /// The account an emailed sign-in belongs to: following it confirms
     /// the address. A hold for review that began after the mail was sent
-    /// still stops it.
+    /// still stops it, and so does a passkey registered or an admin role
+    /// given since (D009).
     async fn emailed_user(&self, id: i64) -> anyhow::Result<LoginResult> {
         let Some(user) = self.user(id).await?.filter(|u| u.active) else {
             return Ok(LoginResult::Invalid);
         };
+        if self.email_code_refused(&user).await? {
+            return Ok(LoginResult::Invalid);
+        }
         if self.account_hold(&user.email).await?.as_deref() == Some(reason::REVIEW) {
             return Ok(LoginResult::Limited);
         }

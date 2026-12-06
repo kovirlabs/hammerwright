@@ -1,6 +1,10 @@
 //! Emailed sign-in (link and code), throttles per target account and per
 //! network, holds with reason codes and the owner's notice. Needs
 //! ENGINE_TEST_DATABASE_URL; skipped otherwise.
+//!
+//! Without `roles` every account is an administrator, and administrators
+//! never sign in by emailed code (D009; tests/backup.rs checks that).
+#![cfg(feature = "roles")]
 
 use std::sync::Arc;
 

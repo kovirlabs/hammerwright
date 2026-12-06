@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 821
+[ar] 838
 account-profile
 add-passkey
 add-to-cart
@@ -416,6 +416,19 @@ all
 amount
 ask-new-link
 back-to-sign-in
+backup-codes
+backup-codes-hint
+backup-confirm
+backup-confirm-button
+backup-confirm-hint
+backup-confirm-invalid
+backup-confirm-old
+backup-intro
+backup-later
+backup-passkey
+backup-passkey-hint
+backup-required
+backup-title
 breadcrumb
 browse
 built-with
@@ -620,6 +633,7 @@ not-available-paren
 not-found
 nothing-to-show
 nothing-yet
+notice-backup-done
 notice-logout
 notice-name
 notice-oidc-already
@@ -712,6 +726,9 @@ passkey-failed
 passkey-invalid
 passkey-last-used
 passkey-name
+passkey-prompt-intro
+passkey-prompt-later
+passkey-prompt-title
 passkey-synced
 passkey-unsupported
 passkey-unverified
@@ -825,7 +842,7 @@ your-name
 your-orders
 your-profile
 
-[es] 561
+[es] 578
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1147,6 +1164,19 @@ admin-worker
 admin-write-every-type
 admin-yours
 amount
+backup-codes
+backup-codes-hint
+backup-confirm
+backup-confirm-button
+backup-confirm-hint
+backup-confirm-invalid
+backup-confirm-old
+backup-intro
+backup-later
+backup-passkey
+backup-passkey-hint
+backup-required
+backup-title
 cart-added
 cart-empty
 cart-full
@@ -1263,6 +1293,7 @@ new-recovery-codes
 no-passkeys
 not-available
 not-available-paren
+notice-backup-done
 notice-passkey-added
 notice-passkey-removed
 notice-recovered
@@ -1338,6 +1369,9 @@ passkey-failed
 passkey-invalid
 passkey-last-used
 passkey-name
+passkey-prompt-intro
+passkey-prompt-later
+passkey-prompt-title
 passkey-synced
 passkey-unsupported
 passkey-unverified
@@ -1388,7 +1422,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 561
+[fr] 578
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1710,6 +1744,19 @@ admin-worker
 admin-write-every-type
 admin-yours
 amount
+backup-codes
+backup-codes-hint
+backup-confirm
+backup-confirm-button
+backup-confirm-hint
+backup-confirm-invalid
+backup-confirm-old
+backup-intro
+backup-later
+backup-passkey
+backup-passkey-hint
+backup-required
+backup-title
 cart-added
 cart-empty
 cart-full
@@ -1826,6 +1873,7 @@ new-recovery-codes
 no-passkeys
 not-available
 not-available-paren
+notice-backup-done
 notice-passkey-added
 notice-passkey-removed
 notice-recovered
@@ -1901,6 +1949,9 @@ passkey-failed
 passkey-invalid
 passkey-last-used
 passkey-name
+passkey-prompt-intro
+passkey-prompt-later
+passkey-prompt-title
 passkey-synced
 passkey-unsupported
 passkey-unverified
@@ -1951,7 +2002,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 561
+[pt] 578
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2273,6 +2324,19 @@ admin-worker
 admin-write-every-type
 admin-yours
 amount
+backup-codes
+backup-codes-hint
+backup-confirm
+backup-confirm-button
+backup-confirm-hint
+backup-confirm-invalid
+backup-confirm-old
+backup-intro
+backup-later
+backup-passkey
+backup-passkey-hint
+backup-required
+backup-title
 cart-added
 cart-empty
 cart-full
@@ -2389,6 +2453,7 @@ new-recovery-codes
 no-passkeys
 not-available
 not-available-paren
+notice-backup-done
 notice-passkey-added
 notice-passkey-removed
 notice-recovered
@@ -2464,6 +2529,9 @@ passkey-failed
 passkey-invalid
 passkey-last-used
 passkey-name
+passkey-prompt-intro
+passkey-prompt-later
+passkey-prompt-title
 passkey-synced
 passkey-unsupported
 passkey-unverified
@@ -2514,7 +2582,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 561
+[zh-Hans] 578
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2836,6 +2904,19 @@ admin-worker
 admin-write-every-type
 admin-yours
 amount
+backup-codes
+backup-codes-hint
+backup-confirm
+backup-confirm-button
+backup-confirm-hint
+backup-confirm-invalid
+backup-confirm-old
+backup-intro
+backup-later
+backup-passkey
+backup-passkey-hint
+backup-required
+backup-title
 cart-added
 cart-empty
 cart-full
@@ -2952,6 +3033,7 @@ new-recovery-codes
 no-passkeys
 not-available
 not-available-paren
+notice-backup-done
 notice-passkey-added
 notice-passkey-removed
 notice-recovered
@@ -3027,6 +3109,9 @@ passkey-failed
 passkey-invalid
 passkey-last-used
 passkey-name
+passkey-prompt-intro
+passkey-prompt-later
+passkey-prompt-title
 passkey-synced
 passkey-unsupported
 passkey-unverified

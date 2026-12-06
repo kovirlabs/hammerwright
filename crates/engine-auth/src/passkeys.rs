@@ -76,6 +76,30 @@ impl Auth {
         }
     }
 
+    /// Whether `user` has the backup of DECISIONS.md D008: a passkey more
+    /// than [`Self::passkeys_required`], or unused codes of a recovery code
+    /// set they confirmed by typing one back. Always true when the rule
+    /// does not apply to them (`[auth] admin_passkeys = 0`, not an
+    /// administrator).
+    pub fn backup_confirmed(&self, user: &User, is_admin: bool) -> bool {
+        let required = self.passkeys_required(is_admin);
+        required == 0 || user.passkeys > required || user.backup_codes > 0
+    }
+
+    /// Whether `user` owes the backup step now: the passkeys the rule asks
+    /// for are there, the backup is not. The admin stays locked until done.
+    pub fn backup_step_due(&self, user: &User, is_admin: bool) -> bool {
+        let required = self.passkeys_required(is_admin);
+        required > 0 && user.passkeys >= required && !self.backup_confirmed(user, is_admin)
+    }
+
+    /// Whether the backup step is offered at all (`[auth] admin_passkeys`
+    /// above 0): after a first passkey, everyone is shown it; only
+    /// administrators must finish it.
+    pub fn backup_step_on(&self) -> bool {
+        self.config().admin_passkeys > 0
+    }
+
     async fn new_challenge(&self, purpose: &str, user_id: Option<i64>) -> anyhow::Result<String> {
         let challenge = secret::random_bytes(32);
         let now = Timestamp::now();
@@ -246,7 +270,11 @@ impl Auth {
         } else {
             1
         };
-        let keep = self.passkeys_required(is_admin).max(floor);
+        // An administrator whose backup is the extra passkey keeps it
+        // until a confirmed recovery code set takes its place (D008).
+        let required = self.passkeys_required(is_admin);
+        let backup = i64::from(required > 0 && user.backup_codes == 0);
+        let keep = (required + backup).max(floor);
         let n = sql::DELETE_PASSKEY
             .bind(passkey_id)
             .bind(user.id)
@@ -263,7 +291,8 @@ impl Auth {
             .any(|p| p.id == passkey_id)
         {
             return Err(bad(&format!(
-                "Add another passkey before removing this one: this account needs at least {keep}."
+                "Add another passkey (or confirm a set of recovery codes) before removing \
+                 this one: this account needs at least {keep}."
             )));
         }
         Err(AuthError::NotFound)
@@ -457,8 +486,12 @@ impl Auth {
 
     // ----- recovery codes -------------------------------------------------------------
 
-    /// Replace `user_id`'s recovery codes with ten new ones (shown once;
-    /// only their SHA-256 is kept).
+    /// Ten new recovery codes for `user_id` (shown once; only their
+    /// SHA-256 is kept). While unused codes of an older set are left, the
+    /// new set waits beside it and the old one keeps signing in, until
+    /// [`Self::confirm_recovery_code`] takes one of the new codes: so a
+    /// new set never leaves an administrator without a backup (D008).
+    /// A newer unconfirmed set replaces a waiting one.
     pub async fn new_recovery_codes(&self, user_id: i64) -> anyhow::Result<Vec<String>> {
         let codes: Vec<String> = (0..RECOVERY_CODES)
             .map(|_| {
@@ -474,20 +507,77 @@ impl Auth {
             .collect();
         let now = Timestamp::now();
         let mut tx = self.db().begin().await?;
-        sql::DELETE_RECOVERY_CODES
+        sql::DELETE_PENDING_CODES
             .bind(user_id)
             .execute(&mut tx)
             .await?;
+        let (live,): (i64,) = sql::RECOVERY_CODES_LEFT
+            .bind(user_id)
+            .fetch_one(&mut tx)
+            .await?;
+        if live == 0 {
+            // Only used-up codes: the new set is live at once.
+            sql::DELETE_LIVE_CODES
+                .bind(user_id)
+                .execute(&mut tx)
+                .await?;
+        }
         for c in &codes {
             sql::INSERT_RECOVERY_CODE
                 .bind(recovery_hash(c))
                 .bind(user_id)
                 .bind(now)
+                .bind(live > 0)
                 .execute(&mut tx)
                 .await?;
         }
         tx.commit().await?;
         Ok(codes)
+    }
+
+    /// Whether `user_id` has a new recovery code set waiting to be
+    /// confirmed (the old one still signs in).
+    pub async fn recovery_codes_pending(&self, user_id: i64) -> anyhow::Result<bool> {
+        let (n,): (i64,) = sql::PENDING_CODES
+            .bind(user_id)
+            .fetch_one(self.db())
+            .await?;
+        Ok(n > 0)
+    }
+
+    /// Confirm `user_id`'s newest recovery code set by one of its codes
+    /// typed back; the code is not used up. A waiting set then replaces
+    /// the old one. False when the code is not one of the newest set's
+    /// unused codes.
+    pub async fn confirm_recovery_code(&self, user_id: i64, code: &str) -> anyhow::Result<bool> {
+        let mut tx = self.db().begin().await?;
+        let (waiting,): (i64,) = sql::PENDING_CODES.bind(user_id).fetch_one(&mut tx).await?;
+        let found: Option<(bool,)> = sql::MATCH_RECOVERY_CODE
+            .bind(recovery_hash(code))
+            .bind(user_id)
+            .fetch_optional(&mut tx)
+            .await?;
+        match found {
+            Some((true,)) => {
+                sql::DELETE_LIVE_CODES
+                    .bind(user_id)
+                    .execute(&mut tx)
+                    .await?;
+                sql::PROMOTE_PENDING_CODES
+                    .bind(user_id)
+                    .execute(&mut tx)
+                    .await?;
+            }
+            Some((false,)) if waiting == 0 => {}
+            _ => return Ok(false),
+        }
+        sql::CONFIRM_RECOVERY_CODES
+            .bind(user_id)
+            .bind(Timestamp::now())
+            .execute(&mut tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Unused recovery codes `user_id` has left.

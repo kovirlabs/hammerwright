@@ -245,8 +245,10 @@ engine user create --email you@example.org --name "You"
 
 which prints a single-use setup link (valid one hour): open it on the
 phone or computer you will sign in with and add a passkey; no password is
-ever typed. Then add a second passkey on another device under
-`/account/passkeys/` (administrators need two by default, `[auth]
-admin_passkeys`), and keep the recovery codes it shows. Passkeys need https
+ever typed. The next page asks for a backup: add a second passkey or
+hardware key, or save the recovery codes it shows and type one back.
+Administrators cannot use the admin until one is done (`[auth]
+admin_passkeys`, one passkey by default; 0 turns the rule and the step
+off). Passkeys need https
 or `localhost`. `--password-stdin` stores a password, which only signs in
 while passwords are on and never for an administrator.
