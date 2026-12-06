@@ -22,6 +22,8 @@ use engine_db::testing::TestDb;
 
 const ADMIN: &str = "admin@example.org";
 const ADMIN_PW: &str = "admin password, long enough";
+const EDITOR: &str = "editor@example.org";
+const EDITOR_PW: &str = "editor password, long enough";
 const WRITER: &str = "writer@example.org";
 const WRITER_PW: &str = "writer password, long enough";
 
@@ -139,6 +141,21 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
         ],
         Some(&format!("{ADMIN_PW}\n")),
     );
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            EDITOR,
+            "--role",
+            "editor",
+            "--password-stdin",
+        ],
+        Some(&format!("{EDITOR_PW}\n")),
+    );
     // A role that may write articles, but only read their summary and not
     // see their cover at all.
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -216,13 +233,18 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     }
 
     // --- The admin's library: uploads checked by content ---------------------
+    // The library is content work, an editor's; the administrator has no
+    // content rights (R14) but reads form uploads (below).
     let mut admin = Browser::new(port);
     assert_eq!(admin.sign_in(ADMIN).status, 303);
-    let lib = admin.get("/admin/media/");
+    assert_eq!(admin.get("/admin/media/").status, 403);
+    let mut editor = Browser::new(port);
+    assert_eq!(editor.login(EDITOR, EDITOR_PW).status, 303);
+    let lib = editor.get("/admin/media/");
     assert_eq!(lib.status, 200, "{}", lib.body);
     let csrf = hidden(&lib.body, "_csrf");
     let photo = sample("forge-yard.jpg");
-    let r = admin.multipart(
+    let r = editor.multipart(
         "/admin/media/",
         &[("_csrf", &csrf), ("alt", "The forge yard")],
         &[("file", "../../etc/My Photo.php.JPG", &photo)],
@@ -233,14 +255,14 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
         "{}",
         r.location()
     );
-    let item = admin.get("/admin/media/3/");
+    let item = editor.get("/admin/media/3/");
     assert!(
         item.body.contains("my-photo-php.jpg"),
         "safe name: {}",
         item.body
     );
     let svg = b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'><script>alert(2)</script></svg>";
-    let r = admin.multipart(
+    let r = editor.multipart(
         "/admin/media/",
         &[("_csrf", &csrf)],
         &[("file", "cat.png", svg)],
@@ -248,20 +270,20 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     assert_eq!(r.status, 415, "{}", r.body);
     assert!(r.body.contains("SVG files are not accepted"), "{}", r.body);
     let html = b"<!doctype html><script>alert(1)</script>";
-    let r = admin.multipart(
+    let r = editor.multipart(
         "/admin/media/",
         &[("_csrf", &csrf)],
         &[("file", "photo.jpg", html)],
     );
     assert_eq!(r.status, 415);
     let big = vec![0xFF_u8; 2 * 1024 * 1024];
-    let r = admin.multipart(
+    let r = editor.multipart(
         "/admin/media/",
         &[("_csrf", &csrf)],
         &[("file", "big.jpg", &big)],
     );
     assert_eq!(r.status, 413, "{}", r.body);
-    let r = admin.multipart("/admin/media/", &[], &[("file", "a.jpg", &photo)]);
+    let r = editor.multipart("/admin/media/", &[], &[("file", "a.jpg", &photo)]);
     assert_eq!(r.status, 403, "uploads need the CSRF token");
     assert_eq!(anon.get("/media/3/my-photo-php.jpg").status, 200);
 
@@ -291,9 +313,9 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
             .to_string()
     };
     let rw = token(&[
-        "--email", ADMIN, "--name", "rw", "--scope", "read", "--scope", "write",
+        "--email", EDITOR, "--name", "rw", "--scope", "read", "--scope", "write",
     ]);
-    let ro = token(&["--email", ADMIN, "--name", "ro", "--scope", "read"]);
+    let ro = token(&["--email", EDITOR, "--name", "ro", "--scope", "read"]);
     let wr = token(&[
         "--email",
         WRITER,

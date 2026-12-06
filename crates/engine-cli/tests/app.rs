@@ -824,8 +824,29 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         "the password reset ended old sessions"
     );
 
-    // --- Workflow: the editor sends a draft for review, the admin
-    // previews and approves it; both are notified.
+    // --- Workflow: the writer sends a draft for review, an editor (who
+    // may publish; administrators have no content rights, R14) previews
+    // and approves it; both are notified.
+    let rev_email = Mailpit::address("rev");
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            &rev_email,
+            "--name",
+            "Rev Iewer",
+            "--role",
+            "editor",
+            "--password-stdin",
+        ],
+        Some(&format!("{ED_PW}\n")),
+    );
+    let mut rev = Browser::new(port);
+    assert_eq!(rev.login(&rev_email, ED_PW).status, 303);
     engine(
         db,
         &[
@@ -859,7 +880,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     );
     assert_eq!(r.status, 303, "{}", r.body);
     let review = mail
-        .wait_for(&admin_email, 1, Duration::from_secs(20))
+        .wait_for(&rev_email, 1, Duration::from_secs(20))
         .unwrap();
     assert!(
         review[0]
@@ -867,7 +888,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             .contains("Review requested: Dark mode is coming")
     );
     assert!(review[0].text.contains("Please check the wording."));
-    let preview = admin.get(&format!("/admin/content/update/{id}/preview/"));
+    let preview = rev.get(&format!("/admin/content/update/{id}/preview/"));
     assert_eq!(preview.status, 200, "{}", preview.body);
     assert!(
         preview.body.contains("Dark mode is coming")
@@ -889,9 +910,9 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         "members cannot preview"
     );
     // Sent back once with a note, then sent again and approved.
-    let edit = admin.get(&format!("/admin/content/update/{id}/"));
+    let edit = rev.get(&format!("/admin/content/update/{id}/"));
     assert!(edit.body.contains("Approve and publish"));
-    let r = admin.post(
+    let r = rev.post(
         &format!("/admin/content/update/{id}/review/"),
         &[
             ("_csrf", &csrf(&edit)),
@@ -925,14 +946,14 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         ],
     );
     assert_eq!(r.status, 303);
-    let queue = admin.get("/admin/review/");
+    let queue = rev.get("/admin/review/");
     assert!(
         queue.body.contains("Dark mode is coming") && queue.body.contains("Now with a date."),
         "{}",
         queue.body
     );
-    let edit = admin.get(&format!("/admin/content/update/{id}/"));
-    let r = admin.post(
+    let edit = rev.get(&format!("/admin/content/update/{id}/"));
+    let r = rev.post(
         &format!("/admin/content/update/{id}/review/"),
         &[
             ("_csrf", &csrf(&edit)),
