@@ -42,7 +42,13 @@ nav a, nav button, summary, .kit-tap,
 main th[scope="row"] > a:first-child {
   display: inline-flex; align-items: center; min-block-size: var(--kit-tap);
 }
-nav a { padding-inline: 0.5rem; }
+nav a { padding-inline: 0.5rem; min-inline-size: var(--kit-tap); justify-content: center; }
+main th[scope="row"] > a:first-child { min-inline-size: var(--kit-tap); }
+/* Links that stand alone (a paragraph or cell holding just the link, the
+   skip link) are tap targets too; links inside a sentence are not. */
+a[href="#main"], main p > a:only-child, main td > a:only-child {
+  display: inline-flex; align-items: center; min-block-size: var(--kit-tap);
+}
 nav ul { gap: 0.25rem 0.5rem; }
 nav [aria-current="page"] { font-weight: 700; text-decoration-thickness: 0.15em; }
 /* An inline form holding one button (sign out, retry, delete). */

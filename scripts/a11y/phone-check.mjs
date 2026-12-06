@@ -32,7 +32,7 @@ const pathsFile = opt("--paths");
 mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch();
-const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, deviceScaleFactor: 1 });
 const page = await context.newPage();
 if (login) {
   await page.goto(new URL("/account/login/", base).href);
@@ -75,8 +75,7 @@ for (const path of paths) {
       const sizes = [];
       const onResponse = (r) => sizes.push(r);
       page.on("response", onResponse);
-      // A fresh load each time (no cache), so the sizes are a first visit.
-      await context.clearCookies().catch(() => {});
+      // Each view is a fresh navigation (the server sends no-store pages).
       await page.goto(new URL(path, base).href, { waitUntil: "load" });
       page.off("response", onResponse);
       for (const r of sizes) {
@@ -121,7 +120,13 @@ for (const path of paths) {
         return { small, sideways };
       });
       const name = `${path.replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "") || "root"}-${width}-${dir}.png`;
-      await page.screenshot({ path: `${out}/${name}`, fullPage: true });
+      // The whole page: the viewport grown to the page's height (a
+      // `fullPage` capture stalls on some admin pages in headless Chromium).
+      const h = await page.evaluate(() => document.documentElement.scrollHeight);
+      await page.setViewportSize({ width, height: Math.min(Math.max(h, 800), 8000) });
+      await page
+        .screenshot({ path: `${out}/${name}`, animations: "disabled", timeout: 15000 })
+        .catch((e) => console.log(`screenshot failed: ${path} ${width} ${dir}: ${e.message.split("\n")[0]}`));
       const heavy = bytes > 100 * 1024 || js > 30 * 1024;
       if (found.small.length || found.sideways) failed = true;
       report.push({ path, width, dir, kb: Math.round(bytes / 1024), js_kb: Math.round(js / 1024), heavy, ...found });
