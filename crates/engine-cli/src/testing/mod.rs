@@ -1752,7 +1752,7 @@ async fn enrol_passkeys(
     Vec<engine_auth::webauthn::softkey::SoftKey>,
 ) {
     let access = auth.access(&user).await.expect("access");
-    let need = auth.passkeys_required(access.is_admin()).max(min);
+    let need = auth.passkeys_required(access.is_privileged()).max(min);
     if need == 0 {
         return (user, Vec::new());
     }

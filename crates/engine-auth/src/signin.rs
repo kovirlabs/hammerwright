@@ -213,13 +213,13 @@ impl Auth {
     }
 
     /// Whether `user` may not sign in by emailed code (DECISIONS.md D009):
-    /// administrators never may, whatever `[auth] admin_passkeys` says, so
+    /// privileged accounts (super-admins, admins, developers) never may, whatever `[auth] admin_passkeys` says, so
     /// a hijacked mailbox never reaches the admin; other accounts that can
     /// open the admin (editors, contributors) may until they register
     /// their first passkey.
     pub async fn email_code_refused(&self, user: &User) -> anyhow::Result<bool> {
         let access = self.access(user).await?;
-        Ok(access.is_admin() || (access.can_use_admin() && user.passkeys > 0))
+        Ok(access.is_privileged() || (access.can_use_admin() && user.passkeys > 0))
     }
 
     /// Email a sign-in link and code to `email`'s owner, bound to the

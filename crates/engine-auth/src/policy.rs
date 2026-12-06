@@ -54,8 +54,9 @@ impl Default for Cache {
 /// Accounts that may never sign in with a password: those with
 /// administrator rights (the privileged roles, until the role set grows a
 /// super-admin and developer).
+/// Super-admins, admins and developers: never a password (D012).
 pub fn privileged(access: &Access) -> bool {
-    access.is_admin()
+    access.is_privileged()
 }
 
 impl Auth {

@@ -260,8 +260,8 @@ async fn login_post(
         Ok(a) => a,
         Err(e) => return fail(unavailable(e)),
     };
-    if !access.is_admin() {
-        return fail("Only administrators can use the control room.");
+    if !access.is_super_admin() {
+        return fail("Only super-administrators can use the control room.");
     }
     let op = Operator {
         name: user.email.clone(),

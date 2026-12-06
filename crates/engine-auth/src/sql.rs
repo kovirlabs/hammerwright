@@ -67,15 +67,25 @@ engine_db::statements! {
 
     // ----- sessions ------------------------------------------------------------------
     INSERT_SESSION = "INSERT INTO engine_sessions
-            (token_hash, user_id, csrf_token, stage, created_at, last_seen_at, expires_at, ip, user_agent)
-        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)";
+            (token_hash, user_id, csrf_token, stage, created_at, last_seen_at, expires_at, ip, user_agent,
+             checked_at)
+        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $5)";
     TOUCH_LOGIN = "UPDATE engine_users SET last_login_at = $2 WHERE id = $1";
     PRUNE_SESSIONS = "DELETE FROM engine_sessions WHERE expires_at < $1";
-    SESSION = "SELECT s.user_id, s.csrf_token, s.stage, (s.last_seen_at < $4) AS stale
+    SESSION = "SELECT s.user_id, s.csrf_token, s.stage, (s.last_seen_at < $4) AS stale,
+            s.checked_at, s.checked_with
         FROM engine_sessions s JOIN engine_users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.active
           AND s.last_seen_at > $3";
     TOUCH_SESSION = "UPDATE engine_sessions SET last_seen_at = $2 WHERE token_hash = $1";
+    RECHECK_SESSION = "UPDATE engine_sessions SET checked_at = $2, checked_with = $3
+        WHERE token_hash = $1";
+    RECHECK_MINUTES = "SELECT recheck_minutes FROM engine_auth_policy";
+    SET_RECHECK_MINUTES = "UPDATE engine_auth_policy SET recheck_minutes = $1, changed_by = $2,
+        changed_at = $3";
+    USE_RECOVERY_CODE_OF = "UPDATE engine_recovery_codes SET used_at = $3
+        WHERE code_hash = $1 AND user_id = $2 AND used_at IS NULL AND NOT pending
+        RETURNING user_id";
     DELETE_SESSION = "DELETE FROM engine_sessions WHERE token_hash = $1";
 
     // ----- password reset ------------------------------------------------------------
@@ -101,25 +111,46 @@ engine_db::statements! {
 
     // ----- roles -------------------------------------------------------------------------
     USER_ROLES = "SELECT role FROM engine_user_roles WHERE user_id = $1 ORDER BY role";
-    KNOWN_ROLES = "SELECT name FROM engine_roles WHERE name = ANY($1)";
+    KNOWN_ROLES = "SELECT name, privilege FROM engine_roles WHERE name = ANY($1)";
+    ROLE_PRIVILEGES = "SELECT privilege FROM engine_roles WHERE name = ANY($1) AND privilege IS NOT NULL";
+    // Active accounts holding one of the privileges in $1, apart from $2 and $3.
+    OTHER_AUTHORITIES = "SELECT count(DISTINCT u.id) FROM engine_users u
+        JOIN engine_user_roles ur ON ur.user_id = u.id
+        JOIN engine_roles r ON r.name = ur.role
+        WHERE u.active AND r.privilege = ANY($1) AND u.id <> $2 AND u.id <> $3";
+    ACTIVE_SUPER_ADMINS = "SELECT count(DISTINCT u.id) FROM engine_users u
+        JOIN engine_user_roles ur ON ur.user_id = u.id
+        WHERE u.active AND ur.role = 'super_admin'";
+    UPSERT_ROLE_REQUEST = "INSERT INTO engine_role_requests
+            (user_id, roles, requested_by, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (user_id) DO UPDATE SET roles = $2, requested_by = $3, created_at = $4,
+            expires_at = $5";
+    ROLE_REQUEST = "SELECT roles, requested_by FROM engine_role_requests
+        WHERE user_id = $1 AND expires_at > $2";
+    ROLE_REQUESTS = "SELECT q.user_id, u.email, q.roles, b.email, q.created_at
+        FROM engine_role_requests q JOIN engine_users u ON u.id = q.user_id
+        JOIN engine_users b ON b.id = q.requested_by
+        WHERE q.expires_at > $1 ORDER BY q.created_at";
+    DELETE_ROLE_REQUEST = "DELETE FROM engine_role_requests WHERE user_id = $1";
+    CLEAR_ROLE_CHOICE = "UPDATE engine_user_roles SET choose = false WHERE user_id = $1";
     CLEAR_USER_ROLES = "DELETE FROM engine_user_roles WHERE user_id = $1";
     INSERT_USER_ROLES = "INSERT INTO engine_user_roles (user_id, role) SELECT $1, unnest($2::text[])";
     ACTIVE_ADMINS = "SELECT count(DISTINCT u.id) FROM engine_users u
         JOIN engine_user_roles ur ON ur.user_id = u.id
         JOIN engine_roles r ON r.name = ur.role
         WHERE u.active AND r.is_admin";
-    ROLES_OF_USER = "SELECT r.name, r.is_admin, r.grants FROM engine_roles r
+    ROLES_OF_USER = "SELECT r.name, r.privilege, r.grants, ur.choose FROM engine_roles r
         JOIN engine_user_roles ur ON ur.role = r.name
         WHERE ur.user_id = $1 ORDER BY r.name";
-    ROLES = "SELECT r.name, r.label, r.is_admin, r.grants, r.version,
+    ROLES = "SELECT r.name, r.label, r.privilege, r.grants, r.version,
             (SELECT count(*) FROM engine_user_roles ur WHERE ur.role = r.name) AS users
-        FROM engine_roles r ORDER BY r.is_admin DESC, r.name";
+        FROM engine_roles r ORDER BY r.privilege IS NULL, r.privilege DESC, r.name";
     INSERT_ROLE = "INSERT INTO engine_roles (name, label, grants) VALUES ($1, $2, $3)
         ON CONFLICT (name) DO NOTHING";
     UPDATE_ROLE = "UPDATE engine_roles SET label = $3, grants = $4, version = version + 1,
             updated_at = $5
-        WHERE name = $1 AND version = $2 AND NOT is_admin RETURNING version";
-    DELETE_ROLE = "DELETE FROM engine_roles WHERE name = $1 AND version = $2 AND NOT is_admin";
+        WHERE name = $1 AND version = $2 AND privilege IS NULL RETURNING version";
+    DELETE_ROLE = "DELETE FROM engine_roles WHERE name = $1 AND version = $2 AND privilege IS NULL";
     // ----- object grants (roles: crate::objects) -----
     USER_IS_ACTIVE = "SELECT active FROM engine_users WHERE id = $1";
     OBJECT_SUMMARY = "SELECT content_type, bool_or(can_view), bool_or(can_edit),

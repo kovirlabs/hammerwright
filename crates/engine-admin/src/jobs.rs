@@ -29,7 +29,7 @@ pub(crate) struct ListQ {
 }
 
 fn allowed(a: &Admin, s: &Session) -> Result<(), Refusal> {
-    if s.access.is_admin() {
+    if s.access.can_develop() {
         Ok(())
     } else {
         Err(Box::new(a.forbidden(s, "see the job queue")))

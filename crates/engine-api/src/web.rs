@@ -193,7 +193,7 @@ impl Caller {
     /// added (one query; none when the roles allow the whole type).
     async fn for_item(self, api: &Api, ty: &str, id: i64) -> Result<Caller, ApiError> {
         #[cfg(feature = "roles")]
-        if !self.access.is_admin() && self.access.objects.contains_key(ty) {
+        if !self.access.sees_all_content() && self.access.objects.contains_key(ty) {
             let g =
                 engine_auth::objects::actions_on_one(api.inner.store.db(), &self.access, ty, id)
                     .await

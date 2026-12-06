@@ -43,6 +43,10 @@ pub(super) fn routes() -> Router<Web> {
         )
         .route("/account/passkey-prompt/", axum::routing::get(prompt_page))
         .route(
+            "/account/recheck/",
+            axum::routing::get(recheck_page).post(recheck_post),
+        )
+        .route(
             "/account/recover/",
             axum::routing::get(recover_page).post(recover_post),
         )
@@ -83,6 +87,12 @@ async fn options_post(
             Some(s) if csrf_ok(&s, &headers, &form) => {
                 web.auth.passkey_creation_options(&s.user).await
             }
+            _ => return refused(),
+        },
+        // A fresh check of the signed-in account (`/account/recheck/`, a
+        // role change's second credential).
+        Some("confirm") => match web.auth.signed_in(&headers).await {
+            Some(s) if csrf_ok(&s, &headers, &form) => web.auth.confirm_options(s.user.id).await,
             _ => return refused(),
         },
         Some("setup") if anon_csrf_ok(&web, &headers, &form) => {
@@ -605,4 +615,81 @@ async fn recover_post(
         Err(e) => return server_error(&web, e),
     };
     recover_form(&web, &headers, status, &email, Some(error))
+}
+
+// ----- fresh credential checks (g2a) --------------------------------------------------
+
+/// `GET /account/recheck/?next=`: prove a credential again (a passkey, or
+/// one recovery code) before publishing or a role or security change.
+async fn recheck_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/");
+    };
+    let next = safe_next(q.next.as_deref(), &web.home);
+    recheck_view(&web, &s, StatusCode::OK, &next, None).await
+}
+
+async fn recheck_view(
+    web: &Web,
+    s: &crate::Session,
+    status: StatusCode,
+    next: &str,
+    error: Option<&str>,
+) -> Response {
+    let codes = match web.auth.recovery_codes_left(s.user.id).await {
+        Ok(n) => n > 0,
+        Err(e) => return server_error(web, e),
+    };
+    web.ui.page(
+        status,
+        "engine/recheck.html",
+        context! {
+            title => "recheck-title", csrf => s.csrf, next, error,
+            passkeys => s.user.passkeys > 0, codes,
+        },
+    )
+}
+
+/// `POST /account/recheck/`: `credential` (a passkey answering a
+/// `confirm` challenge) or `code`; on success, on to `next`.
+async fn recheck_post(
+    State(web): State<Web>,
+    client: Client,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let next = safe_next(form.get("next"), &web.home);
+    let ip = web.auth.client_ip(&client);
+    let proof = match (
+        form.get("credential").filter(|c| !c.is_empty()),
+        form.get("code"),
+    ) {
+        (Some(c), _) => crate::Proof::Passkey(c),
+        (None, Some(code)) => crate::Proof::Code(code),
+        (None, None) => return (StatusCode::BAD_REQUEST, "Nothing to check\n").into_response(),
+    };
+    match web.auth.recheck(&s, proof, ip.as_deref()).await {
+        Ok(true) => see_other(&next),
+        Ok(false) => {
+            recheck_view(
+                &web,
+                &s,
+                StatusCode::BAD_REQUEST,
+                &next,
+                Some("recheck-invalid"),
+            )
+            .await
+        }
+        Err(e) => server_error(&web, e),
+    }
 }

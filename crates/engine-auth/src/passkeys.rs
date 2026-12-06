@@ -51,7 +51,8 @@ type LoginKeyRow = (i64, i64, Vec<u8>, i64, Vec<u8>);
 
 /// A checked passkey assertion: the signing account's id, or the refusal
 /// (`Invalid` or `Limited`).
-type Assertion = Result<i64, LoginResult>;
+/// The signing account's id and the passkey's id.
+type Assertion = Result<(i64, i64), LoginResult>;
 
 fn bad(msg: &str) -> AuthError {
     AuthError::invalid("passkey", msg)
@@ -340,7 +341,7 @@ impl Auth {
         }}))
     }
 
-    async fn address_limited(&self, ip: Option<&str>) -> anyhow::Result<bool> {
+    pub(crate) async fn address_limited(&self, ip: Option<&str>) -> anyhow::Result<bool> {
         Ok(match ip {
             Some(ip) => {
                 self.recent(FAILURE, &format!("ip:{ip}"), WINDOW_MINUTES)
@@ -351,7 +352,7 @@ impl Auth {
         })
     }
 
-    async fn address_failure(&self, ip: Option<&str>) -> anyhow::Result<LoginResult> {
+    pub(crate) async fn address_failure(&self, ip: Option<&str>) -> anyhow::Result<LoginResult> {
         if let Some(ip) = ip {
             self.record(FAILURE, &[format!("ip:{ip}")]).await?;
         }
@@ -367,7 +368,7 @@ impl Auth {
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
         match self.assertion(credential, ip, "login", None).await? {
-            Ok(id) => self.signed_in_user(id).await,
+            Ok((id, _)) => self.signed_in_user(id).await,
             Err(refused) => Ok(refused),
         }
     }
@@ -381,7 +382,7 @@ impl Auth {
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
         match self.assertion(credential, ip, "control", None).await? {
-            Ok(id) => self.signed_in_user(id).await,
+            Ok((id, _)) => self.signed_in_user(id).await,
             Err(refused) => Ok(refused),
         }
     }
@@ -399,7 +400,7 @@ impl Auth {
             .assertion(credential, ip, "confirm", Some(user_id))
             .await?
         {
-            Ok(id) if id == user_id => self.signed_in_user(id).await,
+            Ok((id, _)) if id == user_id => self.signed_in_user(id).await,
             Ok(_) => Ok(LoginResult::Invalid),
             Err(refused) => Ok(refused),
         }
@@ -408,7 +409,7 @@ impl Auth {
     /// Check a passkey assertion answering a challenge of `purpose`
     /// (bound to `user_id` when given, and then only that account's
     /// passkeys count). `Ok` carries the signing account's id.
-    async fn assertion(
+    pub(crate) async fn assertion(
         &self,
         credential: &str,
         ip: Option<&str>,
@@ -469,7 +470,7 @@ impl Auth {
         if n != 1 {
             return self.address_failure(ip).await.map(Err);
         }
-        Ok(Ok(owner))
+        Ok(Ok((owner, key_id)))
     }
 
     /// The outcome for an account whose credential checked out.
@@ -685,7 +686,7 @@ impl Auth {
 }
 
 /// Recovery codes are compared without case, spaces or dashes.
-fn recovery_hash(code: &str) -> Vec<u8> {
+pub(crate) fn recovery_hash(code: &str) -> Vec<u8> {
     let norm: String = code
         .chars()
         .filter(char::is_ascii_alphanumeric)

@@ -36,6 +36,8 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+#[cfg(feature = "roles")]
+mod rolechanges;
 mod security;
 mod translations;
 #[cfg(feature = "jobs")]
@@ -126,6 +128,9 @@ pub(crate) enum Denied {
     /// An administrator with the passkeys but no confirmed backup (D008):
     /// a passkey more or confirmed recovery codes.
     BackupRequired,
+    /// An account that held the old all-powerful `admin` role chooses its
+    /// role first (R14; `/admin/role-choice/`).
+    RoleChoice,
 }
 
 /// What the admin needs. Cheap to clone.
@@ -358,6 +363,7 @@ impl Admin {
                     url_encode(next)
                 ))))
             }
+            Err(Denied::RoleChoice) => Err(Box::new(see_other("/admin/role-choice/"))),
             Err(Denied::Unavailable) => Err(Box::new(engine_core::serve::unavailable(UNAVAILABLE))),
         }
     }
@@ -393,11 +399,16 @@ impl Admin {
         {
             return Err(Denied::TotpRequired);
         }
-        if s.user.passkeys < self.auth().passkeys_required(s.access.is_admin()) {
+        // Every privileged role (developers too) needs the passkey rule;
+        // the backup step is for administrators (D008, D012).
+        if s.user.passkeys < self.auth().passkeys_required(s.access.is_privileged()) {
             return Err(Denied::PasskeysRequired);
         }
         if !self.auth().backup_confirmed(&s.user, s.access.is_admin()) {
             return Err(Denied::BackupRequired);
+        }
+        if s.access.role_choice_due && path != "/admin/role-choice/" {
+            return Err(Denied::RoleChoice);
         }
         Ok(s)
     }
@@ -436,16 +447,17 @@ impl Admin {
                 taxonomy => a.can_manage_taxonomy() && reg.vocabularies().next().is_some(),
                 users => a.can_manage_users(),
                 roles => a.can_manage_users() && cfg!(feature = "roles"),
-                security => a.is_admin(),
+                security => a.is_super_admin(),
                 forms => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 media => self.has_media() && a.can_manage_media(),
-                jobs => self.has_jobs() && a.is_admin(),
-                webhooks => self.has_jobs() && a.is_admin(),
+                jobs => self.has_jobs() && a.can_develop(),
+                webhooks => self.has_jobs() && a.can_develop(),
                 audit => a.is_admin(),
-                control => a.is_admin(),
-                redirects => a.is_admin(),
-                models => a.is_admin() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
+                control => a.is_super_admin(),
+                redirects => a.can_develop(),
+                role_requests => a.is_admin() && cfg!(feature = "roles"),
+                models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
                 orders => self.has_orders() && a.is_admin(),
                 api => self.has_api(),
             },
@@ -572,6 +584,29 @@ impl Admin {
         r
     }
 
+    /// `/account/recheck/`, then back to `next` (g2a).
+    pub(crate) fn recheck_redirect(next: &str) -> Response {
+        see_other(&format!("/account/recheck/?next={}", url_encode(next)))
+    }
+
+    /// Role and security changes need a credential check within the last
+    /// few minutes (`engine_auth::recheck::CHANGE_MINUTES`).
+    pub(crate) fn change_recheck(s: &Session, next: &str) -> Option<Response> {
+        (!s.checked_within(engine_auth::recheck::CHANGE_MINUTES))
+            .then(|| Self::recheck_redirect(next))
+    }
+
+    /// Publishing needs a credential check within the site's policy (R17,
+    /// default 4 hours): `Some` response (the way to the re-check) when
+    /// one is due.
+    pub(crate) async fn publish_recheck(&self, s: &Session, next: &str) -> Option<Response> {
+        match self.auth().may_publish_now(s).await {
+            Ok(true) => None,
+            Ok(false) => Some(Self::recheck_redirect(next)),
+            Err(e) => Some(self.error(s, e)),
+        }
+    }
+
     /// Who a change is made by: the signed-in user, with the request's id
     /// (the audit log's actor; the revision's author).
     pub(crate) fn actor(s: &Session, headers: &HeaderMap) -> engine_content::store::Actor {
@@ -689,6 +724,23 @@ pub fn router(admin: Admin) -> Router {
     let r = design::routes(r);
     #[cfg(feature = "roles")]
     let r = r
+        .route("/admin/role-requests/", get(rolechanges::page))
+        .route(
+            "/admin/role-requests/{id}/approve/",
+            post(rolechanges::approve),
+        )
+        .route(
+            "/admin/role-requests/{id}/cancel/",
+            post(rolechanges::cancel),
+        )
+        .route(
+            "/admin/role-requests/{id}/confirm/",
+            get(rolechanges::confirm_page).post(rolechanges::confirm),
+        )
+        .route(
+            "/admin/role-choice/",
+            get(rolechanges::choice_page).post(rolechanges::choose),
+        )
         .route("/admin/roles/", get(people::roles))
         .route(
             "/admin/roles/new/",

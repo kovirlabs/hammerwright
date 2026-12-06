@@ -70,6 +70,11 @@ pub(crate) async fn gated(a: &Admin, headers: &HeaderMap) -> Result<engine_auth:
             "passkeys_required",
             "administrators must register their passkeys first (/account/passkeys/)",
         ))),
+        Err(Denied::RoleChoice) => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "role_choice_required",
+            "choose your role first (/admin/role-choice/)",
+        ))),
         Err(Denied::BackupRequired) => Err(Box::new(error(
             StatusCode::FORBIDDEN,
             "backup_required",

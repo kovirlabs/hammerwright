@@ -70,11 +70,21 @@ pub struct Session {
     pub csrf: String,
     pub stage: Stage,
     pub access: Access,
+    /// When the account last proved a credential in this session (sign-in
+    /// or a re-check), and which one (`passkey:<id>`, `code`; `None` for
+    /// the sign-in itself).
+    pub checked_at: Timestamp,
+    pub checked_with: Option<String>,
 }
 
 impl Session {
     pub fn is_full(&self) -> bool {
         self.stage == Stage::Full
+    }
+
+    /// Whether a credential was proved in the last `minutes`.
+    pub fn checked_within(&self, minutes: i64) -> bool {
+        self.checked_at > Timestamp::now().minus_minutes(minutes)
     }
 }
 
@@ -898,14 +908,15 @@ impl Auth {
         }
         let hash = secret::hash_token(token);
         let now = Timestamp::now();
-        let row: Option<(i64, String, String, bool)> = sql::SESSION
+        type Row = (i64, String, String, bool, Timestamp, Option<String>);
+        let row: Option<Row> = sql::SESSION
             .bind(hash.clone())
             .bind(now)
             .bind(now.minus_minutes(i64::from(self.config().idle_minutes)))
             .bind(now.minus_minutes(1))
             .fetch_optional(self.db())
             .await?;
-        let Some((user_id, csrf_token, stage, stale)) = row else {
+        let Some((user_id, csrf_token, stage, stale, checked_at, checked_with)) = row else {
             return Ok(None);
         };
         if stale {
@@ -929,6 +940,8 @@ impl Auth {
                 Stage::Totp
             },
             access,
+            checked_at,
+            checked_with,
         }))
     }
 

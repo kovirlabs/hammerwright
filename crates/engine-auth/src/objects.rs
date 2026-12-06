@@ -95,7 +95,7 @@ pub async fn actions_on(
     let Some(user_id) = access.user_id else {
         return Ok(HashMap::new());
     };
-    if access.is_admin() || ids.is_empty() || !access.objects.contains_key(type_name) {
+    if access.sees_all_content() || ids.is_empty() || !access.objects.contains_key(type_name) {
         return Ok(HashMap::new());
     }
     let list = format!(

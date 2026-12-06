@@ -23,6 +23,19 @@
 {% endif %}
 </form>
 </section>
+<section aria-labelledby="recheck-heading">
+<h2 id="recheck-heading">{{ t("admin-recheck") }}</h2>
+<p>{{ t("admin-recheck-hint") }}</p>
+<form method="post" action="/admin/security/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="recheck_minutes">{{ t("admin-recheck-minutes") }}</label>
+<input id="recheck_minutes" name="recheck_minutes" type="number" min="15" max="720" step="1" value="{{ recheck_minutes }}" required{% if errors.recheck_minutes %} aria-invalid="true" aria-describedby="recheck-error"{% endif %}>
+{% if errors.recheck_minutes %}<small id="recheck-error" role="alert"><strong>{{ errors.recheck_minutes }}.</strong></small>{% endif %}
+</p>
+<p><button type="submit">{{ t("admin-save") }}</button></p>
+</form>
+</section>
 <section aria-labelledby="breached-heading">
 <h2 id="breached-heading">{{ t("admin-breached-passwords") }}</h2>
 <p>{% if breached %}{{ t("admin-breached-list", count=breached) }}{% else %}{{ t("admin-breached-none") }}{% endif %}</p>

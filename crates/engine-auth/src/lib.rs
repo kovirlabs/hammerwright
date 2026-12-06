@@ -50,6 +50,7 @@ pub mod orgs;
 mod passkeys;
 pub mod password;
 pub mod policy;
+pub mod recheck;
 #[cfg(feature = "roles")]
 pub mod roles;
 pub mod secret;
@@ -66,10 +67,11 @@ use std::sync::Arc;
 use engine_db::{Db, Migration};
 use serde::Deserialize;
 
-pub use access::{Access, Action, FieldAccess, Grants, TypeGrant};
+pub use access::{Access, Action, FieldAccess, Grants, Privilege, TypeGrant};
 pub use accounts::{LoginResult, Session, Stage, User, UserChanges};
 pub use notify::{AccountNotifier, LogNotifier, Message};
 pub use passkeys::Passkey;
+pub use recheck::Proof;
 
 /// The `auth` (and `roles`) features' own schema.
 pub fn migrations() -> Vec<Migration> {
@@ -92,6 +94,7 @@ pub fn migrations() -> Vec<Migration> {
         "0007_control_challenges.sql"
     ));
     v.push(m!("auth/0008_recovery_backup", "0008_recovery_backup.sql"));
+    v.push(m!("auth/0009_recheck", "0009_recheck.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
@@ -109,6 +112,8 @@ pub fn migrations() -> Vec<Migration> {
         "organisations/0002_row_security",
         "orgs_0002_row_security.sql"
     ));
+    #[cfg(feature = "roles")]
+    v.push(m!("roles/0003_role_set", "roles_0003_role_set.sql"));
     v
 }
 

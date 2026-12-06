@@ -24,7 +24,7 @@ pub(crate) struct NoticeQ {
 /// The "super-admin" of the owner's policy: administrator rights until
 /// the role set has its own.
 fn allowed(a: &Admin, s: &Session) -> Result<(), Box<Response>> {
-    if s.access.is_admin() {
+    if s.access.is_super_admin() {
         Ok(())
     } else {
         Err(Box::new(a.forbidden(s, "change the sign-in policy")))
@@ -42,6 +42,10 @@ async fn view(
         Ok(p) => p,
         Err(e) => return a.error(s, e),
     };
+    let recheck_minutes = match a.auth().publish_recheck_minutes().await {
+        Ok(m) => m,
+        Err(e) => return a.error(s, e),
+    };
     a.page(
         status,
         "admin/security.html",
@@ -51,7 +55,7 @@ async fn view(
             changed_by => policy.changed_by,
             changed_at => policy.changed_at.map(|t| t.to_string()),
             breached => a.auth().config().breached.as_ref().map(|l| l.entries()),
-            notice, errors,
+            recheck_minutes, notice, errors,
         },
     )
 }
@@ -86,6 +90,31 @@ pub(crate) async fn save(
     };
     if let Err(r) = allowed(&a, &s) {
         return *r;
+    }
+    // A security change: always a fresh credential check (g2a).
+    if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
+        return r;
+    }
+    if let Some(m) = form.get("recheck_minutes") {
+        let minutes = m.trim().parse::<i64>().unwrap_or(0);
+        return match a
+            .auth()
+            .set_publish_recheck_minutes(minutes, &Admin::actor(&s, &headers))
+            .await
+        {
+            Ok(()) => see_other("/admin/security/?notice=recheck-saved"),
+            Err(engine_auth::AuthError::Invalid(errs)) => {
+                view(
+                    &a,
+                    &s,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    None,
+                    errs.into_iter().collect(),
+                )
+                .await
+            }
+            Err(e) => a.error(&s, anyhow::anyhow!(e)),
+        };
     }
     let on = form.get("passwords") == Some("on");
     let acknowledged = form.get("acknowledge") == Some("yes");

@@ -339,7 +339,7 @@ pub(crate) async fn narrow(
     ty: &str,
     id: i64,
 ) -> Result<Session, Box<(Session, anyhow::Error)>> {
-    if s.access.is_admin() || !s.access.objects.contains_key(ty) {
+    if s.access.sees_all_content() || !s.access.objects.contains_key(ty) {
         return Ok(s);
     }
     match item_grants(a, &s, ty, &[id]).await {

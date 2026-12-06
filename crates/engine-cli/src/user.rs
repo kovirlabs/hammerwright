@@ -180,7 +180,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
         } => {
             let first = rt.block_on(auth.user_count())? == 0;
             if roles.is_empty() && first && cfg!(feature = "roles") {
-                roles.push("admin".into());
+                roles.push("super_admin".into());
             }
             let password = if password_stdin {
                 let mut line = String::new();

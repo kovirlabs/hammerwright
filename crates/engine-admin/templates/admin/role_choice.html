@@ -1,0 +1,17 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-role-choice") }}</h1>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<p>{{ t("admin-role-choice-intro") }}</p>
+<form method="post" action="/admin/role-choice/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<fieldset>
+<legend>{{ t("admin-roles") }}</legend>
+{% for r in choices %}
+<p><input id="role-{{ r.name }}" name="role" type="radio" value="{{ r.name }}" required{% if loop.first %} checked{% endif %}>
+<label for="role-{{ r.name }}">{{ r.label }}</label></p>
+{% endfor %}
+</fieldset>
+<p><button type="submit">{{ t("admin-role-choice-button") }}</button></p>
+</form>
+{% endblock %}

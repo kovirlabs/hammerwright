@@ -469,6 +469,13 @@ pub(crate) async fn create(
         Ok(p) => p,
         Err(r) => return refused(&a, &s, r),
     };
+    if p.changes.status == Some(Status::Published)
+        && let Some(r) = a
+            .publish_recheck(&s, &format!("/admin/content/{}/new/", t.name))
+            .await
+    {
+        return r;
+    }
     if let Some(st) = form.get("_status") {
         p.values.insert("_status".into(), Json::String(st.into()));
     }
@@ -654,6 +661,11 @@ pub(crate) async fn save(
     }
     if p.changes.status == Some(current.status) {
         p.changes.status = None;
+    }
+    if p.changes.status == Some(Status::Published)
+        && let Some(r) = a.publish_recheck(&s, uri.path()).await
+    {
+        return r;
     }
     if p.action.is_some() {
         forms::apply_block_action(reg, &t, &s.access, Action::Edit, &mut p, &form);

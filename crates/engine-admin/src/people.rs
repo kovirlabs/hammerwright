@@ -50,37 +50,48 @@ async fn role_choices(a: &Admin) -> Vec<Value> {
     }
 }
 
-/// Only administrators may change administrators' accounts (otherwise an
-/// account manager could take one over through its email address).
+/// Privileged accounts are changed only by those above them: an
+/// administrator's by a super-administrator, a developer's by an
+/// administrator (otherwise an account manager could take one over
+/// through its email address).
 async fn guard_target(a: &Admin, s: &Session, target: &engine_auth::User) -> Result<(), Refusal> {
-    if s.access.is_admin() {
+    if s.access.is_super_admin() {
         return Ok(());
     }
     match a.auth().access(target).await {
-        Ok(acc) if acc.is_admin() => Err(Box::new(
-            a.forbidden(s, "change an administrator's account"),
-        )),
+        Ok(acc) if acc.is_admin() || (acc.is_privileged() && !s.access.is_admin()) => {
+            Err(Box::new(a.forbidden(s, "change a privileged account")))
+        }
         Ok(_) => Ok(()),
         Err(e) => Err(Box::new(a.error(s, e))),
     }
 }
 
-/// Whether `roles` names an administrator role.
-async fn names_admin_role(a: &Admin, roles: &[String]) -> bool {
-    #[cfg(feature = "roles")]
-    {
+/// A change of privileged roles goes through a request (R15): `Some`
+/// response when it did (or was refused), `None` when `roles` changes no
+/// privileged role and may be saved with the rest.
+#[cfg(feature = "roles")]
+async fn privileged_change(
+    a: &Admin,
+    s: &Session,
+    user_id: i64,
+    roles: &[String],
+    back: &str,
+) -> Option<Result<Response, AuthError>> {
+    match a.auth().is_privileged_change(user_id, roles).await {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => return Some(Ok(a.error(s, e))),
+    }
+    if let Some(r) = Admin::change_recheck(s, back) {
+        return Some(Ok(r));
+    }
+    Some(
         a.auth()
-            .roles()
+            .request_role_change(s, user_id, roles)
             .await
-            .unwrap_or_default()
-            .iter()
-            .any(|r| r.is_admin && roles.contains(&r.name))
-    }
-    #[cfg(not(feature = "roles"))]
-    {
-        let _ = (a, roles);
-        false
-    }
+            .map(|c| crate::rolechanges::after_request(user_id, c)),
+    )
 }
 
 fn roles_from(form: &FormData) -> Option<Vec<String>> {
@@ -190,11 +201,30 @@ pub(crate) async fn create_user(
     let name = form.get("name").unwrap_or("").to_string();
     let password = form.get("password").filter(|p| !p.is_empty());
     let roles = roles_from(&form).unwrap_or_default();
-    if !s.access.is_admin() && names_admin_role(&a, &roles).await {
-        return a.forbidden(&s, "grant administrator roles");
-    }
+    // Privileged roles are given by request once the account exists.
+    #[cfg(feature = "roles")]
+    let (roles, privileged) = match a.auth().is_privileged_change(0, &roles).await {
+        Ok(true) => (Vec::new(), Some(roles)),
+        Ok(false) => (roles, None),
+        Err(e) => return a.error(&s, e),
+    };
     match a.auth().create_user(&email, &name, password, &roles).await {
         Ok(u) => {
+            #[cfg(feature = "roles")]
+            if let Some(p) = privileged {
+                return match privileged_change(&a, &s, u.id, &p, &format!("/admin/users/{}/", u.id))
+                    .await
+                {
+                    Some(Ok(r)) => r,
+                    Some(Err(e)) => a.message(
+                        &s,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Account created without its role",
+                        &format!("The account was created, but its role was not given: {e}"),
+                    ),
+                    None => see_other(&format!("/admin/users/{}/?notice=created", u.id)),
+                };
+            }
             if password.is_none() {
                 // No password: the new owner chooses one through a link.
                 if let Err(e) = a.auth().request_reset(&u.email, None).await {
@@ -276,14 +306,18 @@ pub(crate) async fn save_user(
     if let Err(r) = guard_target(&a, &s, &u).await {
         return *r;
     }
-    // Only administrators hand out administrator roles.
-    let roles = roles_from(&form);
-    if !s.access.is_admin()
-        && let Some(new) = &roles
-        && names_admin_role(&a, new).await
-    {
-        return a.forbidden(&s, "grant administrator roles");
-    }
+    let mut roles = roles_from(&form);
+    // Privileged roles change through a request (R15); the other fields
+    // are saved first.
+    #[cfg(feature = "roles")]
+    let privileged = match &roles {
+        Some(new) => match a.auth().is_privileged_change(id, new).await {
+            Ok(true) => roles.take(),
+            Ok(false) => None,
+            Err(e) => return a.error(&s, e),
+        },
+        None => None,
+    };
     let version = form
         .get("_version")
         .and_then(|v| v.parse().ok())
@@ -295,6 +329,31 @@ pub(crate) async fn save_user(
         roles,
     };
     match a.auth().update_user(id, version, &ch).await {
+        #[cfg(feature = "roles")]
+        Ok(_) if privileged.is_some() => {
+            let new = privileged.unwrap_or_default();
+            match privileged_change(&a, &s, id, &new, &format!("/admin/users/{id}/")).await {
+                Some(Ok(r)) => r,
+                Some(Err(AuthError::Invalid(errs))) => {
+                    let values = context! {
+                        email => ch.email, name => ch.name, active => ch.active,
+                        version => version + 1, roles => new,
+                    };
+                    user_page(
+                        &a,
+                        &s,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Some(&u),
+                        values,
+                        errors_map(errs),
+                        None,
+                    )
+                    .await
+                }
+                Some(Err(e)) => a.error(&s, e),
+                None => see_other(&format!("/admin/users/{id}/?notice=saved")),
+            }
+        }
         Ok(_) => see_other(&format!("/admin/users/{id}/?notice=saved")),
         Err(AuthError::Invalid(errs)) => {
             let values = context! {

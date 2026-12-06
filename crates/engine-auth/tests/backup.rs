@@ -213,13 +213,12 @@ async fn emailed_code_by_role_and_passkeys() {
                 ..Default::default()
             },
         );
-        auth.create_role("contributor", "Contributor", &g)
-            .await
-            .unwrap();
+        auth.create_role("writer", "Writer", &g).await.unwrap();
         let cases = [
             ("admin@example.org", "admin", true),
             ("editor@example.org", "editor", false),
-            ("contrib@example.org", "contributor", false),
+            ("contrib@example.org", "writer", false),
+            ("dev@example.org", "developer", true),
             ("member@example.org", "", false),
         ];
         for (email, role, admin) in cases {
@@ -230,7 +229,7 @@ async fn emailed_code_by_role_and_passkeys() {
             };
             let user = auth.create_user(email, "", None, &roles).await.unwrap();
             let access = auth.access(&user).await.unwrap();
-            assert_eq!(access.is_admin(), admin, "{role}");
+            assert_eq!(access.is_privileged(), admin, "{role}");
             let ask = |n: &str| {
                 let auth = &auth;
                 let mail = mail.clone();
