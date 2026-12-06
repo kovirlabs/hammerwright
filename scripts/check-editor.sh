@@ -32,8 +32,10 @@ E=$ROOT/target/debug/engine
 rm -rf "$WORK"
 mkdir -p "$WORK/site"
 (cd examples/cms-site && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$WORK/site" && tar -xf -)
-# The second editor is an administrator signed in by password (DECISIONS.md,
-# "Passkeys and the first-administrator setup link").
+# Both editors sign in with a passkey (scripts/a11y/passkey.mjs); one
+# passkey is enough for the administrator in this copy (DECISIONS.md,
+# "Passkeys and the first-administrator setup link"). Passkeys need a host
+# name, so the server's public address is localhost.
 no_admin_passkeys "$WORK/site/site.toml"
 check_pg_ready
 SERVER=""
@@ -52,11 +54,13 @@ for f in "$WORK"/site/media-samples/*.jpg; do
 done
 "$E" content seed --site "$WORK/site" >/dev/null
 "$E" build --site "$WORK/site" >/dev/null
-E2E_PW1="first editor password, long enough"
-E2E_PW2="second editor password, long enough"
-export E2E_PW1 E2E_PW2
-printf '%s' "$E2E_PW1" | "$E" user create --site "$WORK/site" --email one@example.org --name One --password-stdin >/dev/null
-printf '%s' "$E2E_PW2" | "$E" user create --site "$WORK/site" --email two@example.org --name Two --password-stdin >/dev/null
+ENGINE_PUBLIC_URL="http://localhost:$PORT"
+export ENGINE_PUBLIC_URL
+# No passwords: `user create` prints a setup link for a passkey.
+setup_path() { sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1; }
+SETUP1=$("$E" user create --site "$WORK/site" --email one@example.org --name One | setup_path)
+SETUP2=$("$E" user create --site "$WORK/site" --email two@example.org --name Two | setup_path)
+[ -n "$SETUP1" ] && [ -n "$SETUP2" ] || { echo "no setup links for the editors" >&2; exit 1; }
 "$E" user set --site "$WORK/site" --email two@example.org --role admin >/dev/null
 
 "$E" serve --site "$WORK/site" --port "$PORT" --no-workers >"$WORK/serve.log" 2>&1 &
@@ -66,8 +70,9 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
   i=$((i + 1)); [ "$i" -le 100 ] || { cat "$WORK/serve.log"; exit 1; }
   sleep 0.2
 done
-cp scripts/a11y/editor-e2e.mjs "$TOOLS/editor-e2e.mjs"
+cp scripts/a11y/editor-e2e.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 # The seeded article with a callout and a panel is item 1.
-node "$TOOLS/editor-e2e.mjs" --base "http://127.0.0.1:$PORT" --type article --id 1 \
-  --login one@example.org --password-env E2E_PW1 --login2 two@example.org --password2-env E2E_PW2
+node "$TOOLS/editor-e2e.mjs" --base "http://localhost:$PORT" --type article --id 1 \
+  --login one@example.org --setup-link "http://localhost:$PORT$SETUP1" \
+  --login2 two@example.org --setup-link2 "http://localhost:$PORT$SETUP2"
 echo "== the visual editor works end to end"

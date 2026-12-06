@@ -6221,13 +6221,17 @@ organisation, a second lock behind the engine's checks.
   and fills a hidden field; every form stays a plain POST.
 - **Consequences:** "super-admin" in the owner's text maps to today's
   administrator rights until the role set (R14) is decided. The e2e harness
-  sets `admin_passkeys = 0` in its site copies while those tests still sign
-  administrators in with passwords; `scripts/check-a11y.sh` (its admin
-  crawl) and `scripts/check-editor.sh` do the same through `no_admin_passkeys`
-  in `scripts/lib.sh`, and the a11y crawl checks `/account/passkeys/`.
-  Their browser scripts click the password form's own button, since the
-  sign-in page now leads with the passkey form. The
-  `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
+  sets `admin_passkeys = 0` in its site copies, so one software passkey
+  signs an administrator in; `scripts/check-a11y.sh` (its admin crawl) and
+  `scripts/check-editor.sh` do the same through `no_admin_passkeys` in
+  `scripts/lib.sh`, and the a11y crawl checks `/account/passkeys/`. Their
+  browser scripts sign in with a passkey too (administrators never use a
+  password): `scripts/a11y/passkey.mjs` gives Chromium a virtual
+  authenticator (the DevTools WebAuthn domain), opens the account's setup
+  link once, saves the credential (with its signature counter) for later
+  runs and signs in on `/account/login/`; the servers' public address is
+  `http://localhost:PORT`, since a relying party cannot be an IP address.
+  The `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
   device checked its owner), also for accounts with TOTP.
 - **Rejected:** webauthn-rs (OpenSSL); verifying attestation by default
   (needs the FIDO metadata; an optional policy later); storing challenges
