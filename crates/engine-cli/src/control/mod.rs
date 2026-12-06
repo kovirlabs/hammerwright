@@ -18,6 +18,7 @@
 //!   control room's state folder ([`key::state_dir`]), replayed into the
 //!   audit log once it answers again.
 
+pub mod capsule;
 pub(crate) mod cli;
 pub mod key;
 pub mod levers;

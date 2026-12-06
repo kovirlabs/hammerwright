@@ -1,0 +1,517 @@
+//! The control room's door (D010): a listener on the WireGuard interface
+//! only. The public interface never answers: the room binds the
+//! interface's own address *and* the interface itself (`SO_BINDTODEVICE`),
+//! so a packet for that address arriving on any other interface finds no
+//! socket and the kernel answers it with nothing more than a reset, the
+//! same as any closed port. Without WireGuard there is no door at all
+//! (startup refuses), never a fallback to another address.
+//!
+//! The room makes operator peers itself: an X25519 key pair, the next free
+//! address on the door's network, and a client config shown as a QR code
+//! on the console or in a terminal. The interface's own config is written
+//! beside the state (`<interface>.conf`, `wg-quick` format) for the host
+//! to bring up.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::store::{Peer, Store};
+use crate::control::key::{self, now_unix};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorConfig {
+    /// The WireGuard interface (`hwcr0`).
+    #[serde(default = "default_interface")]
+    pub interface: String,
+    /// The room's address on it, with the network's prefix (`10.77.0.1/24`).
+    #[serde(default = "default_address")]
+    pub address: String,
+    /// The room's TCP port on that address.
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// WireGuard's UDP port on the host.
+    #[serde(default = "default_wg_port")]
+    pub wg_port: u16,
+    /// What operators' devices dial (`host.example.org:51820`).
+    pub endpoint: String,
+    /// The address operators' browsers open (`https://control.example.org`);
+    /// passkeys are bound to its host name. https needs `tls_cert` and
+    /// `tls_key`; plain http only for `localhost` (a tunnel, tests).
+    pub origin: String,
+    /// PEM certificate chain for the origin's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<PathBuf>,
+    /// PEM private key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_key: Option<PathBuf>,
+}
+
+fn default_interface() -> String {
+    "hwcr0".into()
+}
+fn default_address() -> String {
+    "10.77.0.1/24".into()
+}
+fn default_port() -> u16 {
+    8443
+}
+fn default_wg_port() -> u16 {
+    51820
+}
+
+impl DoorConfig {
+    /// The room's own address and the network's prefix length.
+    pub fn net(&self) -> Result<(Ipv4Addr, u8)> {
+        let (a, p) = self
+            .address
+            .split_once('/')
+            .context("[door] address needs a prefix length (10.77.0.1/24)")?;
+        let a: Ipv4Addr = a.parse().context("[door] address")?;
+        let p: u8 = p.parse().context("[door] address prefix")?;
+        if !(16..=30).contains(&p) {
+            bail!("[door] address: a prefix from /16 to /30");
+        }
+        Ok((a, p))
+    }
+
+    pub fn check(&self) -> Result<()> {
+        self.net()?;
+        let ok = self
+            .interface
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if self.interface.is_empty() || self.interface.len() > 15 || !ok {
+            bail!("[door] interface: a Linux interface name (at most 15 letters, digits, - or _)");
+        }
+        if !self.endpoint.contains(':') {
+            bail!("[door] endpoint: host:port that operators' devices dial");
+        }
+        let rp = engine_auth::webauthn::RelyingParty::from_url(&self.origin)
+            .context("[door] origin: an https:// address (http:// only for localhost)")?;
+        if rp.origin.starts_with("https://") {
+            if self.tls_cert.is_none() || self.tls_key.is_none() {
+                bail!("[door] origin is https: set tls_cert and tls_key (PEM) for its name");
+            }
+        } else if rp.id != "localhost" {
+            bail!(
+                "[door] origin: browsers only offer passkeys on https (http:// only for localhost)"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Whether `iface` is a WireGuard interface (the kernel's `DEVTYPE`).
+pub fn is_wireguard(iface: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{iface}/uevent"))
+        .map(|u| u.lines().any(|l| l == "DEVTYPE=wireguard"))
+        .unwrap_or(false)
+}
+
+/// The door's listener: refuses to start unless the interface is
+/// WireGuard, then binds its address on that interface only.
+pub fn open(cfg: &DoorConfig) -> Result<std::net::TcpListener> {
+    cfg.check()?;
+    if !is_wireguard(&cfg.interface) {
+        bail!(
+            "{} is not a WireGuard interface (or is not up); the control room only listens there. \
+             Bring it up with `wg-quick up {}`",
+            cfg.interface,
+            "<state>/".to_string() + &cfg.interface + ".conf"
+        );
+    }
+    let (a, _) = cfg.net()?;
+    bind(SocketAddr::new(IpAddr::V4(a), cfg.port), &cfg.interface)
+}
+
+/// Bind `addr` on interface `iface` only.
+pub fn bind(addr: SocketAddr, iface: &str) -> Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let s = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    s.set_reuse_address(true)?;
+    s.bind_device(Some(iface.as_bytes()))
+        .with_context(|| format!("binding to interface {iface}"))?;
+    s.bind(&addr.into())
+        .with_context(|| format!("binding {addr} on {iface}"))?;
+    s.listen(128)?;
+    s.set_nonblocking(true)?;
+    Ok(s.into())
+}
+
+/// The door's TLS settings, when its origin is https.
+pub fn tls(cfg: &DoorConfig) -> Result<Option<std::sync::Arc<tokio_rustls::rustls::ServerConfig>>> {
+    use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let (Some(cert), Some(key)) = (&cfg.tls_cert, &cfg.tls_key) else {
+        return Ok(None);
+    };
+    let chain = CertificateDer::pem_file_iter(cert)
+        .and_then(|i| i.collect::<Result<Vec<_>, _>>())
+        .with_context(|| format!("reading {}", cert.display()))?;
+    let k =
+        PrivateKeyDer::from_pem_file(key).with_context(|| format!("reading {}", key.display()))?;
+    let provider = std::sync::Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let mut c = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(chain, k)
+        .context("the door's certificate and key")?;
+    c.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Some(std::sync::Arc::new(c)))
+}
+
+/// A TLS listener for `axum::serve`: handshakes run in their own tasks
+/// (at most 10 s each), so a slow peer never holds the accept loop.
+pub struct TlsListener {
+    rx: tokio::sync::mpsc::Receiver<(
+        tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+        SocketAddr,
+    )>,
+    addr: SocketAddr,
+}
+
+impl TlsListener {
+    pub fn new(
+        l: tokio::net::TcpListener,
+        tls: std::sync::Arc<tokio_rustls::rustls::ServerConfig>,
+    ) -> Result<Self> {
+        let addr = l.local_addr()?;
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, peer)) = l.accept().await else {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                };
+                let (a, tx) = (acceptor.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let hs = tokio::time::timeout(std::time::Duration::from_secs(10), a.accept(s));
+                    if let Ok(Ok(t)) = hs.await {
+                        let _ = tx.send((t, peer)).await;
+                    }
+                });
+            }
+        });
+        Ok(TlsListener { rx, addr })
+    }
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.rx.recv().await {
+            Some(c) => c,
+            // The accept task never ends while the listener lives.
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(self.addr)
+    }
+}
+
+// ----- keys and peers --------------------------------------------------------------
+
+fn b64std(b: &[u8]) -> String {
+    // WireGuard's keys are standard base64 with padding.
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+fn unb64std(s: &str) -> Option<[u8; 32]> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(s.trim())
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// A new key pair: (private, public), WireGuard's base64.
+pub fn keypair() -> Result<(String, String)> {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+    let s = x25519_dalek::StaticSecret::from(b);
+    b.fill(0);
+    let p = x25519_dalek::PublicKey::from(&s);
+    Ok((b64std(s.as_bytes()), b64std(p.as_bytes())))
+}
+
+pub fn public_of(private: &str) -> Option<String> {
+    let s = x25519_dalek::StaticSecret::from(unb64std(private)?);
+    Some(b64std(x25519_dalek::PublicKey::from(&s).as_bytes()))
+}
+
+fn wg_key_path(state: &Path) -> PathBuf {
+    state.join("wg.key")
+}
+
+/// The door's private key, made on first use.
+pub fn door_key(state: &Path) -> Result<String> {
+    let p = wg_key_path(state);
+    match std::fs::read_to_string(&p) {
+        Ok(k) if public_of(&k).is_some() => Ok(k.trim().to_string()),
+        Ok(_) => bail!("{} is not a WireGuard key", p.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let (private, _) = keypair()?;
+            use std::io::Write as _;
+            let mut f = key::owner_only(&p, false)?;
+            writeln!(f, "{private}")?;
+            f.sync_all()?;
+            Ok(private)
+        }
+        Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
+    }
+}
+
+/// The next free address on the door's network.
+fn next_address(cfg: &DoorConfig, peers: &[Peer]) -> Result<Ipv4Addr> {
+    let (own, prefix) = cfg.net()?;
+    let mask = u32::MAX << (32 - prefix);
+    let net = u32::from(own) & mask;
+    let last = net | !mask;
+    (net + 1..last)
+        .map(Ipv4Addr::from)
+        .find(|a| *a != own && !peers.iter().any(|p| p.address == a.to_string()))
+        .context("the door's network is full; widen [door] address")
+}
+
+/// A new operator device: its client config (holding its private key,
+/// shown once, never stored).
+pub fn add_peer(store: &Store, cfg: &DoorConfig, name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+        bail!("a device's name is 1 to 64 printable characters");
+    }
+    let door_public = public_of(&door_key(&store.dir)?).context("the door's key")?;
+    let (private, public) = keypair()?;
+    let (own, _) = cfg.net()?;
+    let address = store.write(|d| {
+        if d.peers.iter().any(|p| p.name == name) {
+            bail!("there is already a device named {name:?}");
+        }
+        let a = next_address(cfg, &d.peers)?;
+        d.peers.push(Peer {
+            name: name.to_string(),
+            public_key: public,
+            address: a.to_string(),
+            added: now_unix(),
+        });
+        Ok(a)
+    })?;
+    write_interface(store, cfg)?;
+    Ok(format!(
+        "[Interface]\nPrivateKey = {private}\nAddress = {address}/32\n\n\
+         [Peer]\nPublicKey = {door_public}\nEndpoint = {}\nAllowedIPs = {own}/32\nPersistentKeepalive = 25\n",
+        cfg.endpoint
+    ))
+}
+
+pub fn remove_peer(store: &Store, cfg: &DoorConfig, name: &str) -> Result<()> {
+    store.write(|d| {
+        let n = d.peers.len();
+        d.peers.retain(|p| p.name != name);
+        if d.peers.len() == n {
+            bail!("no device named {name:?}");
+        }
+        Ok(())
+    })?;
+    write_interface(store, cfg).map(|_| ())
+}
+
+/// `<state>/<interface>.conf`: the door's side, for `wg-quick up` (or
+/// `wg syncconf` after a change).
+pub fn write_interface(store: &Store, cfg: &DoorConfig) -> Result<PathBuf> {
+    let private = door_key(&store.dir)?;
+    let mut s = format!(
+        "# Written by `engine control-room`; changes here are replaced.\n\
+         [Interface]\nPrivateKey = {private}\nAddress = {}\nListenPort = {}\n",
+        cfg.address, cfg.wg_port
+    );
+    store.read(|d| {
+        for p in &d.peers {
+            s.push_str(&format!(
+                "\n# {}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/32\n",
+                p.name.replace('\n', " "),
+                p.public_key,
+                p.address
+            ));
+        }
+    });
+    let p = store.dir.join(format!("{}.conf", cfg.interface));
+    let tmp = store.dir.join(format!("{}.conf.new", cfg.interface));
+    {
+        use std::io::Write as _;
+        let mut f = key::owner_only(&tmp, false)?;
+        f.write_all(s.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &p)?;
+    Ok(p)
+}
+
+// ----- QR codes --------------------------------------------------------------------
+
+fn qr(text: &str) -> Result<qrcode::QrCode> {
+    qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
+        .context("too long for a QR code")
+}
+
+/// A QR code for a terminal: two rows of modules per line, with the quiet
+/// zone, dark on light whatever the terminal's colours.
+pub fn qr_text(text: &str) -> Result<String> {
+    let code = qr(text)?;
+    let w = code.width();
+    let dark = |x: isize, y: isize| {
+        x >= 0
+            && y >= 0
+            && (x as usize) < w
+            && (y as usize) < w
+            && code[(x as usize, y as usize)] == qrcode::Color::Dark
+    };
+    let q = 2isize;
+    let mut out = String::new();
+    let mut y = -q;
+    while y < w as isize + q {
+        out.push_str("\x1b[30;47m");
+        for x in -q..w as isize + q {
+            out.push(match (dark(x, y), dark(x, y + 1)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            });
+        }
+        out.push_str("\x1b[0m\n");
+        y += 2;
+    }
+    Ok(out)
+}
+
+/// The same code as SVG (the console's page).
+pub fn qr_svg(text: &str) -> Result<String> {
+    Ok(qr(text)?
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(240, 240)
+        .build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> DoorConfig {
+        DoorConfig {
+            interface: "hwcr0".into(),
+            address: "10.77.0.1/29".into(),
+            port: 8443,
+            wg_port: 51820,
+            endpoint: "host.example.org:51820".into(),
+            origin: "https://control.example.org".into(),
+            tls_cert: None,
+            tls_key: None,
+        }
+    }
+
+    #[test]
+    fn peers_get_keys_addresses_and_a_config() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::open(&t.path().join("room")).unwrap();
+        let c = cfg();
+        let conf = add_peer(&s, &c, "ana's phone").unwrap();
+        assert!(conf.contains("Address = 10.77.0.2/32"));
+        assert!(conf.contains("AllowedIPs = 10.77.0.1/32"));
+        assert!(conf.contains("Endpoint = host.example.org:51820"));
+        let private = conf
+            .lines()
+            .find_map(|l| l.strip_prefix("PrivateKey = "))
+            .unwrap();
+        let public = public_of(private).unwrap();
+        assert_eq!(s.read(|d| d.peers[0].public_key.clone()), public);
+        assert!(add_peer(&s, &c, "ana's phone").is_err());
+        let iface = std::fs::read_to_string(s.dir.join("hwcr0.conf")).unwrap();
+        assert!(iface.contains(&public) && iface.contains("ListenPort = 51820"));
+        assert!(
+            !iface.contains(private),
+            "a device's private key is never kept"
+        );
+        // /29: .1 is the room, .2 to .6 for devices, then full.
+        for n in 0..4 {
+            add_peer(&s, &c, &format!("d{n}")).unwrap();
+        }
+        assert!(add_peer(&s, &c, "one too many").is_err());
+        remove_peer(&s, &c, "d0").unwrap();
+        assert!(
+            add_peer(&s, &c, "again")
+                .unwrap()
+                .contains("Address = 10.77.0.3/32")
+        );
+        assert!(!qr_text(&conf).unwrap().is_empty());
+        assert!(qr_svg(&conf).unwrap().starts_with("<?xml"));
+    }
+
+    #[test]
+    fn passkeys_need_a_secure_origin() {
+        let mut c = cfg();
+        assert!(c.check().unwrap_err().to_string().contains("tls_cert"));
+        c.origin = "http://control.example.org".into();
+        assert!(
+            c.check()
+                .unwrap_err()
+                .to_string()
+                .contains("only for localhost")
+        );
+        c.origin = "http://localhost:8443".into();
+        c.check().unwrap();
+        c.origin = "https://control.example.org".into();
+        c.tls_cert = Some("/nonexistent/cert.pem".into());
+        c.tls_key = Some("/nonexistent/key.pem".into());
+        c.check().unwrap();
+        assert!(tls(&c).is_err(), "a missing certificate stops startup");
+    }
+
+    #[test]
+    fn without_wireguard_there_is_no_door() {
+        let mut c = cfg();
+        c.interface = "lo".into();
+        c.origin = "http://localhost:8443".into();
+        assert!(!is_wireguard("lo"));
+        let e = open(&c).unwrap_err().to_string();
+        assert!(e.contains("not a WireGuard interface"), "{e}");
+    }
+
+    /// The door's socket answers on its address and interface only:
+    /// the host's other (public) address gets no reply on that port.
+    #[test]
+    fn the_public_address_gets_no_reply() {
+        let l = bind("127.0.0.1:0".parse().unwrap(), "lo").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        // The address this host would use towards the internet (no packet
+        // is sent: a UDP connect only picks a route).
+        let u = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let public = u
+            .connect("192.0.2.1:9")
+            .ok()
+            .and_then(|_| u.local_addr().ok())
+            .map(|a| a.ip());
+        match public {
+            Some(ip) if !ip.is_loopback() && !ip.is_unspecified() => {
+                let r = std::net::TcpStream::connect_timeout(
+                    &SocketAddr::new(ip, port),
+                    std::time::Duration::from_secs(2),
+                );
+                assert!(r.is_err(), "{ip}:{port} answered");
+            }
+            _ => eprintln!("no non-loopback address on this host; checked loopback only"),
+        }
+    }
+}
