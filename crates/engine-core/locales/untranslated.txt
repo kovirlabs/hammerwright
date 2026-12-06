@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 838
+[ar] 865
 account-profile
 add-passkey
 add-to-cart
@@ -289,6 +289,9 @@ admin-read-only
 admin-read-only-2
 admin-read-only-type
 admin-received
+admin-recheck
+admin-recheck-hint
+admin-recheck-minutes
 admin-redirects
 admin-refuse-forms-sent-faster-than
 admin-rename
@@ -302,6 +305,20 @@ admin-review
 admin-review-history
 admin-rights
 admin-role
+admin-role-approve
+admin-role-choice
+admin-role-choice-button
+admin-role-choice-intro
+admin-role-confirm
+admin-role-confirm-code
+admin-role-confirm-code-button
+admin-role-confirm-intro
+admin-role-confirm-passkey
+admin-role-decline
+admin-role-request-row
+admin-role-requests
+admin-role-requests-intro
+admin-role-requests-none
 admin-row
 admin-save
 admin-save-form
@@ -313,6 +330,7 @@ admin-search-titles
 admin-security
 admin-security-passwords-off
 admin-security-passwords-on
+admin-security-recheck-saved
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-select
@@ -758,6 +776,15 @@ profile-time-zone
 profile-time-zone-help
 profile-time-zone-unknown
 quantity
+recheck-cancel
+recheck-code
+recheck-code-button
+recheck-intro
+recheck-invalid
+recheck-passkey
+recheck-signin
+recheck-signin-button
+recheck-title
 recovery-code
 recovery-codes
 recovery-codes-left
@@ -842,7 +869,7 @@ your-name
 your-orders
 your-profile
 
-[es] 578
+[es] 605
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1067,6 +1094,9 @@ admin-read-and-change
 admin-read-every-type
 admin-read-only-2
 admin-received
+admin-recheck
+admin-recheck-hint
+admin-recheck-minutes
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -1078,6 +1108,20 @@ admin-retry
 admin-review-history
 admin-rights
 admin-role
+admin-role-approve
+admin-role-choice
+admin-role-choice-button
+admin-role-choice-intro
+admin-role-confirm
+admin-role-confirm-code
+admin-role-confirm-code-button
+admin-role-confirm-intro
+admin-role-confirm-passkey
+admin-role-decline
+admin-role-request-row
+admin-role-requests
+admin-role-requests-intro
+admin-role-requests-none
 admin-row
 admin-save-form
 admin-saved-pages-showing-this-file-are
@@ -1086,6 +1130,7 @@ admin-search-addresses
 admin-security
 admin-security-passwords-off
 admin-security-passwords-on
+admin-security-recheck-saved
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -1388,6 +1433,15 @@ product-unavailable
 products
 products-none
 quantity
+recheck-cancel
+recheck-code
+recheck-code-button
+recheck-intro
+recheck-invalid
+recheck-passkey
+recheck-signin
+recheck-signin-button
+recheck-title
 recovery-code
 recovery-codes
 recovery-codes-left
@@ -1422,7 +1476,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 578
+[fr] 605
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1647,6 +1701,9 @@ admin-read-and-change
 admin-read-every-type
 admin-read-only-2
 admin-received
+admin-recheck
+admin-recheck-hint
+admin-recheck-minutes
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -1658,6 +1715,20 @@ admin-retry
 admin-review-history
 admin-rights
 admin-role
+admin-role-approve
+admin-role-choice
+admin-role-choice-button
+admin-role-choice-intro
+admin-role-confirm
+admin-role-confirm-code
+admin-role-confirm-code-button
+admin-role-confirm-intro
+admin-role-confirm-passkey
+admin-role-decline
+admin-role-request-row
+admin-role-requests
+admin-role-requests-intro
+admin-role-requests-none
 admin-row
 admin-save-form
 admin-saved-pages-showing-this-file-are
@@ -1666,6 +1737,7 @@ admin-search-addresses
 admin-security
 admin-security-passwords-off
 admin-security-passwords-on
+admin-security-recheck-saved
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -1968,6 +2040,15 @@ product-unavailable
 products
 products-none
 quantity
+recheck-cancel
+recheck-code
+recheck-code-button
+recheck-intro
+recheck-invalid
+recheck-passkey
+recheck-signin
+recheck-signin-button
+recheck-title
 recovery-code
 recovery-codes
 recovery-codes-left
@@ -2002,7 +2083,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 578
+[pt] 605
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2227,6 +2308,9 @@ admin-read-and-change
 admin-read-every-type
 admin-read-only-2
 admin-received
+admin-recheck
+admin-recheck-hint
+admin-recheck-minutes
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -2238,6 +2322,20 @@ admin-retry
 admin-review-history
 admin-rights
 admin-role
+admin-role-approve
+admin-role-choice
+admin-role-choice-button
+admin-role-choice-intro
+admin-role-confirm
+admin-role-confirm-code
+admin-role-confirm-code-button
+admin-role-confirm-intro
+admin-role-confirm-passkey
+admin-role-decline
+admin-role-request-row
+admin-role-requests
+admin-role-requests-intro
+admin-role-requests-none
 admin-row
 admin-save-form
 admin-saved-pages-showing-this-file-are
@@ -2246,6 +2344,7 @@ admin-search-addresses
 admin-security
 admin-security-passwords-off
 admin-security-passwords-on
+admin-security-recheck-saved
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -2548,6 +2647,15 @@ product-unavailable
 products
 products-none
 quantity
+recheck-cancel
+recheck-code
+recheck-code-button
+recheck-intro
+recheck-invalid
+recheck-passkey
+recheck-signin
+recheck-signin-button
+recheck-title
 recovery-code
 recovery-codes
 recovery-codes-left
@@ -2582,7 +2690,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 578
+[zh-Hans] 605
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2807,6 +2915,9 @@ admin-read-and-change
 admin-read-every-type
 admin-read-only-2
 admin-received
+admin-recheck
+admin-recheck-hint
+admin-recheck-minutes
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -2818,6 +2929,20 @@ admin-retry
 admin-review-history
 admin-rights
 admin-role
+admin-role-approve
+admin-role-choice
+admin-role-choice-button
+admin-role-choice-intro
+admin-role-confirm
+admin-role-confirm-code
+admin-role-confirm-code-button
+admin-role-confirm-intro
+admin-role-confirm-passkey
+admin-role-decline
+admin-role-request-row
+admin-role-requests
+admin-role-requests-intro
+admin-role-requests-none
 admin-row
 admin-save-form
 admin-saved-pages-showing-this-file-are
@@ -2826,6 +2951,7 @@ admin-search-addresses
 admin-security
 admin-security-passwords-off
 admin-security-passwords-on
+admin-security-recheck-saved
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -3128,6 +3254,15 @@ product-unavailable
 products
 products-none
 quantity
+recheck-cancel
+recheck-code
+recheck-code-button
+recheck-intro
+recheck-invalid
+recheck-passkey
+recheck-signin
+recheck-signin-button
+recheck-title
 recovery-code
 recovery-codes
 recovery-codes-left

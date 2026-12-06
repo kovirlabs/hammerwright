@@ -18,8 +18,16 @@ async fn start() -> Option<TestApp> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validation_hooks_audit_and_jobs_through_the_admin() {
     let Some(app) = start().await else { return };
+    // Content work as an editor; the back end (audit and delivery logs) as
+    // an administrator, who has no content rights (R14).
     let editor = app.client();
-    let me = editor.login_as(&["admin"]).await;
+    let me = editor.login_as(&["editor"]).await;
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    admin
+        .get("/admin/content/note/new/")
+        .await
+        .assert_status(403);
 
     // The app's validator refuses the title: shown on the field, with
     // `aria-invalid` and the error tied to it by `aria-describedby`.
@@ -85,29 +93,35 @@ async fn validation_hooks_audit_and_jobs_through_the_admin() {
         .await
         .assert_status(201);
 
-    // The audit log: who did what, from where, filtered by type.
-    let log = editor.get("/admin/audit/?object_type=note").await;
+    // The audit log: who did what, from where (`admin`: through the admin
+    // pages), filtered by type.
+    let log = admin.get("/admin/audit/?object_type=note").await;
     log.assert_status(200)
         .assert_contains(&format!("note #{id}"))
         .assert_contains(&me.email)
         .assert_contains("(admin)")
         .assert_contains("First note");
-    let log = editor.get("/admin/audit/?object_type=signup").await;
+    let log = admin.get("/admin/audit/?object_type=signup").await;
     log.assert_status(200)
         .assert_contains("signups")
         .assert_contains("(app)")
         .assert_contains("grace@example.org");
-    editor
+    admin
         .get("/admin/audit/?since=yesterday")
         .await
         .assert_status(400);
-    // The item's page links to its entries.
+    // The item's page links to its entries only for those who may read
+    // the log: not for the editor, and the administrator cannot open the
+    // item (R14).
     editor
         .get(&format!("/admin/content/note/{id}/"))
         .await
-        .assert_selector(&format!(
-            "a[href='/admin/audit/?object_type=note&object_id={id}']"
-        ));
+        .assert_status(200)
+        .assert_not_contains("/admin/audit/?object_type=note");
+    admin
+        .get(&format!("/admin/content/note/{id}/"))
+        .await
+        .assert_status(403);
 
     // The delivery log lists deliveries (none are configured here: one is
     // written as the sink would).
@@ -119,7 +133,7 @@ async fn validation_hooks_audit_and_jobs_through_the_admin() {
     .execute(app.db())
     .await
     .unwrap();
-    editor
+    admin
         .get("/admin/webhooks/?status=pending")
         .await
         .assert_status(200)
@@ -127,10 +141,8 @@ async fn validation_hooks_audit_and_jobs_through_the_admin() {
         .assert_contains("answered 503");
 
     // Administrators only.
-    let author = app.client();
-    author.login_as(&["editor"]).await;
-    author.get("/admin/audit/").await.assert_status(403);
-    author.get("/admin/webhooks/").await.assert_status(403);
+    editor.get("/admin/audit/").await.assert_status(403);
+    editor.get("/admin/webhooks/").await.assert_status(403);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

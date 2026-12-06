@@ -26,7 +26,7 @@ pub enum UserCmd {
         #[arg(long, default_value = "")]
         name: String,
         /// Role to give (repeatable; `roles` feature). Default for the first
-        /// account: admin.
+        /// account: super_admin.
         #[arg(long = "role", value_name = "ROLE")]
         roles: Vec<String>,
         /// Read the password from the first line of standard input.

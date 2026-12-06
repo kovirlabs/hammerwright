@@ -478,9 +478,29 @@ impl ActingAs {
                 }
             }
             C::Terms { .. } => {}
-            C::Seed { .. } | C::Import { .. } => {
-                if !self.access.is_admin() {
-                    return Err(deny("seed or import content (administrators only)"));
+            // Content work (R14: privileged roles have none). An import
+            // creates, changes and may publish items of its type; a seed
+            // creates and publishes items of any type.
+            C::Import { type_name, .. } => {
+                if ![Action::Create, Action::Edit, Action::Publish]
+                    .into_iter()
+                    .all(|a| self.access.can(type_name, a))
+                {
+                    return Err(deny(&format!(
+                        "import {type_name} items (it needs to create, edit and publish them)"
+                    )));
+                }
+            }
+            C::Seed { .. } => {
+                let reg = app.store.registry();
+                if let Some(t) = reg.types().find(|t| {
+                    !(self.access.can(&t.name, Action::Create)
+                        && self.access.can(&t.name, Action::Publish))
+                }) {
+                    return Err(deny(&format!(
+                        "seed content (it needs to create and publish {} items)",
+                        t.name
+                    )));
                 }
             }
         }

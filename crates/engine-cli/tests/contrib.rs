@@ -121,8 +121,16 @@ async fn contrib_set_and_seo() {
         return;
     };
     let visitor = app.client();
+    // Content work as an editor; redirects and who may work on an item as
+    // an administrator, who has no content rights (R14).
+    let editor = app.client();
+    editor.login_as(&["editor"]).await;
     let admin = app.client();
     admin.login_as(&["admin"]).await;
+    admin
+        .get("/admin/content/article/")
+        .await
+        .assert_status(403);
 
     // ----- feeds, sitemap, cards, JSON-LD: kept in step with publishing --
     let one = app
@@ -207,7 +215,7 @@ async fn contrib_set_and_seo() {
     );
 
     // ----- a slug change: the old address redirects, in the same save ---
-    let edit = admin.get(&format!("/admin/content/article/{id}/")).await;
+    let edit = editor.get(&format!("/admin/content/article/{id}/")).await;
     edit.assert_status(200);
     let saved = edit
         .form_with("_slug")
@@ -218,7 +226,7 @@ async fn contrib_set_and_seo() {
     // The flash message: in the polite live region, once.
     saved.assert_contains("<div id=\"flash\" role=\"status\">");
     saved.assert_contains("Saved. The published pages are rewritten in a moment.");
-    let again = admin.get(&format!("/admin/content/article/{id}/")).await;
+    let again = editor.get(&format!("/admin/content/article/{id}/")).await;
     again.assert_not_contains("Saved. The published pages are rewritten");
     app.publish().await.unwrap();
     let moved = eventually("the slug-change redirect", || async {
@@ -336,7 +344,7 @@ async fn contrib_set_and_seo() {
             .await;
         drafts.push(d["id"].as_i64().unwrap());
     }
-    let list = admin
+    let list = editor
         .get("/admin/content/article/?status=draft&q=Draft")
         .await;
     list.assert_status(200)
@@ -355,7 +363,7 @@ async fn contrib_set_and_seo() {
     // An item that is not there (or not visible) fails alone.
     form.push(("ids", "999999".into()));
     let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let bulk = admin
+    let bulk = editor
         .post("/admin/content/article/bulk/")
         .form(&pairs)
         .await;
@@ -372,7 +380,7 @@ async fn contrib_set_and_seo() {
     .unwrap();
     assert_eq!(batches, "3 1", "one audit row per item, one batch");
     // Set a field on two items.
-    let set = admin
+    let set = editor
         .post("/admin/content/article/bulk/")
         .form(&[
             ("_csrf", &token),
@@ -385,7 +393,7 @@ async fn contrib_set_and_seo() {
         .await;
     set.assert_status(200).assert_contains("2 items changed");
     // Delete asks first.
-    let confirm = admin
+    let confirm = editor
         .post("/admin/content/article/bulk/")
         .form(&[
             ("_csrf", &token),
@@ -394,7 +402,7 @@ async fn contrib_set_and_seo() {
         ])
         .await;
     confirm.assert_status(200).assert_contains("Delete 1 items");
-    let deleted = admin
+    let deleted = editor
         .post("/admin/content/article/bulk/")
         .form(&[
             ("_csrf", &token),
@@ -405,7 +413,7 @@ async fn contrib_set_and_seo() {
         .await;
     deleted.assert_status(200).assert_contains("1 item deleted");
     // Editing the summary in place (htmx: the cell and the message).
-    let cell = admin
+    let cell = editor
         .get(&format!(
             "/admin/content/article/{}/field/summary/",
             drafts[0]
@@ -415,7 +423,7 @@ async fn contrib_set_and_seo() {
     cell.assert_status(200)
         .assert_contains("Summary of Draft one");
     let version = cell.form("form").get("_version").unwrap().to_string();
-    let inline = admin
+    let inline = editor
         .post(&format!(
             "/admin/content/article/{}/field/summary/",
             drafts[0]
@@ -432,7 +440,7 @@ async fn contrib_set_and_seo() {
         .assert_contains("Edited in place.")
         .assert_contains("hx-swap-oob=\"true\"");
     // A stale version is a conflict, not an overwrite.
-    let stale = admin
+    let stale = editor
         .post(&format!(
             "/admin/content/article/{}/field/summary/",
             drafts[0]
@@ -445,7 +453,7 @@ async fn contrib_set_and_seo() {
         ])
         .await;
     stale.assert_status(409);
-    let filtered = admin
+    let filtered = editor
         .get("/admin/content/article/?f.summary=edited+in")
         .await;
     filtered
@@ -453,7 +461,7 @@ async fn contrib_set_and_seo() {
         .assert_not_contains("Draft two");
 
     // ----- CSV: a formula-safe export, an import with a dry run ------------
-    let export = admin.get("/admin/content/article/export.csv").await;
+    let export = editor.get("/admin/content/article/export.csv").await;
     export.assert_status(200);
     assert_eq!(
         export.header("content-type"),
@@ -469,7 +477,7 @@ async fn contrib_set_and_seo() {
     let csv =
         "title,body,status\nImported one,Hello,published\n,No title,draft\nImported two,Hi,draft\n";
     let (body, ct) = multipart(&[("_csrf", &token), ("dry_run", "1")], Some(csv));
-    let dry = admin
+    let dry = editor
         .post("/admin/content/article/import/")
         .body(body, &ct)
         .await;
@@ -487,7 +495,7 @@ async fn contrib_set_and_seo() {
         "a dry run saves nothing"
     );
     let (body, ct) = multipart(&[("_csrf", &token)], Some(csv));
-    let real = admin
+    let real = editor
         .post("/admin/content/article/import/")
         .body(body, &ct)
         .await;
@@ -522,7 +530,7 @@ async fn contrib_set_and_seo() {
     let given = admin
         .post(&format!("/admin/content/article/{id}/permissions/"))
         .form(&[
-            ("_csrf", &token),
+            ("_csrf", &csrf_of(&perms)),
             ("email", "guest@example.org"),
             ("view", "1"),
             ("edit", "1"),

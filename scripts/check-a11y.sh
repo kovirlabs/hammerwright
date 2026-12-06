@@ -180,18 +180,26 @@ check_site() {
 
   if [ "$kind" = db+admin ]; then
     echo "== $name admin (signed in)"
-    # No password: `user create` prints a setup link, which the first
-    # signed-in run below opens to add a passkey; it saves the passkey in
-    # $site/a11y.passkey for the later runs.
-    SETUP=$("$E" user create --site "$site" --email a11y@example.org --name "A11y Check" |
-      sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1)
+    # Two accounts, as on a real site (R14): the administrator (the first
+    # account, the super-admin) for the back end, and an editor for the
+    # content, which privileged roles cannot open. No password: `user
+    # create` prints a setup link, which each account's first signed-in run
+    # below opens to add a passkey; it saves the passkey in
+    # $site/a11y.passkey or $site/a11y-editor.passkey for the later runs.
+    setup_link() { sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1; }
+    SETUP=$("$E" user create --site "$site" --email a11y@example.org --name "A11y Check" | setup_link)
     [ -n "$SETUP" ] || fail "$name: no setup link for the administrator"
     SETUP="http://localhost:$PORT$SETUP"
-    rm -f "$site/a11y.passkey"
+    ESETUP=$("$E" user create --site "$site" --email a11y-editor@example.org --name "A11y Editor" --role editor |
+      setup_link)
+    [ -n "$ESETUP" ] || fail "$name: no setup link for the editor"
+    ESETUP="http://localhost:$PORT$ESETUP"
+    rm -f "$site/a11y.passkey" "$site/a11y-editor.passkey"
     printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/backup/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    printf '/admin/\n/account/passkeys/\n' > "$site/editor-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then
-      printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/admin-paths.txt"
+      printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/editor-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
     # The control room: its sign-in pages signed out, then its panel
@@ -208,22 +216,33 @@ check_site() {
     # place, an item's permissions; and the answers to posts (a bulk
     # action's result and its delete confirmation, an import's dry run),
     # which change nothing here.
+    # (Redirects and who may work on an item are the administrator's;
+    # content, its imports and its bulk actions the editor's.)
     if grep -q '^type = "article"' "$site/site.toml"; then
-      printf '/admin/redirects/\n/admin/redirects/new/\n/admin/redirects/import/\n/admin/content/article/import/\n/admin/content/article/?status=published&q=a\n/admin/content/article/1/field/summary/\n/admin/content/article/1/permissions/\n' >> "$site/admin-paths.txt"
+      printf '/admin/redirects/\n/admin/redirects/new/\n/admin/redirects/import/\n/admin/content/article/1/permissions/\n' >> "$site/admin-paths.txt"
+      printf '/admin/content/article/import/\n/admin/content/article/?status=published&q=a\n/admin/content/article/1/field/summary/\n' >> "$site/editor-paths.txt"
+      printf '%s\n' \
+        '/admin/redirects/import/ /admin/redirects/import/ multipart:dry_run=1&text=from,to%0A/a/,/b/%0A/c/,javascript:x' \
+        > "$site/admin-posts.txt"
       printf '%s\n' \
         '/admin/content/article/bulk/ /admin/content/article/ action=publish&ids=1&ids=2&ids=999999' \
         '/admin/content/article/bulk/ /admin/content/article/ action=delete&ids=1' \
         '/admin/content/article/import/ /admin/content/article/import/ multipart:dry_run=1&text=title,body%0AOne,Two%0A,No+title' \
-        '/admin/redirects/import/ /admin/redirects/import/ multipart:dry_run=1&text=from,to%0A/a/,/b/%0A/c/,javascript:x' \
-        > "$site/admin-posts.txt"
+        > "$site/editor-posts.txt"
       POSTS="--posts $site/admin-posts.txt"
+      EPOSTS="--posts $site/editor-posts.txt"
     else
       POSTS=""
+      EPOSTS=""
     fi
     # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
       --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" --control-link "$LINK" \
       --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
+    # shellcheck disable=SC2086
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-paths.txt" \
+      --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --setup-link "$ESETUP" \
+      --crawl /admin/ --max 80 --save "$site/admin-html" $EPOSTS || fail "$name: axe (editor)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
     # The admin in each of the engine's other languages (machine-drafted
@@ -232,12 +251,16 @@ check_site() {
     for lang in es fr pt zh-Hans ar; do
       echo "== $name admin in $lang"
       printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
+        "/account/profile/?l=$lang" "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
+      printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
         "/admin/content/article/?l=$lang" "/admin/content/article/1/?l=$lang" \
-        "/admin/content/article/1/revisions/?l=$lang" "/account/profile/?l=$lang" \
-        "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
+        "/admin/content/article/1/revisions/?l=$lang" > "$site/editor-$lang-paths.txt"
       node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-$lang-paths.txt" \
         --login a11y@example.org --passkey "$site/a11y.passkey" --expect-lang "$lang" \
         --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
+      node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-$lang-paths.txt" \
+        --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --expect-lang "$lang" \
+        --save "$site/admin-html-$lang" || fail "$name: axe (editor in $lang)"
       "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
     done
   fi

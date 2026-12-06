@@ -63,8 +63,8 @@ fn scenario(db: &str) {
         Some(&format!("{ADMIN_PW}\n")),
     );
     assert!(
-        out.contains("roles: admin"),
-        "first account is an administrator: {out}"
+        out.contains("roles: super_admin"),
+        "first account is the super-admin: {out}"
     );
     for who in ["ed1", "ed2"] {
         engine(
@@ -182,15 +182,22 @@ fn scenario(db: &str) {
     assert_eq!(r.status, 200);
     assert!(r.body.contains("admin@example.org"), "{}", r.body);
 
+    // Content work is an editor's: privileged roles have none (R14).
+    let r = admin.get("/admin/content/article/");
+    assert_eq!(r.status, 403, "the super-admin edits no content");
+    let acsrf = hidden(&admin.get("/admin/profile/").body, "_csrf");
+    let mut ed1 = Browser::new(port);
+    assert_eq!(ed1.login("ed1@example.org", ED_PW).status, 303);
+
     // --- CSRF ---------------------------------------------------------------
-    let r = admin.post(
+    let r = ed1.post(
         "/admin/content/article/new/",
         &[("title", "No token"), ("body", "x")],
     );
     assert_eq!(r.status, 403, "a POST without a CSRF token is refused");
-    let page = admin.get("/admin/content/article/new/");
+    let page = ed1.get("/admin/content/article/new/");
     let csrf = hidden(&page.body, "_csrf");
-    let r = admin.post(
+    let r = ed1.post(
         "/admin/content/article/new/",
         &[
             ("_csrf", "forged-token-forged-token-forged-token-xxx"),
@@ -199,7 +206,7 @@ fn scenario(db: &str) {
         ],
     );
     assert_eq!(r.status, 403);
-    let r = admin.post_with(
+    let r = ed1.post_with(
         "/admin/content/article/new/",
         &[("_csrf", &csrf), ("title", "Cross site"), ("body", "x")],
         &[("Origin", "https://evil.example")],
@@ -207,7 +214,7 @@ fn scenario(db: &str) {
     assert_eq!(r.status, 403, "cross-origin POST");
 
     // --- Create through the admin; the page is published -----------------
-    let r = admin.post(
+    let r = ed1.post(
         "/admin/content/article/new/",
         &[
             ("_csrf", &csrf),
@@ -230,10 +237,10 @@ fn scenario(db: &str) {
     assert!(read(&page_file).contains("<em>draft</em>"));
 
     // Edit it: the published page is rewritten.
-    let form = admin.get(&edit);
+    let form = ed1.get(&edit);
     assert_eq!(form.status, 200);
     let v1 = hidden(&form.body, "_version");
-    let r = admin.post(
+    let r = ed1.post(
         &edit,
         &[
             ("_csrf", &csrf),
@@ -248,9 +255,7 @@ fn scenario(db: &str) {
     });
 
     // --- The acceptance test: two editors, one item -----------------------
-    let mut ed1 = Browser::new(port);
     let mut ed2 = Browser::new(port);
-    assert_eq!(ed1.login("ed1@example.org", ED_PW).status, 303);
     assert_eq!(ed2.login("ed2@example.org", ED_PW).status, 303);
     let f1 = ed1.get(&edit);
     let f2 = ed2.get(&edit);
@@ -330,16 +335,17 @@ fn scenario(db: &str) {
     assert_eq!(r.status, 409);
 
     // --- Revisions: view and restore --------------------------------------
-    let hist = admin.get(&format!("{edit}revisions/"));
+    let hist = ed1.get(&format!("{edit}revisions/"));
     assert_eq!(hist.status, 200);
-    for who in ["admin@example.org", "ed1@example.org", "ed2@example.org"] {
+    for who in ["ed1@example.org", "ed2@example.org"] {
         assert!(hist.body.contains(who), "{who} in history: {}", hist.body);
     }
-    let rev = admin.get(&format!("{edit}revisions/3/"));
+    assert!(!hist.body.contains("admin@example.org"), "{}", hist.body);
+    let rev = ed1.get(&format!("{edit}revisions/3/"));
     assert_eq!(rev.status, 200);
     assert!(rev.body.contains("Title by editor one"), "{}", rev.body);
     let cur_v = hidden(&rev.body, "_version");
-    let r = admin.post(
+    let r = ed1.post(
         &format!("{edit}revisions/3/restore/"),
         &[("_csrf", &csrf), ("_version", &cur_v)],
     );
@@ -350,7 +356,7 @@ fn scenario(db: &str) {
 
     // --- Block trees as JSON (for the visual editor) ------------------------
     let api = edit.replacen("/admin/content/", "/admin/api/items/", 1);
-    let r = admin.get(&api);
+    let r = ed1.get(&api);
     assert_eq!(r.status, 200, "{}", r.body);
     let doc: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     let v = doc["version"].as_i64().unwrap();
@@ -371,20 +377,16 @@ fn scenario(db: &str) {
             &h,
         )
     };
-    assert_eq!(
-        put(&mut admin, v, None).status,
-        403,
-        "no CSRF token, no save"
-    );
+    assert_eq!(put(&mut ed1, v, None).status, 403, "no CSRF token, no save");
     assert_eq!(anon.get(&api).status, 401);
-    let r = put(&mut admin, v - 1, Some(&csrf));
+    let r = put(&mut ed1, v - 1, Some(&csrf));
     assert_eq!(r.status, 409, "a stale version is a conflict: {}", r.body);
     assert!(
         r.body.contains(&format!("\"current_version\":{v}")),
         "{}",
         r.body
     );
-    let r = put(&mut admin, v, Some(&csrf));
+    let r = put(&mut ed1, v, Some(&csrf));
     assert_eq!(r.status, 200, "{}", r.body);
     wait_for("the block saved as JSON on the site", || {
         read(&page_file).contains("Saved from <strong>JSON</strong>")
@@ -393,7 +395,7 @@ fn scenario(db: &str) {
     // --- The visual editor's endpoints --------------------------------------
     #[cfg(feature = "visual-editor")]
     {
-        let doc: serde_json::Value = serde_json::from_str(&admin.get(&api).body).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&ed1.get(&api).body).unwrap();
         let id0 = doc["fields"]["sections"][0]["id"]
             .as_str()
             .unwrap()
@@ -425,11 +427,11 @@ fn scenario(db: &str) {
                   "background": "primary", "padding": "lg"}}]}}}}"#
         );
         assert_eq!(
-            send(&mut admin, "POST", &preview, &evil, None).status,
+            send(&mut ed1, "POST", &preview, &evil, None).status,
             403,
             "no CSRF, no preview"
         );
-        let r = send(&mut admin, "POST", &preview, &evil, Some(&csrf));
+        let r = send(&mut ed1, "POST", &preview, &evil, Some(&csrf));
         assert_eq!(r.status, 200, "{}", r.body);
         let out: serde_json::Value = serde_json::from_str(&r.body).unwrap();
         let html = out["html"].as_str().unwrap();
@@ -440,7 +442,7 @@ fn scenario(db: &str) {
         assert!(!html.contains("href=\"javascript"), "sanitised like a save");
         assert!(!html.contains("<img src=x"), "text is escaped");
         // The frame shows it, framed by this origin only.
-        let frame = admin.get(out["frame"].as_str().unwrap());
+        let frame = ed1.get(out["frame"].as_str().unwrap());
         assert_eq!(frame.status, 200);
         assert!(frame.body.contains("<!--hammerwright-block:p1-->"));
         let csp = frame.header("content-security-policy").unwrap_or("");
@@ -451,7 +453,7 @@ fn scenario(db: &str) {
         assert_eq!(frame.header("x-frame-options"), Some("SAMEORIGIN"));
         assert_eq!(frame.header("cache-control"), Some("private, no-store"));
         // Another tab (or user) does not see this draft.
-        let other = admin.get(&format!("{}2", out["frame"].as_str().unwrap()));
+        let other = ed1.get(&format!("{}2", out["frame"].as_str().unwrap()));
         assert!(!other.body.contains("hammerwright-block:p1"));
         assert_eq!(anon.get(out["frame"].as_str().unwrap()).status, 303);
         // Refused exactly like a save: a colour that is not a token, a
@@ -471,12 +473,12 @@ fn scenario(db: &str) {
             ),
         ] {
             let body = format!(r#"{{"tab": "t1", "fields": {{"sections": [{bad}]}}}}"#);
-            let r = send(&mut admin, "POST", &preview, &body, Some(&csrf));
+            let r = send(&mut ed1, "POST", &preview, &body, Some(&csrf));
             assert_eq!(r.status, 422, "{bad}: {}", r.body);
             assert!(r.body.contains(why), "{}", r.body);
         }
         let r = send(
-            &mut admin,
+            &mut ed1,
             "POST",
             &preview,
             r#"{"tab": "t1", "fields": {"title": "x"}}"#,
@@ -484,7 +486,7 @@ fn scenario(db: &str) {
         );
         assert_eq!(r.status, 404, "only block fields: {}", r.body);
         // Nothing was saved by previews.
-        let now: serde_json::Value = serde_json::from_str(&admin.get(&api).body).unwrap();
+        let now: serde_json::Value = serde_json::from_str(&ed1.get(&api).body).unwrap();
         assert_eq!(now["version"].as_i64(), Some(v));
         assert!(!read(&page_file).contains("hammerwright-block"));
         // Saving all block fields at once, with the version check.
@@ -496,14 +498,14 @@ fn scenario(db: &str) {
                     {{"type": "quote", "id": "{id0}", "text": "Second now"}}]}}}}"#
             )
         };
-        let r = send(&mut admin, "PUT", &save, &body(v - 1), Some(&csrf));
+        let r = send(&mut ed1, "PUT", &save, &body(v - 1), Some(&csrf));
         assert_eq!(r.status, 409, "{}", r.body);
         assert!(
             r.body.contains(&format!("\"current_version\":{v}")),
             "{}",
             r.body
         );
-        let r = send(&mut admin, "PUT", &save, &body(v), Some(&csrf));
+        let r = send(&mut ed1, "PUT", &save, &body(v), Some(&csrf));
         assert_eq!(r.status, 200, "{}", r.body);
         let saved: serde_json::Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(
@@ -519,7 +521,7 @@ fn scenario(db: &str) {
                 && !p.contains("hammerwright-block")
         });
         // The editor page itself.
-        let page = admin.get(&api.replacen("/admin/api/items/", "/admin/editor/", 1));
+        let page = ed1.get(&api.replacen("/admin/api/items/", "/admin/editor/", 1));
         assert_eq!(page.status, 200);
         assert!(
             page.body.contains("id=\"hammerwright-editor\"") && page.body.contains(".mjs"),
@@ -537,9 +539,9 @@ fn scenario(db: &str) {
     let r = admin.post(
         "/admin/roles/new/",
         &[
-            ("_csrf", &csrf),
-            ("name", "contributor"),
-            ("label", "Contributor"),
+            ("_csrf", &acsrf),
+            ("name", "article_writer"),
+            ("label", "Article writer"),
             ("own.article", "true"),
             ("t.article.view", "true"),
             ("t.article.edit", "true"),
@@ -552,11 +554,11 @@ fn scenario(db: &str) {
     let r = admin.post(
         "/admin/users/new/",
         &[
-            ("_csrf", &csrf),
+            ("_csrf", &acsrf),
             ("email", "cont@example.org"),
             ("name", "Cont"),
             ("password", ED_PW),
-            ("roles", "contributor"),
+            ("roles", "article_writer"),
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
@@ -609,7 +611,7 @@ fn scenario(db: &str) {
         assert!(r.body.contains("field_forbidden"), "{}", r.body);
     }
     // Nothing changed.
-    let check = admin.get(&edit);
+    let check = ed1.get(&edit);
     assert!(!check.body.contains("Sneaky"));
     assert_eq!(hidden(&check.body, "_version"), cv);
     // Fields it may write work.
@@ -632,7 +634,7 @@ fn scenario(db: &str) {
 
     // --- Pagination of database lists ---------------------------------------
     for i in 0..3 {
-        let r = admin.post(
+        let r = ed1.post(
             "/admin/content/article/new/",
             &[
                 ("_csrf", &csrf),
@@ -745,7 +747,7 @@ fn scenario(db: &str) {
     let code = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step()).unwrap();
     let r = admin.post(
         "/admin/profile/totp/",
-        &[("_csrf", &csrf), ("secret", &secret), ("code", &code)],
+        &[("_csrf", &acsrf), ("secret", &secret), ("code", &code)],
     );
     assert_eq!(r.status, 303, "{}", r.body);
     // A passkey sign-in is a full session, also with two-factor on (the
@@ -757,7 +759,7 @@ fn scenario(db: &str) {
     assert_eq!(second.get("/admin/").status, 200);
 
     // --- Sign out ------------------------------------------------------------------
-    let r = admin.post("/account/logout/", &[("_csrf", &csrf)]);
+    let r = admin.post("/account/logout/", &[("_csrf", &acsrf)]);
     assert_eq!(r.status, 303);
     assert!(admin.set_cookies.last().unwrap().contains("Max-Age=0"));
     assert_eq!(admin.get("/admin/").status, 303);

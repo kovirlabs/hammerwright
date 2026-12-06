@@ -83,6 +83,11 @@ export async function passkeySignIn(context, base, { setupLink, keyFile, label =
     }
   }
   const at = new URL(page.url()).pathname;
+  // What the page said, for the error below.
+  const said = (await page.locator('[role="alert"], #flash').allTextContents().catch(() => []))
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .join(" | ");
   // Save the credential after every sign-in: its signature counter moved
   // on, and the server refuses a counter that goes backwards. `first` was
   // read after the sign-in, the last time it signed anything.
@@ -91,7 +96,7 @@ export async function passkeySignIn(context, base, { setupLink, keyFile, label =
   await cdp.detach();
   await page.close();
   if (at.startsWith("/account/login/") || at.startsWith("/account/setup/")) {
-    throw new Error(`passkey: could not sign in as ${label} (still at ${at})`);
+    throw new Error(`passkey: could not sign in as ${label} (still at ${at}${said ? `: ${said}` : ""})`);
   }
 }
 

@@ -6446,6 +6446,13 @@ organisation, a second lock behind the engine's checks.
   re-check by signing in again.
 - **R13:** emails were already unique per account (`engine_users.email`
   UNIQUE, lower-case); no change.
+- **Follow-up (medic after job 080):** `engine console --as` checks `\content
+  import TYPE` against the type's create, edit and publish rights and
+  `\content seed` against create and publish on every type (it was
+  `is_admin()`, which no longer edits content). Tests and the browser
+  checks do content work as `editor` accounts and back-end work as
+  `admin` or the first account (`super_admin`); check-a11y.sh signs in
+  both and splits the admin pages between them.
 - **Rejected:** a host-shell confirmation code as the single admin's
   second credential (R15 rec; needs a CLI round-trip, kept for later);
   TOTP as a second credential (privileged roles never use TOTP, D012);

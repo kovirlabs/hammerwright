@@ -33,8 +33,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK/site"
 (cd examples/cms-site && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$WORK/site" && tar -xf -)
 # Both editors sign in with a passkey (scripts/a11y/passkey.mjs). The admin
-# passkey rule stays on: the administrator registers as many passkeys as the
-# site asks for (DECISIONS.md, D014). Passkeys need a host name, so the
+# passkey rule stays on (DECISIONS.md, D014). Passkeys need a host name, so the
 # server's public address is localhost.
 check_pg_ready
 SERVER=""
@@ -57,10 +56,11 @@ ENGINE_PUBLIC_URL="http://localhost:$PORT"
 export ENGINE_PUBLIC_URL
 # No passwords: `user create` prints a setup link for a passkey.
 setup_path() { sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1; }
-SETUP1=$("$E" user create --site "$WORK/site" --email one@example.org --name One | setup_path)
-SETUP2=$("$E" user create --site "$WORK/site" --email two@example.org --name Two | setup_path)
+# Both are editors: privileged roles (the site's first account is its
+# super-admin) have no content rights (R14).
+SETUP1=$("$E" user create --site "$WORK/site" --email one@example.org --name One --role editor | setup_path)
+SETUP2=$("$E" user create --site "$WORK/site" --email two@example.org --name Two --role editor | setup_path)
 [ -n "$SETUP1" ] && [ -n "$SETUP2" ] || { echo "no setup links for the editors" >&2; exit 1; }
-"$E" user set --site "$WORK/site" --email two@example.org --role admin >/dev/null
 
 "$E" serve --site "$WORK/site" --port "$PORT" --no-workers >"$WORK/serve.log" 2>&1 &
 SERVER=$!

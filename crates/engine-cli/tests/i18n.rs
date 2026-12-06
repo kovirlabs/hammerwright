@@ -101,8 +101,9 @@ async fn translated_content_urls_admin_and_search() {
     };
     let store = app.store().expect("a content site").clone();
     let visitor = app.client();
-    let admin = app.client();
-    admin.login_as(&["admin"]).await;
+    // Translating is content work: an editor's (R14).
+    let editor = app.client();
+    editor.login_as(&["editor"]).await;
     let actor = Actor::new(ActorKind::Cli, Some("i18n test".into()));
 
     // ----- a translation is its own item in the source's group ----------
@@ -260,7 +261,9 @@ async fn translated_content_urls_admin_and_search() {
         .assert_status(400);
 
     // ----- the admin -------------------------------------------------------
-    let edit = admin.get(&format!("/admin/content/article/{en_id}/")).await;
+    let edit = editor
+        .get(&format!("/admin/content/article/{en_id}/"))
+        .await;
     edit.assert_status(200)
         .assert_contains("Translations")
         .assert_contains("Translate into العربية");
@@ -281,14 +284,14 @@ async fn translated_content_urls_admin_and_search() {
         )
         .await
         .unwrap();
-    let pl_edit = admin
+    let pl_edit = editor
         .get(&format!("/admin/content/article/{}/", pl.id))
         .await;
     pl_edit
         .assert_status(200)
         .assert_contains("out of date")
         .assert_contains("name=\"_up_to_date\"");
-    let side = admin
+    let side = editor
         .get(&format!("/admin/content/article/{en_id}/translations/"))
         .await;
     side.assert_status(200)
@@ -300,19 +303,19 @@ async fn translated_content_urls_admin_and_search() {
     let made = form.set("locale", "ar").submit().await;
     made.assert_status(200).assert_contains("dir=\"rtl\"");
     // The admin in Polish, and in Arabic (right to left).
-    admin
+    editor
         .get("/_engine/lang/?set=es&next=/admin/")
         .await
         .assert_status(200)
         .assert_contains("<html lang=\"es\" dir=\"ltr\">")
         .assert_contains("Ver el sitio");
-    admin
+    editor
         .get("/_engine/lang/?set=ar&next=/admin/")
         .await
         .assert_status(200)
         .assert_contains("<html lang=\"ar\" dir=\"rtl\">")
         .assert_contains("عرض الموقع");
-    let _ = admin.get("/_engine/lang/?set=en&next=/admin/").await;
+    let _ = editor.get("/_engine/lang/?set=en&next=/admin/").await;
 
     // ----- the search page in each language (the index per language is
     // tested in engine-search's own tests) ---------------------------------
