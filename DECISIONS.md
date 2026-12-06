@@ -6277,6 +6277,12 @@ organisation, a second lock behind the engine's checks.
   in on `/account/login/`; the a11y crawl checks `/account/passkeys/`.
   Since D008 (below) it also finishes the backup step while the gate sends
   it to `/account/backup/`: recovery codes shown, the first typed back.
+  Both checks run on the factory host for every job that touches sign-in,
+  admin or editor pages (D015) and in both workflows: ci.yml's a11y job
+  and host.yml's `browser-checks` job (added 2026-12-06, job 089; before
+  it host.yml only installed Playwright for the caching check). First host
+  run with the backup step (job 089, at 38d92b4): both green, the backup
+  step logged for the administrator.
   The servers' public address is
   `http://localhost:PORT`, since a relying party cannot be an IP address.
   The `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the

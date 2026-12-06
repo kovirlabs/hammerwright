@@ -214,6 +214,27 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-app-acceptance.sh
 
+  # The browser checks on the host as well as in ci.yml (D014, D015): axe,
+  # TagCheck and the admin crawl (scripts/check-a11y.sh), then the visual
+  # editor (scripts/check-editor.sh). Administrators sign in through a setup
+  # link with Playwright's virtual passkey and finish the backup step; the
+  # passkey rule stays on and passwords stay off.
+  browser-checks:
+    name: accessibility and editor checks (signed in with a passkey)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-browser-checks
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: scripts/check-a11y.sh
+      - run: scripts/check-editor.sh
+
   # Compartments: every feature broken in turn with a panic, a database
   # error, a timeout, a misconfiguration and a used-up pool share; published
   # pages, health and the other features keep working, the broken one
