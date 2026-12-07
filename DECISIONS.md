@@ -6611,8 +6611,10 @@ store of "The control room" above, and keeps everything else there
   interface is not WireGuard (`DEVTYPE=wireguard` in sysfs), never
   falling back to another address. This is the owner's "black hole
   except to holders of a key": without a peer key nothing answers at
-  all. Peers are made by the room: an X25519 pair (`x25519-dalek`,
-  audited, BSD-3), the next free address, a client config shown once as
+  all. Peers are made by the room: an X25519 pair (`x25519-dalek` 3,
+  audited, BSD-3; version 3 because 2 pins curve25519-dalek 4.1.3, which
+  RUSTSEC-2026-0620 flags; 3 brings the patched 5.1, checked against
+  RFC 7748's test vector), the next free address, a client config shown once as
   a QR code (terminal or SVG) whose private key is never kept, and the
   door's side written as `<state>/<interface>.conf` for `wg-quick`.
   Applying peers to the kernel through netlink is left for later: the

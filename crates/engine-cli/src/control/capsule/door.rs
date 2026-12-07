@@ -422,6 +422,27 @@ mod tests {
     }
 
     #[test]
+    fn public_keys_match_rfc_7748() {
+        // RFC 7748 section 6.1, Alice's pair, in WireGuard's base64.
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let private = b64std(&hex(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+        ));
+        let public = b64std(&hex(
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+        ));
+        assert_eq!(public_of(&private).as_deref(), Some(public.as_str()));
+        let (sk, pk) = keypair().unwrap();
+        assert_eq!(public_of(&sk), Some(pk));
+        assert_eq!(public_of("not base64"), None);
+    }
+
+    #[test]
     fn peers_get_keys_addresses_and_a_config() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::open(&t.path().join("room")).unwrap();
