@@ -49,7 +49,8 @@ PHONE_PASSWORD=$(head -c 18 /dev/urandom | base64)
 export PHONE_PASSWORD
 printf '%s\n' "$PHONE_PASSWORD" |
   "$E" user create --site "$site" --email phone@example.org --name "Phone Check" --password-stdin >/dev/null
-# Dead jobs, so the jobs screen has rows for select mode.
+# Dead jobs, so the jobs screen has rows for select mode and the
+# everything-matching confirmation page has kinds to list.
 JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
   SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 3)"
 if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
@@ -66,6 +67,8 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
   sleep 0.2
 done
 printf '/admin/\n/admin/jobs/?status=all&select=1\n/admin/users/new/\n/account/login/\n' > "$site/paths.txt"
+# The confirmation page "Delete all but running" shows first (it changes nothing).
+echo '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/paths.txt"
 node "$TOOLS/phone-check.mjs" --base "http://127.0.0.1:$PORT" --out "$WORK/shots" \
   --login phone@example.org --password-env PHONE_PASSWORD --paths "$site/paths.txt" \
   --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}"

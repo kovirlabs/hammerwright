@@ -11,6 +11,10 @@
 //        [--login email --password-env VAR] [--crawl /admin/]
 //        [--paths file] [--max 80]
 //
+// A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
+// button) and checks the page that leads to: a page only a POST shows,
+// such as a confirmation page.
+//
 // Right-to-left: until the admin is translated, `dir="rtl" lang="ar"` is
 // set on the page after it loads (the layout mirrors the same way).
 // Exit status 1 when any page has a small tap target or sideways scroll.
@@ -50,6 +54,7 @@ const seen = new Set(paths);
 if (crawl) {
   if (!seen.has(crawl)) paths.push(crawl), seen.add(crawl);
   for (let i = 0; i < paths.length && paths.length < max; i++) {
+    if (paths[i].includes(" >> ")) continue;
     await page.goto(new URL(paths[i], base).href);
     const links = await page.$$eval("a[href]", (as) => as.map((a) => a.getAttribute("href")));
     for (const h of links) {
@@ -76,7 +81,15 @@ for (const path of paths) {
       const onResponse = (r) => sizes.push(r);
       page.on("response", onResponse);
       // Each view is a fresh navigation (the server sends no-store pages).
-      await page.goto(new URL(path, base).href, { waitUntil: "load" });
+      const [from, click] = path.split(" >> ");
+      await page.goto(new URL(from, base).href, { waitUntil: "load" });
+      if (click) {
+        sizes.length = 0;
+        // A DOM click: it submits the form without waiting for animation
+        // frames, which headless Chromium may not run while hidden.
+        await page.$eval(click, (b) => b.click());
+        await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+      }
       page.off("response", onResponse);
       for (const r of sizes) {
         const s = await r.request().sizes().catch(() => null);

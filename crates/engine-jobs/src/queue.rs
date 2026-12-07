@@ -188,37 +188,66 @@ impl Jobs {
     /// Queue a dead job again with a fresh set of attempts. `false` if it
     /// is not dead.
     pub async fn retry(&self, id: i64) -> Result<bool> {
-        Ok(self.retry_many(&Pick::Ids(vec![id])).await? == 1)
+        Ok(self.retry_many(&[id]).await? == 1)
     }
 
     /// Delete a job that is not running (dead or done ones, or a queued one
     /// that should not run). `false` if it is running or gone.
     pub async fn delete(&self, id: i64) -> Result<bool> {
-        Ok(self.delete_many(&Pick::Ids(vec![id])).await? == 1)
+        Ok(self.delete_many(&[id]).await? == 1)
     }
 
     /// [`Jobs::retry`] for many jobs in one statement: the dead ones among
-    /// `pick`. Returns how many were queued again.
-    pub async fn retry_many(&self, pick: &Pick) -> Result<u64> {
-        let (ids, by_filter, status) = pick.binds();
-        Ok(sql::RETRY
-            .bind(ids)
-            .bind(by_filter)
-            .bind(status)
-            .execute(&self.db)
-            .await?)
+    /// `ids`. Returns how many were queued again.
+    pub async fn retry_many(&self, ids: &[i64]) -> Result<u64> {
+        Ok(sql::RETRY.bind(ids).execute(&self.db).await?)
     }
 
     /// [`Jobs::delete`] for many jobs in one statement: the ones among
-    /// `pick` that are not running. Returns how many were deleted.
-    pub async fn delete_many(&self, pick: &Pick) -> Result<u64> {
-        let (ids, by_filter, status) = pick.binds();
-        Ok(sql::DELETE
-            .bind(ids)
-            .bind(by_filter)
-            .bind(status)
-            .execute(&self.db)
-            .await?)
+    /// `ids` that are not running. Returns how many were deleted.
+    pub async fn delete_many(&self, ids: &[i64]) -> Result<u64> {
+        Ok(sql::DELETE.bind(ids).execute(&self.db).await?)
+    }
+
+    /// The jobs `bulk` would change among those with `status` (`None`:
+    /// every job): how many of each kind, and a [`Matching::stamp`] to
+    /// confirm them with [`Jobs::apply_matching`]. Changes nothing.
+    pub async fn matching(&self, bulk: Bulk, status: Option<&str>) -> Result<Matching> {
+        let st = match bulk {
+            Bulk::Retry => &sql::MATCH_RETRY,
+            Bulk::Delete => &sql::MATCH_DELETE,
+        };
+        let rows: Vec<(Option<String>, i64, String)> = st.bind(status).fetch_all(&self.db).await?;
+        let mut m = Matching {
+            total: 0,
+            kinds: Vec::new(),
+            stamp: String::new(),
+        };
+        for (kind, n, stamp) in rows {
+            match kind {
+                Some(k) => m.kinds.push((k, n)),
+                None => (m.total, m.stamp) = (n, stamp),
+            }
+        }
+        Ok(m)
+    }
+
+    /// Apply `bulk` to every job with `status` (`None`: every job), in one
+    /// statement, if they are still exactly the jobs `stamp` (from
+    /// [`Jobs::matching`]) was taken of: `Some(changed)`, or `None` (nothing
+    /// changed) when a job has joined, left or changed status since.
+    pub async fn apply_matching(
+        &self,
+        bulk: Bulk,
+        status: Option<&str>,
+        stamp: &str,
+    ) -> Result<Option<u64>> {
+        let st = match bulk {
+            Bulk::Retry => &sql::APPLY_RETRY,
+            Bulk::Delete => &sql::APPLY_DELETE,
+        };
+        let (ok, n): (bool, i64) = st.bind(status).bind(stamp).fetch_one(&self.db).await?;
+        Ok(ok.then_some(n as u64))
     }
 
     /// Delete finished jobs: `done` older than `done_after`, `dead` older
@@ -243,23 +272,24 @@ async fn enqueue_on(ex: impl Exec, kind: &str, payload: Json, opts: &Enqueue) ->
         .await?)
 }
 
-/// Which jobs a bulk action ([`Jobs::retry_many`], [`Jobs::delete_many`])
-/// applies to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pick {
-    /// These jobs.
-    Ids(Vec<i64>),
-    /// Every job with this status (`None`: every job), as the admin's
-    /// filter shows them at the moment the statement runs.
-    Status(Option<String>),
+/// A bulk action on everything matching a filter ([`Jobs::matching`],
+/// [`Jobs::apply_matching`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bulk {
+    /// Queue the dead jobs again ([`Jobs::retry_many`]).
+    Retry,
+    /// Delete every job that is not running ([`Jobs::delete_many`]).
+    Delete,
 }
 
-impl Pick {
-    /// `id = ANY($1)` unless `$2` (by filter), and `$3` the status filter.
-    fn binds(&self) -> (&[i64], bool, Option<&str>) {
-        match self {
-            Pick::Ids(ids) => (ids.as_slice(), false, None),
-            Pick::Status(s) => (&[], true, s.as_deref()),
-        }
-    }
+/// The jobs a [`Bulk`] action would change, before it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matching {
+    /// How many in all.
+    pub total: i64,
+    /// How many of each kind, by kind.
+    pub kinds: Vec<(String, i64)>,
+    /// Names exactly this set of jobs (a digest of their ids; empty when
+    /// there are none). Not a secret.
+    pub stamp: String,
 }

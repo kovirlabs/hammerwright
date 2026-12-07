@@ -62,7 +62,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use engine_db::Migration;
 
 pub use config::{JobsConfig, Schedule, parse_duration};
-pub use queue::{Enqueue, JobInfo, Jobs, Pick};
+pub use queue::{Bulk, Enqueue, JobInfo, Jobs, Matching};
 pub use worker::{Ran, WorkerOptions, run, run_pending, running, worker_id};
 
 /// When the next job of one of `kinds` (those this process's workers

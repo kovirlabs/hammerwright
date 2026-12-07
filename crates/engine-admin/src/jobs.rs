@@ -3,7 +3,8 @@
 //! Counts per status, the queue filtered by status with paging, a job's
 //! details (attempts, last error, times) and, for dead or failed-and-waiting
 //! jobs, *retry* (a fresh set of attempts) and *delete*, one at a time or in
-//! bulk (select mode: the ticked jobs, or everything the filter shows). Payloads are not
+//! bulk (select mode: the ticked jobs at once, or everything the filter
+//! shows after a confirmation page). Payloads are not
 //! shown: a queued email holds a whole message, reset links included.
 //! Administrators only.
 
@@ -19,6 +20,7 @@ use minijinja::context;
 use serde::Deserialize;
 
 use crate::{Admin, PER_PAGE, Pager};
+use engine_jobs::Bulk;
 
 pub(crate) const STATUSES: [&str; 4] = ["queued", "running", "done", "dead"];
 
@@ -205,35 +207,11 @@ pub(crate) async fn delete(
     }
 }
 
-/// What a bulk action does and to which jobs: `retry`/`delete` the ticked
-/// ones (`id`), `retry-all`/`delete-all` every job the status filter shows.
-fn pick(form: &FormData) -> Option<(&str, engine_jobs::Pick, &str)> {
-    let status = form
-        .get("status")
-        .filter(|s| STATUSES.contains(s) || *s == "all")?;
-    let action = form.get("action")?;
-    let (verb, pick) = match action.strip_suffix("-all") {
-        Some(verb) => (
-            verb,
-            engine_jobs::Pick::Status((status != "all").then(|| status.to_string())),
-        ),
-        None => {
-            let ids: Vec<i64> = form
-                .all("id")
-                .iter()
-                .filter_map(|v| v.parse().ok())
-                .collect();
-            if ids.is_empty() {
-                return None;
-            }
-            (action, engine_jobs::Pick::Ids(ids))
-        }
-    };
-    Some((verb, pick, status))
-}
-
 /// `POST /admin/jobs/bulk/`: retry or delete many jobs at once (select
-/// mode on the list). One statement either way, whatever the count.
+/// mode on the list). The ticked jobs (`id`) change at once; everything
+/// matching the status filter (`retry-all`/`delete-all`) only from a second
+/// POST that carries the `confirm` stamp of the confirmation page the first
+/// one shows. One statement either way, whatever the count.
 pub(crate) async fn bulk(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -250,32 +228,93 @@ pub(crate) async fn bulk(
     let Some(jobs) = a.jobs() else {
         return a.not_found(&s);
     };
-    let Some((verb, pick, status)) = pick(&form) else {
+    let status = form
+        .get("status")
+        .filter(|s| STATUSES.contains(s) || *s == "all");
+    let action = form.get("action").unwrap_or("");
+    let (Some(status), Some((verb, bulk))) = (
+        status,
+        match action.strip_suffix("-all").unwrap_or(action) {
+            "retry" => Some(("retry", Bulk::Retry)),
+            "delete" => Some(("delete", Bulk::Delete)),
+            _ => None,
+        },
+    ) else {
         return a.message(
             &s,
             StatusCode::BAD_REQUEST,
-            "Nothing selected",
-            "Tick the jobs to change, or choose everything matching the filter.",
+            "Unknown action",
+            "Choose retry or delete.",
         );
     };
-    let (done, notice) = match verb {
-        "retry" => (jobs.retry_many(&pick).await, "jobs-retried"),
-        "delete" => (jobs.delete_many(&pick).await, "jobs-deleted"),
-        _ => {
+    let notice = match bulk {
+        Bulk::Retry => "jobs-retried",
+        Bulk::Delete => "jobs-deleted",
+    };
+    let done = |n: u64| {
+        see_other(&format!(
+            "/admin/jobs/?status={status}&notice={notice}&n={n}"
+        ))
+    };
+    if !action.ends_with("-all") {
+        let ids: Vec<i64> = form
+            .all("id")
+            .iter()
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        if ids.is_empty() {
             return a.message(
                 &s,
                 StatusCode::BAD_REQUEST,
-                "Unknown action",
-                "Choose retry or delete.",
+                "Nothing selected",
+                "Tick the jobs to change, or choose everything matching the filter.",
             );
         }
-    };
-    match done {
-        Ok(n) => see_other(&format!(
-            "/admin/jobs/?status={status}&notice={notice}&n={n}"
-        )),
-        Err(e) => a.error(&s, e),
+        let n = match bulk {
+            Bulk::Retry => jobs.retry_many(&ids).await,
+            Bulk::Delete => jobs.delete_many(&ids).await,
+        };
+        return match n {
+            Ok(n) => done(n),
+            Err(e) => a.error(&s, e),
+        };
     }
+    let filter = (status != "all").then_some(status);
+    // The second POST: act only on the jobs the administrator saw.
+    let changed = match form.get("confirm") {
+        Some(stamp) => match jobs.apply_matching(bulk, filter, stamp).await {
+            Ok(Some(n)) => return done(n),
+            Ok(None) => true,
+            Err(e) => return a.error(&s, e),
+        },
+        None => false,
+    };
+    let m = match jobs.matching(bulk, filter).await {
+        Ok(m) => m,
+        Err(e) => return a.error(&s, e),
+    };
+    let kinds: Vec<_> = m
+        .kinds
+        .iter()
+        .map(|(kind, n)| context! { kind, n })
+        .collect();
+    let title = match bulk {
+        Bulk::Retry => "Retry every dead job?",
+        Bulk::Delete => "Delete all but running?",
+    };
+    a.page(
+        if changed {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::OK
+        },
+        "admin/jobs-confirm.html",
+        a.base(&s, title),
+        context! {
+            title, verb, action, status, changed, kinds,
+            total => m.total, stamp => m.stamp,
+        },
+    )
 }
 
 pub(crate) fn routes(r: Router<Admin>) -> Router<Admin> {

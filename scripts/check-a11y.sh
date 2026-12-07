@@ -181,6 +181,19 @@ check_site() {
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/admin-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
+    # The jobs screen's confirmation page for everything matching (a POST;
+    # the first one changes nothing), with dead jobs to list.
+    if [ "$name" = cms-site ]; then
+      JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
+        SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2)"
+      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+        psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
+      else
+        psql_c -d "${CHECK_DB_URL##*/}" -c "$JOBS_SQL" >/dev/null </dev/null
+      fi
+      printf '%s\n' '/admin/jobs/?status=dead&select=1 >> button[value="retry-all"]' \
+        '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/admin-paths.txt"
+    fi
     node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-paths.txt" \
       --login a11y@example.org --password-env A11Y_PASSWORD --crawl /admin/ --max 60 \
       --save "$site/admin-html" || fail "$name: axe (admin)"

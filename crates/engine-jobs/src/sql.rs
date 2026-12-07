@@ -16,11 +16,35 @@ engine_db::statements! {
     COUNTS = "SELECT status, count(*) FROM engine_jobs GROUP BY status ORDER BY status";
     RETRY = "UPDATE engine_jobs SET status = 'queued', attempts = 0, run_at = now(),
             finished_at = NULL
-            WHERE status = 'dead' AND ($2 OR id = ANY($1))
-              AND ($3::text IS NULL OR status = $3)";
-    DELETE = "DELETE FROM engine_jobs
-            WHERE status <> 'running' AND ($2 OR id = ANY($1))
-              AND ($3::text IS NULL OR status = $3)";
+            WHERE status = 'dead' AND id = ANY($1)";
+    DELETE = "DELETE FROM engine_jobs WHERE status <> 'running' AND id = ANY($1)";
+    // Everything matching a status filter ($1, NULL: every job): per kind
+    // and in total (the row whose kind is NULL), with a stamp of the ids.
+    // The `APPLY_` statements lock the same set, and act only if its stamp
+    // is still $2 (what the administrator confirmed).
+    MATCH_RETRY = "SELECT kind, count(*),
+                coalesce(md5(string_agg(id::text, ',' ORDER BY id)), '')
+            FROM engine_jobs WHERE status = 'dead' AND ($1::text IS NULL OR status = $1)
+            GROUP BY GROUPING SETS ((kind), ()) ORDER BY kind NULLS FIRST";
+    MATCH_DELETE = "SELECT kind, count(*),
+                coalesce(md5(string_agg(id::text, ',' ORDER BY id)), '')
+            FROM engine_jobs WHERE status <> 'running' AND ($1::text IS NULL OR status = $1)
+            GROUP BY GROUPING SETS ((kind), ()) ORDER BY kind NULLS FIRST";
+    APPLY_RETRY = "WITH m AS (SELECT id FROM engine_jobs
+                    WHERE status = 'dead' AND ($1::text IS NULL OR status = $1) FOR UPDATE),
+                s AS (SELECT coalesce(md5(string_agg(id::text, ',' ORDER BY id)), '') = $2 AS ok
+                    FROM m),
+                u AS (UPDATE engine_jobs SET status = 'queued', attempts = 0, run_at = now(),
+                        finished_at = NULL
+                    WHERE id IN (SELECT id FROM m) AND (SELECT ok FROM s) RETURNING 1)
+            SELECT (SELECT ok FROM s), (SELECT count(*) FROM u)";
+    APPLY_DELETE = "WITH m AS (SELECT id FROM engine_jobs
+                    WHERE status <> 'running' AND ($1::text IS NULL OR status = $1) FOR UPDATE),
+                s AS (SELECT coalesce(md5(string_agg(id::text, ',' ORDER BY id)), '') = $2 AS ok
+                    FROM m),
+                d AS (DELETE FROM engine_jobs
+                    WHERE id IN (SELECT id FROM m) AND (SELECT ok FROM s) RETURNING 1)
+            SELECT (SELECT ok FROM s), (SELECT count(*) FROM d)";
     PRUNE = "DELETE FROM engine_jobs
             WHERE (status = 'done' AND finished_at < now() - make_interval(secs => $1))
                OR (status = 'dead' AND finished_at < now() - make_interval(secs => $2))";

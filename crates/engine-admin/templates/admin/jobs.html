@@ -43,10 +43,11 @@
 </table>
 {{ kit.pager(pager) }}
 {% if select %}
+<p>Ticked jobs change at once. Everything matching the filter is counted first, and changes only after you confirm.</p>
 {% set total = pager.total %}
 {{ kit.bulk_bar("jobs-bulk", "/admin/jobs/bulk/", csrf, [["status", status]],
    [["retry", "Retry ticked"], ["delete", "Delete ticked"]],
-   [["retry-all", "Retry every dead one"], ["delete-all", "Delete all but running"]],
+   [["retry-all", "Retry every dead one…"], ["delete-all", "Delete all but running…"]],
    total, "/admin/jobs/?status=" ~ status) }}
 {% endif %}
 {% endblock %}
