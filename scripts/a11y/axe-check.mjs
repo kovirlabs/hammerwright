@@ -91,12 +91,15 @@ while (queue.length && checked < maxPages) {
     if (click) {
       // A DOM click: it submits the form without waiting for animation
       // frames, which headless Chromium may not run while hidden.
-      const [res] = await Promise.all([
-        page.waitForResponse((r) => r.request().isNavigationRequest() && r.request().method() === "POST"),
-        page.$eval(click, (b) => b.click()),
-      ]);
-      await page.waitForLoadState("load");
-      html ??= await res.text();
+      let res;
+      const onResponse = (r) => {
+        if (r.request().method() === "POST" && r.frame() === page.mainFrame()) res = r;
+      };
+      page.on("response", onResponse);
+      await page.$eval(click, (b) => b.click());
+      await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+      page.off("response", onResponse);
+      html ??= res ? await res.text() : await page.content();
     }
     if (save && view === VIEWS[0]) {
       const name = click ? `${from.replace(/[?#].*$/, "")}${click.replace(/[^a-z0-9]+/gi, "_")}.html` : path;

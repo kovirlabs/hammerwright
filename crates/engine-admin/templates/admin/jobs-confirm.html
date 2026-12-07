@@ -19,7 +19,7 @@
 <input type="hidden" name="status" value="{{ status }}">
 <input type="hidden" name="action" value="{{ action }}">
 <input type="hidden" name="confirm" value="{{ stamp }}">
-<button type="submit"{% if verb == "delete" %} class="contrast"{% endif %}><span aria-hidden="true">{% if verb == "retry" %}↻{% else %}✕{% endif %}</span> {% if verb == "retry" %}Retry {{ total }} job{% if total != 1 %}s{% endif %}{% else %}Delete {{ total }} job{% if total != 1 %}s{% endif %}{% endif %}</button>
+<button type="submit"><span aria-hidden="true">{% if verb == "retry" %}↻{% else %}✕{% endif %}</span> {% if verb == "retry" %}Retry {{ total }} job{% if total != 1 %}s{% endif %}{% else %}Delete {{ total }} job{% if total != 1 %}s{% endif %}{% endif %}</button>
 <a href="/admin/jobs/?status={{ status }}&select=1" class="kit-tap"><span aria-hidden="true">←</span> Cancel</a>
 </form>
 {% else %}
