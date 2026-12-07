@@ -116,6 +116,9 @@ pub fn is_wireguard(iface: &str) -> bool {
 /// WireGuard, then binds its address on that interface only.
 pub fn open(cfg: &DoorConfig) -> Result<std::net::TcpListener> {
     cfg.check()?;
+    if LOOPBACK_DOOR && cfg.interface == "lo" {
+        return loopback(cfg);
+    }
     if !is_wireguard(&cfg.interface) {
         bail!(
             "{} is not a WireGuard interface (or is not up); the control room only listens there. \
@@ -126,6 +129,28 @@ pub fn open(cfg: &DoorConfig) -> Result<std::net::TcpListener> {
     }
     let (a, _) = cfg.net()?;
     bind(SocketAddr::new(IpAddr::V4(a), cfg.port), &cfg.interface)
+}
+
+/// Whether this build may open the browser checks' loopback door (D026):
+/// debug builds with `fault-injection` only, the same gate as the software
+/// passkey. A release build, or one without the feature, refuses every
+/// interface but WireGuard.
+pub const LOOPBACK_DOOR: bool = cfg!(all(feature = "fault-injection", debug_assertions));
+
+/// The checks' door: 127.0.0.1 on `lo`, nothing else, with a
+/// `http://localhost` origin. Sign-in and the lever re-checks are the
+/// same passkeys as on the WireGuard door.
+fn loopback(cfg: &DoorConfig) -> Result<std::net::TcpListener> {
+    let (a, _) = cfg.net()?;
+    let rp = engine_auth::webauthn::RelyingParty::from_url(&cfg.origin).context("[door] origin")?;
+    if a != Ipv4Addr::LOCALHOST || rp.id != "localhost" {
+        bail!(
+            "the loopback door (fault-injection debug builds only) listens on 127.0.0.1 \
+             with an http://localhost origin, nothing else"
+        );
+    }
+    eprintln!("control room: LOOPBACK DOOR for the browser checks (fault-injection debug build)");
+    bind(SocketAddr::new(IpAddr::V4(a), cfg.port), "lo")
 }
 
 /// Bind `addr` on interface `iface` only.
@@ -502,11 +527,53 @@ mod tests {
     #[test]
     fn without_wireguard_there_is_no_door() {
         let mut c = cfg();
+        c.interface = "eth0".into();
+        c.origin = "http://localhost:8443".into();
+        assert!(!is_wireguard("eth0"));
+        let e = open(&c).unwrap_err().to_string();
+        assert!(e.contains("not a WireGuard interface"), "{e}");
+    }
+
+    /// D026: a release build, or one without `fault-injection`, never
+    /// listens on loopback, even when asked for exactly the checks' door.
+    #[cfg(not(all(feature = "fault-injection", debug_assertions)))]
+    #[test]
+    fn this_build_has_no_loopback_door() {
+        const { assert!(!LOOPBACK_DOOR) };
+        let mut c = cfg();
         c.interface = "lo".into();
+        c.address = "127.0.0.1/24".into();
+        c.port = 0;
         c.origin = "http://localhost:8443".into();
         assert!(!is_wireguard("lo"));
         let e = open(&c).unwrap_err().to_string();
         assert!(e.contains("not a WireGuard interface"), "{e}");
+    }
+
+    /// D026: the fault-injection debug build's loopback door is
+    /// 127.0.0.1 with a localhost origin, and nothing wider.
+    #[cfg(all(feature = "fault-injection", debug_assertions))]
+    #[test]
+    fn the_loopback_door_is_127_0_0_1_only() {
+        const { assert!(LOOPBACK_DOOR) };
+        let mut c = cfg();
+        c.interface = "lo".into();
+        c.address = "127.0.0.1/24".into();
+        c.port = 0;
+        c.origin = "http://localhost:8443".into();
+        let l = open(&c).unwrap();
+        assert_eq!(l.local_addr().unwrap().ip(), Ipv4Addr::LOCALHOST);
+        c.address = "127.0.0.2/24".into();
+        assert!(open(&c).is_err(), "another loopback address");
+        c.address = "127.0.0.1/24".into();
+        c.origin = "https://control.example.org".into();
+        c.tls_cert = Some("/nonexistent/cert.pem".into());
+        c.tls_key = Some("/nonexistent/key.pem".into());
+        assert!(open(&c).is_err(), "a non-localhost origin");
+        let mut e = cfg();
+        e.interface = "eth0".into();
+        e.origin = "http://localhost:8443".into();
+        assert!(open(&e).is_err(), "any other interface");
     }
 
     /// The door's socket answers on its address and interface only:

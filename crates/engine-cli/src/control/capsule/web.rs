@@ -213,9 +213,12 @@ async fn guard(State(room): S, req: Request, next: Next) -> Response {
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // `same-origin`, not `no-referrer`: under `no-referrer` a browser sends
+    // `Origin: null` with a form's POST, and the check above would refuse
+    // every form the room serves. Nothing leaves for another origin.
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     h.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -263,7 +266,7 @@ button,a.go{font:inherit;min-height:44px;min-width:44px;display:inline-flex;gap:
 meter{width:100%;height:1rem}figure{margin:.5rem 0}\
 .graph{width:100%;height:4rem;border:1px solid #ccc}.graph polyline{fill:none;stroke:currentColor;stroke-width:1.5;vector-effect:non-scaling-stroke}\
 pre{white-space:pre-wrap;overflow-wrap:anywhere}\
-@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.ok{color:#8ff0a4}.bad{color:#ff9a9a}}";
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.ok{color:#8ff0a4}.bad{color:#ff9a9a}a{color:#9cc4ff}a:visited{color:#d0b0ff}:focus-visible{outline-color:#9cc4ff}}";
 
 pub(super) fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
@@ -742,6 +745,25 @@ mod tests {
         for a in ["passkey added", "sign-in", "lever refused", "\"lever\""] {
             assert!(log.contains(a), "{a} in {log}");
         }
+    }
+
+    /// A browser sends `Origin: null` with a form's POST under
+    /// `Referrer-Policy: no-referrer`, which the Origin check refuses: the
+    /// room's own forms need the policy that keeps the origin same-origin.
+    #[tokio::test]
+    async fn the_room_s_own_forms_keep_their_origin() {
+        let t = tempfile::tempdir().unwrap();
+        let r = router(room(&t.path().join("room")));
+        let res = r
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.headers()[header::REFERRER_POLICY], "same-origin");
     }
 
     #[tokio::test]
