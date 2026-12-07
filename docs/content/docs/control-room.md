@@ -319,6 +319,19 @@ it alone.
   its levers through the site's control socket, asking all sites at
   once and waiting at most two seconds: a site that does not answer is
   shown as such, and the rest of the panel still works.
+- **Not root.** The room runs as the system user `hammerwright-control`,
+  a member of each site's group (in shared-user mode, of the one shared
+  group). A site's control key is 0640 and its socket 0660, both in the
+  site's group, so the room reads them as a group member; the socket
+  admits the site's own user and the room's group and refuses everyone
+  else, root included. The few commands the room may run as root
+  (starting or restarting a site's service) are listed exactly in
+  `/etc/sudoers.d/hammerwright-control`, written and checked with
+  `visudo -c` by `engine control-room install`; the user is never in the
+  `sudo` or `wheel` group. Every such call is written to the room's audit
+  log before it runs and again with its outcome. `engine doctor` warns
+  when the drop-in says more than that list or the user is in a
+  general-root group.
 - **https.** Browsers only offer passkeys on https, so the room serves
   its origin's certificate (`--tls-cert`, `--tls-key`); the name must
   resolve to the room's WireGuard address.
@@ -329,6 +342,7 @@ engine control-room init --origin https://control.example.org:8443 \
     --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key
 wg-quick up /var/lib/hammerwright/control-room/hwcr0.conf
 engine control-room site add blog /srv/blog
+engine control-room install                # as root: the user, its groups, the sudo list
 engine control-room operator add ana      # prints a setup link
 engine control-room peer add "ana's phone" # a WireGuard config and QR code
 engine control-room serve                  # or the systemd unit
@@ -336,7 +350,13 @@ engine control-room break-glass            # from a shell on the host
 ```
 
 The unit `deploy/systemd/hammerwright-control-room.service` runs it
-with a watchdog, `Restart=always` and `OOMScoreAdjust=-1000`.
+as `hammerwright-control` with a watchdog, `Restart=always`,
+`OOMScoreAdjust=-1000` and `CAP_NET_ADMIN` for WireGuard. Run
+`site add` and `site remove` as root: they keep the room's group
+membership and sudo list current, then restart the room so it picks up
+a new group. A site folder must let its group in (0750 or wider for the
+group), and its socket path must fit in `.engine/` (under 100 bytes),
+or the room cannot reach it.
 
 ## Checking it
 

@@ -4,11 +4,13 @@
 //! A Unix socket, not a file the server watches: an answer comes back at
 //! once (the result of the lever, or why it was refused), nothing is
 //! polled, and the kernel tells the server who is calling. Three checks:
-//! the socket file is 0600 in the 0700 `.engine/` folder, the caller's
-//! user id (`SO_PEERCRED`) must be the owner of the host credential (or
-//! root: the control room's host process, D010, reads every site's
-//! readings and pulls its levers here), and every request carries that
-//! credential. Nothing here needs the database.
+//! the socket file is 0660 (the site's group) in the 0750 `.engine/`
+//! folder; the caller (`SO_PEERCRED`) must be the owner of the host
+//! credential, or run with the `hammerwright-control` group, the control
+//! room's host process (D010, D022), which is a member of every site's
+//! group and so can reach the socket and read the key; and every request
+//! carries that credential. Root is not admitted. Nothing here needs the
+//! database.
 //!
 //! One JSON object per line each way.
 
@@ -114,12 +116,17 @@ pub fn serve(c: Arc<ControlRoom>) -> Result<PathBuf> {
         tokio::net::UnixListener::bind(&p).with_context(|| format!("binding {}", p.display()))?;
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o660))?;
     }
+    key::share_with_group(&c.site)?;
     let owner = {
         use std::os::unix::fs::MetadataExt as _;
         std::fs::metadata(key::key_path(&c.site))?.uid()
     };
+    // Looked up once: the room's group is made by its installer, and a
+    // site started before it exists admits its owner alone until restarted.
+    let control = super::capsule::privilege::group_id(super::capsule::privilege::USER);
+    let peers = Peers { owner, control };
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = l.accept().await else {
@@ -127,7 +134,7 @@ pub fn serve(c: Arc<ControlRoom>) -> Result<PathBuf> {
             };
             let c = c.clone();
             tokio::spawn(async move {
-                if let Err(e) = one(c, stream, owner).await {
+                if let Err(e) = one(c, stream, peers).await {
                     eprintln!("control socket: {e:#}");
                 }
             });
@@ -136,16 +143,34 @@ pub fn serve(c: Arc<ControlRoom>) -> Result<PathBuf> {
     Ok(p)
 }
 
-async fn one(c: Arc<ControlRoom>, stream: tokio::net::UnixStream, owner: u32) -> Result<()> {
+/// Who may talk to a site's socket: the key's owner, and processes whose
+/// group is the control room's (D022).
+#[derive(Debug, Clone, Copy)]
+pub struct Peers {
+    pub owner: u32,
+    pub control: Option<u32>,
+}
+
+impl Peers {
+    /// Whether a caller with this user and (effective, primary) group id
+    /// is admitted. Root is not: it has no business here since D022.
+    pub fn admits(&self, uid: u32, gid: u32) -> bool {
+        uid == self.owner || self.control.is_some_and(|g| g == gid && g != 0)
+    }
+}
+
+async fn one(c: Arc<ControlRoom>, stream: tokio::net::UnixStream, peers: Peers) -> Result<()> {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
-    let uid = stream.peer_cred().map(|p| p.uid()).ok();
+    let cred = stream.peer_cred().ok();
     let (r, mut w) = stream.into_split();
     let mut line = String::new();
     tokio::io::BufReader::new(r.take(64 * 1024))
         .read_line(&mut line)
         .await?;
-    let a = if uid != Some(owner) && uid != Some(0) {
-        answer(Err("refused: not the site's owner".into()))
+    let a = if !cred.is_some_and(|p| peers.admits(p.uid(), p.gid())) {
+        answer(Err(
+            "refused: not the site's owner or the control room".into()
+        ))
     } else {
         match serde_json::from_str::<Ask>(&line) {
             Err(e) => answer(Err(format!("bad request: {e}"))),
@@ -287,4 +312,38 @@ pub fn local_user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_else(|_| "unknown".into())
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::Peers;
+
+    /// The site's own user and the control room's group are admitted; a
+    /// user outside the group, and root, are refused (D022).
+    #[test]
+    fn the_socket_admits_the_owner_and_the_room_only() {
+        let p = Peers {
+            owner: 1001,
+            control: Some(990),
+        };
+        assert!(p.admits(1001, 1001));
+        assert!(p.admits(989, 990), "the room's user, by its group");
+        assert!(!p.admits(1002, 1002), "another site's user");
+        assert!(!p.admits(1002, 1001), "a member of the site's group only");
+        assert!(!p.admits(0, 0), "root");
+        // No room installed: the owner alone.
+        let alone = Peers {
+            owner: 1001,
+            control: None,
+        };
+        assert!(alone.admits(1001, 1001) && !alone.admits(0, 0));
+        // A room group of 0 is never trusted.
+        assert!(
+            !Peers {
+                owner: 1001,
+                control: Some(0)
+            }
+            .admits(0, 0)
+        );
+    }
 }

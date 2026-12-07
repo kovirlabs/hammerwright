@@ -45,6 +45,13 @@ pub fn run(site: &Path) -> Result<()> {
     if let Some(i) = &i18n {
         print!("{}", i18n_report(i));
     }
+    #[cfg(feature = "admin")]
+    print!(
+        "{}",
+        crate::control::capsule::privilege::doctor_report(std::path::Path::new(
+            crate::control::capsule::DEFAULT_STATE
+        ))
+    );
     Ok(())
 }
 

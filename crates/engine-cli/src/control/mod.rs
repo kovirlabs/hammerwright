@@ -12,7 +12,8 @@
 //!   short in-memory sessions, a re-check before each dangerous lever,
 //!   `Cache-Control: no-store` on everything.
 //! * **Break-glass:** the host credential ([`key`]) signs one-time links and
-//!   authenticates `engine control` on the owner-only socket ([`socket`]).
+//!   authenticates `engine control` on the control socket ([`socket`]),
+//!   which admits the site's owner and the control room only.
 //! * **Every lever is audited**: in the audit log when the database
 //!   answers, else in `.engine/control-audit.jsonl` (0600, append-only),
 //!   replayed into the audit log once it answers again.
