@@ -272,7 +272,7 @@ engine_db::statements! {
             user_id = $4, attempts = 0, expires_at = $5";
     PRUNE_EMAIL_SIGNINS = "DELETE FROM engine_email_signins WHERE expires_at < $1";
     TRY_EMAIL_CODE = "UPDATE engine_email_signins SET attempts = attempts + 1
-        WHERE browser_hash = $1 AND expires_at > $2
+        WHERE browser_hash = $1 AND expires_at > $2 AND attempts < $3
         RETURNING user_id, code_hash, attempts";
     USE_EMAIL_CODE = "DELETE FROM engine_email_signins WHERE browser_hash = $1 AND code_hash = $2
         RETURNING user_id";

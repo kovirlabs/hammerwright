@@ -311,9 +311,13 @@ impl Auth {
         let row: Option<(i64, Vec<u8>, i32)> = sql::TRY_EMAIL_CODE
             .bind(&bh)
             .bind(Timestamp::now())
+            .bind(CODE_TRIES)
             .fetch_optional(self.db())
             .await?;
+        // No try left (guesses racing past the limit each took one before
+        // any was counted back): the code is not compared, the sign-in is void.
         let Some((user_id, stored, attempts)) = row else {
+            sql::DROP_EMAIL_SIGNIN.bind(&bh).execute(self.db()).await?;
             return Ok(LoginResult::Invalid);
         };
         let given = code_hash(browser, code);

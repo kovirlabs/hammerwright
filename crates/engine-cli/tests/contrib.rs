@@ -363,6 +363,34 @@ async fn contrib_set_and_seo() {
     // An item that is not there (or not visible) fails alone.
     form.push(("ids", "999999".into()));
     let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // Publishing in bulk needs the same fresh credential check as one
+    // item (R17): with the last check older than the policy, it sends the
+    // editor to the re-check and publishes nothing.
+    let db = app.db();
+    let age = "UPDATE engine_sessions SET checked_at = now() - interval '13 hours'";
+    engine_cli::engine_db::testing::exec_sql(db, age).await.unwrap();
+    let due = editor
+        .post("/admin/content/article/bulk/")
+        .form(&pairs)
+        .no_redirects()
+        .send()
+        .await;
+    due.assert_status(303);
+    assert!(
+        due.header("location")
+            .is_some_and(|l| l.starts_with("/account/recheck/")),
+        "bulk publish without a fresh check goes to the re-check: {:?}",
+        due.header("location")
+    );
+    let published = engine_cli::engine_db::testing::query_i64(
+        db,
+        "SELECT count(*) FROM engine_audit WHERE action = 'publish' AND batch IS NOT NULL",
+    )
+    .await
+    .unwrap();
+    assert_eq!(published, 0, "nothing published before the re-check");
+    let fresh = "UPDATE engine_sessions SET checked_at = now()";
+    engine_cli::engine_db::testing::exec_sql(db, fresh).await.unwrap();
     let bulk = editor
         .post("/admin/content/article/bulk/")
         .form(&pairs)

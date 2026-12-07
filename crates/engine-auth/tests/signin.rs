@@ -288,3 +288,53 @@ async fn emailed_codes_throttles_and_holds() {
     assert_eq!(net, reason::NETWORK_FAILURES);
     t.cleanup().await;
 }
+
+/// The try limit holds even when guesses race: each guess takes its own
+/// numbered try, and a try past [`CODE_TRIES`] is refused before the code
+/// is compared, so many guesses sent at once cannot outrun the limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
+    use engine_auth::signin::CODE_TRIES;
+    let Some(mut t) = TestDb::create("auth_signin_race").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_auth::migrations())
+        .await
+        .unwrap();
+    let app = t.request_role().await.unwrap();
+    let mail = Arc::new(MemoryNotifier::default());
+    let cfg = AuthConfig {
+        admin_passkeys: 0,
+        ..Default::default()
+    };
+    let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
+    auth.create_user("grace@example.org", "Grace", None, &[])
+        .await
+        .unwrap();
+    let b = browser();
+    auth.request_email_signin("grace@example.org", &b, Some("192.0.2.9"))
+        .await
+        .unwrap();
+    let sent = take(&mail);
+    assert_eq!(sent.len(), 1, "a code was sent");
+    let code = sent[0].data["code"].as_str().unwrap().to_string();
+    // Every try already taken by guesses still in flight (their wrong
+    // answers not yet counted back): the right code is now one try too many.
+    exec_sql(
+        &t.db,
+        &format!("UPDATE engine_email_signins SET attempts = {CODE_TRIES}"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        auth.email_code_login(&b, &code, Some("192.0.2.9"))
+            .await
+            .unwrap(),
+        LoginResult::Invalid
+    );
+    let left = query_i64(&t.db, "SELECT count(*) FROM engine_email_signins")
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the spent sign-in is void");
+    t.cleanup().await;
+}

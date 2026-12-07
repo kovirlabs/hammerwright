@@ -104,6 +104,13 @@ pub(crate) async fn run(
     if !s.access.can_some(&t.name, op.right()) {
         return a.forbidden(&s, &format!("{} {} items", op.right().as_str(), t.name));
     }
+    // Publishing in bulk needs the same fresh credential check as
+    // publishing one item (R17).
+    if op == Op::Publish
+        && let Some(r) = a.publish_recheck(&s, &list_url).await
+    {
+        return r;
+    }
     // "Set": the field and its value, checked like any save below.
     let set = if op == Op::Set {
         let field = form.get("field").unwrap_or("").to_string();
