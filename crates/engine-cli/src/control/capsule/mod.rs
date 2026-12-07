@@ -10,6 +10,7 @@
 //! `OOMScoreAdjust=-1000`.
 
 pub mod door;
+pub mod privilege;
 pub mod sites;
 pub mod store;
 mod web;
@@ -276,6 +277,11 @@ pub enum RoomCmd {
         #[arg(long)]
         tls_key: Option<PathBuf>,
     },
+    /// As root, after `init`: make the room's system user
+    /// `hammerwright-control`, add it to every site's group, write
+    /// /etc/sudoers.d/hammerwright-control (checked with visudo) and give
+    /// it the state folder (D022). Safe to run again.
+    Install,
     /// Run the room (what the systemd unit runs).
     Serve,
     /// Sites on this host the room reads and steers.
@@ -378,7 +384,13 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                 p.display()
             );
         }
-        RoomCmd::Serve => serve(state)?,
+        RoomCmd::Serve => return serve(state),
+        RoomCmd::Install => {
+            let sites = CapsuleConfig::load(state)
+                .map(|c| c.sites)
+                .unwrap_or_default();
+            privilege::install(state, &sites)?;
+        }
         RoomCmd::Site { cmd } => {
             let mut c = CapsuleConfig::load(state)?;
             match cmd {
@@ -386,15 +398,16 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                     add_site(&mut c, &name, &path)?;
                     c.save(state)?;
                     println!("Added {name}.");
+                    privilege::sites_changed(c.sites.last(), None, &c.sites)?;
                 }
                 SiteCmd::Remove { name } => {
-                    let n = c.sites.len();
-                    c.sites.retain(|s| s.name != name);
-                    if c.sites.len() == n {
+                    let Some(i) = c.sites.iter().position(|s| s.name == name) else {
                         bail!("no site named {name}");
-                    }
+                    };
+                    let gone = c.sites.remove(i);
                     c.save(state)?;
                     println!("Removed {name}.");
+                    privilege::sites_changed(None, Some(&gone), &c.sites)?;
                 }
                 SiteCmd::List => {
                     for s in &c.sites {
@@ -491,5 +504,6 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
             println!("Confirmation code for levers: {code} (keep it apart from the link)");
         }
     }
-    Ok(())
+    // A root shell just wrote files the room (not root, D022) must read.
+    privilege::hand_over(state)
 }

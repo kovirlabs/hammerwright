@@ -7853,9 +7853,9 @@ store of "The control room" above, and keeps everything else there
   socket (`Op::Status`, `Op::Lever`) in parallel with
   `socket::ask_within` (2 s for readings, 30 s for levers), so a stopped
   site shows "not running" and a starved one "not answering" while the
-  rest of the panel works. The socket now also accepts root, which is
-  what the room runs as (root can read every site's key anyway). The
-  gate's fast path stays in the site process.
+  rest of the panel works. The gate's fast path stays in the site
+  process. (Job 150 had the socket accept root and ran the room as
+  root; D022 replaced that, see "The room's host user" below.)
 - **Break-glass from a host shell** signs a link with the room's own
   host credential (`<state>/.engine/control.key`, same format and checks
   as a site's); each nonce works once, across restarts. Cutting levers
@@ -7872,3 +7872,112 @@ store of "The control room" above, and keeps everything else there
   name that resolves to a WireGuard address (DNS-01 through the host's
   Caddy, or a private CA on the operators' devices) is an owner question;
   a renewed certificate is picked up on restart.
+
+#### The room's host user and narrow sudo (D022, 2026-12-07)
+Owner decision D022 (Q26): the room is not root. Code:
+`control::capsule::privilege`, `control::socket::Peers`,
+`control::key::share_with_group`.
+- **User and groups.** `engine control-room install` (root, after
+  `init`, safe to repeat) makes the system user `hammerwright-control`
+  (`useradd --system --user-group`, shell `/usr/sbin/nologin`, home the
+  0700 state folder it is given, no other home) and adds it to the group
+  owning each site folder: the site's own `hammerwright-<id>`, or the one
+  shared group in shared-user mode (D006), so no mode switch is needed.
+  It is never added to group 0 or a general-root group (`sudo`, `wheel`,
+  `admin`, `root`). `site add`/`site remove` run as root keep the
+  membership current (a group still used by another site is kept) and
+  rewrite the drop-in; the room picks up a new group when restarted
+  (systemd sets supplementary groups at start). Any room command run by
+  root hands the state folder back to the user afterwards.
+- **Group-readable key and socket.** A site's `.engine/` is 0750, its
+  `control.key` 0640 (refused if others can read it or the group can
+  write it) and `control.sock` 0660; every other file there stays 0600.
+  A site from before D022 is opened to its group by its own server at
+  start, never wider. The socket admits a caller (`SO_PEERCRED`) whose
+  uid is the key's owner or whose effective group is
+  `hammerwright-control` (looked up once at start); root and other
+  members of the site's group are refused. Rejected: admitting the site
+  group (a shared group would let one site steer another).
+- **Narrow sudo, one list.** The enum `Privileged` is the only list of
+  root commands (now: `systemctl start|restart
+  hammerwright-site@<name>.service` per site); the drop-in
+  `/etc/sudoers.d/hammerwright-control` (0440, NOPASSWD, exact paths
+  and arguments) is rendered from it, written beside under a dotted name
+  sudo ignores, checked with `visudo -c` and renamed in. Job 160 adds
+  levers' commands as variants. `engine doctor` warns when the drop-in
+  has any rule beyond the list (exact comparison when the room's config
+  is readable, otherwise each rule must be one of the room's forms;
+  `#include` and `Defaults` count as rules), lacks one, or the user is
+  in a general-root group. Owner's words asked for "added to the sudoer's
+  group automatically"; D022 settled on the drop-in instead, pending the
+  owner's confirmation.
+- **Audit.** `privilege::run` writes `privileged` to the room's
+  append-only log before running `sudo -n --`, and refuses to run when
+  that entry cannot be written; the outcome (`privileged done` /
+  `privileged failed`, exit status and stderr, 300 chars) follows.
+- **Unit.** `User=`/`Group=hammerwright-control`,
+  `AmbientCapabilities=CAP_NET_ADMIN` (WireGuard), nothing for the port
+  (8443) or `SO_BINDTODEVICE` (unprivileged since Linux 5.7).
+  `NoNewPrivileges=no` and no `CapabilityBoundingSet`, because sudo must
+  work; `AF_NETLINK` allowed for WireGuard and sudo. Watchdog,
+  `Restart=always`, `OOMScoreAdjust=-1000` kept.
+- **Limits.** A site whose socket path is too long falls back to
+  `$XDG_RUNTIME_DIR`, which the room cannot enter; keep site paths
+  short. The cross-user behaviour (a real second user refused, the room
+  reading as its group) needs root to test and is for the v0.1.1 review
+  gate on a host; the unit tests cover the admission rule, key modes,
+  the drop-in check and the audit. **Touches the privilege boundary:
+  flagged for the v0.1.1 review gate.**
+
+### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
+
+The admin can be served from its own origin (`[auth] admin_url`), the
+default in the Ingotyard templates (documented in the deployment guide;
+the templates themselves live outside this repository). Same-origin stays
+possible: without `admin_url` nothing changes. Code: `engine_core::door`
+(the check), `engine_auth::door` (records, the enrolment handler),
+`engine door` (the host shell).
+
+- **Every request is sorted by host before anything else**, in the
+  outermost layer: the public origin gets everything but `/admin`, which
+  answers with the published files alone (the site's ordinary 404); the
+  admin origin with proof gets everything (sign-in and the visual editor's
+  same-origin preview need the site there too); every other name, and the
+  admin origin without proof, gets the black hole.
+- **The black hole is one fixed answer**: `421 Misdirected Request`, no
+  body, `content-length: 0`, `cache-control: no-store`. Chosen over the
+  site's 404 because it is what a name the engine does not serve should
+  get, and it carries nothing site-specific. The front door must forward
+  the wildcard to the engine untouched for this to hold at the edge.
+- **The proof is checked with no database work and the same work for
+  every non-public request**: the door cookie is `<record id>.<MAC>` (16
+  bytes each, HMAC-SHA256 truncated) under a key derived from the site key
+  (`SiteKey::derive`, its own label); the live record ids are a set in
+  memory. A missing or malformed cookie is replaced by a dummy so the MAC
+  is always computed, on unknown names too. Rejected: a token looked up in
+  the database (a refusal would cost a query and could be timed), and a
+  stateless cookie with no record (could not be revoked per device).
+- **Revocation** removes the id from memory at once in the process that
+  revoked it; every process reloads the live set each minute. Rejected:
+  `NOTIFY` for now (one more listener for a rare event).
+- **Enrolment links carry their own MAC and expiry** (15 minutes), so the
+  door can let them through without the database; the handler behind the
+  door then uses the link once (`engine_door_links.used_at`), records the
+  device and sets the cookie (`__Host-`, HttpOnly, Secure,
+  SameSite=Strict, 400 days, host-only). Links come from the first
+  administrator's setup link (it enrols, then goes on to the passkey setup
+  page), and `engine door enrol` (break-glass, printed in the host shell
+  only). An enrolled administrator enrolling another device from the
+  admin, with confirmation and an audit entry, is not built yet (next
+  chunk).
+- **Failed proofs feed the reflex list**: a presented but wrong cookie or
+  link on any non-public name strikes as probe class `door` (listable in
+  `[defense] allow`). Absence is never a strike, so a ban never tells a
+  scanner which name was the door.
+- **Passkeys**: the relying party accepts the admin origin as well; its
+  host must be the passkey domain or a name under it (checked at start).
+- **`door = false`** keeps the separate origin without proof (for sites
+  behind their own network door); one code path, the proof check is
+  skipped for the admin name only.
+- Client certificates and a device-key app are later (backlog). Rotating
+  the admin's name is on the stay-out list (moving-target defence).

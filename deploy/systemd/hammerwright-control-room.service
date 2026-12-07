@@ -6,9 +6,14 @@
 #   engine control-room init --origin https://control.example.org:8443 \
 #       --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key \
 #       --endpoint host.example.org:51820
+#   engine control-room site add blog /srv/hammerwright/blog   (each site)
+#   engine control-room install   (as root: the hammerwright-control user,
+#                                  its site groups, /etc/sudoers.d/hammerwright-control)
 #   systemctl enable --now wg-quick@hwcr0   (link /var/lib/hammerwright/control-room/hwcr0.conf
 #                                            to /etc/wireguard/hwcr0.conf)
 #   systemctl enable --now hammerwright-control-room
+# After `site add`/`site remove` (as root) restart the room so it picks up
+# the new site group.
 [Unit]
 Description=Hammerwright control room
 After=network-online.target wg-quick@hwcr0.service
@@ -19,8 +24,16 @@ Requires=wg-quick@hwcr0.service
 Type=notify
 NotifyAccess=main
 ExecStart=/usr/local/bin/engine control-room serve --state /var/lib/hammerwright/control-room
-# Root reads every site's host credential to use its control socket.
-User=root
+# Not root (D022): the room's own system user, a member of each site's
+# group (it reads the site's 0640 key and its 0660 control socket that
+# way); `engine control-room install` makes it. systemd sets the
+# supplementary groups from /etc/group at start.
+User=hammerwright-control
+Group=hammerwright-control
+# The WireGuard door: CAP_NET_ADMIN, not sudo. The door's port (8443) is
+# above 1024 and SO_BINDTODEVICE needs no capability since Linux 5.7, so
+# nothing else. No CapabilityBoundingSet: it would also bound sudo.
+AmbientCapabilities=CAP_NET_ADMIN
 StateDirectory=hammerwright/control-room
 StateDirectoryMode=0700
 UMask=0077
@@ -35,13 +48,19 @@ CPUWeight=1000
 IOWeight=1000
 MemoryLow=64M
 TasksMax=256
-NoNewPrivileges=yes
+# The levers' few root commands go through sudo with the exact list in
+# /etc/sudoers.d/hammerwright-control, so the room must be able to gain
+# privileges: NoNewPrivileges stays off. Everything else below holds.
+NoNewPrivileges=no
 ProtectSystem=strict
+# sudo keeps its timestamps here when it can; missing is fine.
+ReadWritePaths=-/run/sudo
 ProtectHome=read-only
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_NETLINK: WireGuard and sudo (its host and interface lookup).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 LockPersonality=yes
 
 [Install]
