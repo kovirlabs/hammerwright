@@ -6675,3 +6675,24 @@ possible: without `admin_url` nothing changes. Code: `engine_core::door`
   every publish renews it. SECURITY.md points at GitHub private
   vulnerability reporting (no email address) and has a safe-harbour
   section.
+
+### Security review of g1–g3 (2026-12-07, v0.9-secfix)
+
+An independent attacker's-eye review of `v0.9-orgs..v0.9-uploads`
+(docs/security-review-v0.9.md lists what was checked and why the rest
+was judged sound). Four fixes, each with a test that failed first:
+
+- **Emailed code tries:** `TRY_EMAIL_CODE` takes a try only while
+  `attempts < CODE_TRIES`; a request with no try left voids the sign-in
+  without comparing the code, so racing guesses cannot outrun the limit.
+- **Bulk publish** goes through the same R17 publish re-check as one item.
+- **Own credentials** (add or remove a passkey, a new recovery code set,
+  on `/account/passkeys/` and `/account/backup/`) need a check within
+  `recheck::CHANGE_MINUTES`, like role and security changes. The first
+  passkey of an account without one is exempt: its sign-in is its only
+  check, and blocking it would undo D009's gentle prompt. Consequence: a
+  slow setup (over five minutes between sign-in and the backup step's
+  codes) is sent to `/account/recheck/`, where the new passkey answers.
+- **Role approvals** carry the roles the approver was shown (hidden
+  `roles` fields); `approve_role_change` refuses when the waiting request
+  no longer matches, since the requester may replace it at any time.
