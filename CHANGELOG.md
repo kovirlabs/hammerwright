@@ -9,6 +9,15 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Inbound mail, deliverability checks and the suppression list** (docs: "Jobs and
+  mail"): received mail from the provider's signed webhook is size-capped,
+  parsed (`mail-parser`), its attachments content-checked like uploads,
+  stored and routed by address or pattern to a job
+  (`[[mail.inbound.routes]]`); permanent bounces and complaints feed a
+  per-site suppression list that every delivery checks first (`engine
+  mail suppressed | suppress | unsuppress`); `engine doctor` checks the
+  sending domain's SPF, DKIM (`[mail] dkim_selector`) and DMARC records
+  and prints what to add.
 - **Organisations and teams, with row-level security** (docs:
   "Organisations and teams"): memberships, roles, invitations by email,
   the owner hand-over; PostgreSQL row-level security keeps each

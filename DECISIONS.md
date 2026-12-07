@@ -6696,3 +6696,65 @@ was judged sound). Four fixes, each with a test that failed first:
 - **Role approvals** carry the roles the approver was shown (hidden
   `roles` fields); `approve_role_change` refuses when the waiting request
   no longer matches, since the requester may replace it at any time.
+
+### Mail: inbound, DKIM, suppression (h1, chunk 1 of 2) (v0.9, 2026-12-07)
+Spec "Inbound email" and "Mail deliverability".
+- **One signed webhook shape for every provider.** `POST
+  /_engine/mail/inbound/` (`{"envelope_from", "recipients", "raw":
+  base64}`) and `POST /_engine/mail/events/` (`{"events": [{"type",
+  "address", "permanent", "detail"}]}`), signed like payments'
+  (`Hammerwright-Signature: t=..,v1=HMAC-SHA256("<t>.<body>")`, five
+  minutes' tolerance, `engine_webhooks::signature`) with
+  `ENGINE_MAIL_WEBHOOK_SECRET` (16+ characters; without it the routes are
+  not mounted). A provider's own format is adapted in front of the engine;
+  `engine_mail::testing::FakeProvider` signs the shape for tests. JSON
+  carries the envelope under the signature (a header beside a raw body
+  would be unsigned); base64 costs a third more bytes, accepted for that.
+  The routes sit in the `mail` compartment, and `mail/` migrations are
+  that compartment's (a pending one keeps it off, not the site).
+- **Parsing:** `mail-parser` (Stalwart's, maintained, no default
+  features). Size cap `[mail.inbound] max_bytes` (10 MiB default, 1 KiB to
+  50 MiB): the body limit allows the base64 of it, the decoded message is
+  checked again. A message without a `From` header is refused (422).
+- **Routing:** `[[mail.inbound.routes]] address = "..." job = "..."`, an
+  address or a pattern with one `*`, case-insensitive, first match wins.
+  Per matched recipient one `engine_mail_inbound` row and its job (payload
+  `{inbound_id, recipient, route}`) in one transaction; handlers read the
+  row with `engine_mail::inbound::get`. **Mail no route matches is not
+  stored** (a catch-all domain can't fill the database); the answer lists
+  it as `unrouted`. A retry with the same recipient and `Message-ID` is
+  stored once (partial unique index).
+- **Attachments** get the uploads' content check (`engine_media::sniff`:
+  type from the bytes). Every attachment's check is kept on the row;
+  `InboundMessage::attachments()` hands handlers only accepted ones.
+  ClamAV scanning of inbound attachments is not wired yet (chunk 2).
+- **Suppression list** `engine_mail_suppressions` (address lower-cased,
+  reason `bounce`/`complaint`/`manual`, hits). Permanent bounces and
+  complaints suppress; soft bounces and other events are ignored; a
+  complaint is never downgraded. Checked in the `mail.send` worker just
+  before sending (not at queue time), so a report that arrives while a
+  message waits still stops it; the job ends `done`, its payload scrubbed.
+  One indexed lookup per message. `engine mail suppressed | suppress |
+  unsuppress` until the phone-first admin page (chunk 2).
+- **DKIM signing is not in chunk 1.** lettre's `dkim` feature brings
+  the `rsa` crate, which has an advisory with no fixed release
+  (RUSTSEC-2023-0071, Marvin timing side channel), and with it
+  curve25519-dalek 4.1.3 (RUSTSEC-2026-0620); `cargo deny` fails on both,
+  and ignoring them is the owner's call, not a job's. Chunk 2 signs with
+  `ring` (already in the tree through rustls; constant-time RSA
+  PKCS#1 v1.5 SHA-256) and the engine's own relaxed/relaxed
+  canonicalisation of the messages it builds. `[mail] dkim_selector`
+  exists now for `engine doctor`'s check.
+- **`engine doctor`** checks SPF, DKIM (at `[mail] dkim_selector`) and
+  DMARC for `from`'s domain and prints the exact
+  TXT host and value to add. Lookups go through a `Resolver` trait (faked
+  in tests); the real one is a ~100-line stub client (UDP with EDNS, TCP
+  on truncation) to the first `/etc/resolv.conf` server, not a resolver
+  crate: three questions don't justify the dependency tree.
+- **Rows and roles:** both tables are per site with no organisation, so
+  no row-level security (R26b keys by organisation); the request role's
+  rights come from `engine migrate`'s default grants (R26a). Queries are
+  `engine_mail::sql` statements in the catalogue test.
+- **Not in chunk 1:** DKIM signing and its key command, the SMTP
+  listener behind a switch, the admin page for the suppression list,
+  ClamAV on inbound attachments.

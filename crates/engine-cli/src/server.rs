@@ -1229,6 +1229,22 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 }
             }
         }
+        // The mail provider's signed webhooks: received mail, bounces and
+        // complaints (only with ENGINE_MAIL_WEBHOOK_SECRET set).
+        #[cfg(feature = "mail")]
+        if let Some(p) = &jobs_parts
+            && let Some(r) = engine_mail::web::router(
+                engine_jobs::Jobs::new(db.clone()),
+                p.mailer.config().inbound.clone(),
+                None,
+            )
+        {
+            app = app.merge(cm::guard(r, &reg, Compartment::Mail));
+            say!(
+                "Mail webhooks: {0}/_engine/mail/inbound/ and {0}/_engine/mail/events/",
+                public_url.trim_end_matches('/')
+            );
+        }
         #[cfg(feature = "payments")]
         if let Some(shop) = &extras.shop {
             // A shop that cannot start (no provider key, a provider that

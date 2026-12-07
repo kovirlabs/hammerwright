@@ -111,6 +111,7 @@ pub(crate) fn migration_owner(id: &str) -> Option<Compartment> {
         "search" => Compartment::Search,
         "api" => Compartment::Api,
         "webhooks" => Compartment::Webhooks,
+        "mail" => Compartment::Mail,
         _ => return None,
     })
 }

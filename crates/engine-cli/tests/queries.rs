@@ -45,6 +45,8 @@ fn catalogue() -> Vec<&'static Sql> {
     v.extend(engine_payments::sql::ALL.iter().copied());
     #[cfg(feature = "organisations")]
     v.extend(engine_auth::orgs::sql::ALL.iter().copied());
+    #[cfg(feature = "mail")]
+    v.extend(engine_mail::sql::ALL.iter().copied());
     v
 }
 
@@ -62,6 +64,8 @@ fn all_migrations() -> Vec<engine_db::Migration> {
     all.extend(engine_api::migrations());
     #[cfg(feature = "payments")]
     all.extend(engine_payments::migrations());
+    #[cfg(feature = "mail")]
+    all.extend(engine_mail::migrations());
     all
 }
 

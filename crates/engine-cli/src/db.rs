@@ -39,6 +39,8 @@ pub fn migrations_for(site: &Path) -> Result<Vec<Migration>> {
     all.extend(engine_lifecycle::migrations());
     #[cfg(feature = "jobs")]
     all.extend(engine_webhooks::migrations());
+    #[cfg(feature = "mail")]
+    all.extend(engine_mail::migrations());
     // A site crate's own (App::migration), then the site folder's.
     all.extend(crate::app::registry().server.migrations.iter().cloned());
     all.extend(migrate::site_migrations(site)?);

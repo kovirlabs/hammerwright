@@ -7,17 +7,20 @@ use anyhow::Result;
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
 
 pub fn run(site: &Path) -> Result<()> {
-    let (loaded, cdn, hooks, i18n) = if site.join("site.toml").is_file() {
+    #[allow(unused_variables)]
+    let (loaded, cdn, hooks, i18n, mail) = if site.join("site.toml").is_file() {
         let (cfg, _) = engine_core::builder::load_config(site)?;
+        let mail = cfg.mail.clone();
         let i18n = engine_core::i18n::I18n::for_site(&cfg, Some(site));
         (
             Some(cfg.site.name),
             Some(cfg.cache.cdn),
             Some(cfg.webhooks),
             Some(i18n),
+            mail,
         )
     } else {
-        (None, None, None, None)
+        (None, None, None, None, None)
     };
     let (cfg, sections) = limits::overrides();
     let (cpus, memory) = engine_core::resources::describe();
@@ -41,6 +44,11 @@ pub fn run(site: &Path) -> Result<()> {
     if loaded.is_some() {
         print!("{}", database(site));
         print!("{}", compartments(site));
+    }
+    // The sending domain's SPF, DKIM and DMARC records.
+    #[cfg(feature = "mail")]
+    if mail.is_some() {
+        print!("{}", crate::mail::doctor_report(mail.as_ref()));
     }
     if let Some(i) = &i18n {
         print!("{}", i18n_report(i));

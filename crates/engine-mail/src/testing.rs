@@ -68,6 +68,16 @@ impl Mailpit {
     }
 
     pub fn get(&self, path: &str) -> Result<Json> {
+        Ok(serde_json::from_slice(&self.get_bytes(path)?)?)
+    }
+
+    /// A message as received, headers and all (`/api/v1/message/<id>/raw`).
+    pub fn raw(&self, id: &str) -> Result<String> {
+        let b = self.get_bytes(&format!("/api/v1/message/{id}/raw"))?;
+        Ok(String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         let mut s = TcpStream::connect((self.host.as_str(), self.port))
             .with_context(|| format!("connecting to Mailpit at {}:{}", self.host, self.port))?;
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -90,7 +100,7 @@ impl Mailpit {
         if !head.starts_with("http/1.1 200") {
             bail!("Mailpit {path}: {}", head.lines().next().unwrap_or(""));
         }
-        Ok(serde_json::from_slice(&body)?)
+        Ok(body)
     }
 
     /// Messages to `address`, newest first.
@@ -164,4 +174,50 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A fake mail provider: builds the signed webhook requests a real one
+/// would send ([`crate::web`]), for tests and local trials. Nothing leaves
+/// the machine.
+pub struct FakeProvider {
+    pub secret: String,
+}
+
+impl FakeProvider {
+    pub fn new(secret: &str) -> FakeProvider {
+        FakeProvider {
+            secret: secret.to_string(),
+        }
+    }
+
+    /// The `Hammerwright-Signature` value for `body`, signed now.
+    pub fn sign(&self, body: &[u8]) -> String {
+        self.sign_at(body, engine_db::Timestamp::now().unix())
+    }
+
+    pub fn sign_at(&self, body: &[u8], unix: i64) -> String {
+        engine_webhooks::signature::header(&self.secret, unix, body)
+    }
+
+    /// The body of an inbound delivery of `raw` to `recipients`.
+    pub fn inbound_body(envelope_from: &str, recipients: &[&str], raw: &[u8]) -> Vec<u8> {
+        use base64::Engine as _;
+        serde_json::to_vec(&serde_json::json!({
+            "envelope_from": envelope_from,
+            "recipients": recipients,
+            "raw": base64::engine::general_purpose::STANDARD.encode(raw),
+        }))
+        .expect("json")
+    }
+
+    /// The body of a delivery report: (type, address, permanent).
+    pub fn events_body(events: &[(&str, &str, bool)]) -> Vec<u8> {
+        let ev: Vec<Json> = events
+            .iter()
+            .map(|(t, a, p)| {
+                serde_json::json!({ "type": t, "address": a, "permanent": p, "detail": "fake" })
+            })
+            .collect();
+        serde_json::to_vec(&serde_json::json!({ "events": ev })).expect("json")
+    }
 }

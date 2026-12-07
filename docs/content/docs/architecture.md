@@ -27,7 +27,7 @@ not compiled at all.
 | `engine-jobs` | `jobs` | the Postgres job queue (`SKIP LOCKED`), leases, schedules |
 | `engine-cdn` | `jobs` | CDN purge by tag: the `CdnPurger` trait, the webhook purger, purges batched and rate-limited through the job queue; the outbound URL checks and client shared with webhooks |
 | `engine-webhooks` | `jobs` | outbound webhooks: the sink that queues deliveries in each save's transaction, signed delivery jobs, the delivery log, the signature scheme (shared with payments) |
-| `engine-mail` | `mail` | SMTP through lettre, mail templates, sending from jobs |
+| `engine-mail` | `mail` | SMTP through lettre, mail templates, sending from jobs, inbound mail, the suppression list, deliverability checks |
 | `engine-media` | `media` | uploads checked by content, metadata stripping, variants, `/media/` |
 | `engine-search` | `search` | PostgreSQL `tsvector` full-text search, search components |
 | `engine-api` | `api` | the JSON API for content types, scoped tokens |

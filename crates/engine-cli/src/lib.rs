@@ -121,6 +121,8 @@ mod jobs;
     feature = "realtime"
 ))]
 mod life;
+#[cfg(feature = "mail")]
+mod mail;
 #[cfg(feature = "media")]
 mod media;
 mod new;
@@ -582,6 +584,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: jobs::JobsCmd,
     },
+    /// Mail: the suppression list.
+    #[cfg(feature = "mail")]
+    Mail {
+        #[command(subcommand)]
+        cmd: mail::MailCmd,
+    },
     /// The media library: add files, list them.
     #[cfg(feature = "media")]
     Media {
@@ -965,6 +973,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Admin { cmd } => control::cli::admin_cmd(cmd)?,
         #[cfg(feature = "jobs")]
         Cmd::Jobs { cmd } => jobs::jobs_cmd(cmd)?,
+        #[cfg(feature = "mail")]
+        Cmd::Mail { cmd } => mail::mail_cmd(cmd)?,
         #[cfg(feature = "media")]
         Cmd::Media { cmd } => media::media_cmd(cmd)?,
         #[cfg(feature = "search")]
