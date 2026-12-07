@@ -1,19 +1,21 @@
 //! The control room: the operators' capsule (DECISIONS.md, "The control
 //! room (2026-11-30)"; docs, "The control room").
 //!
+//! The site's half of the control room. Operators use the room itself
+//! (`engine control-room serve`, [`capsule`], D010): its own process,
+//! store and WireGuard door, reaching each site through its control
+//! socket ([`socket`]). The in-site door (`[control] listen`, its
+//! sessions, D013's `[control] origin`) is retired.
+//!
 //! * [`ControlRoom`] holds the levers and the readings. Everything it shows
 //!   is in memory (the compartments, the gate, a ring of recent samples,
-//!   the last job counts, operator sessions), so the panel answers with the
-//!   database down.
+//!   the last job counts), so it answers with the database down.
 //! * **Reserved capacity:** its own thread and runtime (the control
-//!   listener, the control socket, the sampler), its own small database
-//!   pool ([`engine_db::Db::reserved`]), no compartment, no render slot.
-//! * **Its own door:** an optional listener (`[control] listen`, `allow`),
-//!   short in-memory sessions, a re-check before each dangerous lever,
-//!   `Cache-Control: no-store` on everything.
-//! * **Break-glass:** the host credential ([`key`]) signs one-time links and
-//!   authenticates `engine control` on the control socket ([`socket`]),
-//!   which admits the site's owner and the control room only.
+//!   socket, the sampler), its own small database pool
+//!   ([`engine_db::Db::reserved`]), no compartment, no render slot.
+//! * **Break-glass:** the host credential ([`key`]) authenticates
+//!   `engine control` on the control socket, which admits the site's
+//!   owner and the room's group only; it needs no database.
 //! * **Every lever is audited**: in the audit log when the database
 //!   answers, else in `.engine/control-audit.jsonl` (0600, append-only),
 //!   replayed into the audit log once it answers again.
@@ -22,13 +24,12 @@ pub mod capsule;
 pub(crate) mod cli;
 pub mod key;
 pub mod levers;
-#[cfg(feature = "admin")]
-pub mod panel;
 pub mod socket;
+pub mod view;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -46,11 +47,6 @@ use levers::{Lever, Pausable};
 
 /// Samples kept for the graphs: one a second, five minutes.
 pub const SAMPLES: usize = 300;
-/// Operator sessions kept at once (the oldest goes first).
-const MAX_SESSIONS: usize = 64;
-/// The tag of the panel's live events (the real-time feed).
-pub const LIVE_TAG: &str = "s:engine-control";
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -59,35 +55,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlConfig {
-    /// A separate address for the control room (`127.0.0.1:4401`, or an
-    /// address on a management network or VPN): a flood of the public
-    /// listener does not reach it. Off by default.
-    #[serde(default)]
-    pub listen: Option<SocketAddr>,
-    /// Who may use that listener: addresses and networks. Default: this
-    /// machine only.
-    #[serde(default = "default_allow")]
-    pub allow: Vec<String>,
-    /// An operator session's whole life, in minutes.
-    #[serde(default = "default_session")]
-    pub session_minutes: u64,
-    /// ...and how long it may sit unused.
-    #[serde(default = "default_idle")]
-    pub idle_minutes: u64,
     /// Revoke-all (and, as they land, restore and failover) needs a second
     /// operator's approval.
     #[serde(default)]
     pub two_person: bool,
-    /// No longer used: operators always sign in with a user-verified
-    /// passkey (two factors on one device). Still accepted so older
-    /// `site.toml` files load.
-    #[serde(default)]
-    pub require_2fa: bool,
     /// Database connections held for the control room alone.
     #[serde(default = "default_reserved")]
     pub reserved_connections: u32,
     /// Peers whose `X-Forwarded-For` names the client (blocks, the rate
-    /// limit, the "under attack" pass, the audit log, the allow-list).
+    /// limit, the "under attack" pass, the audit log).
     /// Default: this machine when `[auth] behind_proxy` is on (Caddy, the
     /// front door, on the same host), else nobody.
     #[serde(default)]
@@ -107,15 +83,6 @@ fn default_v6() -> u8 {
     64
 }
 
-fn default_allow() -> Vec<String> {
-    vec!["127.0.0.0/8".into(), "::1".into()]
-}
-fn default_session() -> u64 {
-    30
-}
-fn default_idle() -> u64 {
-    10
-}
 fn default_reserved() -> u32 {
     2
 }
@@ -127,25 +94,13 @@ impl Default for ControlConfig {
 }
 
 impl ControlConfig {
-    pub fn from_site(t: Option<&toml::Table>) -> Result<(ControlConfig, Vec<Net>)> {
+    pub fn from_site(t: Option<&toml::Table>) -> Result<ControlConfig> {
         let c: ControlConfig = match t {
-            Some(t) => t
-                .clone()
+            Some(t) => retired(t)?
                 .try_into()
                 .map_err(|e| anyhow::anyhow!("[control]: {e}"))?,
             None => ControlConfig::default(),
         };
-        let allow = c
-            .allow
-            .iter()
-            .map(|a| Net::parse(a).map_err(|e| anyhow::anyhow!("[control] allow: {e}")))
-            .collect::<Result<Vec<_>>>()?;
-        if c.session_minutes == 0 || c.session_minutes > 24 * 60 {
-            anyhow::bail!("[control] session_minutes must be 1 to 1440");
-        }
-        if c.idle_minutes == 0 {
-            anyhow::bail!("[control] idle_minutes must be at least 1");
-        }
         if c.reserved_connections == 0 || c.reserved_connections > 16 {
             anyhow::bail!("[control] reserved_connections must be 1 to 16");
         }
@@ -155,34 +110,30 @@ impl ControlConfig {
         if !(32..=128).contains(&c.ipv6_prefix) {
             anyhow::bail!("[control] ipv6_prefix must be 32 to 128");
         }
-        Ok((c, allow))
+        Ok(c)
     }
+}
+
+/// `[control]` without the in-site door's retired keys (D010); `listen`
+/// and `origin` fail. `validate` has already warned about the others.
+fn retired(t: &toml::Table) -> Result<toml::Table> {
+    engine_core::config::control_retired(t)
+        .map(|(t, _)| t)
+        .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// What an operator is.
 #[derive(Debug, Clone, Serialize)]
 pub struct Operator {
-    /// The account's email, or `break-glass`.
+    /// Who: `alice (control room)`, `bob (shell)`.
     pub name: String,
     pub user_id: Option<i64>,
-    /// The break-glass link's nonce (its confirmation code re-checks).
-    #[serde(skip)]
-    pub break_glass: Option<String>,
 }
 
 impl Operator {
     pub fn actor(&self) -> Actor {
         Actor::new(ActorKind::Operator, Some(self.name.clone()))
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct OpSession {
-    pub op: Operator,
-    pub csrf: String,
-    pub key: String,
-    created: Instant,
-    seen: Instant,
 }
 
 /// The levers' state, kept in `.engine/control.json` so a restart keeps
@@ -348,14 +299,6 @@ pub struct JobCounts {
     pub at_unix: u64,
 }
 
-/// Break-glass use, for the health endpoint and the panel.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct BreakGlass {
-    pub issued: u64,
-    pub used: u64,
-    pub last_unix: Option<u64>,
-}
-
 /// A lever waiting for a second operator.
 #[derive(Debug, Clone, Serialize)]
 pub struct Approval {
@@ -372,8 +315,6 @@ pub struct Approval {
 #[derive(Debug, Clone)]
 pub struct By {
     pub op: Operator,
-    /// Their control session (kept by revoke-all).
-    pub session: Option<String>,
     pub request_id: Option<String>,
 }
 
@@ -402,8 +343,6 @@ pub struct Parts {
     pub auth_cfg: engine_auth::AuthConfig,
     #[cfg(feature = "publish")]
     pub publisher: Option<Arc<engine_publish::Publisher>>,
-    #[cfg(feature = "realtime")]
-    pub live: Option<engine_realtime::Hub>,
     pub cdn: engine_core::cdn::CdnConfig,
     /// The server's feature flags (the same cache run-time code reads).
     pub flags: engine_lifecycle::flags::Flags,
@@ -415,40 +354,29 @@ pub struct ControlRoom {
     pub(crate) site_name: String,
     pub(crate) public_url: String,
     pub(crate) cfg: ControlConfig,
-    pub(crate) allow: Vec<Net>,
     pub(crate) reg: Arc<Registry>,
     pub(crate) gate: Arc<Gate>,
     db: Db,
     pub(crate) flags: engine_lifecycle::flags::Flags,
     reserved: OnceLock<Db>,
-    pub(crate) secure_cookie: bool,
     #[cfg(feature = "auth")]
     auth_cfg: engine_auth::AuthConfig,
     #[cfg(feature = "auth")]
     auth: OnceLock<engine_auth::Auth>,
-    #[cfg(feature = "admin")]
-    pub(crate) ui: Arc<engine_auth::web::Ui>,
     key: RwLock<HostKey>,
-    sessions: Mutex<HashMap<String, OpSession>>,
-    used: Mutex<HashMap<String, u64>>,
     samples: Mutex<VecDeque<Sample>>,
     last_counts: Mutex<Option<(Instant, Counts)>>,
     jobs: Mutex<Option<JobCounts>>,
     approvals: Mutex<Vec<Approval>>,
-    break_glass: Mutex<BreakGlass>,
     saved: Mutex<Saved>,
     #[cfg(feature = "publish")]
     publisher: Option<Arc<engine_publish::Publisher>>,
-    #[cfg(feature = "realtime")]
-    live: Option<engine_realtime::Hub>,
     cdn: engine_core::cdn::CdnConfig,
     #[cfg(feature = "jobs")]
     purger: Mutex<Option<Arc<dyn engine_cdn::CdnPurger>>>,
     #[cfg(feature = "jobs")]
     last_purge: tokio::sync::Mutex<Option<Instant>>,
     spool_lock: Mutex<()>,
-    /// The control room's own address, once its listener is bound.
-    pub(crate) control_addr: Mutex<Option<SocketAddr>>,
 }
 
 impl std::fmt::Debug for ControlRoom {
@@ -463,7 +391,7 @@ impl ControlRoom {
     /// The control room for a server: its credential loaded (made the
     /// first time), the levers an operator left set put back.
     pub fn new(p: Parts) -> Result<Arc<ControlRoom>> {
-        let (cfg, allow) = ControlConfig::from_site(p.cfg.as_ref())?;
+        let cfg = ControlConfig::from_site(p.cfg.as_ref())?;
         let key = HostKey::load_or_create(&p.site)?;
         let proxies = match &cfg.trusted_proxies {
             Some(v) => v
@@ -485,45 +413,34 @@ impl ControlRoom {
         };
         let gate = Gate::new(key.derive("pass"), p.secure_cookie, trust);
         let saved = Saved::load(&p.site);
-        let used = load_used(&p.site);
         let c = Arc::new(ControlRoom {
             site: p.site,
             site_name: p.site_name.clone(),
             public_url: p.public_url,
             cfg,
-            allow,
             reg: p.reg,
             gate,
             db: p.db,
             flags: p.flags,
             reserved: OnceLock::new(),
-            secure_cookie: p.secure_cookie,
             #[cfg(feature = "auth")]
             auth_cfg: p.auth_cfg,
             #[cfg(feature = "auth")]
             auth: OnceLock::new(),
-            #[cfg(feature = "admin")]
-            ui: engine_admin::ui(&p.site_name),
             key: RwLock::new(key),
-            sessions: Mutex::default(),
-            used: Mutex::new(used),
             samples: Mutex::new(VecDeque::with_capacity(SAMPLES)),
             last_counts: Mutex::default(),
             jobs: Mutex::default(),
             approvals: Mutex::default(),
-            break_glass: Mutex::default(),
             saved: Mutex::new(saved),
             #[cfg(feature = "publish")]
             publisher: p.publisher,
-            #[cfg(feature = "realtime")]
-            live: p.live,
             cdn: p.cdn,
             #[cfg(feature = "jobs")]
             purger: Mutex::default(),
             #[cfg(feature = "jobs")]
             last_purge: tokio::sync::Mutex::default(),
             spool_lock: Mutex::default(),
-            control_addr: Mutex::default(),
         });
         Ok(c)
     }
@@ -601,203 +518,6 @@ impl ControlRoom {
         self.key.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    // ----- sessions ---------------------------------------------------------
-
-    /// A new operator session: its cookie token.
-    pub fn start_session(&self, op: Operator) -> OpSession {
-        let token = key::random_hex(32);
-        let now = Instant::now();
-        let s = OpSession {
-            op,
-            csrf: key::random_hex(16),
-            key: token,
-            created: now,
-            seen: now,
-        };
-        let mut m = lock(&self.sessions);
-        self.prune(&mut m);
-        if m.len() >= MAX_SESSIONS
-            && let Some(oldest) = m
-                .iter()
-                .min_by_key(|(_, s)| s.created)
-                .map(|(k, _)| k.clone())
-        {
-            m.remove(&oldest);
-        }
-        m.insert(hash(&s.key), s.clone());
-        s
-    }
-
-    fn prune(&self, m: &mut HashMap<String, OpSession>) {
-        let life = Duration::from_secs(self.cfg.session_minutes * 60);
-        let idle = Duration::from_secs(self.cfg.idle_minutes * 60);
-        m.retain(|_, s| s.created.elapsed() < life && s.seen.elapsed() < idle);
-    }
-
-    /// The session of a cookie token, if current (and marks it used).
-    pub fn session(&self, token: &str) -> Option<OpSession> {
-        let mut m = lock(&self.sessions);
-        self.prune(&mut m);
-        let s = m.get_mut(&hash(token))?;
-        s.seen = Instant::now();
-        Some(s.clone())
-    }
-
-    pub fn end_session(&self, token: &str) {
-        lock(&self.sessions).remove(&hash(token));
-    }
-
-    /// End every operator session but `keep`.
-    fn end_sessions_but(&self, keep: Option<&str>) -> usize {
-        let mut m = lock(&self.sessions);
-        let before = m.len();
-        let keep = keep.map(hash);
-        m.retain(|k, _| Some(k) == keep.as_ref());
-        before - m.len()
-    }
-
-    /// How long a session lives (its cookie's `Max-Age`).
-    pub fn session_seconds(&self) -> u64 {
-        self.cfg.session_minutes * 60
-    }
-
-    // ----- break-glass ------------------------------------------------------
-
-    /// Take a break-glass token (once): the operator it signs in, or why
-    /// not. Logged and alerted either way it is used.
-    pub async fn take_break_glass(
-        &self,
-        token: &str,
-        from: Option<IpAddr>,
-    ) -> Result<Operator, String> {
-        let key = self.key();
-        let Some((nonce, exp)) = key.check_break_glass(token) else {
-            return Err(
-                "This break-glass link is not valid or has expired. Run `engine admin \
-                        break-glass` on the host for a new one."
-                    .into(),
-            );
-        };
-        {
-            let mut used = lock(&self.used);
-            let now = key::now_unix();
-            used.retain(|_, e| *e >= now);
-            if used.contains_key(&nonce) {
-                return Err("This break-glass link was used already: each link works once.".into());
-            }
-            used.insert(nonce.clone(), exp);
-            if let Ok(mut f) = key::owner_only(&self.site.join(".engine/break-glass-used"), true) {
-                let _ = writeln!(f, "{nonce} {exp}");
-            }
-        }
-        {
-            let mut b = lock(&self.break_glass);
-            b.used += 1;
-            b.last_unix = Some(key::now_unix());
-        }
-        let op = Operator {
-            name: "break-glass".into(),
-            user_id: None,
-            break_glass: Some(nonce.clone()),
-        };
-        let from = from.map(|i| i.to_string()).unwrap_or_else(|| "?".into());
-        alert(&format!(
-            "break-glass sign-in to the control room from {from} (link {})",
-            &nonce[..8]
-        ));
-        let mut ch = Map::new();
-        ch.insert("from".into(), json!(from));
-        ch.insert("link".into(), json!(&nonce[..8]));
-        self.record(
-            &op.actor(),
-            "break_glass_sign_in",
-            "operator",
-            "break-glass",
-            ch,
-            Some("break-glass sign-in"),
-        )
-        .await;
-        Ok(op)
-    }
-
-    /// A link was issued on the host (`engine admin break-glass`).
-    pub async fn note_issued(&self, nonce: &str, who: &str) {
-        lock(&self.break_glass).issued += 1;
-        let short = nonce.get(..8).unwrap_or(nonce);
-        alert(&format!(
-            "break-glass link issued on the host by {who} (link {short})"
-        ));
-        let mut ch = Map::new();
-        ch.insert("link".into(), json!(short));
-        self.record(
-            &Actor::new(ActorKind::Operator, Some(format!("{who} (shell)"))),
-            "break_glass_issue",
-            "operator",
-            "break-glass",
-            ch,
-            Some("break-glass link issued"),
-        )
-        .await;
-    }
-
-    /// Check an operator before a dangerous lever: for an account, a
-    /// fresh passkey assertion from that same account (the JSON answer to
-    /// a `confirm` challenge, one per confirmation; never a password or a
-    /// two-factor code); for a break-glass operator, the confirmation code
-    /// printed with the link.
-    pub async fn recheck(
-        &self,
-        op: &Operator,
-        given: &str,
-        ip: Option<IpAddr>,
-    ) -> Result<(), String> {
-        let given = given.trim();
-        if let Some(nonce) = &op.break_glass {
-            if given.is_empty() {
-                return Err("Enter the confirmation code printed with the link.".into());
-            }
-            return if key::same(&self.key().confirm_code(nonce), given) {
-                Ok(())
-            } else {
-                Err("That is not the confirmation code printed with the break-glass link.".into())
-            };
-        }
-        if given.is_empty() {
-            return Err("Confirm with your passkey.".into());
-        }
-        #[cfg(feature = "auth")]
-        {
-            let Some(id) = op.user_id else {
-                return Err("No account to check.".into());
-            };
-            let ip_s = ip.map(|i| i.to_string());
-            match self
-                .auth()
-                .confirm_passkey(id, given, ip_s.as_deref())
-                .await
-            {
-                Ok(engine_auth::LoginResult::Ok(_)) => Ok(()),
-                Ok(engine_auth::LoginResult::Limited) => {
-                    Err("Too many failed attempts. Wait a few minutes.".into())
-                }
-                Ok(_) => Err("That is not a fresh passkey answer from your account.".into()),
-                Err(e) => {
-                    eprintln!("control room: re-check: {e:#}");
-                    Err(
-                        "Your passkey cannot be checked: the database is unavailable. Sign \
-                         in with `engine admin break-glass` from the host."
-                            .into(),
-                    )
-                }
-            }
-        }
-        #[cfg(not(feature = "auth"))]
-        {
-            let _ = ip;
-            Err("Accounts are not compiled into this build: use break-glass.".into())
-        }
-    }
-
     // ----- levers -------------------------------------------------------------
 
     /// What `l` would do now.
@@ -866,7 +586,7 @@ impl ControlRoom {
                     {
                         warnings.push(format!(
                             "Your own address ({ip}) is in {n}: you would lose the public \
-                             listener (the control listener and break-glass still work)."
+                             listener (the control room and `engine control` still work)."
                         ));
                     }
                     format!(
@@ -984,11 +704,6 @@ impl ControlRoom {
                 || (a.asked_user.is_some() && a.asked_user == by.op.user_id);
             if same {
                 return Err("A second operator must approve: not the one who asked.".into());
-            }
-            if by.op.break_glass.is_some() {
-                return Err(
-                    "A break-glass session cannot approve: sign in with an account.".into(),
-                );
             }
             v.remove(i)
         };
@@ -1157,7 +872,7 @@ impl ControlRoom {
                 self.reg.set_hold(*on);
                 Ok(l.describe())
             }
-            Lever::RevokeAll => self.revoke_all(by).await,
+            Lever::RevokeAll => self.revoke_all().await,
             Lever::RotateSecrets => {
                 let k = HostKey::write_new(&self.site).map_err(|e| format!("{e:#}"))?;
                 self.gate.set_key(k.derive("pass"));
@@ -1173,18 +888,16 @@ impl ControlRoom {
         }
     }
 
-    async fn revoke_all(&self, by: &By) -> Result<String, String> {
-        let others = self.end_sessions_but(by.session.as_deref());
+    async fn revoke_all(&self) -> Result<String, String> {
         #[cfg(feature = "auth")]
         {
             let n = self
                 .auth()
                 .end_every_session()
                 .await
-                .map_err(|e| format!("signing everyone out failed (database: {e:#}); control room sessions ended: {others}"))?;
+                .map_err(|e| format!("signing everyone out failed (database: {e:#})"))?;
             #[allow(unused_mut)]
-            let mut msg =
-                format!("{n} session(s) ended, {others} other control room session(s) ended");
+            let mut msg = format!("{n} session(s) ended");
             #[cfg(feature = "api")]
             {
                 let t = engine_api::TokenStore::new(self.reserved().clone())
@@ -1197,8 +910,7 @@ impl ControlRoom {
         }
         #[cfg(not(feature = "auth"))]
         {
-            let _ = by;
-            Ok(format!("{others} control room session(s) ended."))
+            Ok("No accounts in this build: nothing to sign out.".into())
         }
     }
 
@@ -1388,33 +1100,8 @@ impl ControlRoom {
         }
     }
 
-    /// Tell the panels that follow the live feed that there are new
-    /// readings.
-    pub fn tell_panels(&self) {
-        #[cfg(feature = "realtime")]
-        if let Some(h) = &self.live
-            && h.subscribers() > 0
-        {
-            h.deliver(
-                engine_realtime::Kind::Message,
-                &[LIVE_TAG.to_string()],
-                Some(&json!({ "t": key::now_unix() })),
-            );
-        }
-    }
-
-    /// The live feed, for the panel's stream (`None`: not compiled in).
-    #[cfg(feature = "realtime")]
-    pub fn live(&self) -> Option<&engine_realtime::Hub> {
-        self.live.as_ref()
-    }
-
     pub fn samples(&self) -> Vec<Sample> {
         lock(&self.samples).iter().copied().collect()
-    }
-
-    pub fn break_glass_reading(&self) -> BreakGlass {
-        lock(&self.break_glass).clone()
     }
 
     /// Every reading, structured.
@@ -1466,7 +1153,6 @@ impl ControlRoom {
                 counts: self.gate.stats.peek(),
             },
             publishing_paused: publishing,
-            break_glass: self.break_glass_reading(),
             approvals: self.approvals(),
             two_person: self.cfg.two_person,
             last: lock(&self.samples).back().copied(),
@@ -1482,19 +1168,17 @@ impl ControlRoom {
             "rate_per_address": g.rate(),
             "challenge": g.challenge(),
             "hold": self.reg.held(),
-            "break_glass": self.break_glass_reading(),
             "audit_waiting_on_host": spool_path(&self.site).exists(),
         })
     }
 
     /// Run the control room's own thread: its runtime drives the reserved
-    /// pool, the control socket, the control listener (when set), the
-    /// sampler and the replay of the host's log. It is not one of the
-    /// site's runtime threads, so a flood that keeps those busy does not
-    /// starve it.
+    /// pool, the control socket, the sampler and the replay of the host's
+    /// log. It is not one of the site's runtime threads, so a flood that
+    /// keeps those busy does not starve it.
     pub fn spawn(self: &Arc<Self>) -> Result<()> {
         let me = self.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Result<Option<SocketAddr>, String>>();
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
             .name("control-room".into())
             .spawn(move || {
@@ -1512,61 +1196,26 @@ impl ControlRoom {
             })
             .context("starting the control room's thread")?;
         match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(Some(addr))) => {
-                println!("Control room at http://{addr}/admin/control/ (its own listener)");
-                Ok(())
-            }
-            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => anyhow::bail!(e),
             Err(_) => anyhow::bail!("the control room did not start"),
         }
     }
 
-    async fn run(
-        self: Arc<Self>,
-        ready: std::sync::mpsc::Sender<Result<Option<SocketAddr>, String>>,
-    ) {
+    async fn run(self: Arc<Self>, ready: std::sync::mpsc::Sender<Result<(), String>>) {
         // The reserved pool belongs to this runtime.
         let _ = self.reserved();
         match socket::serve(self.clone()) {
             Ok(path) => println!("Control socket: {} (engine control)", path.display()),
             Err(e) => eprintln!("warning: control room: no control socket: {e:#}"),
         }
-        let mut addr = None;
-        #[cfg(feature = "admin")]
-        if let Some(listen) = self.cfg.listen {
-            match tokio::net::TcpListener::bind(listen).await {
-                Ok(l) => {
-                    addr = l.local_addr().ok();
-                    *lock(&self.control_addr) = addr;
-                    let router = panel::own_listener(self.clone());
-                    tokio::spawn(async move {
-                        if let Err(e) = axum::serve(
-                            l,
-                            router.into_make_service_with_connect_info::<SocketAddr>(),
-                        )
-                        .await
-                        {
-                            eprintln!("error: control room listener: {e}");
-                        }
-                    });
-                }
-                Err(e) => {
-                    let _ = ready.send(Err(format!(
-                        "[control] listen = {listen}: cannot listen there: {e}"
-                    )));
-                    return;
-                }
-            }
-        }
-        let _ = ready.send(Ok(addr));
+        let _ = ready.send(Ok(()));
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut n: u64 = 0;
         loop {
             tick.tick().await;
             self.sample();
-            self.tell_panels();
             if n.is_multiple_of(5) {
                 self.read_jobs().await;
             }
@@ -1602,24 +1251,6 @@ const ROLLBACK_DEFERRED: &str = "Not available yet: the engine keeps no previous
 /// alerting the engine has yet.
 pub fn alert(msg: &str) {
     eprintln!("error: ALERT: control room: {msg}");
-}
-
-fn hash(token: &str) -> String {
-    use sha2::Digest as _;
-    key::hex(&sha2::Sha256::digest(token.as_bytes()))
-}
-
-fn load_used(site: &Path) -> HashMap<String, u64> {
-    let now = key::now_unix();
-    std::fs::read_to_string(site.join(".engine/break-glass-used"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let (n, e) = l.split_once(' ')?;
-            let e: u64 = e.trim().parse().ok()?;
-            (e >= now).then(|| (n.to_string(), e))
-        })
-        .collect()
 }
 
 /// An audit entry waiting on the host.
@@ -1685,7 +1316,6 @@ pub struct Readings {
     pub jobs: Option<JobCounts>,
     pub gate: GateReading,
     pub publishing_paused: Option<bool>,
-    pub break_glass: BreakGlass,
     pub approvals: Vec<Approval>,
     pub two_person: bool,
     pub last: Option<Sample>,
@@ -1799,12 +1429,6 @@ impl Readings {
             o.push_str(&format!(
                 "waiting for approval: {} (asked by {}, request {})\n",
                 a.what, a.asked_by, a.id
-            ));
-        }
-        if self.break_glass.used > 0 {
-            o.push_str(&format!(
-                "break-glass sign-ins: {}\n",
-                self.break_glass.used
             ));
         }
         o

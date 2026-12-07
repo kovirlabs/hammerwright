@@ -1,6 +1,10 @@
 # The control room's host process (DECISIONS.md, "The control room as a
 # host process (D010)"). It runs outside the sites' slice so it stays up
-# and quick while every site on the host is starved or stopped.
+# and quick while every site on the host is starved or stopped. It is the
+# only control-room door: a site's own `[control] listen` / `origin` (the
+# in-site door, D013) are retired and fail the site's config load. The
+# full panel (gauges, graphs, previews, every lever) is served here and
+# reaches each site through its control socket.
 #
 # Install: copy to /etc/systemd/system/, then
 #   engine control-room init --origin https://control.example.org:8443 \

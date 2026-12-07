@@ -80,19 +80,6 @@ const HTMX_LICENSE: UiAsset = UiAsset {
     content_type: "text/plain; charset=utf-8",
 };
 
-/// The control room's style and script (`templates/admin/control/`): the
-/// module is loaded by its pages only.
-const CONTROL_CSS: UiAsset = UiAsset {
-    name: "control-1.css",
-    body: include_bytes!("../assets/control.css"),
-    content_type: "text/css; charset=utf-8",
-};
-const CONTROL_JS: UiAsset = UiAsset {
-    name: "control-1.mjs",
-    body: include_bytes!("../assets/control.mjs"),
-    content_type: "text/javascript; charset=utf-8",
-};
-
 /// Items per admin list page.
 pub const PER_PAGE: i64 = 25;
 
@@ -101,7 +88,7 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE, CONTROL_CSS, CONTROL_JS];
+    let mut assets = vec![HTMX, HTMX_LICENSE];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]
@@ -440,7 +427,6 @@ impl Admin {
                 jobs => self.has_jobs() && a.can_develop(),
                 webhooks => self.has_jobs() && a.can_develop(),
                 audit => a.is_admin(),
-                control => a.is_super_admin(),
                 redirects => a.can_develop(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),

@@ -160,8 +160,9 @@ pub struct SiteConfig {
     /// `[[webhooks]]`: outbound webhooks, parsed by engine-webhooks (`jobs`).
     #[serde(default, skip_serializing)]
     pub webhooks: Vec<toml::Table>,
-    /// `[control]`: the control room (its own listener, allow-list,
-    /// sessions, two-person rule), parsed by engine-cli (`admin`).
+    /// `[control]`: the site's half of the control room (two-person rule,
+    /// trusted proxies, reserved connections), parsed by engine-cli
+    /// (`admin`). The in-site door's keys are retired ([`control_retired`]).
     #[serde(default, skip_serializing)]
     pub control: Option<toml::Table>,
     /// `[seo]`: social cards and the defaults of link previews
@@ -481,6 +482,9 @@ impl SiteConfig {
     /// Check the config against this build. Returns warnings on success.
     pub fn validate(&self) -> Result<Vec<String>, ConfigError> {
         let mut warnings = Vec::new();
+        if let Some(t) = &self.control {
+            warnings.extend(control_retired(t).map_err(ConfigError::Invalid)?.1);
+        }
 
         if self.site.name.trim().is_empty() {
             return Err(ConfigError::Invalid("[site] name must not be empty".into()));
@@ -716,6 +720,39 @@ impl SiteConfig {
     }
 }
 
+/// `[control]` keys of the in-site control-room door, retired by the
+/// control-room capsule (D010; D013's `origin` with it). `listen` and
+/// `origin` fail the load: a site that sets them expects a door that is no
+/// longer there. The others only tuned that door: dropped, with a warning.
+pub const CONTROL_RETIRED_FAIL: [&str; 2] = ["listen", "origin"];
+pub const CONTROL_RETIRED_WARN: [&str; 4] =
+    ["allow", "session_minutes", "idle_minutes", "require_2fa"];
+
+/// `[control]` without its retired keys, and a warning for each dropped
+/// one; an error naming the capsule when `listen` or `origin` is set.
+pub fn control_retired(t: &toml::Table) -> Result<(toml::Table, Vec<String>), String> {
+    if let Some(k) = CONTROL_RETIRED_FAIL.iter().find(|k| t.contains_key(**k)) {
+        return Err(format!(
+            "[control] {k}: the in-site control-room door is retired (D010). Operators use the \
+             control-room capsule on the host (`engine control-room serve`, behind its \
+             WireGuard door; see the docs, \"The control room\"). Remove `{k}` from [control] \
+             in site.toml."
+        ));
+    }
+    let mut t = t.clone();
+    let mut warnings = Vec::new();
+    for k in CONTROL_RETIRED_WARN {
+        if t.remove(k).is_some() {
+            warnings.push(format!(
+                "[control] {k} is ignored: the in-site control-room door is retired; the \
+                 control-room capsule (`engine control-room serve`) has its own sign-in \
+                 (passkeys only) and sessions. Remove it from site.toml."
+            ));
+        }
+    }
+    Ok((t, warnings))
+}
+
 fn validate_output(output: &Path) -> Result<(), ConfigError> {
     let bad = || {
         ConfigError::Invalid(format!(
@@ -757,6 +794,43 @@ fn validate_output(output: &Path) -> Result<(), ConfigError> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The in-site control-room door is retired (D010): `listen` and
+    /// `origin` fail the load naming the capsule; `require_2fa` and the
+    /// door's session keys warn.
+    #[test]
+    fn the_in_site_control_door_is_retired() {
+        let base = "[site]\nname = \"x\"\nbase_url = \"https://example.org\"\n";
+        for k in [
+            "listen = \"127.0.0.1:4401\"",
+            "origin = \"https://example.org\"",
+        ] {
+            let e = SiteConfig::parse(&format!("{base}[control]\n{k}\n"))
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("engine control-room serve") && e.contains("retired"),
+                "{e}"
+            );
+        }
+        let w = SiteConfig::parse(&format!(
+            "{base}[control]\nrequire_2fa = true\ntwo_person = true\n"
+        ))
+        .unwrap()
+        .validate()
+        .unwrap();
+        assert!(
+            w.iter()
+                .any(|w| w.contains("require_2fa") && w.contains("capsule")),
+            "{w:?}"
+        );
+        let (t, _) =
+            control_retired(&toml::from_str("require_2fa = true\ntwo_person = true").unwrap())
+                .unwrap();
+        assert!(!t.contains_key("require_2fa") && t.contains_key("two_person"));
+    }
 
     #[test]
     fn a_feed_never_inherits_the_request_default() {

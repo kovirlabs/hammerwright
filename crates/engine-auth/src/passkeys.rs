@@ -315,12 +315,6 @@ impl Auth {
         self.request_options("login", None).await
     }
 
-    /// Options for the control room's own door: a challenge that only
-    /// [`Self::control_login`] accepts, never the site's sign-in.
-    pub async fn control_request_options(&self) -> anyhow::Result<Value> {
-        self.request_options("control", None).await
-    }
-
     /// Options for re-checking a signed-in operator before a lever: a
     /// fresh challenge bound to `user_id`, offering that account's
     /// passkeys; [`Self::confirm_passkey`] takes the answer.
@@ -377,20 +371,6 @@ impl Auth {
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
         match self.assertion(credential, ip, "login", None).await? {
-            Ok((id, _)) => self.signed_in_user(id).await,
-            Err(refused) => Ok(refused),
-        }
-    }
-
-    /// Sign in at the control room's door with the answer to
-    /// [`Self::control_request_options`] (a site sign-in challenge is
-    /// refused). The caller checks that the account is an administrator.
-    pub async fn control_login(
-        &self,
-        credential: &str,
-        ip: Option<&str>,
-    ) -> anyhow::Result<LoginResult> {
-        match self.assertion(credential, ip, "control", None).await? {
             Ok((id, _)) => self.signed_in_user(id).await,
             Err(refused) => Ok(refused),
         }

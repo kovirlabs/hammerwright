@@ -671,6 +671,18 @@ change are in [DECISIONS.md](DECISIONS.md).
   `HAMMERWRIGHT_PG_URL`.
 
 ### Removed
+- **Breaking: the in-site control-room door** (D010; docs: "The control
+  room"). `/admin/control/` and its sign-in, sessions and live feed are
+  gone from every site; operators use the control-room capsule
+  (`engine control-room serve`), whose pages now carry the full panel
+  (cards per site, gauges, graphs, compartments, flags, approvals, every
+  lever) with the site's preview before a lever and a fresh passkey
+  re-check from the room's own store. A `site.toml` that still sets
+  `[control] listen` or `origin` (D013, retired) fails to load with a
+  message naming the capsule; `allow`, `session_minutes`, `idle_minutes`
+  and `require_2fa` are ignored with a warning. `engine admin
+  break-glass` is retired in favour of `engine control-room break-glass`;
+  `engine control` keeps working from a host shell with no database.
 - **SQLite (breaking).** PostgreSQL is the only database: one SQL dialect,
   one code path. Gone: the `db-sqlite` feature and the bundled libsqlite3,
   every `migrations/sqlite/` folder (engine and examples), the SQLite

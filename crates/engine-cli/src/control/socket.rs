@@ -1,5 +1,7 @@
-//! The control socket: `engine control` and `engine admin break-glass`
-//! talk to the running server here (DECISIONS.md, "The control room").
+//! The control socket: `engine control` (break-glass from a host shell)
+//! and the control-room capsule (its panel, previews and levers) talk to
+//! the running server here (DECISIONS.md, "The control room as a host
+//! process (D010)").
 //!
 //! A Unix socket, not a file the server watches: an answer comes back at
 //! once (the result of the lever, or why it was refused), nothing is
@@ -45,8 +47,11 @@ pub fn path(site: &Path) -> PathBuf {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Ask {
     pub key: String,
-    /// The local user (`$USER`), for the audit log.
+    /// The local user (`$USER`), or the room's operator, for the audit log.
     pub who: String,
+    /// Through what: `shell` (default) or `control room`.
+    #[serde(default)]
+    pub via: Option<String>,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -55,6 +60,8 @@ pub struct Ask {
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Op {
     Status,
+    /// Everything the room's page for this site shows ([`super::view::Panel`]).
+    Panel,
     Lever {
         lever: Lever,
         #[serde(default)]
@@ -63,9 +70,10 @@ pub enum Op {
     Approve {
         id: String,
     },
-    /// A break-glass link was issued.
-    Issued {
-        nonce: String,
+    /// Turn a feature flag on or off.
+    Flag {
+        name: String,
+        on: bool,
     },
     /// The fault-injection suite (debug builds with `fault-injection`).
     Fault {
@@ -188,14 +196,16 @@ async fn one(c: Arc<ControlRoom>, stream: tokio::net::UnixStream, peers: Peers) 
 }
 
 async fn handle(c: &ControlRoom, ask: Ask) -> Answer {
+    let via = match ask.via.as_deref() {
+        Some("control room") => "control room",
+        _ => "shell",
+    };
     let op = Operator {
-        name: format!("{} (shell)", ask.who),
+        name: format!("{} ({via})", ask.who),
         user_id: None,
-        break_glass: None,
     };
     let by = By {
         op,
-        session: None,
         request_id: None,
     };
     match ask.op {
@@ -227,17 +237,20 @@ async fn handle(c: &ControlRoom, ask: Ask) -> Answer {
         }
         Op::Lever { lever, .. } => answer(c.request(&by, &lever).await),
         Op::Approve { id } => answer(c.approve(&by, &id).await),
-        Op::Issued { nonce } => {
-            c.note_issued(&nonce, &ask.who).await;
-            let base = match *c.control_addr.lock().unwrap_or_else(|p| p.into_inner()) {
-                Some(a) => format!("http://{a}"),
-                None => c.public_url.trim_end_matches('/').to_string(),
-            };
-            Answer {
-                ok: true,
-                message: base,
-                data: Json::Null,
-            }
+        Op::Panel => Answer {
+            ok: true,
+            message: String::new(),
+            data: serde_json::to_value(c.panel()).unwrap_or(Json::Null),
+        },
+        Op::Flag { name, on } => {
+            let actor = by.op.actor();
+            answer(
+                c.flags
+                    .set(&c.db, &actor, &name, on)
+                    .await
+                    .map(|()| format!("{name} is {}", if on { "on" } else { "off" }))
+                    .map_err(|e| format!("{e:#}")),
+            )
         }
         Op::Fault { compartment, fault } => answer(fault_op(c, &compartment, &fault)),
     }
@@ -272,7 +285,13 @@ fn fault_op(_: &ControlRoom, _: &str, _: &str) -> Result<String, String> {
 /// Send one request to the running server of `site`. `Ok(None)`: no
 /// server answers there.
 pub fn ask(site: &Path, op: Op) -> Result<Option<Answer>> {
-    ask_within(site, op, &local_user(), std::time::Duration::from_secs(60))
+    send(
+        site,
+        op,
+        &local_user(),
+        None,
+        std::time::Duration::from_secs(60),
+    )
 }
 
 /// [`ask`] for the control room's host process: `who` names the operator
@@ -284,6 +303,16 @@ pub fn ask_within(
     who: &str,
     wait: std::time::Duration,
 ) -> Result<Option<Answer>> {
+    send(site, op, who, Some("control room"), wait)
+}
+
+fn send(
+    site: &Path,
+    op: Op,
+    who: &str,
+    via: Option<&str>,
+    wait: std::time::Duration,
+) -> Result<Option<Answer>> {
     let p = path(site);
     let mut s = match std::os::unix::net::UnixStream::connect(&p) {
         Ok(s) => s,
@@ -293,6 +322,7 @@ pub fn ask_within(
     let ask = Ask {
         key: key.text(),
         who: who.to_string(),
+        via: via.map(str::to_string),
         op,
     };
     let mut line = serde_json::to_vec(&ask)?;

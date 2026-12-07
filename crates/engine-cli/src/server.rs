@@ -1179,9 +1179,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 Compartment::Editing,
             ));
             say!("Admin at http://{addr}/admin/");
-            // The control room: outside every compartment (the top
-            // priority), on the reserved pool, with the gate in front of
-            // every public request (DECISIONS.md, "The control room").
+            // The site's half of the control room: the gate in front of
+            // every public request, the levers and readings behind the
+            // control socket, on the reserved pool. Operators reach it
+            // through the room's capsule (D010), never on this listener.
             let c = crate::control::ControlRoom::new(crate::control::Parts {
                 site: site.clone(),
                 site_name: cfg.site.name.clone(),
@@ -1194,14 +1195,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 auth_cfg: auth.config().clone(),
                 #[cfg(feature = "publish")]
                 publisher: publisher.clone(),
-                #[cfg(feature = "realtime")]
-                live: Some(live.clone()),
                 cdn: cfg.cache.cdn.clone(),
                 flags: flags.clone(),
             })?;
-            app = app.merge(crate::control::panel::router(c.clone()));
             config.gate = Some(c.gate().clone());
-            say!("Control room at http://{addr}/admin/control/");
             control = Some(c);
         }
         #[cfg(feature = "api")]

@@ -1,84 +1,85 @@
 +++
 title = "The control room"
-description = "The operators' panel: status lights, gauges and live graphs, the levers next to them, its own door, break-glass access from the host, and the audit trail of every lever."
+description = "The operators' panel for every site on a host: status, gauges and graphs, the levers with a preview and a passkey re-check, behind its own WireGuard door, break-glass access from the host, and the audit trail of every lever."
 weight = 29
 +++
 
-The **control room** is the operators' panel of a site: administrators
-see every compartment and gauge at a glance and pull levers by hand
-when automation is not enough. It stays reachable when everything else
-struggles (a flood, a failing feature, an attack, a database that is
-down), like a spacecraft's capsule.
+The **control room** is the operators' panel of every site on a host:
+operators see every compartment and gauge at a glance and pull levers by
+hand when automation is not enough. It stays reachable when everything
+else struggles (a flood, a failing feature, an attack, a database that is
+down, every site starved), like a spacecraft's capsule.
 
-It comes with the `admin` feature, at `/admin/control/`.
+It is one host process, `engine control-room serve` (the capsule, D010),
+behind its own WireGuard door, with its own store of operators and
+passkeys (see "On a host" below). Each site has no door of its own: the
+room reaches it through the site's control socket. The in-site door of
+earlier versions (`/admin/control/`, `[control] listen` and `origin`) is
+retired: a `site.toml` that still sets `listen` or `origin` fails to
+load with a message naming the capsule, and `allow`, `session_minutes`,
+`idle_minutes` and `require_2fa` are ignored with a warning.
 
 ## What stays reachable, and why
 
-- **Top priority, never shed.** Its pages are in no
-  [compartment](/docs/compartments/): no breaker, no share and no
-  shedding level ever refuses them.
-- **Reserved capacity:**
-  - its own thread and runtime (the sampler, the control socket and its
-    own listener), so a flood that keeps the site's threads busy does
-    not starve it;
+- **The room is not in a site.** It runs outside the sites' slice, with
+  a watchdog and `OOMScoreAdjust=-1000`, and needs no database.
+- **Each site keeps reserved capacity** for the room's questions:
+  - its own thread and runtime (the sampler and the control socket), so
+    a flood that keeps the site's threads busy does not starve it;
   - its own small database pool, two connections by default
-    (`reserved_connections`), held open for it alone;
-  - no render slot: its pages are rendered from the engine's own
-    templates, with no site template and no optional feature.
-- **Memory, not the database:** everything the panel shows is in
-  memory (the compartments, the levers, five minutes of samples, the
-  last job counts, operator sessions), so it answers with the database
-  down.
+    (`reserved_connections`), held open for it alone.
+- **Memory, not the database:** everything a site reports is in memory
+  (the compartments, the levers, five minutes of samples, the last job
+  counts), so it answers with its database down. A site that is stopped
+  shows "not running", one that does not answer in two seconds "not
+  answering", and the rest of the panel still works.
 
 ## Signing in
 
-Only administrators can use it. Its sign-in is separate from the
-admin's:
+Only the room's operators can use it (a host's super-admins, D018).
+They are not site accounts:
 
-- `/admin/control/login/`: a passkey, nothing else. The page asks the
-  control room for a challenge of its own (a challenge from the site's
-  sign-in page is refused there, and the other way round) and your
-  passkey answers it. There is no password field and no two-factor
-  code: administrators have no password, and a passkey that asks for
-  your PIN or fingerprint is already two factors;
-- sessions are short: 30 minutes at most, 10 minutes idle
-  (`session_minutes`, `idle_minutes`), kept in memory;
-- each lever that cuts service shows what it will do, and asks for your
-  passkey again before it acts: a new challenge each time, answered by
-  a passkey of the account that is signed in (another operator's
-  passkey does not count). Approving another operator's lever asks the
-  same way.
+- `engine control-room operator add NAME` on the host prints a one-time
+  setup link; the operator opens it through the WireGuard door and
+  registers a passkey. Sign-in is a passkey, nothing else: no password
+  field, no two-factor code (a passkey that asks for your PIN or
+  fingerprint is already two factors);
+- sessions are in the room's memory: 30 minutes at most, 10 minutes
+  idle; every POST must come from the room's own page (`Origin`);
+- each lever that cuts service first shows the site's preview (what it
+  does, how to undo it, warnings), then asks for your passkey again: a
+  new challenge each time, from the room's own store, answered by a
+  passkey of the operator who is signed in. Approving another operator's
+  lever asks the same way. Restoring levers (bring back, resume, normal
+  mode, unblock) apply at once: undoing is never harder than breaking.
 
-Passkeys are checked against the site's address (`[site] base_url`,
-scheme, host name and port), so open the control room at that address,
-`/admin/control/`. A browser cannot use the site's passkeys on a page
-reached by IP address, another name or another port, which for now
-includes the separate `listen` address below. With the database down, nothing can check a passkey: use
-`engine admin break-glass` from the host. A break-glass session confirms
-levers with the eight-digit code printed beside its link.
-
-`require_2fa` is no longer used and changes nothing. It is still
-accepted, so older `site.toml` files load.
+With no passkey at hand, `engine control-room break-glass` on the host
+prints a one-time link and an eight-digit code; a break-glass session
+confirms each cutting lever with that code and cannot approve.
 
 ## The panel
 
+The home page has one card per site (answering or not, its mode, its
+database, shedding, compartments not up). Each site's panel, at
+`/site/NAME/`, has:
+
 - **The site:** its mode, what the gate turned away, the blocked
   networks, the rate limit and the "under attack" check.
-- **Compartments:** a status light for each (up, degraded or off) with
-  the reason, and its lever (switch off, or bring back).
+- **Compartments:** the state of each (up, degraded or off) with the
+  reason, and its lever (switch off, or bring back); the hold.
 - **Gauges:** the database pool and each compartment's share of it,
   memory, disk, the job queue, the shedding level, publishing and
   editing, each with its levers.
-- **Traffic:** live graphs of requests a second, latency and errors over
-  the last five minutes.
-- **Other levers:** revoke every session and token, rotate secrets,
-  purge the CDN, roll back.
+- **Traffic:** graphs of requests a second, latency and errors over the
+  last five minutes.
+- **Feature flags**, **other levers** (revoke every session and token,
+  rotate secrets, purge the CDN, roll back) and **approvals** waiting
+  for a second operator.
 
-Every reading is text first, with a meter, light or graph beside it.
-`/admin/control/readings.txt` has them all as plain text. With the
-real-time feed (`realtime`), the readings update every second; when the
-feed is switched off or not compiled in, the page is current when
-loaded and on reload.
+Phone first: one column at 360 px, cards that lay out by their own width,
+every reading as text with a meter or graph beside it, icons always next
+to a text label, and no control that needs hover. Pages are rendered by
+the room on the server and are current when loaded (Refresh reloads).
 
 ## The levers
 
@@ -153,14 +154,10 @@ approves it in the panel (or with `engine control approve <id>`). A
 second operator is a different account. Restore and failover will join
 this rule.
 
-## Its own door
+## The site's settings
 
 ```toml
 [control]
-listen = "127.0.0.1:4401"   # off by default
-allow = ["127.0.0.1", "10.8.0.0/24"]
-session_minutes = 30
-idle_minutes = 10
 two_person = false
 reserved_connections = 2
 trusted_proxies = ["127.0.0.1", "::1"]   # see below
@@ -168,18 +165,10 @@ proxy_hops = 1
 ipv6_prefix = 64
 ```
 
-- `listen` puts the control room on a separate address as well, for
-  example on a management network or a VPN, so a flood of the public
-  address does not reach it. That listener runs on the control room's
-  own thread and answers only the addresses in `allow` (this machine,
-  unless you say otherwise).
-- Every control room answer is `Cache-Control: no-store`, with no CDN
-  header.
-
 ### Who the client is
 
 One rule names the client everywhere: for blocks, the rate limit, the
-"under attack" pass, the audit log and the allow-list.
+"under attack" pass and the audit log.
 
 - The client is the address that connected, unless that address is a
   trusted proxy (`trusted_proxies`). The default trusts this machine when
@@ -190,8 +179,7 @@ One rule names the client everywhere: for blocks, the rate limit, the
   right: what your proxies appended, never what the client wrote before
   it.
 - If those entries are malformed, the engine uses the proxy's own
-  address, never a value the client chose. The allow-list then refuses
-  the request: a client it cannot name never counts as the local proxy.
+  address, never a value the client chose.
 - The rate limit counts IPv6 clients per `/64` (`ipv6_prefix`), since
   one subscriber usually holds a whole `/64`. When its table is full, it
   forgets the address seen least recently. A new address in a full
@@ -273,10 +261,10 @@ Both commands work while the database is down.
 
   It talks to the running server over its control socket. With no
   server running, levers that have state are saved for its next start.
-- `engine admin break-glass` prints a one-time sign-in link, valid for
-  5 minutes (`--minutes`, up to 15), and an eight-digit confirmation
-  code. The link signs in once. Dangerous levers then ask for the code,
-  which is never in the link.
+- `engine control-room break-glass` prints a one-time sign-in link to
+  the room, valid for 5 minutes, and an eight-digit confirmation code.
+  The link signs in once. Dangerous levers then ask for the code, which
+  is never in the link.
 
 The credential behind both is `.engine/control.key`: 32 random bytes,
 readable by the site's owner only (0600, in the 0700 `.engine/` folder,
@@ -369,4 +357,6 @@ against a real server:
 - stop the database, sign in with break-glass, pull a lever, start the
   database again, and check the lever reaches the audit log.
 
-`crates/engine-cli/tests/control.rs` covers every lever in-process.
+`crates/engine-cli/tests/control.rs` covers every lever in-process;
+the room's pages, previews and re-checks are tested against a stand-in
+site socket in `control::capsule`.

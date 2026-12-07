@@ -5223,8 +5223,9 @@ wiring is `engine-cli/src/compartments.rs` and `server.rs`.
 **Superseded in part (2026-12-06) by "The control room as a host
 process (D010)" below**: the room's door, sign-in store and host-level
 readings move to one host process; the site keeps its gate and its
-socket. The in-site door below stays until the next capsule chunk
-removes it.
+socket. The in-site door below (`/admin/control/`, `[control] listen`,
+its sessions, D013's `[control] origin`) was removed on 2026-12-07: see
+"Retiring the in-site door" under D010.
 
 Roadmap v0.9, "The control room: the capsule": the operators' panel,
 reserved capacity, its own door, break-glass, the levers, manual over
@@ -6632,7 +6633,7 @@ store of "The control room" above, and keeps everything else there
   then take the printed eight-digit code instead of a passkey.
 - **Pages.** Plain HTML rendered by the room with the engine's
   `passkey.mjs`, readable on a phone over a slow tunnel; the full panel
-  (gauges, graphs, previews, every lever) moves over in a later chunk.
+  moved over on 2026-12-07 ("Retiring the in-site door" below).
 - **TLS on the door.** Browsers only offer passkeys on https (or
   localhost), so an https `[door] origin` needs `tls_cert` and `tls_key`
   (PEM; rustls with ring, already in the tree), and a plain http origin
@@ -6698,6 +6699,63 @@ Owner decision D022 (Q26): the room is not root. Code:
   gate on a host; the unit tests cover the admission rule, key modes,
   the drop-in check and the audit. **Touches the privilege boundary:
   flagged for the v0.1.1 review gate.**
+
+#### Retiring the in-site door; the full panel in the room (2026-12-07)
+D010, second capsule chunk. **D013 is retired**: the owner's answer to
+Q15 made `[control] origin` an interim measure until the capsule's
+WireGuard door and store existed; they do now, so the in-site door goes
+with it. Code: `control::view` (site side), `control::capsule::panel`
+(room side), `control::socket` (`panel`, `flag`).
+- **No door on a site.** `/admin/control/` and its sign-in, sessions,
+  break-glass links, readings endpoints and live feed are removed from
+  the site's admin, with their templates, `control-1.css/.mjs`, the
+  admin nav link, the gate's `/admin/control/` exemption and the site's
+  `control` passkey purpose (`Auth::control_login`). The site keeps its
+  gate, levers, readings, reserved pool and control socket.
+- **Config.** `[control] listen` or `origin` in `site.toml` fails the
+  load (`SiteConfig::validate` and the room's own parse, one function,
+  `engine_core::config::control_retired`) with a message naming the
+  capsule: a site that sets them expects a door that is gone, and a
+  silent ignore would leave operators locked out without knowing why.
+  `allow`, `session_minutes`, `idle_minutes` and `require_2fa` only
+  tuned that door: dropped with a warning (backlog 2026-12-04).
+  `engine admin break-glass` stays as a hidden command that fails with
+  the same pointer (`engine control-room break-glass`).
+- **The panel's data, not its HTML, crosses the socket.** A new `panel`
+  op returns `control::view::Panel` (readings flattened to text, meter
+  values, graph points for the 300 samples, compartments, flags,
+  approvals, what this build has); the room renders it. The overview
+  keeps the light `status` op, so the home page with many sites never
+  moves five minutes of samples per site. Rejected: rendering in the
+  site (the room would serve a site's HTML, and a starved site would
+  render slowly).
+- **Preview, then a fresh passkey.** Every lever form opens the site's
+  preview (`lever` with `preview: true`): effect, reverse, warnings.
+  Applying a cutting lever needs a fresh assertion to a `confirm`
+  challenge bound to the signed-in operator, checked against the room's
+  own store (`webauthn`, no database), or the break-glass code. Never a
+  password or TOTP. Restoring levers apply at once. Approvals need the
+  same re-check, and break-glass sessions cannot approve (checked in the
+  room; the site's `Operator` no longer carries a break-glass marker).
+  Feature flags are switches, audited, no re-check (as before). Every
+  action is in the room's `audit.jsonl` and the site's audit log as
+  `NAME (control room)`; `engine control` shows as `USER (shell)`
+  (the socket's new `via` field).
+- **Phone first (D005).** One inline sheet: a single column at 360 px,
+  cards with `container-type: inline-size` that switch their readings
+  to two columns from 26 rem of their own width, 44 px targets, visible
+  focus, inline SVG icons that are always `aria-hidden` beside a text
+  label, `<meter>` gauges, SVG polylines for the graphs, nothing on
+  hover, dark scheme by preference. No live feed: pages are current
+  when loaded (a Refresh link); a feed through the tunnel is a later
+  choice.
+- **Break-glass with no database** is unchanged: `engine control` on the
+  socket with the host key, and offline levers saved for the next start.
+- **Open.** The browser checks (`scripts/check-a11y.sh` control pages,
+  `scripts/check-control-room.sh`) drove the in-site door; the capsule
+  only listens on a WireGuard interface, so they need a way to run the
+  room in a check (an owner question). **Touches auth: flagged for the
+  v0.1.1 review gate.**
 
 ### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
 

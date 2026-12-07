@@ -580,8 +580,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: control::capsule::RoomCmd,
     },
-    /// Operator access: `engine admin break-glass` prints a one-time
-    /// sign-in link to the control room.
+    /// Retired with the in-site control-room door (D010): see
+    /// `engine control-room break-glass` and `engine control`.
+    #[command(hide = true)]
     #[cfg(feature = "admin")]
     Admin {
         #[command(subcommand)]

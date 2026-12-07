@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 
 use crate::control::levers::Lever;
 use crate::control::socket::{self, Answer, Op};
+use crate::control::view::Panel;
 
 /// How long a site has to answer for its readings.
 pub const READ_WAIT: Duration = Duration::from_secs(2);
@@ -79,30 +80,45 @@ pub async fn read_all(sites: &[SiteEntry], who: &str) -> Vec<SiteView> {
     out
 }
 
-/// Pull a lever on one site (already re-checked by the room).
-pub async fn pull(site: &SiteEntry, lever: Lever, preview: bool, who: &str) -> Answer {
+/// Ask one site (a lever, an approval, a flag; already re-checked by
+/// the room where that is needed). A site that is stopped or does not
+/// answer within [`LEVER_WAIT`] is a refusal, never a hang.
+pub async fn ask(site: &SiteEntry, op: Op, who: &str) -> Answer {
     let (s, who) = (site.clone(), who.to_string());
-    let r = tokio::task::spawn_blocking(move || {
-        socket::ask_within(&s.path, Op::Lever { lever, preview }, &who, LEVER_WAIT)
-    })
-    .await;
+    let r = tokio::task::spawn_blocking(move || socket::ask_within(&s.path, op, &who, LEVER_WAIT))
+        .await;
+    let refused = |message: String| Answer {
+        ok: false,
+        message,
+        data: Json::Null,
+    };
     match r {
         Ok(Ok(Some(a))) => a,
-        Ok(Ok(None)) => Answer {
-            ok: false,
-            message: "the site is not running; its levers wait for a server".into(),
-            data: Json::Null,
-        },
-        Ok(Err(e)) => Answer {
-            ok: false,
-            message: format!("{e:#}"),
-            data: Json::Null,
-        },
-        Err(e) => Answer {
-            ok: false,
-            message: format!("{e}"),
-            data: Json::Null,
-        },
+        Ok(Ok(None)) => refused("the site is not running; its levers wait for a server".into()),
+        Ok(Err(e)) => refused(format!("{e:#}")),
+        Err(e) => refused(format!("{e}")),
+    }
+}
+
+/// Pull a lever on one site, or ask for its preview.
+pub async fn pull(site: &SiteEntry, lever: Lever, preview: bool, who: &str) -> Answer {
+    ask(site, Op::Lever { lever, preview }, who).await
+}
+
+/// Everything the site's panel shows, within [`READ_WAIT`].
+pub async fn panel(site: &SiteEntry, who: &str) -> Result<Panel, String> {
+    let (s, who) = (site.clone(), who.to_string());
+    let t = tokio::task::spawn_blocking(move || {
+        socket::ask_within(&s.path, Op::Panel, &who, READ_WAIT)
+    });
+    match tokio::time::timeout(READ_WAIT + Duration::from_millis(500), t).await {
+        Ok(Ok(Ok(Some(a)))) if a.ok => serde_json::from_value(a.data)
+            .map_err(|e| format!("the site's panel could not be read: {e}")),
+        Ok(Ok(Ok(Some(a)))) => Err(format!("Not answering: {}", a.message)),
+        Ok(Ok(Ok(None))) => Err("Not running: no server answers on its socket.".into()),
+        Ok(Ok(Err(e))) => Err(format!("Not answering: {e:#}")),
+        Ok(Err(e)) => Err(format!("Not answering: {e}")),
+        Err(_) => Err("Not answering: no answer in time.".into()),
     }
 }
 
