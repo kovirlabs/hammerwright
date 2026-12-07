@@ -9,6 +9,14 @@ capability is a Cargo feature switched on at build time. With nothing
 switched on, Hammerwright is a static site generator: no database, media or
 account code is compiled in.
 
+Hammerwright is where the site is forged; [Ingotyard](https://github.com/kovirlabs/ingotyard)
+is the stack it is run in, built to behave as predictably as flight
+software. The aim is one engine that a single developer can run on a
+Raspberry Pi and that grows, without a rewrite, to a hosting company's
+fleet: the same binary, the same SQL and the same commands at every size.
+Security and speed come first, and neither is traded away for the other.
+See [where it is going](#where-it-is-going).
+
 | Render mode | When the page is made | Good for |
 | --- | --- | --- |
 | `build` | Once, by `engine build` | Docs, blogs, landing pages |
@@ -63,18 +71,20 @@ request in both rows and does more work than the others' (ranking and
 highlighted snippets); see the benchmarks page for what each number
 means and where Hammerwright loses.
 - **Deploying:** [Ingotyard](https://github.com/kovirlabs/ingotyard) runs
-  Hammerwright sites on a Docker host, a bare-metal server or a cloud VM.
+  many Hammerwright sites, each kept apart from the others, on a Docker
+  host, a bare-metal server or a cloud VM, and is growing into a hosting
+  platform with a control panel, a load balancer and cloud scale-out.
 - **Design:** the specification is in [`spec/`](spec/), the
   architecture guide in [docs](docs/content/docs/architecture.md), and the
   reasons behind each choice in [DECISIONS.md](DECISIONS.md).
 
-**Status: 0.6 ("completion") is the current version; nothing is published
-to crates.io yet, so build from source.** 0.6 added an S3 publish target
-with CDN invalidation, OpenID Connect sign-in, payments with the Commerce
-components, the rest of the component library with a gallery and three
-starter themes, parallel and much cheaper database builds, accessibility
-checks and CI; see the [changelog](CHANGELOG.md). Before 1.0, a minor
-version may break things.
+**Status: pre-release. Nothing is tagged or published to crates.io yet, so
+build from source.** `main` holds the framework milestone (app crates,
+generators, real-time pages, developer tools, a test client) on top of the
+CMS, app, payments and visual editor work. The next milestone, v0.0.9a, is
+being built on the `v0.9-*` branches; see [where it is going](#where-it-is-going)
+and the [changelog](CHANGELOG.md). Until v1.0.0, any version may break
+things.
 
 ## Quick start
 
@@ -173,7 +183,7 @@ spec/              the specification
 
 ## Status
 
-| Area | v0.7 |
+| Area | On `main` |
 | --- | --- |
 | Render modes | `build` everywhere; `publish` and `request` in `cms`/`app` builds; `request` pages reuse fragments from an in-memory cache (moka) evicted by the same cache tags and change feed as `publish`, never shared across accounts |
 | Accounts | Argon2id, server-side sessions, `__Host-` Secure/HttpOnly/SameSite cookies, CSRF on every form, login rate limits, registration (opt-in) with email verification, password reset by email, optional TOTP for every account with QR code and secrets encrypted at rest; single sign-on with OpenID Connect (`oidc`: PKCE, state, nonce, signed ID tokens, linking that cannot take over an account) |
@@ -187,14 +197,31 @@ spec/              the specification
 | Components | The spec's whole library: Layout, Navigation, Content, Listings, Forms, Accounts, App UI and Commerce; each with a manifest (version, arguments, editor hints), overridable, scripts only on pages that use them; a gallery in the docs; `engine components [--json]` |
 | Themes | `engine new --theme docs\|business\|dashboard`, built only from components |
 | Payments | `payments` (PostgreSQL): provider trait, Stripe Checkout, a fake provider, signed webhooks with replay protection, an order state machine run by jobs, cart, order history, admin orders screen |
+| Framework | A site can be its own Rust crate with handlers, jobs and mailers; `engine generate` and `engine routes`; live regions over server-sent events; `engine dev` with error pages, a query log that flags N+1 queries and mail previews; `engine console`, seeds and fixtures; a test client and factories; surrogate keys and CDN purge by tag |
 | Features | `static` (default, core only), `cms`, `app` presets; every allowed combination compiles (`scripts/check-features.sh`) |
 | Data | PostgreSQL only, via sqlx; every statement checked against a migrated database by a catalogue test (`scripts/check-queries.sh`); the `static` preset has no database code |
 | Publish target | Local disk with atomic renames, or an S3-compatible bucket (`s3`) uploading only changed objects and invalidating exactly the changed paths at CloudFront or Google Cloud CDN |
 | Builds | Parallel rendering; database content read once per build; tag and search indexes written in one transaction |
 | Styling / behaviour | TagBrush.css 2.0.1 and TagAction 0.2.0 bundled, served from the site's origin; htmx 2.0.11 bundled with `admin` |
-| Checks | `engine check` and `engine dev` run TagCheck 0.1.3; `scripts/check-a11y.sh` runs TagCheck and axe-core over the examples, themes, docs gallery and admin; CI runs fmt, clippy, both database suites, the feature matrix, `cargo audit` and `cargo deny` |
+| Checks | `engine check` and `engine dev` run TagCheck 0.1.3; `scripts/check-a11y.sh` runs TagCheck and axe-core over the examples, themes, docs gallery and admin; CI runs fmt, clippy, the PostgreSQL suite, the feature matrix, `cargo audit` and `cargo deny` |
 
-Next (0.8): the framework (an app crate API, generators, real-time, developer tooling).
+## Where it is going
+
+Versions now have three parts, counted from v0.0.9a. The 0.1 to 0.7
+headings in the changelog are milestones from the first build; none of
+them was tagged or published.
+
+| Version | What it brings |
+| --- | --- |
+| v0.0.9a (being built) | Compartments: any feature outside the heart of serving can fail on its own while published pages keep being served, each proved by a fault-injection test. An operator control room that stays reachable under overload. SEO and sharing, sites in several languages, agency features, organisations and teams, passwordless sign-in (passkeys and single sign-on, with email links as a fallback) with the admin on its own origin, notifications and payment gateways |
+| v0.1.0 | The proving ground: several sites on a test host, deployed and run by Ingotyard |
+| v0.1.x | Hammerwright's own edge server, with a security pipeline in front of the engine, in place of Caddy; scale-out and self-healing; editorial work at scale; enterprise sign-in; Ingotyard as a hosting platform with a load balancer and first-class CDNs; the whole stack run through AI assistants (MCP), with the same scopes, previews and audit as the command line |
+| v0.2.0 | A go/no-go gate: signed-in, dynamic pages must stay fast with every security layer on. A first-class page editor |
+| v0.9.0b, v1.0.0 | Beta, then general release |
+
+Hosts: Debian for small machines such as a Raspberry Pi, Rocky Linux for
+servers and cloud fleets. The design rule throughout: a single small
+install never gets heavier or slower to make room for a large one.
 
 ## Contributing
 
@@ -240,7 +267,11 @@ With publish routes, Caddy serves existing files and passes misses to
 ## Licence
 
 Hammerwright is dual-licensed under [MIT](LICENSE-MIT) or
-[Apache-2.0](LICENSE-APACHE), at your option. The bundled TagBrush.css and
+[Apache-2.0](LICENSE-APACHE), at your option. **This will change:** before
+v0.1.0 the engine moves to AGPL-3.0-or-later, with an exception for plugins
+and extensions built on its official APIs, and contributions will need a
+Developer Certificate of Origin sign-off. Ingotyard stays permissively
+licensed. The bundled TagBrush.css and
 TagAction are Apache-2.0; their licence texts are in
 `crates/engine-core/vendor/` and are written to every built site under
 `/_engine/licenses/`. htmx (bundled by the `admin` feature) is 0BSD; see
