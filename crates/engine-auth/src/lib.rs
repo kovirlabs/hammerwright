@@ -40,6 +40,7 @@
 pub mod access;
 mod accounts;
 pub mod breached;
+pub mod door;
 pub mod notify;
 #[cfg(feature = "roles")]
 pub mod objects;
@@ -94,6 +95,7 @@ pub fn migrations() -> Vec<Migration> {
     ));
     v.push(m!("auth/0008_recovery_backup", "0008_recovery_backup.sql"));
     v.push(m!("auth/0009_recheck", "0009_recheck.sql"));
+    v.push(m!("auth/0010_door", "0010_door.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
@@ -135,6 +137,18 @@ pub struct AuthConfig {
     /// base_url`, else the address `engine serve` listens on.
     #[serde(default)]
     pub public_url: Option<String>,
+    /// The admin's own origin (`https://admin.example.org`): the admin is
+    /// served only there, the public origin refuses its paths, and every
+    /// other name gets the black hole (`engine_core::door`). Unset: the
+    /// admin shares the public origin. The host must be the passkey domain
+    /// (the public URL's host) or a name under it.
+    #[serde(default)]
+    pub admin_url: Option<String>,
+    /// With `admin_url`: the admin origin answers only devices enrolled
+    /// through the black-hole door (a door cookie); everything else gets
+    /// the same answer as an unknown host name. Needs the site key.
+    #[serde(default = "yes")]
+    pub door: bool,
     /// Retired (D012): privileged accounts never use TOTP, which follows
     /// the password policy. `false` is still accepted so older `site.toml`
     /// files load; `true` is a config error.
@@ -278,6 +292,20 @@ impl AuthConfig {
         #[cfg(feature = "organisations")]
         cfg.organisations.check()?;
         cfg.site_key = sitekey::SiteKey::load(cfg.secret_key_file.as_deref())?;
+        if let Some(u) = &cfg.admin_url {
+            if engine_core::door::authority(u).is_none()
+                || u.trim_end_matches('/').contains(['?', '#'])
+            {
+                anyhow::bail!("[auth] admin_url must be an origin: https://admin.example.org");
+            }
+            if cfg.door && cfg.site_key.is_none() {
+                anyhow::bail!(
+                    "[auth] admin_url with the black-hole door needs the site key \
+                     (ENGINE_SECRET_KEY or [auth] secret_key_file), which keys the door's \
+                     tokens; or set door = false"
+                );
+            }
+        }
         if let Some(p) = &cfg.breached_passwords {
             let list = breached::BreachedList::open(std::path::Path::new(p))
                 .map_err(|e| anyhow::anyhow!("[auth] breached_passwords: {e:#}"))?;
@@ -367,6 +395,7 @@ struct Inner {
     public_url: String,
     notifier: Arc<dyn AccountNotifier>,
     policy: policy::Cache,
+    door: Option<Arc<engine_core::door::Door>>,
 }
 
 impl Auth {
@@ -385,8 +414,19 @@ impl Auth {
             .unwrap_or_else(|| public_url.to_string())
             .trim_end_matches('/')
             .to_string();
+        // The door's key comes from the site key under its own label; with
+        // `door = false` the admin origin is still separate, without proof.
+        let door = cfg.admin_url.as_deref().and_then(|admin| {
+            let key = cfg
+                .site_key
+                .as_ref()
+                .map(|k| k.derive(b"hammerwright door v1"))
+                .unwrap_or([0; 32]);
+            engine_core::door::Door::new(&public_url, admin, key, cfg.cookie_secure, cfg.door)
+        });
         Auth {
             inner: Arc::new(Inner {
+                door,
                 db,
                 cfg,
                 site_name: site_name.to_string(),

@@ -69,6 +69,9 @@ pub struct RelyingParty {
     pub id: String,
     /// `https://example.org[:port]`, compared exactly with the browser's.
     pub origin: String,
+    /// The separate admin origin (`[auth] admin_url`), also accepted: its
+    /// host is `id` or a name under it, so the same passkeys work there.
+    pub admin_origin: Option<String>,
 }
 
 impl RelyingParty {
@@ -90,6 +93,17 @@ impl RelyingParty {
         Some(Self {
             id: host.to_ascii_lowercase(),
             origin: format!("{scheme}://{}", authority.to_ascii_lowercase()),
+            admin_origin: None,
+        })
+    }
+
+    /// Also accepts `admin_url`'s origin, whose host must be this party's
+    /// id or a name under it.
+    pub fn with_admin(mut self, admin_url: &str) -> Option<Self> {
+        let a = Self::from_url(admin_url)?;
+        (a.id == self.id || a.id.ends_with(&format!(".{}", self.id))).then(|| {
+            self.admin_origin = Some(a.origin);
+            self
         })
     }
 }
@@ -184,7 +198,8 @@ impl ClientData {
         if self.kind != kind {
             return Err(WebauthnError::Type);
         }
-        if self.origin != rp.origin || self.cross_origin {
+        let ours = self.origin == rp.origin || rp.admin_origin.as_ref() == Some(&self.origin);
+        if !ours || self.cross_origin {
             return Err(WebauthnError::Origin(self.origin.clone()));
         }
         Ok(())
@@ -791,6 +806,19 @@ mod tests {
         let client = ClientData::parse(&cred.response.client_data_json).unwrap();
         assert_eq!(cred.raw_id().unwrap(), stored.id);
         verify_assertion(&rp(), &client, &cred, &stored.public_key, stored.sign_count)
+    }
+
+    #[test]
+    fn admin_origin_must_be_under_the_passkey_domain() {
+        let rp = RelyingParty::from_url("https://example.org").unwrap();
+        let a = rp.clone().with_admin("https://desk.example.org").unwrap();
+        assert_eq!(a.admin_origin.as_deref(), Some("https://desk.example.org"));
+        assert!(
+            rp.clone()
+                .with_admin("https://example.org.evil.net")
+                .is_none()
+        );
+        assert!(rp.with_admin("https://badexample.org").is_none());
     }
 
     #[test]

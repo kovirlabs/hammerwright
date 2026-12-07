@@ -63,8 +63,17 @@ const REFUSED: &str = "The passkey was not accepted. Please try again.";
 impl Auth {
     /// The site as a WebAuthn relying party (from its public URL).
     pub fn relying_party(&self) -> anyhow::Result<RelyingParty> {
-        RelyingParty::from_url(self.public_url())
-            .ok_or_else(|| anyhow::anyhow!("passkeys: no host in the public URL"))
+        let rp = RelyingParty::from_url(self.public_url())
+            .ok_or_else(|| anyhow::anyhow!("passkeys: no host in the public URL"))?;
+        match &self.config().admin_url {
+            Some(a) => rp.with_admin(a).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "[auth] admin_url: the admin's host must be the public URL's host or a \
+                     name under it (the passkey domain)"
+                )
+            }),
+            None => Ok(rp),
+        }
     }
 
     /// Passkeys `user` must have registered under `[auth] admin_passkeys`
@@ -624,11 +633,15 @@ impl Auth {
     /// `user_id` and signs in: how the first administrator gets in, with no
     /// password ever typed.
     pub async fn setup_link(&self, user_id: i64) -> anyhow::Result<String> {
-        Ok(format!(
-            "{}{}",
-            self.public_url(),
-            self.setup_path(user_id).await?
-        ))
+        let path = self.setup_path(user_id).await?;
+        // With the door, the link first enrols this device, then goes on
+        // to the setup page on the admin origin.
+        if self.door_needs_proof() {
+            return self
+                .door_link(&path, crate::door::Via::SetupLink, None)
+                .await;
+        }
+        Ok(format!("{}{path}", self.admin_base()))
     }
 
     /// [`Self::setup_link`] without the site's address: where a passkey

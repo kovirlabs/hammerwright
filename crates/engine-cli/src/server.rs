@@ -1015,6 +1015,29 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         }
         auth
     };
+    // The separate admin origin and its black-hole door: sorts every
+    // request by host; the live devices are kept in memory (reloaded each
+    // minute for revocations made by other processes).
+    #[cfg(feature = "auth")]
+    if let Some(door) = auth.door() {
+        auth.relying_party()?;
+        rt.block_on(auth.door_reload())?;
+        if let Some(d) = &config.defense {
+            door.set_defense(d.clone());
+        }
+        config.door = Some(door.clone());
+        let a = auth.clone();
+        background.push(rt.spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
+            every.tick().await;
+            loop {
+                every.tick().await;
+                if let Err(e) = a.door_reload().await {
+                    engine_core::log::error(&format!("door: reloading devices: {e:#}"));
+                }
+            }
+        }));
+    }
     // Live regions: one hub per process, sized by the machine
     // (DECISIONS.md, "Real-time"); open streams keep the site awake only
     // when the hosting admin says so.

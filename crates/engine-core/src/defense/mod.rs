@@ -115,10 +115,13 @@ pub enum Probe {
     Jsp,
     /// `cgi-bin`, `.cgi`, `.pl`.
     Cgi,
+    /// A wrong door token or enrolment link on a name other than the
+    /// public origin ([`crate::door`]); never a path.
+    Door,
 }
 
 impl Probe {
-    pub const ALL: [Probe; 8] = [
+    pub const ALL: [Probe; 9] = [
         Probe::WordPress,
         Probe::DbAdmin,
         Probe::Vcs,
@@ -127,6 +130,7 @@ impl Probe {
         Probe::Asp,
         Probe::Jsp,
         Probe::Cgi,
+        Probe::Door,
     ];
 
     pub fn name(self) -> &'static str {
@@ -139,6 +143,7 @@ impl Probe {
             Probe::Asp => "asp",
             Probe::Jsp => "jsp",
             Probe::Cgi => "cgi",
+            Probe::Door => "door",
         }
     }
 
@@ -385,6 +390,18 @@ impl Defense {
             }
         };
         m
+    }
+
+    /// A wrong door proof ([`crate::door`]): the client is banned like a
+    /// probe, unless the site lists `door` in `[defense] allow`.
+    pub fn door_strike(&self, req: &Request) {
+        if !self.closed || self.allowed & Probe::Door.bit() != 0 {
+            return;
+        }
+        self.probes.fetch_add(1, Ordering::Relaxed);
+        if let Some(ip) = self.client(req) {
+            self.strike(ip, Probe::Door, req.uri().path());
+        }
     }
 
     /// Bans `ip` after a probe (never this machine or a trusted proxy:

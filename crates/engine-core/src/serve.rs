@@ -188,6 +188,9 @@ pub struct ServeConfig {
     /// ([`crate::defense`]): misses are classified, probes feed the
     /// reflex list, crawler claims are checked.
     pub defense: Option<Arc<crate::defense::Defense>>,
+    /// The separate admin origin's black-hole door ([`crate::door`]):
+    /// sorts every request by host before anything else.
+    pub door: Option<Arc<crate::door::Door>>,
 }
 
 struct AppState {
@@ -242,6 +245,7 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         defense: cfg.defense.clone(),
     });
     let files = Router::new().fallback(handle).with_state(state);
+    let refuse = files.clone();
     let app = match cfg.app {
         Some(app) => app.fallback_service(files),
         None => files,
@@ -269,12 +273,19 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         None => app,
     };
     // Every request counts, so the allocator is tidied only when idle.
-    Ok(
-        app.layer(axum::middleware::map_request(|req: Request| async move {
-            crate::memory::note_request();
-            req
-        })),
-    )
+    let app = app.layer(axum::middleware::map_request(|req: Request| async move {
+        crate::memory::note_request();
+        req
+    }));
+    // The door is outermost: a request it swallows meets nothing else, so
+    // the black hole reads the same whatever the name.
+    Ok(match cfg.door {
+        Some(d) => app.layer(axum::middleware::from_fn_with_state(
+            (d, refuse),
+            crate::door::layer,
+        )),
+        None => app,
+    })
 }
 
 /// `Cache-Control: private, no-store` for every response that is personal

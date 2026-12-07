@@ -59,6 +59,16 @@ impl SiteKey {
         Ok(SiteKey { key })
     }
 
+    /// A separate key for another use (`label` names it): the door's token
+    /// MAC (`engine_core::door`). Never the cipher key itself.
+    pub fn derive(&self, label: &[u8]) -> [u8; 32] {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("any key length");
+        mac.update(label);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&mac.finalize().into_bytes());
+        out
+    }
+
     /// `ENGINE_SECRET_KEY`, else the file `[auth] secret_key_file`, else
     /// `None`.
     pub fn load(file: Option<&str>) -> Result<Option<Self>> {

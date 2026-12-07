@@ -517,7 +517,7 @@ impl Catalog {
         if id.contains('.') {
             return None;
         }
-        self.find(id).and_then(|(_, e)| e.simple.as_ref())
+        self.find(id).and_then(|(_, e)| e.simple())
     }
 }
 

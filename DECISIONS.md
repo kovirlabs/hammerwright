@@ -2536,6 +2536,48 @@ below is one of them.
   host's PostgreSQL needs `max_connections` above 100 for 20 sites.
 - **Guard:** `scripts/check-memory.sh` fails above 28,672 KiB (the
   measurement plus 18 %), run by the `memory-budget` job in host.yml.
+  (Superseded below: the gate is now anonymous memory, D024.)
+- **g1c over the budget (2026-12-06, medic).** host.yml read 28,180 KiB
+  (anon 5,148) at 901c333, 28,472 (anon 5,148) at b634245 and 28,816
+  (anon 5,280) at c95977a. The file-backed part moves by about 300 KiB
+  between runs with the same anonymous memory; the real growth was the
+  anonymous +132 KiB. Cause: g1c took the English catalogue from 901 to
+  909 messages, past the 896 that fit a 1,024-bucket table (7/8 load), so
+  its map doubled to 2,048 buckets of 88 bytes (+88 KiB), plus the new
+  messages. Fix, no behaviour change: the parsed catalogue is compact.
+  A plain-text message holds its text once (`Seg::Text` is an `Arc<str>`,
+  and `Entry::simple()` hands that out instead of a second copy). The rare
+  select expression's parts sit behind pointers, so `Seg` is 40 bytes, not
+  72. Attributes are a boxed slice and the line a `u32`, so `Entry` is 48
+  bytes, not 72. A unit test holds those sizes. Parsing en.ftl now
+  allocates 285 KiB, not 409 KiB (counted with an allocator in a
+  throwaway test). On the factory host, three alternating runs each of the
+  c95977a binary and the fixed one gave anon 5,696 / 5,604 / 5,536 KiB
+  against 5,608 / 5,444 / 5,356 KiB (about −140 KiB). RSS was 30,180 /
+  28,992 / 30,120 KiB against 29,716 / 29,900 / 28,732 KiB. On this host
+  the file-backed pages run about 2.5 MB above the host.yml runner: 901c333
+  also read 31,132 and 31,092 KiB here, and c95977a 30,988 and 31,296 KiB.
+  So check-memory.sh can't pass on the factory host at any of these
+  commits. The budget was not raised; the next steps are the owner's call.
+- **Gate on anonymous memory (2026-12-06, D024 / Q28).** At 4b0899e the
+  host.yml runner (run 47670310063) still read RSS 29,248 KiB, anon 5,128
+  KiB, against 28,672: the compact catalogues cut anonymous memory, but the
+  file-backed part of total RSS (the binary's pages mapped from disk,
+  shared between engine processes) moves by hundreds of KiB between runs
+  and sits about 2.5 MB higher on the factory host, so a total-RSS gate
+  measured the host and kernel, not the engine. The owner chose to gate
+  the part the engine controls. `scripts/check-memory.sh` now fails only
+  when idle RssAnon (from `/proc/<pid>/status`, same cms preset, warm-up
+  and settle) exceeds `HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB`, default
+  **6,144 KiB**; host.yml passes the repository variable of the same name
+  when set. Total RSS is still measured and printed against the old 28,672
+  KiB figure (`HAMMERWRIGHT_MEMORY_BUDGET_KIB`), with a WARNING line when
+  over it, never a failure. The step stays in host.yml and is not
+  skippable (D014). Measured at 4b0899e, release build: host.yml runner
+  anon 5,128 / RSS 29,248 KiB; factory host anon 5,392 / 5,568 / 5,572 /
+  5,432 / 5,436 KiB with RSS 30,816–31,224 KiB. 6,144 KiB leaves about
+  10 % over the factory host's highest reading and 20 % over the runner;
+  raise it only with a reason recorded here.
 
 ### Roadmap after v1.0: enterprise gaps as v1.1 to v1.6 (owner, 2026-11-27)
 - **Decided by the owner:** v1.0 ships first with no new features beyond
@@ -6241,6 +6283,12 @@ organisation, a second lock behind the engine's checks.
   in on `/account/login/`; the a11y crawl checks `/account/passkeys/`.
   Since D008 (below) it also finishes the backup step while the gate sends
   it to `/account/backup/`: recovery codes shown, the first typed back.
+  Both checks run on the factory host for every job that touches sign-in,
+  admin or editor pages (D015) and in both workflows: ci.yml's a11y job
+  and host.yml's `browser-checks` job (added 2026-12-06, job 089; before
+  it host.yml only installed Playwright for the caching check). First host
+  run with the backup step (job 089, at 38d92b4): both green, the backup
+  step logged for the administrator.
   The servers' public address is
   `http://localhost:PORT`, since a relying party cannot be an IP address.
   The `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
@@ -6592,3 +6640,56 @@ store of "The control room" above, and keeps everything else there
   name that resolves to a WireGuard address (DNS-01 through the host's
   Caddy, or a private CA on the operators' devices) is an owner question;
   a renewed certificate is picked up on restart.
+
+### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
+
+The admin can be served from its own origin (`[auth] admin_url`), the
+default in the Ingotyard templates (documented in the deployment guide;
+the templates themselves live outside this repository). Same-origin stays
+possible: without `admin_url` nothing changes. Code: `engine_core::door`
+(the check), `engine_auth::door` (records, the enrolment handler),
+`engine door` (the host shell).
+
+- **Every request is sorted by host before anything else**, in the
+  outermost layer: the public origin gets everything but `/admin`, which
+  answers with the published files alone (the site's ordinary 404); the
+  admin origin with proof gets everything (sign-in and the visual editor's
+  same-origin preview need the site there too); every other name, and the
+  admin origin without proof, gets the black hole.
+- **The black hole is one fixed answer**: `421 Misdirected Request`, no
+  body, `content-length: 0`, `cache-control: no-store`. Chosen over the
+  site's 404 because it is what a name the engine does not serve should
+  get, and it carries nothing site-specific. The front door must forward
+  the wildcard to the engine untouched for this to hold at the edge.
+- **The proof is checked with no database work and the same work for
+  every non-public request**: the door cookie is `<record id>.<MAC>` (16
+  bytes each, HMAC-SHA256 truncated) under a key derived from the site key
+  (`SiteKey::derive`, its own label); the live record ids are a set in
+  memory. A missing or malformed cookie is replaced by a dummy so the MAC
+  is always computed, on unknown names too. Rejected: a token looked up in
+  the database (a refusal would cost a query and could be timed), and a
+  stateless cookie with no record (could not be revoked per device).
+- **Revocation** removes the id from memory at once in the process that
+  revoked it; every process reloads the live set each minute. Rejected:
+  `NOTIFY` for now (one more listener for a rare event).
+- **Enrolment links carry their own MAC and expiry** (15 minutes), so the
+  door can let them through without the database; the handler behind the
+  door then uses the link once (`engine_door_links.used_at`), records the
+  device and sets the cookie (`__Host-`, HttpOnly, Secure,
+  SameSite=Strict, 400 days, host-only). Links come from the first
+  administrator's setup link (it enrols, then goes on to the passkey setup
+  page), and `engine door enrol` (break-glass, printed in the host shell
+  only). An enrolled administrator enrolling another device from the
+  admin, with confirmation and an audit entry, is not built yet (next
+  chunk).
+- **Failed proofs feed the reflex list**: a presented but wrong cookie or
+  link on any non-public name strikes as probe class `door` (listable in
+  `[defense] allow`). Absence is never a strike, so a ban never tells a
+  scanner which name was the door.
+- **Passkeys**: the relying party accepts the admin origin as well; its
+  host must be the passkey domain or a name under it (checked at start).
+- **`door = false`** keeps the separate origin without proof (for sites
+  behind their own network door); one code path, the proof check is
+  skipped for the admin name only.
+- Client certificates and a device-key app are later (backlog). Rotating
+  the admin's name is on the stay-out list (moving-target defence).
