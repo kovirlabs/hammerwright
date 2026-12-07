@@ -4,7 +4,13 @@ description = "Where Hammerwright lives, how to contribute, how decisions are ma
 weight = 52
 +++
 
-Hammerwright is open source under MIT OR Apache-2.0, part of Kovir Labs. The
+Hammerwright is open source, part of Kovir Labs. The engine is under the GNU
+Affero General Public License, version 3 or later, with an exception (a draft,
+pending legal review) for what you build on top of it: App crates using the
+documented `App` registration API, WebAssembly plugins, themes, templates,
+content and configuration, and programs that talk to a site over HTTP, the
+API or MCP stay under terms of your choice. The editor's sources, the themes
+and the examples are MIT OR Apache-2.0. See `LICENSE-EXCEPTION.md`. The
 repository is on GitHub,
 [github.com/kovirlabs/hammerwright](https://github.com/kovirlabs/hammerwright).
 

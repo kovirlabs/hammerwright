@@ -1,7 +1,7 @@
 # Hammerwright
 
 [![CI](https://github.com/kovirlabs/hammerwright/actions/workflows/ci.yml/badge.svg)](https://github.com/kovirlabs/hammerwright/actions/workflows/ci.yml)
-[![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)](#licence)
+[![Licence: AGPL-3.0-or-later with extension exception](https://img.shields.io/badge/licence-AGPL--3.0--or--later%20%2B%20exception-blue)](#licence)
 
 One open source Rust engine for static sites, content-managed sites and web
 apps. Each route chooses when it renders (the *render dial*), and each
@@ -239,8 +239,23 @@ With publish routes, Caddy serves existing files and passes misses to
 
 ## Licence
 
-Hammerwright is dual-licensed under [MIT](LICENSE-MIT) or
-[Apache-2.0](LICENSE-APACHE), at your option. The bundled TagBrush.css and
+The engine (`crates/`) is licensed under the
+[GNU Affero General Public License, version 3 or later](LICENSE)
+(`AGPL-3.0-or-later`), with an additional permission in
+[LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md) (**draft, pending legal
+review**): whatever you build on top of the engine through its extension
+interfaces is yours, under terms you choose. That covers an App crate using
+the documented `App` registration API, WebAssembly plugins, themes,
+templates, components, content and configuration, and programs that talk to
+a site over HTTP, the API or MCP. Changes to the engine itself stay AGPL: if
+you modify it and let people use it over a network, offer them its source.
+
+The visual editor's sources (`editor/`), the bundled themes (`themes/`) and
+the examples (`examples/`) are dual-licensed under [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE), at your option, as is
+[Ingotyard](https://github.com/kovirlabs/ingotyard). Each component's
+licence, version and release stage are listed in
+[`hammerwright.manifest.toml`](hammerwright.manifest.toml). The bundled TagBrush.css and
 TagAction are Apache-2.0; their licence texts are in
 `crates/engine-core/vendor/` and are written to every built site under
 `/_engine/licenses/`. htmx (bundled by the `admin` feature) is 0BSD; see

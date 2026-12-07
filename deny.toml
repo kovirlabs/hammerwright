@@ -36,10 +36,15 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (no vulnerability); it is engine-db's time type, a move to jiff/time is planned separately (DECISIONS.md v0.6)" },
 ]
 
-# Licences we accept in a binary distributed under MIT OR Apache-2.0. All are
-# permissive except MPL-2.0 (file-level copyleft: we ship those files
-# unmodified and their source is on crates.io; used by cssparser through
-# ammonia's HTML sanitiser). No GPL, LGPL-only or AGPL.
+# Licences we accept from third-party dependencies. The engine itself is
+# AGPL-3.0-or-later (LICENSE, with the extension exception in
+# LICENSE-EXCEPTION.md), but its dependencies stay permissive so that the
+# exception's promise holds: an App crate linked with the engine picks up no
+# copyleft beyond the engine's own. All are permissive except MPL-2.0
+# (file-level copyleft: we ship those files unmodified and their source is on
+# crates.io; used by cssparser through ammonia's HTML sanitiser). No GPL,
+# LGPL-only or AGPL from third parties: only our own crates may be AGPL, by
+# the per-crate exceptions below.
 [licenses]
 version = 2
 confidence-threshold = 0.9
@@ -62,7 +67,29 @@ allow = [
     "CDLA-Permissive-2.0",
     "MPL-2.0",
 ]
-# Our own crates are not published yet; their licence is the workspace's.
+# Our own engine crates (Cargo.toml `[workspace.package] license`). One entry
+# per crate, so an AGPL third-party crate can never slip in by name.
+exceptions = [
+    { crate = "engine-admin", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-api", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-auth", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-cdn", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-cli", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-content", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-core", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-db", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-forms", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-jobs", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-mail", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-media", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-payments", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-publish", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-realtime", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-s3", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-search", allow = ["AGPL-3.0-or-later"] },
+]
+# Crates with `publish = false` (examples/custom-app, MIT OR Apache-2.0) are
+# never distributed on their own; their licence is declared in their manifest.
 [licenses.private]
 ignore = true
 

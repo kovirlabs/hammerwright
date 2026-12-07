@@ -6,7 +6,7 @@
 #
 #   scripts/release.sh --dry-run                     # throwaway key, all presets
 #   scripts/release.sh --dry-run --presets static    # quicker local test
-#   HAMMERWRIGHT_RELEASE_TAG=v0.6.0 HAMMERWRIGHT_SIGNING_KEY="$(cat key)" \
+#   HAMMERWRIGHT_RELEASE_TAG=v0.0.9a HAMMERWRIGHT_SIGNING_KEY="$(cat key)" \
 #     scripts/release.sh                             # a real release (CI)
 #
 # Options:
@@ -31,7 +31,8 @@
 #                             (default release/allowed_signers); a real run
 #                             fails unless the key it signed with is listed
 #   HAMMERWRIGHT_RELEASE_TAG       the pushed tag (CI); required for a real
-#                             (signed) run and must be v<workspace version>
+#                             (signed) run and must be v<workspace version>,
+#                             pre-releases in short form (0.0.9-alpha: v0.0.9a)
 #
 # Output, per target and preset: hammerwright-<version>-<preset>-<target>.tar.gz
 # (engine, licences, README, SECURITY.md) and its .sig, plus SHA256SUMS and
@@ -68,8 +69,12 @@ command -v sha256sum >/dev/null || die "sha256sum is needed"
 
 VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 [ -n "$VERSION" ] || die "cannot read the workspace version from Cargo.toml"
-if [ -n "${HAMMERWRIGHT_RELEASE_TAG:-}" ] && [ "$HAMMERWRIGHT_RELEASE_TAG" != "v$VERSION" ]; then
-  die "tag $HAMMERWRIGHT_RELEASE_TAG does not match the workspace version $VERSION"
+# Release tags use the short pre-release form (DECISIONS.md, "Licence and
+# version"): 0.0.9-alpha is tagged v0.0.9a, 1.0.0-beta.2 v1.0.0b2, 1.0.0-rc.1
+# v1.0.0rc1; a plain version is tagged v<version>.
+TAG_VERSION=$(printf '%s\n' "$VERSION" | sed -e 's/-alpha\.\{0,1\}/a/' -e 's/-beta\.\{0,1\}/b/' -e 's/-rc\.\{0,1\}/rc/')
+if [ -n "${HAMMERWRIGHT_RELEASE_TAG:-}" ] && [ "$HAMMERWRIGHT_RELEASE_TAG" != "v$TAG_VERSION" ]; then
+  die "tag $HAMMERWRIGHT_RELEASE_TAG does not match the workspace version $VERSION (expected v$TAG_VERSION)"
 fi
 
 if [ -z "$TARGETS" ]; then
@@ -155,7 +160,7 @@ for target in $TARGETS; do
     rm -rf "$STAGE"
     mkdir -p "$STAGE/$name"
     cp "target/$target/release/engine" "$STAGE/$name/engine"
-    cp LICENSE-MIT LICENSE-APACHE README.md SECURITY.md "$STAGE/$name/"
+    cp LICENSE LICENSE-EXCEPTION.md LICENSE-MIT LICENSE-APACHE README.md SECURITY.md "$STAGE/$name/"
     printf 'Hammerwright %s, preset %s, target %s\n' "$VERSION" "$preset" "$target" > "$STAGE/$name/BUILD.txt"
     find "$STAGE/$name" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
     tar -C "$STAGE" --sort=name --owner=0 --group=0 --numeric-owner \

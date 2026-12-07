@@ -16,7 +16,8 @@ SHA256SUMS
 *.sig                                                         (one signature per file)
 ```
 
-Each archive holds the `engine` binary, the licences, the README and
+Each archive holds the `engine` binary, the licences (`LICENSE`,
+`LICENSE-EXCEPTION.md`, `LICENSE-MIT`, `LICENSE-APACHE`), the README and
 `SECURITY.md`. The binaries are built on Ubuntu 22.04 and need glibc 2.35 or
 later. For another feature set, build from source
 (`cargo build --release --features ...`).
@@ -48,7 +49,9 @@ is not the one the project released. Do not run it.
 ## How releases are made
 
 For contributors: a release is a tag `v<version>` matching the workspace
-version in `Cargo.toml`. The release workflow
+version in `Cargo.toml`, with a pre-release in short form (`0.0.9-alpha` is
+tagged `v0.0.9a`); `hammerwright.manifest.toml` lists each component's
+version and release stage. The release workflow
 (`.github/workflows/release.yml`) runs `scripts/release.sh`, which builds
 every preset for each target, writes reproducible archives (fixed file
 order, owners and times), `SHA256SUMS`, and a signature for each file, then
