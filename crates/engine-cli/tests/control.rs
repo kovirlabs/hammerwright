@@ -1,19 +1,19 @@
-//! The control room (DECISIONS.md, "The control room (2026-11-30)"): its
-//! own sign-in, the panel's readings, the levers with their preview and
-//! re-check, the gate (files-only, read-only, blocks, the rate limit, the
-//! "under attack" check), the hold, break-glass links, the two-person rule
-//! and the audit log. In-process with the test client on PostgreSQL
-//! (skipped without ENGINE_TEST_DATABASE_URL).
+//! The site's half of the control room (DECISIONS.md, "The control room
+//! as a host process (D010)"): no door on the site's own listener any
+//! more, the panel's data, the levers' previews, the gate (files-only,
+//! read-only, blocks, the rate limit, the "under attack" check), the hold,
+//! the two-person rule and the audit log. The room's pages, sign-in and
+//! re-checks are tested in `control::capsule`. In-process with the test
+//! client on PostgreSQL (skipped without ENGINE_TEST_DATABASE_URL).
 
 #![cfg(all(feature = "testing", feature = "app"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engine_cli::control::key::HostKey;
 use engine_cli::control::levers::Lever;
 use engine_cli::control::{By, Operator};
-use engine_cli::testing::{Client, PASSWORD, TestApp};
+use engine_cli::testing::TestApp;
 use engine_core::compartments::{Compartment, State};
 use engine_core::control::Mode;
 
@@ -48,84 +48,6 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Whose passkey answers the control room's door.
-enum Key<'a> {
-    /// The software passkey of an account `create_user` made.
-    Of(&'a str),
-    /// A passkey no account has.
-    Stranger,
-}
-
-/// The control room's own passkey challenge for `purpose` (`control`
-/// with the sign-in form's token, `confirm` with the panel's).
-async fn options(b: &Client, csrf: &str, purpose: &str) -> serde_json::Value {
-    let r = b
-        .post("/admin/control/passkey/")
-        .form(&[("_csrf", csrf), ("purpose", purpose)])
-        .send()
-        .await;
-    r.assert_status(200);
-    r.json()
-}
-
-/// Sign `b` in to the control room with a fresh passkey assertion.
-async fn sign_in(b: &Client, key: Key<'_>) -> u16 {
-    let page = b.get("/admin/control/login/").await;
-    page.assert_status(200);
-    let form = page.form_with("credential");
-    let csrf = form.get("_csrf").unwrap_or_default().to_string();
-    let opts = options(b, &csrf, "control").await;
-    let answer = match key {
-        Key::Of(email) => b.passkey_answer(email, &opts),
-        Key::Stranger => b.stranger_passkey_answer(&opts),
-    };
-    let r = form
-        .set("credential", &answer)
-        .request()
-        .no_redirects()
-        .await;
-    r.status().as_u16()
-}
-
-/// A lever re-check: `signer`'s passkey answering a fresh `confirm`
-/// challenge asked by `b`'s operator session.
-async fn reassert(b: &Client, signer: &str) -> String {
-    let panel = b.get("/admin/control/").await;
-    panel.assert_status(200);
-    let csrf = panel
-        .form_with("lever")
-        .get("_csrf")
-        .unwrap_or_default()
-        .to_string();
-    let opts = options(b, &csrf, "confirm").await;
-    b.passkey_answer(signer, &opts)
-}
-
-/// Pull `lever` (form fields) from the panel, confirming with `confirm`.
-async fn pull(
-    b: &Client,
-    fields: &[(&str, &str)],
-    confirm: Option<&str>,
-) -> engine_cli::testing::TestResponse {
-    let panel = b.get("/admin/control/").await;
-    panel.assert_status(200);
-    let mut f = panel.form_with("lever").set(
-        "go",
-        if confirm.is_some() {
-            "apply"
-        } else {
-            "preview"
-        },
-    );
-    for (k, v) in fields {
-        f = f.set(k, v);
-    }
-    if let Some(c) = confirm {
-        f = f.set("confirm", c);
-    }
-    f.request().no_redirects().await
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_control_room() {
     let dir = site();
@@ -143,130 +65,56 @@ async fn the_control_room() {
     ));
     c.set_purger(recorder.clone());
     let alice = app.create_user("alice@example.org", &["super_admin"]).await;
-    app.create_user("bob@example.org", &["super_admin"]).await;
-    app.create_user("eve@example.org", &["editor"]).await;
 
-    // --- Its own door: signed out, the panel sends you to its sign-in.
+    let bob = app.create_user("bob@example.org", &["super_admin"]).await;
+
+    // --- No door on the site any more (D010): the room is the capsule.
     let visitor = app.client();
-    let r = visitor.get("/admin/control/").await;
-    assert!(r.url().ends_with("/admin/control/login/"), "{}", r.url());
-    assert!(r.header("cache-control").unwrap().contains("no-store"));
-    assert_eq!(
-        sign_in(&visitor, Key::Of("eve@example.org")).await,
-        401,
-        "not an operator"
-    );
-    assert_eq!(
-        sign_in(&visitor, Key::Stranger).await,
-        401,
-        "a passkey no account has"
-    );
-    // A password is never taken at this door (administrators have none).
-    let page = visitor.get("/admin/control/login/").await;
-    let csrf = page
-        .form_with("credential")
-        .get("_csrf")
-        .unwrap_or_default()
-        .to_string();
-    let r = visitor
-        .post("/admin/control/login/")
-        .form(&[
-            ("_csrf", csrf.as_str()),
-            ("email", "alice@example.org"),
-            ("password", PASSWORD),
-        ])
-        .send()
-        .await;
-    r.assert_status(401);
-    // Its own challenge only: an answer to the site's sign-in challenge,
-    // or one already used, is refused.
-    let site_login = visitor.get("/account/login/").await;
-    let site_csrf = site_login
-        .form_with("credential")
-        .get("_csrf")
-        .unwrap_or_default()
-        .to_string();
-    let site_opts: serde_json::Value = visitor
-        .post("/account/passkey/options/")
-        .form(&[("_csrf", site_csrf.as_str()), ("purpose", "login")])
-        .send()
-        .await
-        .json();
-    let answer = visitor.passkey_answer("alice@example.org", &site_opts);
-    let r = visitor
-        .post("/admin/control/login/")
-        .form(&[("_csrf", csrf.as_str()), ("credential", answer.as_str())])
-        .send()
-        .await;
-    r.assert_status(401);
-
-    let a = app.client();
-    assert_eq!(sign_in(&a, Key::Of("alice@example.org")).await, 303);
-    let panel = a.get("/admin/control/").await;
-    panel.assert_status(200);
-    assert!(panel.header("cache-control").unwrap().contains("no-store"));
-    assert!(panel.header("surrogate-key").is_none());
-    panel
-        .assert_contains("Compartments")
-        .assert_contains("data-l=\"pages\"");
-    panel.assert_selector("meter[data-m=db]");
-    let json = a.get("/admin/control/readings.json").await;
-    json.assert_status(200);
-    let v: serde_json::Value = json.json();
-    assert_eq!(v["l"]["pages"], "up", "{v}");
-    assert_eq!(v["r"]["mode"], "normal");
-    a.get("/admin/control/readings.txt")
-        .await
-        .assert_status(200)
-        .assert_contains("pages: up");
-    // Its readings are refused to anyone signed out.
-    visitor
-        .get("/admin/control/readings.json")
-        .await
-        .assert_status(401);
-
-    // --- A dangerous lever: previewed first, then re-checked.
-    let r = pull(&a, &[("lever", "mode"), ("mode", "files-only")], None).await;
-    r.assert_status(200).assert_contains("What it does");
-    let r = pull(
-        &a,
-        &[("lever", "mode"), ("mode", "files-only")],
-        Some("nope"),
-    )
-    .await;
-    r.assert_status(403);
-    assert_eq!(c.gate().mode(), Mode::Normal);
-    // Neither a password nor a two-factor code confirms a lever; nor
-    // another operator's passkey, nor an answer used once already.
-    for wrong in [PASSWORD, "123456"] {
-        let r = pull(
-            &a,
-            &[("lever", "mode"), ("mode", "files-only")],
-            Some(wrong),
-        )
-        .await;
-        r.assert_status(403);
+    for path in [
+        "/admin/control/",
+        "/admin/control/login/",
+        "/admin/control/readings.json",
+    ] {
+        let r = visitor.get(path).await;
+        assert_ne!(r.status(), 200, "{path} is retired");
+        assert!(!r.text().contains("Control room"), "{path}");
     }
-    let bobs = reassert(&a, "bob@example.org").await;
-    let r = pull(
-        &a,
-        &[("lever", "mode"), ("mode", "files-only")],
-        Some(&bobs),
-    )
-    .await;
-    r.assert_status(403);
+
+    // --- The panel's data, as the room reads it from the socket.
+    let p = c.panel();
+    assert_eq!(p.mode, "normal");
+    assert_eq!(
+        p.v.l.get("pages").map(String::as_str),
+        Some("up"),
+        "{:?}",
+        p.v.l
+    );
+    assert!(p.items.iter().any(|i| i.name == "pages"));
+    assert!(p.v.g.contains_key("rps") && p.two_person);
+
+    // --- A dangerous lever: the site previews it, then applies it.
+    let pv = c.preview(
+        &Lever::Mode {
+            mode: Mode::FilesOnly,
+        },
+        None,
+    );
+    assert!(
+        pv.dangerous && pv.available && pv.reverse.is_some(),
+        "{pv:?}"
+    );
     assert_eq!(c.gate().mode(), Mode::Normal);
-    let mine = reassert(&a, "alice@example.org").await;
-    let r = pull(
-        &a,
-        &[("lever", "mode"), ("mode", "files-only")],
-        Some(&mine),
+    c.request(
+        &by(&alice),
+        &Lever::Mode {
+            mode: Mode::FilesOnly,
+        },
     )
-    .await;
-    assert_eq!(r.status(), 303, "{}", r.text());
+    .await
+    .unwrap();
     assert_eq!(c.gate().mode(), Mode::FilesOnly);
     // Published files only: a published page is served, a request page
-    // is not rendered, a post is refused; the control room still works.
+    // is not rendered, a post is refused; its readings still answer.
     let pages = app.client();
     pages.get("/about/").await.assert_status(200);
     let s = pages.get("/search/?q=iron").await.status().as_u16();
@@ -277,10 +125,10 @@ async fn the_control_room() {
         .send()
         .await;
     assert_eq!(p.status(), 503);
-    a.get("/admin/control/").await.assert_status(200);
-    // Back to normal: a restoring lever needs no re-check.
-    let r = pull(&a, &[("lever", "mode"), ("mode", "normal")], Some("")).await;
-    assert_eq!(r.status(), 303);
+    assert_eq!(c.panel().mode, "files-only");
+    c.request(&by(&alice), &Lever::Mode { mode: Mode::Normal })
+        .await
+        .unwrap();
     assert_eq!(c.gate().mode(), Mode::Normal);
     pages.get("/search/?q=iron").await.assert_status(200);
 
@@ -345,8 +193,6 @@ async fn the_control_room() {
         }
     }
     assert!(limited, "over the limit is 429");
-    // The control room is not limited.
-    a.get("/admin/control/").await.assert_status(200);
     c.request(&by(&alice), &Lever::RateLimit { per_second: 0 })
         .await
         .unwrap();
@@ -370,21 +216,21 @@ async fn the_control_room() {
     fresh.get("/about/").await.assert_status(200);
     // A client that keeps no cookies never gets through.
     app.client().get("/about/").await.assert_status(503);
-    // The control room is not checked.
-    a.get("/admin/control/").await.assert_status(200);
     c.request(&by(&alice), &Lever::Challenge { on: false })
         .await
         .unwrap();
 
     // --- Switch off, the hold, bring back: an operator's switch-off is
     // never undone automatically.
-    let r = pull(
-        &a,
-        &[("lever", "switch-off"), ("compartment", "search")],
-        Some(&reassert(&a, "alice@example.org").await),
+    c.request(
+        &by(&alice),
+        &Lever::SwitchOff {
+            compartment: "search".into(),
+            reason: String::new(),
+        },
     )
-    .await;
-    assert_eq!(r.status(), 303);
+    .await
+    .unwrap();
     assert_eq!(
         app.compartments().state(Compartment::Search),
         Some(State::Off)
@@ -397,13 +243,14 @@ async fn the_control_room() {
         app.compartments().state(Compartment::Search),
         Some(State::Off)
     );
-    let r = pull(
-        &a,
-        &[("lever", "bring-back"), ("compartment", "search")],
-        Some(""),
+    c.request(
+        &by(&alice),
+        &Lever::BringBack {
+            compartment: "search".into(),
+        },
     )
-    .await;
-    assert_eq!(r.status(), 303);
+    .await
+    .unwrap();
     assert_eq!(
         app.compartments().state(Compartment::Search),
         Some(State::Up)
@@ -444,37 +291,6 @@ async fn the_control_room() {
     // Rollback says why it is not there.
     assert!(c.request(&by(&alice), &Lever::Rollback).await.is_err());
 
-    // --- Break-glass: a link signs in once; its code re-checks.
-    let key = HostKey::load(app.site()).unwrap();
-    let (token, code, _) = key.break_glass(5);
-    let g = app.client();
-    let page = g
-        .get(&format!("/admin/control/break-glass/?token={token}"))
-        .await;
-    page.assert_status(200);
-    let r = page.form_with("token").request().no_redirects().await;
-    assert_eq!(r.status(), 303, "{}", r.text());
-    g.get("/admin/control/").await.assert_status(200);
-    // Once only.
-    let page = app
-        .client()
-        .get(&format!("/admin/control/break-glass/?token={token}"))
-        .await;
-    page.form_with("token")
-        .request()
-        .no_redirects()
-        .await
-        .assert_status(403);
-    let r = pull(&g, &[("lever", "shed"), ("level", "1")], Some("00000000")).await;
-    r.assert_status(403);
-    let r = pull(&g, &[("lever", "shed"), ("level", "1")], Some(&code)).await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(app.compartments().pressure().floor, 1);
-    c.request(&by(&alice), &Lever::Shed { level: 0 })
-        .await
-        .unwrap();
-    assert!(c.break_glass_reading().used >= 1);
-
     // --- Two people for revoke-all.
     let msg = c.request(&by(&alice), &Lever::RevokeAll).await.unwrap();
     assert!(msg.contains("second operator"), "{msg}");
@@ -483,23 +299,8 @@ async fn the_control_room() {
         c.approve(&by(&alice), &id).await.is_err(),
         "not the one who asked"
     );
-    let b = app.client();
-    assert_eq!(sign_in(&b, Key::Of("bob@example.org")).await, 303);
-    let panel = b.get("/admin/control/").await;
-    panel.assert_contains("Waiting for a second operator");
-    let confirm = reassert(&b, "bob@example.org").await;
-    let r = panel
-        .form_with("id")
-        .set("confirm", &confirm)
-        .request()
-        .no_redirects()
-        .await;
-    assert_eq!(r.status(), 303);
+    c.approve(&by(&bob), &id).await.unwrap();
     assert!(c.approvals().is_empty());
-    // Alice's control room session ended (Bob's was kept).
-    let r = a.get("/admin/control/").await;
-    assert!(r.url().ends_with("/login/"), "{}", r.url());
-    b.get("/admin/control/").await.assert_status(200);
 
     // --- The flight recorder: every lever is in the audit log.
     let n = engine_db::testing::query_i64(
@@ -508,15 +309,7 @@ async fn the_control_room() {
     )
     .await
     .unwrap();
-    assert!(n >= 20, "{n} control entries");
-    let bg = engine_db::testing::query_i64(
-        app.db(),
-        "SELECT count(*) FROM engine_audit WHERE action = 'break_glass_sign_in'",
-    )
-    .await
-    .unwrap();
-    assert_eq!(bg, 1);
-
+    assert!(n >= 18, "{n} control entries");
     // The levers are kept for the next start.
     let saved = engine_cli::control::Saved::load(app.site());
     assert_eq!(saved.mode, Mode::Normal);
@@ -529,9 +322,7 @@ fn by(u: &engine_auth::User) -> By {
         op: Operator {
             name: u.email.clone(),
             user_id: Some(u.id),
-            break_glass: None,
         },
-        session: None,
         request_id: None,
     }
 }

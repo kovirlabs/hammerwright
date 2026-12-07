@@ -12,11 +12,11 @@
 //!   works with assistive technology and without JavaScript. Clients that
 //!   keep no cookies (most floods) never get past it.
 //!
-//! The control room's own pages (`/admin/control/`), the engine UI's
-//! assets and the health endpoint are exempt from the modes, the rate
-//! limit and the check, so operators can always reach their levers; blocks
-//! apply to them too on this listener (the separate control listener has
-//! its own allow-list).
+//! The engine UI's assets and the health endpoint are exempt from the
+//! modes, the rate limit and the check; blocks apply to them too.
+//! Operators never come through this gate: the control room is its own
+//! process with its own door (D010), reaching the site over its control
+//! socket.
 //!
 //! **Cost when every lever is at rest:** one relaxed atomic load and the
 //! request counters (two clock reads, three relaxed adds) per request, so
@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 /// Paths the modes, the rate limit and the check never refuse.
-pub const EXEMPT: [&str; 3] = ["/admin/control/", "/_engine/ui/", "/_engine/health"];
+pub const EXEMPT: [&str; 2] = ["/_engine/ui/", "/_engine/health"];
 
 /// The most blocked networks at once.
 pub const MAX_BLOCKS: usize = 4096;
@@ -608,7 +608,7 @@ impl Gate {
             ));
         }
         let path = req.uri().path();
-        if EXEMPT.iter().any(|p| path.starts_with(p)) || path == "/admin/control" {
+        if EXEMPT.iter().any(|p| path.starts_with(p)) {
             return Verdict::Pass;
         }
         if flags & RATE != 0

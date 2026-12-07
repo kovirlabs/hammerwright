@@ -10,6 +10,7 @@
 //! `OOMScoreAdjust=-1000`.
 
 pub mod door;
+mod panel;
 pub mod privilege;
 pub mod sites;
 pub mod store;

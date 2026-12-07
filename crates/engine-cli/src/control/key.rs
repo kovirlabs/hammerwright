@@ -12,7 +12,7 @@
 //! expiry (seconds since 1970, hex) and HMAC-SHA256 over both. The server
 //! takes each nonce once (kept in memory and in
 //! `.engine/break-glass-used` until it expires, so a restart cannot replay
-//! one). With the link, `engine admin break-glass` prints an eight-digit
+//! one). With the link, `engine control-room break-glass` prints an eight-digit
 //! confirmation code (an HMAC of the nonce) that is never in the link:
 //! a break-glass operator types it before each dangerous lever, so a link
 //! that leaked through a browser's history alone cannot pull one.

@@ -1,11 +1,10 @@
-//! The control room's pages on its WireGuard door (D010). Passkey sign-in
-//! from the room's own store; every lever that cuts service shows the
-//! site's preview, then asks for a fresh passkey assertion (break-glass
-//! sessions: the code printed beside the link). Restoring levers need no
-//! re-check: undoing must never be harder than breaking.
+//! The control room's door on WireGuard (D010): passkey sign-in from the
+//! room's own store, setup links, break-glass links, sessions. The panel
+//! and the levers are in [`super::panel`].
 //!
-//! Plain pages, no styles worth naming, one shared script (the engine's
-//! `passkey.mjs`): the room has to work on a phone over a slow tunnel.
+//! Server-rendered pages, one small inline style sheet and one shared
+//! script (the engine's `passkey.mjs`): the room has to work on a phone
+//! over a slow tunnel.
 //! Every POST must carry the room's own `Origin`; sessions are in memory
 //! (a restart signs operators out), with a `SameSite=Strict` cookie.
 
@@ -23,10 +22,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::Room;
-use super::sites::{self, SiteState};
 use super::store::Passkey;
-use crate::control::key::{self, now_unix, random_hex};
-use crate::control::levers::{Lever, Pausable};
+use crate::control::key::{now_unix, random_hex};
 
 const SESSION_SECS: u64 = 30 * 60;
 const IDLE_SECS: u64 = 10 * 60;
@@ -130,7 +127,7 @@ impl Doorstate {
         id
     }
 
-    fn session(&self, headers: &HeaderMap, secure: bool) -> Option<Session> {
+    pub(super) fn session(&self, headers: &HeaderMap, secure: bool) -> Option<Session> {
         let id = cookie(headers, cookie_name(secure))?;
         let now = now_unix();
         let mut m = lock(&self.sessions);
@@ -174,7 +171,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-type S = State<Arc<Room>>;
+pub(super) type S = State<Arc<Room>>;
 
 pub fn router(room: Arc<Room>) -> Router {
     Router::new()
@@ -184,7 +181,10 @@ pub fn router(room: Arc<Room>) -> Router {
         .route("/login/", post(login))
         .route("/logout/", post(logout))
         .route("/setup/{token}", get(setup_page).post(setup_finish))
-        .route("/lever/", post(lever))
+        .route("/site/{name}/", get(super::panel::site_page))
+        .route("/lever/", post(super::panel::lever))
+        .route("/approve/", post(super::panel::approve))
+        .route("/flag/", post(super::panel::flag))
         .route(
             "/break-glass/{token}",
             get(break_glass_page).post(break_glass_use),
@@ -229,7 +229,7 @@ async fn guard(State(room): S, req: Request, next: Next) -> Response {
 
 // ----- pages -----------------------------------------------------------------------
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -244,13 +244,33 @@ fn esc(s: &str) -> String {
     o
 }
 
-fn page(title: &str, body: &str) -> Html<String> {
+/// Phone first (D005): one column at 360 px; cards lay out by their own
+/// width; 44 px targets; focus always visible; no hover-only controls.
+const STYLE: &str = "*{box-sizing:border-box}\
+body{font:1rem/1.5 system-ui,sans-serif;margin:0;padding:.75rem;max-width:72rem;margin-inline:auto}\
+h1{font-size:1.4rem;margin:.25rem 0 .75rem}h2{font-size:1.1rem;margin:0 0 .5rem;display:flex;gap:.4rem;align-items:center}\
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr));gap:.75rem;padding:0;margin:0;list-style:none}\
+.card{container-type:inline-size;border:1px solid #8a8a8a;border-radius:.5rem;padding:.75rem;min-width:0}\
+.kv{display:grid;grid-template-columns:1fr;gap:0 1rem;margin:0 0 .5rem}.kv dt{font-weight:600}.kv dd{margin:0 0 .4rem;overflow-wrap:anywhere}\
+@container (min-width:26rem){.kv{grid-template-columns:auto 1fr}.kv dd{margin:0}}\
+.rows{list-style:none;padding:0;margin:0}.rows li{border-top:1px solid #ccc;padding:.4rem 0}\
+form.lever{display:flex;flex-wrap:wrap;gap:.4rem;align-items:end;margin:.4rem 0}\
+label{display:block;width:100%}input,select{font:inherit;min-height:44px;padding:.25rem .5rem;max-width:100%}\
+button,a.go{font:inherit;min-height:44px;min-width:44px;display:inline-flex;gap:.4rem;align-items:center;padding:.25rem .75rem;border:1px solid currentColor;border-radius:.4rem;background:none;color:inherit;text-decoration:none;cursor:pointer}\
+:focus-visible{outline:3px solid #1a5fb4;outline-offset:2px}\
+.i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\
+.state{display:flex;gap:.4rem;align-items:center;font-weight:600}.ok{color:#1d6b2f}.bad{color:#a51d2d}\
+meter{width:100%;height:1rem}figure{margin:.5rem 0}\
+.graph{width:100%;height:4rem;border:1px solid #ccc}.graph polyline{fill:none;stroke:currentColor;stroke-width:1.5;vector-effect:non-scaling-stroke}\
+pre{white-space:pre-wrap;overflow-wrap:anywhere}\
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.ok{color:#8ff0a4}.bad{color:#ff9a9a}}";
+
+pub(super) fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{} · Control room</title>\
-         <style>body{{font:1rem/1.5 system-ui,sans-serif;max-width:48rem;margin:0 auto;padding:1rem}}\
-         button{{min-height:44px;min-width:44px;font:inherit}}pre{{white-space:pre-wrap}}</style>\
+         <style>{STYLE}</style>\
          <script type=\"module\" src=\"/passkey.mjs\"></script></head>\
          <body><main><h1>{}</h1>{body}</main></body></html>",
         esc(title),
@@ -258,7 +278,7 @@ fn page(title: &str, body: &str) -> Html<String> {
     ))
 }
 
-fn refused(status: StatusCode, why: &str) -> Response {
+pub(super) fn refused(status: StatusCode, why: &str) -> Response {
     (
         status,
         page(
@@ -272,7 +292,7 @@ fn refused(status: StatusCode, why: &str) -> Response {
         .into_response()
 }
 
-const PASSKEY_FIELDS: &str = "<input type=\"hidden\" name=\"_csrf\" value=\"-\">\
+pub(super) const PASSKEY_FIELDS: &str = "<input type=\"hidden\" name=\"_csrf\" value=\"-\">\
     <input type=\"hidden\" name=\"credential\" value=\"\">\
     <p data-passkey-status hidden role=\"alert\">The passkey was not accepted. Try again.</p>";
 
@@ -282,35 +302,6 @@ async fn script() -> Response {
         include_str!("../../../../engine-auth/ui/passkey.mjs"),
     )
         .into_response()
-}
-
-fn lever_form(site: &str, l: &Lever, label: &str, break_glass: bool) -> String {
-    let lever = serde_json::to_string(l).unwrap_or_default();
-    let hidden = format!(
-        "<input type=\"hidden\" name=\"site\" value=\"{}\"><input type=\"hidden\" name=\"lever\" value=\"{}\">",
-        esc(site),
-        esc(&lever)
-    );
-    if l.restores() {
-        return format!(
-            "<form method=\"post\" action=\"/lever/\">{hidden}<button type=\"submit\">{}</button></form>",
-            esc(label)
-        );
-    }
-    if break_glass {
-        return format!(
-            "<form method=\"post\" action=\"/lever/\">{hidden}\
-             <p><label>Confirmation code (printed beside the break-glass link) \
-             <input name=\"code\" inputmode=\"numeric\" autocomplete=\"off\" required></label></p>\
-             <button type=\"submit\">{}</button></form>",
-            esc(label)
-        );
-    }
-    format!(
-        "<form method=\"post\" action=\"/lever/\" data-passkey=\"confirm\" data-passkey-options=\"/passkey/\">\
-         {hidden}{PASSKEY_FIELDS}<button type=\"submit\">{} (confirm with your passkey)</button></form>",
-        esc(label)
-    )
 }
 
 async fn home(State(room): S, headers: HeaderMap) -> Response {
@@ -323,7 +314,6 @@ async fn home(State(room): S, headers: HeaderMap) -> Response {
         );
         return page("Control room", &body).into_response();
     };
-    let views = sites::read_all(&room.sites(), &who(&s)).await;
     let mut body = format!(
         "<p>Signed in as {}{}.</p><form method=\"post\" action=\"/logout/\"><button type=\"submit\">Sign out</button></form>",
         esc(&s.name),
@@ -333,66 +323,12 @@ async fn home(State(room): S, headers: HeaderMap) -> Response {
             ""
         }
     );
-    if views.is_empty() {
-        body.push_str(
-            "<p>No sites on this host yet. Add one from a shell: \
-             <code>engine control-room site add NAME /path/to/site</code>.</p>",
-        );
-    }
-    let bg = s.break_glass.is_some();
-    for v in &views {
-        body.push_str(&format!("<section><h2>{}</h2>", esc(&v.name)));
-        match &v.state {
-            SiteState::Answering { text, .. } => {
-                body.push_str(&format!("<pre>{}</pre>", esc(text)));
-                use engine_core::control::Mode;
-                for (l, label) in [
-                    (Lever::Mode { mode: Mode::Normal }, "Normal mode"),
-                    (
-                        Lever::Mode {
-                            mode: Mode::ReadOnly,
-                        },
-                        "Read-only",
-                    ),
-                    (
-                        Lever::Mode {
-                            mode: Mode::FilesOnly,
-                        },
-                        "Published files only",
-                    ),
-                    (
-                        Lever::Pause {
-                            what: Pausable::Jobs,
-                        },
-                        "Pause jobs",
-                    ),
-                    (
-                        Lever::Resume {
-                            what: Pausable::Jobs,
-                        },
-                        "Resume jobs",
-                    ),
-                    (Lever::Challenge { on: true }, "\"Under attack\" check on"),
-                    (Lever::Challenge { on: false }, "\"Under attack\" check off"),
-                ] {
-                    body.push_str(&lever_form(&v.name, &l, label, bg));
-                }
-            }
-            SiteState::Stopped => {
-                body.push_str("<p>Not running: no server answers on its socket.</p>")
-            }
-            SiteState::Silent(why) => body.push_str(&format!(
-                "<p role=\"alert\">Not answering: {}</p>",
-                esc(why)
-            )),
-        }
-        body.push_str("</section>");
-    }
+    body.push_str(&super::panel::cards(&room, &s).await);
     page("Control room", &body).into_response()
 }
 
-fn who(s: &Session) -> String {
-    format!("{} (control room)", s.name)
+pub(super) fn who(s: &Session) -> String {
+    s.name.clone()
 }
 
 // ----- passkeys --------------------------------------------------------------------
@@ -469,7 +405,7 @@ async fn options(State(room): S, headers: HeaderMap, Form(f): Form<OptionsForm>)
 }
 
 /// Check an assertion for `purpose`; on success the operator's id and name.
-fn assert(
+pub(super) fn assert(
     room: &Room,
     credential: &str,
     purpose: Purpose,
@@ -614,83 +550,6 @@ async fn setup_finish(
     }
 }
 
-// ----- levers ----------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct LeverForm {
-    site: String,
-    lever: String,
-    #[serde(default)]
-    credential: String,
-    #[serde(default)]
-    code: String,
-}
-
-async fn lever(State(room): S, headers: HeaderMap, Form(f): Form<LeverForm>) -> Response {
-    let Some(s) = room.door.session(&headers, room.secure()) else {
-        return refused(StatusCode::FORBIDDEN, "Sign in first.");
-    };
-    let Ok(l) = serde_json::from_str::<Lever>(&f.lever) else {
-        return refused(StatusCode::BAD_REQUEST, "Not a lever.");
-    };
-    let Some(site) = room.sites().into_iter().find(|x| x.name == f.site) else {
-        return refused(StatusCode::NOT_FOUND, "No such site on this host.");
-    };
-    if !l.restores() {
-        let checked = match &s.break_glass {
-            Some(nonce) => {
-                if key::same(f.code.trim(), &room.key.confirm_code(nonce)) {
-                    Ok(())
-                } else {
-                    Err("the confirmation code does not match".to_string())
-                }
-            }
-            None if f.credential.is_empty() => {
-                Err("this lever needs a fresh passkey assertion".into())
-            }
-            None => assert(
-                &room,
-                &f.credential,
-                Purpose::Confirm,
-                s.operator.as_deref(),
-            )
-            .map(|_| ()),
-        };
-        if let Err(why) = checked {
-            room.store.audit_or_alert(
-                &s.name,
-                "lever refused",
-                &format!("{}: {}: {why}", site.name, l.describe()),
-            );
-            return refused(StatusCode::FORBIDDEN, &format!("Not done: {why}."));
-        }
-    }
-    let a = sites::pull(&site, l.clone(), false, &who(&s)).await;
-    room.store.audit_or_alert(
-        &s.name,
-        "lever",
-        &format!(
-            "{}: {}: {}{}",
-            site.name,
-            l.describe(),
-            if a.ok { "" } else { "refused: " },
-            a.message
-        ),
-    );
-    let body = format!(
-        "<p role=\"status\">{}: {}</p><pre>{}</pre><p><a href=\"/\">Back to the control room</a></p>",
-        esc(&site.name),
-        esc(&l.describe()),
-        esc(&a.message)
-    );
-    let status = if a.ok {
-        StatusCode::OK
-    } else {
-        StatusCode::CONFLICT
-    };
-    (status, page(if a.ok { "Done" } else { "Not done" }, &body)).into_response()
-}
-
 // ----- break-glass -----------------------------------------------------------------
 
 async fn break_glass_page(Path(token): Path<String>) -> Response {
@@ -734,6 +593,7 @@ async fn break_glass_use(State(room): S, Path(token): Path<String>) -> Response 
 mod tests {
     use super::super::{CapsuleConfig, Room};
     use super::*;
+    use crate::control::key;
     use axum::body::Body;
     use engine_auth::webauthn::softkey::SoftKey;
     use tower::ServiceExt as _;
@@ -857,30 +717,20 @@ mod tests {
         room.add_site("blog", &site).unwrap();
         let (_, html, _) = call(&r, "GET", "/", &c, &[]).await;
         assert!(html.contains("Not running"), "{html}");
-        let files_only = r#"{"lever":"mode","mode":"files-only"}"#;
-        let (st, html, _) = call(
-            &r,
-            "POST",
-            "/lever/",
-            &c,
-            &[("site", "blog"), ("lever", files_only)],
-        )
-        .await;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{html}");
+        let files_only = [
+            ("site", "blog"),
+            ("lever", "mode"),
+            ("mode", "files-only"),
+            ("go", "apply"),
+        ];
+        let (st, html, _) = call(&r, "POST", "/lever/", &c, &files_only).await;
+        assert_ne!(st, StatusCode::OK, "{html}");
+        assert!(!html.contains("Done"));
         let (_, opts, _) = call(&r, "POST", "/passkey/", &c, &[("purpose", "confirm")]).await;
         let cred = key.get(&serde_json::from_str(&opts).unwrap(), ORIGIN);
-        let (st, html, _) = call(
-            &r,
-            "POST",
-            "/lever/",
-            &c,
-            &[
-                ("site", "blog"),
-                ("lever", files_only),
-                ("credential", &cred),
-            ],
-        )
-        .await;
+        let mut with = files_only.to_vec();
+        with.push(("credential", &cred));
+        let (st, html, _) = call(&r, "POST", "/lever/", &c, &with).await;
         assert_eq!(
             st,
             StatusCode::CONFLICT,
@@ -930,5 +780,194 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
         assert_eq!(code.len(), 8);
+    }
+
+    /// A stand-in for a site's control socket: answers each op the way a
+    /// site does and records what reached it.
+    fn fake_site(site: &std::path::Path) -> Arc<Mutex<Vec<serde_json::Value>>> {
+        use crate::control::view::{Item, Panel, PanelApproval};
+        use std::io::{BufRead as _, Write as _};
+        key::HostKey::load_or_create(site).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let l = std::os::unix::net::UnixListener::bind(crate::control::socket::path(site)).unwrap();
+        let rec = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { return };
+                let mut line = String::new();
+                std::io::BufReader::new(&c).read_line(&mut line).unwrap();
+                let ask: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let data = match ask["op"].as_str().unwrap() {
+                    "status" => json!({"gate": {"mode": "normal"}, "db": {"up": true},
+                        "shedding": {"level": 0}, "compartments": []}),
+                    "panel" => {
+                        let mut p = Panel {
+                            site: "blog".into(),
+                            items: vec![Item {
+                                name: "pages".into(),
+                                label: "Pages".into(),
+                                priority: "1".into(),
+                                state: "up".into(),
+                                reason: None,
+                                manual: false,
+                            }],
+                            mode: "normal".into(),
+                            db_max: 10,
+                            mem_total: 1 << 30,
+                            flags: vec![("beta".into(), false)],
+                            approvals: vec![PanelApproval {
+                                id: "a1".into(),
+                                what: "revoke every session".into(),
+                                asked_by: "bo (control room)".into(),
+                            }],
+                            two_person: true,
+                            ..Panel::default()
+                        };
+                        p.v.r.insert("db.state".into(), "up".into());
+                        p.v.m.insert("db".into(), 3.0);
+                        p.v.g.insert("rps".into(), "0.0,58.0 300.0,2.0".into());
+                        serde_json::to_value(p).unwrap()
+                    }
+                    "lever" if ask["preview"] == true => json!({"lever": "mode: files-only",
+                        "effect": "Only published files are served.", "reverse": "mode: normal",
+                        "warnings": [], "dangerous": true, "available": true}),
+                    _ => serde_json::Value::Null,
+                };
+                rec.lock().unwrap().push(ask);
+                let a = json!({"ok": true, "message": "done", "data": data});
+                let _ = c.write_all(format!("{a}\n").as_bytes());
+            }
+        });
+        seen
+    }
+
+    /// The full panel through a site's socket: gauges and graphs, the
+    /// preview before a lever, the fresh passkey re-check (never a
+    /// password), restoring levers at once, approvals and flags.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_panel_previews_and_rechecks_through_the_site_socket() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("room");
+        let room = room(&dir);
+        let r = router(room.clone());
+        let site = t.path().join("blog");
+        std::fs::create_dir(&site).unwrap();
+        let seen = fake_site(&site);
+        room.add_site("blog", &site).unwrap();
+        let (_, token) = room.store.add_operator("ana").unwrap();
+        let (_, opts, _) = call(
+            &r,
+            "POST",
+            "/passkey/",
+            "",
+            &[("purpose", "setup"), ("token", &token)],
+        )
+        .await;
+        let mut key = SoftKey::new();
+        let cred = key.create(&serde_json::from_str(&opts).unwrap(), ORIGIN);
+        let (_, _, c) = call(
+            &r,
+            "POST",
+            &format!("/setup/{token}"),
+            "",
+            &[("credential", &cred)],
+        )
+        .await;
+        let c = c.unwrap();
+
+        let (st, html, _) = call(&r, "GET", "/", &c, &[]).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            html.contains("Answering") && html.contains("/site/blog/"),
+            "{html}"
+        );
+        assert!(html.contains("container-type:inline-size") && html.contains("width=device-width"));
+        let (st, html, _) = call(&r, "GET", "/site/blog/", &c, &[]).await;
+        assert_eq!(st, StatusCode::OK, "{html}");
+        for want in [
+            "<meter",
+            "<polyline points=\"0.0,58.0 300.0,2.0\"",
+            "Switch pages off",
+            "Rotate the engine",
+            "Approve with your passkey",
+            "beta",
+            "<span>",
+        ] {
+            assert!(html.contains(want), "{want} in {html}");
+        }
+        assert!(!html.contains("password") && !html.contains(":hover"));
+
+        // A cutting lever: the site's preview first, nothing pulled yet.
+        let lever = [("site", "blog"), ("lever", "mode"), ("mode", "files-only")];
+        let (st, html, _) = call(&r, "POST", "/lever/", &c, &lever).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            html.contains("Only published files") && html.contains("confirm with your passkey"),
+            "{html}"
+        );
+        // Applying without a fresh assertion, or with a code, is refused.
+        let mut apply = lever.to_vec();
+        apply.push(("go", "apply"));
+        apply.push(("code", "12345678"));
+        let (st, html, _) = call(&r, "POST", "/lever/", &c, &apply).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{html}");
+        let pulled = |v: &Mutex<Vec<serde_json::Value>>| {
+            v.lock()
+                .unwrap()
+                .iter()
+                .filter(|a| a["op"] == "lever" && a["preview"] == false)
+                .count()
+        };
+        assert_eq!(pulled(&seen), 0);
+        let (_, opts, _) = call(&r, "POST", "/passkey/", &c, &[("purpose", "confirm")]).await;
+        let cred = key.get(&serde_json::from_str(&opts).unwrap(), ORIGIN);
+        apply.push(("credential", &cred));
+        let (st, html, _) = call(&r, "POST", "/lever/", &c, &apply).await;
+        assert_eq!(st, StatusCode::OK, "{html}");
+        assert_eq!(pulled(&seen), 1);
+        {
+            let v = seen.lock().unwrap();
+            let last = v.last().unwrap();
+            assert_eq!(
+                (last["who"].as_str(), last["via"].as_str()),
+                (Some("ana"), Some("control room"))
+            );
+        }
+        // The same assertion twice: its challenge is spent.
+        let (st, _, _) = call(&r, "POST", "/lever/", &c, &apply).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        // Restoring: applied at once, no re-check.
+        let back = [
+            ("site", "blog"),
+            ("lever", "mode"),
+            ("mode", "normal"),
+            ("go", "apply"),
+        ];
+        let (st, _, _) = call(&r, "POST", "/lever/", &c, &back).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(pulled(&seen), 2);
+        // Approvals need the re-check too; flags are audited switches.
+        let (st, _, _) = call(
+            &r,
+            "POST",
+            "/approve/",
+            &c,
+            &[("site", "blog"), ("id", "a1")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _, _) = call(
+            &r,
+            "POST",
+            "/flag/",
+            &c,
+            &[("site", "blog"), ("name", "beta"), ("on", "on")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let log = std::fs::read_to_string(dir.join("audit.jsonl")).unwrap();
+        for a in ["lever refused", "approval refused", "\"flag\""] {
+            assert!(log.contains(a), "{a} in {log}");
+        }
     }
 }
