@@ -168,7 +168,8 @@ fn every_site_unit_has_a_memory_ceiling_below_the_slice() {
 }
 
 /// D022: the control room runs as its own user, never root, with only the
-/// WireGuard capability, and keeps its watchdog, restart and OOM shield.
+/// WireGuard and kernel-log capabilities, reloads its certificate on
+/// `systemctl reload`, and keeps its watchdog, restart and OOM shield.
 #[test]
 fn the_control_room_is_not_root() {
     let text = unit("hammerwright-control-room.service");
@@ -176,7 +177,8 @@ fn the_control_room_is_not_root() {
     for want in [
         "User=hammerwright-control",
         "Group=hammerwright-control",
-        "AmbientCapabilities=CAP_NET_ADMIN",
+        "AmbientCapabilities=CAP_NET_ADMIN CAP_SYSLOG",
+        "ExecReload=/bin/kill -HUP $MAINPID",
         "WatchdogSec=10",
         "Restart=always",
         "OOMScoreAdjust=-1000",
@@ -189,4 +191,6 @@ fn the_control_room_is_not_root() {
         !l.iter()
             .any(|x| x.starts_with("AmbientCapabilities=") && x.contains("CAP_SYS_ADMIN"))
     );
+    // The scan reads /dev/kmsg: the kernel's logs must stay visible.
+    assert!(!l.contains(&"ProtectKernelLogs=yes"));
 }

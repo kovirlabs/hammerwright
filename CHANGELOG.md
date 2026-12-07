@@ -239,6 +239,17 @@ changes from 0.7.0 to 0.0.9-alpha (see Changed).
   mail suppressed | suppress | unsuppress`); `engine doctor` checks the
   sending domain's SPF, DKIM (`[mail] dkim_selector`) and DMARC records
   and prints what to add.
+
+- **Control room: host scans, live WireGuard, certificate reload**
+  (docs: "The control room", "On a host"). The room's "Host scans" page
+  (and `engine control-room scan`) reads SMART through `smartctl --json`
+  (or says it is not available), filesystem space, inodes and kernel-log
+  errors, and checks the engine binary and the room's unit against a
+  manifest signed with the room's key (`engine control-room manifest`);
+  each run is audited. `peer add`/`peer remove` set the kernel's
+  WireGuard device through netlink, so a revoked device is gone at once;
+  `hwcr0.conf` stays the record. The door reloads a renewed TLS
+  certificate without a restart (folder watch and SIGHUP).
 - **Organisations and teams, with row-level security** (docs:
   "Organisations and teams"): memberships, roles, invitations by email,
   the owner hand-over; PostgreSQL row-level security keeps each

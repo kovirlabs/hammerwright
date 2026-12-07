@@ -914,3 +914,86 @@ pub(super) async fn flag(State(room): S, headers: HeaderMap, Form(f): Form<Field
     );
     done(&site, &format!("flag {name}"), &a)
 }
+
+// ----- host scans ----------------------------------------------------------------------
+
+const SCANS_INTRO: &str = "<p><a href=\"/\">Every site</a></p>\
+    <p>Reads this host's disks (SMART), filesystems (space, inodes, errors in the kernel log) \
+    and the room's own files against their signed manifest. Nothing is changed; each run is \
+    written to the room's audit log.</p>";
+
+const SCANS_FORM: &str = "<form method=\"post\" action=\"/scans/\">\
+    <button type=\"submit\">Run the scans</button></form>";
+
+pub(super) async fn scans_page(State(room): S, headers: HeaderMap) -> Response {
+    if room.door.session(&headers, room.secure()).is_none() {
+        return Redirect::to("/").into_response();
+    }
+    page("Host scans", &format!("{SCANS_INTRO}{SCANS_FORM}")).into_response()
+}
+
+pub(super) async fn scans_run(State(room): S, headers: HeaderMap) -> Response {
+    let Some(sess) = room.door.session(&headers, room.secure()) else {
+        return refused(StatusCode::FORBIDDEN, "Sign in first.");
+    };
+    let r = room.clone();
+    let actor = sess.name.clone();
+    let cards =
+        match tokio::task::spawn_blocking(move || super::scan::all(&r.store, &r.key, &actor)).await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return refused(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("The scans stopped: {e}"),
+                );
+            }
+        };
+    let mut o = String::from(SCANS_INTRO);
+    o.push_str(&scan_cards(&cards));
+    o.push_str(SCANS_FORM);
+    page("Host scans", &o).into_response()
+}
+
+/// The scans as cards (D005): a heading, the state in words beside an
+/// icon, then what was read.
+fn scan_cards(cards: &[super::scan::Card]) -> String {
+    use super::scan::Health;
+    let mut o = String::new();
+    for (kind, heading) in [
+        ("smart", "Disks"),
+        ("fs", "Filesystems"),
+        ("integrity", "The room's files"),
+    ] {
+        let _ = write!(o, "<h2>{heading}</h2><ul class=\"cards\" role=\"list\">");
+        for (i, c) in cards.iter().filter(|c| c.kind == kind).enumerate() {
+            let (class, ic) = match c.health {
+                Health::Good => ("ok", "on"),
+                Health::Warning => ("warn", "eye"),
+                Health::Failing => ("bad", "off"),
+                Health::Unavailable => ("", "pause"),
+            };
+            let _ = write!(
+                o,
+                "<li class=\"card\" aria-labelledby=\"s-{kind}-{i}\"><h3 id=\"s-{kind}-{i}\">{}</h3>\
+                 <p class=\"state {class}\">{}{}</p>",
+                esc(&c.title),
+                icon(ic),
+                c.health.label()
+            );
+            if !c.note.is_empty() {
+                let _ = write!(o, "<p>{}</p>", esc(&c.note));
+            }
+            if !c.rows.is_empty() {
+                o.push_str("<dl class=\"kv\">");
+                for (k, v) in &c.rows {
+                    let _ = write!(o, "<dt>{}</dt><dd>{}</dd>", esc(k), esc(v));
+                }
+                o.push_str("</dl>");
+            }
+            o.push_str("</li>");
+        }
+        o.push_str("</ul>");
+    }
+    o
+}
