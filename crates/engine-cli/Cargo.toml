@@ -133,7 +133,7 @@ sha2.workspace = true
 # peers (X25519, the audited dalek crate), their configs as a QR code
 # (already in the tree through engine-auth), and a listener bound to the
 # WireGuard interface (`SO_BINDTODEVICE`; already in the tree through tokio).
-x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"], optional = true }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"], optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 socket2 = { version = "0.6", features = ["all"], optional = true }
 # WireGuard writes its keys in standard base64 (already in the tree).
