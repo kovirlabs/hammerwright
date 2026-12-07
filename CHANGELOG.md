@@ -47,11 +47,17 @@ change are in [DECISIONS.md](DECISIONS.md).
     <site>` prints the SQL for both; `engine migrate` grants the request
     role its tables; `engine doctor` lists any extra right the request
     login has.
-  - **Many sites on one host,** kept apart: a Unix user per site, the
-    other sites' folders and secrets hidden by the systemd units, other
-    users' processes hidden, no login able to open another site's database,
-    and a `hammerwright-migrate@` unit that alone holds the owner login
-    (docs: "Many sites on one host").
+  - **Many sites on one host,** kept apart: the other sites' folders and
+    secrets hidden by the systemd units, other users' processes hidden, no
+    login able to open another site's database, the database URL and site
+    key passed as systemd credentials (`LoadCredential=`, read from
+    `$CREDENTIALS_DIRECTORY`) so no process environment holds them, a
+    `hammerwright-migrate@` unit that alone holds the owner login, and a
+    Unix user per site as the kernel's backstop (docs: "Many sites on one
+    host").
+  - **Shared-user drop-in** (`deploy/systemd/shared-user.conf`) for hosts
+    that upgrade without making a user per site; `engine doctor` warns
+    while sites share a user and says what that exposes.
   - **OpenAPI:** `GET /api/v1/openapi.json`, made from the same table as
     the API's routes.
 - Internationalisation (docs: "Languages"):
@@ -578,6 +584,17 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- **Upgrading a many-site host (breaking):** the systemd units read
+  `ENGINE_DATABASE_URL`, `ENGINE_DATABASE_OWNER_URL` and
+  `ENGINE_SECRET_KEY` from credential files in
+  `/etc/hammerwright/sites/<site>/` (`database-url`, `database-owner-url`,
+  `secret-key`), not from the environment files; move them there before
+  starting the new units (docs: "Upgrading a host from before v0.9"). A
+  host may keep one Unix user for every site with `shared-user.conf`; the
+  cost is that one site's engine can then see, signal and read the others'
+  processes, files and credentials, so a flaw that runs commands in one
+  site reaches them all. Outside systemd the environment variables still
+  work.
 - The engine's pages (the admin, sign-in, account) show times in the
   reader's language and time zone with the zone named (`Nov 30, 2026,
   10:00 AM UTC`), where they showed `2026-11-30 10:00 UTC`.

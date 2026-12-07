@@ -17,13 +17,23 @@ After=hammerwright-site@%i.socket network-online.target postgresql.service
 Type=simple
 # One system user per site (`useradd --system --user-group --no-create-home
 # --shell /usr/sbin/nologin hammerwright-<site>`; the site folder belongs to
-# it): a site's process can't read another's files, signal it or read its
-# environment (/proc/<pid>/environ holds its database URL and site key).
-# Site names up to 19 characters (user names stop at 32).
+# it). This is the kernel's backstop, not the isolation model (DECISIONS.md,
+# "Many sites on one host"; D001): with it, a site's process can't see,
+# signal or trace another site's process, nor read its credentials.
+# Site names up to 19 characters (user names stop at 32). A host upgrading
+# from one shared user may keep it with the drop-in shared-user.conf, at the
+# cost written there.
 User=hammerwright-%i
 Group=hammerwright-%i
 WorkingDirectory=/srv/hammerwright/%i
-# The site's secrets (ENGINE_DATABASE_URL, ENGINE_SECRET_KEY, SMTP, ...).
+# The database URL and the site key are systemd credentials, not
+# environment: files in $CREDENTIALS_DIRECTORY that only this unit's user
+# can read, so /proc/<pid>/environ never holds them. The sources are root's
+# (folder 0700, files 0600), read by systemd before the switch to the site's
+# user. A missing file stops the unit from starting.
+LoadCredential=database-url:/etc/hammerwright/sites/%i/database-url
+LoadCredential=secret-key:/etc/hammerwright/sites/%i/secret-key
+# Settings that are not credentials (ENGINE_SMTP_URL, ...).
 EnvironmentFile=/etc/hammerwright/sites/%i.env
 Environment=ENGINE_SITE_ID=%i
 ExecStart=/usr/local/bin/engine serve --site /srv/hammerwright/%i
@@ -42,8 +52,8 @@ ProtectHome=yes
 ReadWritePaths=/srv/hammerwright/%i
 # The other sites' folders and every site's secrets are not even visible:
 # an empty /srv/hammerwright with this site's folder bound into it, and no
-# /etc/hammerwright/sites (the environment file is read by systemd before
-# the switch to the site's user, so it can be root's, mode 0600).
+# /etc/hammerwright/sites (the credentials and the environment file are read
+# by systemd before the switch to the site's user, so they can be root's).
 TemporaryFileSystem=/srv/hammerwright:ro
 BindPaths=/srv/hammerwright/%i
 InaccessiblePaths=-/etc/hammerwright/sites

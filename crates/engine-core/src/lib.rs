@@ -43,6 +43,7 @@ pub mod precompress;
 pub mod redirects;
 pub mod resources;
 pub mod routes;
+pub mod secret;
 pub mod securitytxt;
 pub mod seo;
 pub mod serve;

@@ -396,10 +396,10 @@ the others at every layer:
 | What | How it is kept apart |
 | --- | --- |
 | Process and memory | an engine per site: its own page cache, rate limits, flags, credentials and compartments; a crash or a stuck feature stays in that site |
-| Unix user | `hammerwright-<site>` (`useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog`), owning `/srv/hammerwright/<site>`; other users' processes are hidden (`ProtectProc=invisible`), so one site can't read another's environment |
+| Unix user | `hammerwright-<site>` (`useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog`), owning `/srv/hammerwright/<site>`; other users' processes are hidden (`ProtectProc=invisible`), so one site can't see, signal or trace another. This is the kernel's backstop, not the isolation model: the lines above and below keep sites apart whatever the user. A host may keep one shared user instead, at a cost (see [below](#without-a-user-per-site)) |
 | Files | the unit shows the site only its own folder (`TemporaryFileSystem=/srv/hammerwright:ro` plus `BindPaths=/srv/hammerwright/%i`); the control socket and form spool are in that folder |
 | Database | a database per site with two logins, `<site>_owner` for migrations and `<site>_app` for requests (rows only); `CONNECT` is revoked from `PUBLIC`, so no site's login can open another site's database (see [databases](/docs/databases/#two-logins-owner-and-request-role)) |
-| Secrets | `/etc/hammerwright/sites/<site>.env`, root's, mode 0600, read by systemd before it switches user and hidden from every engine (`InaccessiblePaths`); a different `ENGINE_SECRET_KEY` per site, which seals that site's [credentials](/docs/operations/#credentials) and TOTP secrets in its own database |
+| Secrets | the database URL and the site key are systemd credentials (`LoadCredential=`), files in `/etc/hammerwright/sites/<site>/`, root's, folder 0700 and files 0600, read by systemd before it switches user and hidden from every engine (`InaccessiblePaths`). The engine reads them from `$CREDENTIALS_DIRECTORY`, readable by the site's user only, so they are never in its environment (`/proc/<pid>/environ`). Settings that are not secrets stay in `/etc/hammerwright/sites/<site>.env`. A different site key per site, which seals that site's [credentials](/docs/operations/#credentials) and TOTP secrets in its own database |
 | Media and pages in a bucket | a bucket (or `prefix`) and an access key per site, in that site's credentials |
 | CDN | a `key_prefix` per site when sites share a zone |
 
@@ -409,9 +409,13 @@ Set up a site:
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog
 install -d -o hammerwright-blog -g hammerwright-blog -m 0750 /srv/hammerwright/blog
 engine migrate roles --name blog | sudo -u postgres psql -v ON_ERROR_STOP=1
-# set the two passwords, then:
-install -m 0600 /dev/null /etc/hammerwright/sites/blog.env        # ENGINE_DATABASE_URL (blog_app), ENGINE_SECRET_KEY, ...
-install -m 0600 /dev/null /etc/hammerwright/sites/blog.owner.env  # ENGINE_DATABASE_OWNER_URL (blog_owner)
+# set the two passwords, then (umask 077: root's files, nobody else's):
+install -d -m 0700 /etc/hammerwright/sites/blog
+( umask 077; cd /etc/hammerwright/sites/blog
+  printf %s 'postgres://blog_app:...@127.0.0.1/blog' > database-url
+  printf %s 'postgres://blog_owner:...@127.0.0.1/blog' > database-owner-url  # the migrate unit only
+  openssl rand -base64 48 > secret-key )
+install -m 0600 /dev/null /etc/hammerwright/sites/blog.env  # settings: ENGINE_SMTP_URL, ...
 systemctl start hammerwright-migrate@blog.service
 systemctl enable --now hammerwright-site@blog.socket
 ```
@@ -419,6 +423,50 @@ systemctl enable --now hammerwright-site@blog.socket
 At every upgrade, run `hammerwright-migrate@<site>.service` before the
 sites start again. Give each site's socket its own port (a drop-in for
 `hammerwright-site@<site>.socket`) and Caddy a block per site name.
+
+Outside systemd (development, a container, the checks) the engine still
+reads `ENGINE_DATABASE_URL`, `ENGINE_DATABASE_OWNER_URL` and
+`ENGINE_SECRET_KEY` from its environment; a credential of the same purpose
+(`database-url`, `database-owner-url`, `secret-key`) wins when both are set.
+
+### Upgrading a host from before v0.9
+
+The units no longer read secrets from the environment file. On each site,
+before starting it on the new units:
+
+1. Move `ENGINE_DATABASE_URL`, `ENGINE_SECRET_KEY` and (from
+   `<site>.owner.env`) `ENGINE_DATABASE_OWNER_URL` into the three files
+   above, without the `NAME=` part, then delete those lines and the
+   `.owner.env` file. A missing credential file stops the unit from
+   starting, with the file's name in `journalctl -u`.
+2. Either create the site's user and hand it the folder
+   (`useradd ... hammerwright-blog`, `chown -R hammerwright-blog:hammerwright-blog
+   /srv/hammerwright/blog`), or keep the shared user for now, as below.
+
+### Without a user per site
+
+A host that ran every site as the one user `hammerwright` can keep doing
+so: install the drop-in `deploy/systemd/shared-user.conf` for both
+templates (the file says how). Everything else stays: each site still sees
+only its own folder, none of `/etc/hammerwright/sites`, only its own
+database (`CONNECT` is revoked from `PUBLIC`), and its secrets as
+credentials, not environment.
+
+What it costs: `ProtectProc=invisible` hides only *other users'*
+processes. With one user, each site's engine can see the others' processes
+and, being the same user, signal them, read their memory, and reach their
+files and credentials (database URL, site key) through `/proc/<pid>/root`
+and `/run/credentials`. Nothing in the engine does that, but a flaw that
+lets one site's code run commands would reach every site's database and
+site key. `engine doctor` warns while sites share a user (it looks at who
+owns the folders in `/srv/hammerwright`).
+
+The per-site user is the kernel's backstop, not Hammerwright's isolation
+model (DECISIONS.md, "Many sites on one host"): the runtime keeps sites
+apart, and later releases move to shared, sandboxed workers where a site
+holds scoped handles, never a database URL or key. To move to a user per
+site, create the users, `chown` each folder, delete the drop-in and run
+`systemctl daemon-reload`.
 
 ## Start on demand
 

@@ -45,7 +45,77 @@ pub fn run(site: &Path) -> Result<()> {
     if let Some(i) = &i18n {
         print!("{}", i18n_report(i));
     }
+    #[cfg(unix)]
+    print!(
+        "{}",
+        shared_user_report(Path::new(SITES_ROOT), Path::new("/etc/passwd"))
+    );
     Ok(())
+}
+
+/// Where a many-site host keeps its sites (`deploy/systemd`).
+#[cfg(unix)]
+const SITES_ROOT: &str = "/srv/hammerwright";
+
+/// Sites of a many-site host that share a Unix user (the owner of their
+/// folders), with what that exposes. Empty when there is no such host or
+/// every site has its own user. Process-per-site mode only (D006): shared
+/// workers, when they come, isolate in the runtime and are not checked here.
+#[cfg(unix)]
+pub(crate) fn shared_user_report(root: &Path, passwd: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return String::new();
+    };
+    let mut by_uid: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+    for e in entries.flatten() {
+        // A site folder is one with a site.toml; not following links.
+        let p = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir())
+            && p.join("site.toml").is_file()
+            && let Ok(m) = e.metadata()
+        {
+            by_uid
+                .entry(m.uid())
+                .or_default()
+                .push(e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    let names = std::fs::read_to_string(passwd).unwrap_or_default();
+    let user = |uid: u32| {
+        names
+            .lines()
+            .find_map(|l| {
+                let mut f = l.split(':');
+                let name = f.next()?;
+                (f.nth(1)?.parse::<u32>().ok()? == uid).then(|| name.to_string())
+            })
+            .unwrap_or_else(|| format!("uid {uid}"))
+    };
+    let mut out = String::new();
+    for (uid, mut sites) in by_uid.into_iter().filter(|(_, s)| s.len() > 1) {
+        sites.sort();
+        if out.is_empty() {
+            out.push_str("\nHost (DECISIONS.md, \"Many sites on one host\")\n");
+        }
+        out.push_str(&format!(
+            "  WARNING     {} sites share the Unix user {}: {}\n",
+            sites.len(),
+            user(uid),
+            sites.join(", ")
+        ));
+    }
+    if !out.is_empty() {
+        out.push_str(
+            "              each one's engine can see the others' processes and, as the same \
+             user,\n              signal them, read their memory, files and credentials \
+             (database URL, site key)\n              through /proc/<pid>/root and \
+             /run/credentials: one site's flaw reaches them all.\n              Give each \
+             site its own user: docs/content/docs/deployment.md, \"Without a user per \
+             site\"\n",
+        );
+    }
+    out
 }
 
 /// The site's languages and their catalogues: how each language's URLs
@@ -337,7 +407,11 @@ fn database(site: &Path) -> String {
     feature = "realtime"
 ))]
 fn owner_url_set(site: &Path) -> bool {
-    std::env::var(engine_db::config::OWNER_URL_ENV).is_ok_and(|v| !v.trim().is_empty())
+    engine_core::secret::read(
+        engine_core::secret::DATABASE_OWNER_URL,
+        engine_db::config::OWNER_URL_ENV,
+    )
+    .is_ok_and(|v| v.is_some())
         || engine_core::builder::load_config(site)
             .ok()
             .and_then(|(c, _)| c.database)
@@ -532,6 +606,40 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sites_sharing_a_user_are_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("srv");
+        for s in ["blog", "shop"] {
+            std::fs::create_dir_all(root.join(s)).unwrap();
+            std::fs::write(root.join(s).join("site.toml"), "").unwrap();
+        }
+        // Not a site: no site.toml.
+        std::fs::create_dir_all(root.join("lost+found")).unwrap();
+        let uid = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&root).unwrap().uid()
+        };
+        let passwd = dir.path().join("passwd");
+        std::fs::write(
+            &passwd,
+            format!("root:x:0:0::/root:/bin/sh\nhammerwright:x:{uid}:{uid}::/:/usr/sbin/nologin\n"),
+        )
+        .unwrap();
+        let text = shared_user_report(&root, &passwd);
+        assert!(
+            text.contains("2 sites share the Unix user hammerwright: blog, shop"),
+            "{text}"
+        );
+        assert!(text.contains("/run/credentials"), "{text}");
+        assert!(text.contains("Without a user per site"), "{text}");
+        // One site per user (here: one site), or no host at all: nothing.
+        std::fs::remove_dir_all(root.join("shop")).unwrap();
+        assert_eq!(shared_user_report(&root, &passwd), "");
+        assert_eq!(shared_user_report(&dir.path().join("none"), &passwd), "");
+    }
     use engine_core::resources::Resources;
 
     #[test]

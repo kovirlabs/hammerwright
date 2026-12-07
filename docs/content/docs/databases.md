@@ -64,8 +64,8 @@ sudo -u postgres psql -c '\password blog_owner' -c '\password blog_app'
 
 Then put `ENGINE_DATABASE_URL=postgres://blog_app:...@host/blog` in the
 site's environment, `ENGINE_DATABASE_OWNER_URL=postgres://blog_owner:...@host/blog`
-where only migrations see it (on a many-site host,
-`/etc/hammerwright/sites/blog.owner.env`, read by
+where only migrations see it (on a many-site host, the credential
+`/etc/hammerwright/sites/blog/database-owner-url`, read by
 `hammerwright-migrate@blog.service` only), and run `engine migrate`. After
 the migrations it grants the request role its rows, on every table now
 and (through default privileges) on every table the owner makes later.

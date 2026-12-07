@@ -6,7 +6,8 @@
 //! database, so a copy of the database (a backup, a dump, an SQL injection)
 //! does not give away anyone's second factor.
 //!
-//! The key comes from the environment, `ENGINE_SECRET_KEY` (at least 32
+//! The key comes from the systemd credential `secret-key` or the
+//! environment, `ENGINE_SECRET_KEY` (at least 32
 //! characters, e.g. `openssl rand -base64 48`), or from a file named by
 //! `[auth] secret_key_file` (a Docker or systemd secret). The text is turned
 //! into the cipher key with HMAC-SHA256 under a fixed label, so any long
@@ -69,12 +70,10 @@ impl SiteKey {
         out
     }
 
-    /// `ENGINE_SECRET_KEY`, else the file `[auth] secret_key_file`, else
-    /// `None`.
+    /// The `secret-key` systemd credential, else `ENGINE_SECRET_KEY`, else
+    /// the file `[auth] secret_key_file`, else `None`.
     pub fn load(file: Option<&str>) -> Result<Option<Self>> {
-        if let Ok(v) = std::env::var(KEY_ENV)
-            && !v.trim().is_empty()
-        {
+        if let Some(v) = engine_core::secret::read(engine_core::secret::SECRET_KEY, KEY_ENV)? {
             return Self::from_text(&v).map(Some).context(KEY_ENV);
         }
         if let Some(path) = file {

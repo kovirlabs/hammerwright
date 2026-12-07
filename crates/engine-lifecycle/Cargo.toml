@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 engine-db.workspace = true
+# The site key from a systemd credential (engine_core::secret).
+engine-core.workspace = true
 anyhow.workspace = true
 # The site key (sitekey.rs): TOTP secrets and credentials, encrypted at rest.
 base64 = "0.22"

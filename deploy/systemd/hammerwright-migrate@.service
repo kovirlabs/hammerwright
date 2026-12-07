@@ -1,8 +1,11 @@
 # Apply the migrations of site %i as its owner login, once, at an upgrade:
 #   systemctl start hammerwright-migrate@blog.service
-# The owner's URL (ENGINE_DATABASE_OWNER_URL) is only in
-# /etc/hammerwright/sites/%i.owner.env, which the site's engine never reads:
-# a request runs as <site>_app, which may read and write rows and no more.
+# The owner's URL is only in /etc/hammerwright/sites/%i/database-owner-url,
+# a credential of this unit alone, which the site's engine never reads: a
+# request runs as <site>_app, which may read and write rows and no more.
+# The URLs and the site key are credentials, never environment (see
+# hammerwright-site@.service); the user is the site's, or the shared one with
+# the drop-in shared-user.conf.
 # See docs/content/docs/databases.md, "Two logins".
 [Unit]
 Description=Migrate the database of Hammerwright site %i
@@ -13,8 +16,10 @@ Type=oneshot
 User=hammerwright-%i
 Group=hammerwright-%i
 WorkingDirectory=/srv/hammerwright/%i
+LoadCredential=database-url:/etc/hammerwright/sites/%i/database-url
+LoadCredential=database-owner-url:/etc/hammerwright/sites/%i/database-owner-url
+LoadCredential=secret-key:/etc/hammerwright/sites/%i/secret-key
 EnvironmentFile=/etc/hammerwright/sites/%i.env
-EnvironmentFile=/etc/hammerwright/sites/%i.owner.env
 Environment=ENGINE_SITE_ID=%i
 ExecStart=/usr/local/bin/engine migrate --site /srv/hammerwright/%i
 

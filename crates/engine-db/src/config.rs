@@ -6,13 +6,15 @@
 //! max_connections = 5   # optional: sized from the machine when unset
 //! ```
 //!
-//! `ENGINE_DATABASE_URL` overrides `url`, so passwords can stay out of the
-//! site folder; `ENGINE_DATABASE_MAX_CONNECTIONS` overrides
+//! `ENGINE_DATABASE_URL` (or the systemd credential `database-url`, which
+//! keeps it out of the process environment: [`engine_core::secret`])
+//! overrides `url`, so passwords can stay out of the site folder; `ENGINE_DATABASE_MAX_CONNECTIONS` overrides
 //! `max_connections`. Unset, the pool has
 //! `engine_core::limits::db_connections` connections (CPUs + 4, 4 to 32).
 //!
 //! Migrations may run as a login of their own, the schema's owner:
-//! `ENGINE_DATABASE_OWNER_URL` (or `[database] owner_url`). Only `engine
+//! `ENGINE_DATABASE_OWNER_URL` or the credential `database-owner-url` (or
+//! `[database] owner_url`). Only `engine
 //! migrate` reads it ([`DbConfig::owner_from_site`]); the server, jobs and
 //! other commands use `url`, a role that may read and write rows and no
 //! more (see [`crate::roles`]).
@@ -66,7 +68,8 @@ impl DbConfig {
     /// Read `[database]` plus the environment. `Ok(None)` when neither names
     /// a database.
     pub fn from_site(section: Option<&toml::Table>) -> Result<Option<Self>> {
-        let mut cfg = Self::from_parts(section, std::env::var(URL_ENV).ok())?;
+        let url = engine_core::secret::read(engine_core::secret::DATABASE_URL, URL_ENV)?;
+        let mut cfg = Self::from_parts(section, url)?;
         if let (Some(c), Ok(v)) = (cfg.as_mut(), std::env::var(MAX_ENV)) {
             c.max_connections = v
                 .trim()
@@ -92,10 +95,9 @@ impl DbConfig {
                 .map_err(|e| anyhow::anyhow!("[database]: {e}"))?,
             None => Section::default(),
         };
-        let owner = std::env::var(OWNER_URL_ENV)
-            .ok()
-            .filter(|u| !u.trim().is_empty())
-            .or(s.owner_url);
+        let owner =
+            engine_core::secret::read(engine_core::secret::DATABASE_OWNER_URL, OWNER_URL_ENV)?
+                .or(s.owner_url);
         if let Some(url) = owner {
             cfg.url = url;
             cfg.check_url()?;

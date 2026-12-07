@@ -5968,27 +5968,64 @@ Roadmap (e), planning answer R26a: requests run as a role with rows only.
   schema); row-level security now (it filters by organisation, which
   arrives in (f); `NOBYPASSRLS` keeps the request role ready for it).
 
-### Many sites on one host (v0.9, 2026-12-02)
+### Many sites on one host (v0.9, 2026-12-02; reworked 2026-12-07 for D001)
 - **What existed:** one engine process per site (systemd template units,
   `host.toml` per-site settings, socket activation, a sleeping PostgreSQL
   per site), each with its own database, folder and environment file.
   Flags, credentials, caches, rate limits and compartments live in that
   process, so they were already per site.
+- **The model (owner, D001; D006):** isolation lives in the runtime, and
+  the kernel is the backstop. Per-site Unix users are not the isolation
+  model: they are an optional, transitional backstop that applies only in
+  today's process-per-site mode, and become optional hardening once
+  shared workers ship.
 - **Gaps closed:** every site ran as the same Unix user, so a site's
   process could read another's folder and its `/proc/<pid>/environ` (the
   database URL and site key), and PostgreSQL's default `CONNECT` for
-  `PUBLIC` let any site's login open any other site's database. Now:
-  a user per site (`hammerwright-%i`), `TemporaryFileSystem` +
-  `BindPaths` showing only the site's own folder, `InaccessiblePaths` on
-  `/etc/hammerwright/sites`, `ProtectProc=invisible`, `CONNECT` revoked
-  from `PUBLIC`, and the owner login only in `hammerwright-migrate@`
-  (its own environment file). A test reads the units and checks each.
-- **Rejected:** one process serving many sites by host name (one site's
-  crash, leak or stuck feature would reach the others; the compartments
-  isolate features within a site, not tenants); `DynamicUser=` (a new uid
-  at each start, which can't own a persistent site folder outside
-  `StateDirectory`); `ProcSubset=pid` (hides `/proc/meminfo`, which the
-  engine reads to size its limits).
+  `PUBLIC` let any site's login open any other site's database. Now,
+  whatever the user: `TemporaryFileSystem` + `BindPaths` showing only the
+  site's own folder, `InaccessiblePaths` on `/etc/hammerwright/sites`,
+  `CONNECT` revoked from `PUBLIC`, the owner login only in
+  `hammerwright-migrate@`, and the database URLs and site key passed as
+  systemd credentials (`LoadCredential=` from
+  `/etc/hammerwright/sites/<site>/`), read through
+  `engine_core::secret` from `$CREDENTIALS_DIRECTORY` (a tmpfs only the
+  unit's user can read), so no process environment carries them. The
+  environment variables stay as the fallback outside systemd (one reader;
+  a credential wins). As the backstop: a user per site
+  (`hammerwright-%i`, the shipped default for new hosts) with
+  `ProtectProc=invisible`. A test reads the units and checks each, with
+  and without the drop-in.
+- **Shared-user variant:** `deploy/systemd/shared-user.conf`, a drop-in
+  that sets `User=`/`Group=hammerwright` and nothing else, so an upgrading
+  host is not forced to make users. Cost, written in the drop-in, the docs
+  and `engine doctor`'s warning (sites in `/srv/hammerwright` whose folders
+  share an owner): same-user processes are visible to each other, so one
+  site's engine can signal another, read its memory and reach its files
+  and credentials through `/proc/<pid>/root` and `/run/credentials`. The
+  runtime's separation still holds; the kernel's backstop is gone.
+- **Credentials, not a sealed file or a socket:** `LoadCredential=` is
+  plain systemd (no key to manage, unlike `LoadCredentialEncrypted=`), the
+  files are root's and never visible inside the units, and the engine
+  reads them once at start. `std::env::remove_var` was not an option:
+  `/proc/<pid>/environ` shows the environment the process started with.
+  A missing credential file fails the unit at start, which is wanted.
+- **Direction, not built yet (D001):** a few shared worker processes
+  serving many sites, sandboxed by the kernel (seccomp, systemd
+  sandboxing, cgroup limits), where a site's code never holds a database
+  URL or key, only scoped handles the engine resolves per request, with
+  PostgreSQL row-level security (or a schema per tenant) as the second
+  lock behind the engine's own scoping, and the tiered runtime router
+  above that. This replaces the earlier rejection of "one process serving
+  many sites": the objection (one site's crash, leak or stuck feature
+  reaching the others) is answered by the runtime's per-tenant limits and
+  the sandbox, not by a process per site. `engine doctor`'s shared-user
+  warning is for process-per-site mode only (D006).
+- **Rejected:** `DynamicUser=` (a new uid at each start, which can't own a
+  persistent site folder outside `StateDirectory`); `ProcSubset=pid`
+  (hides `/proc/meminfo`, which the engine reads to size its limits);
+  forcing per-site users on upgrading hosts (D001: the user is a
+  backstop, not the model).
 
 ### OpenAPI from the route table (v0.9, 2026-12-02)
 - `engine_api::openapi::ENDPOINTS` lists each method and path with its

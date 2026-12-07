@@ -960,6 +960,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chacha20poly1305",
+ "engine-core",
  "engine-db",
  "getrandom 0.2.17",
  "hmac 0.12.1",
