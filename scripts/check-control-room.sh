@@ -108,6 +108,10 @@ CONTROL_ORIGIN="http://localhost:$CPORT"
 "$ENGINE" control-room --state "$ROOM_STATE" init --origin "$CONTROL_ORIGIN" \
   --endpoint localhost:51820 --interface lo --address 127.0.0.1/24 --port "$CPORT" >/dev/null
 "$ENGINE" control-room --state "$ROOM_STATE" site add "$SITE_NAME" "$SITE" >/dev/null
+# The operator, before the room starts (it reads its store at start).
+SETUP_LINK=$("$ENGINE" control-room --state "$ROOM_STATE" operator add operator |
+  grep -o "$CONTROL_ORIGIN/setup/[^[:space:]]*" | head -1)
+[ -n "$SETUP_LINK" ] || { echo "FAIL: no setup link for the operator" >&2; exit 1; }
 
 echo "== engine serve on 127.0.0.1:$APORT (CPU $ECPU), the control room on 127.0.0.1:$CPORT"
 taskset -c "$ECPU" "$ENGINE" serve --site "$SITE" --port "$APORT" --no-workers \
@@ -126,7 +130,7 @@ grep -q "LOOPBACK DOOR" "$WORK/room.log" || { cat "$WORK/room.log"; echo "FAIL: 
 # (fault-injection debug builds only) through the room's setup link and
 # signs the door's and the levers' challenges with it, as a phone would.
 OPERATOR_KEY="$WORK/operator-passkey.json"
-export ENGINE SITE SITE_NAME ROOM_STATE OPERATOR_KEY CONTROL_ORIGIN
+export ENGINE SITE SITE_NAME ROOM_STATE OPERATOR_KEY CONTROL_ORIGIN SETUP_LINK
 export PUBLIC="http://127.0.0.1:$APORT" CONTROL="http://127.0.0.1:$CPORT"
 export SIGN_IN_BUDGET_S="${HAMMERWRIGHT_CONTROL_SIGN_IN_S:-5}"
 python3 scripts/control/acceptance.py enrol || { tail -40 "$WORK/room.log"; exit 1; }

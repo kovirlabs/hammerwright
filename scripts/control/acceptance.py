@@ -5,7 +5,7 @@ running `engine serve` and the control room (`engine control-room serve`,
 the capsule) on its loopback door. Standard library only.
 
   enrol    the operator registers a software passkey through the setup
-           link `engine control-room operator add` printed (the room's own
+           link `engine control-room operator add` printed (SETUP_LINK) (the room's own
            store, never the site's).
   flood    while the public site is flooded past capacity (wrk through
            relay.py, so the flood comes from 127.0.0.3, an address of its
@@ -213,11 +213,7 @@ def timed(label, budget, f):
 
 
 def enrol():
-    code, out = room("operator", "add", "operator")
-    check(code == 0, f"operator add: {out}")
-    link = re.search(r"(https?://\S+/setup/\S+)", out)
-    check(link, f"no setup link: {out}")
-    token = link.group(1).rsplit("/", 1)[1]
+    token = ENV["SETUP_LINK"].rsplit("/", 1)[1]  # from `engine control-room operator add`
     b = Browser(CONTROL)
     s, _, body = b.get(f"/setup/{token}")
     check(s == 200, f"setup page: {s}")
