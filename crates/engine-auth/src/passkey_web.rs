@@ -249,6 +249,9 @@ async fn passkeys_post(
     if !csrf_ok(&s, &headers, &form) {
         return forbidden_csrf(&web.ui);
     }
+    if let Some(r) = credential_recheck(&s, form.get("action"), "/account/passkeys/") {
+        return r;
+    }
     let r = match form.get("action") {
         Some("add") => {
             let added = web
@@ -292,6 +295,24 @@ async fn passkeys_post(
             None => server_error(&web, e.into_anyhow()),
         },
     }
+}
+
+/// An account's own credentials (another passkey, removing one, a new
+/// recovery code set) change only after a credential check within
+/// [`crate::recheck::CHANGE_MINUTES`], like role and security changes: a
+/// session left open must not let its taker add their own passkey and
+/// codes. The first passkey of an account without one needs no check
+/// (its sign-in is the only check it has). `Some` is the way to the
+/// re-check, back to `next`.
+fn credential_recheck(s: &crate::Session, action: Option<&str>, next: &str) -> Option<Response> {
+    let changes = matches!(action, Some("add" | "remove" | "codes"));
+    let first = action == Some("add") && s.user.passkeys == 0;
+    (changes && !first && !s.checked_within(crate::recheck::CHANGE_MINUTES)).then(|| {
+        see_other(&format!(
+            "/account/recheck/?next={}",
+            engine_core::web::url_encode(next)
+        ))
+    })
 }
 
 /// A new recovery code set, shown once, with the form that confirms it
@@ -395,6 +416,9 @@ async fn backup_post(
         return forbidden_csrf(&web.ui);
     }
     let next = backup_next(form.get("next"));
+    if let Some(r) = credential_recheck(&s, form.get("action"), &next) {
+        return r;
+    }
     match form.get("action") {
         Some("add") => {
             let added = web
