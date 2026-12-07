@@ -322,7 +322,31 @@ it alone.
   general-root group.
 - **https.** Browsers only offer passkeys on https, so the room serves
   its origin's certificate (`--tls-cert`, `--tls-key`); the name must
-  resolve to the room's WireGuard address.
+  resolve to the room's WireGuard address. The host's Caddy obtains and
+  renews it by DNS-01 without serving the name; point the room at the
+  files in Caddy's store (it only reads them). A renewed certificate is
+  picked up without a restart: the room watches both files' folders, and
+  `systemctl reload hammerwright-control-room` (SIGHUP) reads them at
+  once. A pair that does not load (a key that is not the certificate's)
+  is refused, the old one keeps serving, and the room's log and alert
+  say so.
+- **Devices take effect at once.** `peer add` and `peer remove` write
+  the door's side to `hwcr0.conf` in the state folder (the record of
+  truth) and set the kernel's WireGuard device to match it through
+  netlink: a revoked device is gone before the command returns, and the
+  devices that stay keep their sessions. Run them as root (or as the
+  room's user, which has `CAP_NET_ADMIN`). When the interface is not up
+  the record is still written, and the room applies it when it starts.
+- **Host scans.** "Host scans" on the room's home page reads each
+  disk's SMART health (through `smartctl --json`, when smartmontools is
+  installed; otherwise it says SMART is not available), each disk
+  filesystem's space and inodes, ext4's own error count and the errors
+  the kernel logged about it since boot, and checks the engine binary
+  (the running image and the file on disk) and the room's unit against
+  a manifest signed with the room's key. `engine control-room manifest`
+  writes it (`install` does); run it again after upgrading the binary.
+  Every run is in the room's audit log; `engine control-room scan`
+  prints the same from a shell.
 
 ```sh
 engine control-room init --origin https://control.example.org:8443 \
@@ -330,7 +354,7 @@ engine control-room init --origin https://control.example.org:8443 \
     --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key
 wg-quick up /var/lib/hammerwright/control-room/hwcr0.conf
 engine control-room site add blog /srv/blog
-engine control-room install                # as root: the user, its groups, the sudo list
+engine control-room install                # as root: the user, its groups, the sudo list, the manifest
 engine control-room operator add ana      # prints a setup link
 engine control-room peer add "ana's phone" # a WireGuard config and QR code
 engine control-room serve                  # or the systemd unit
@@ -339,7 +363,10 @@ engine control-room break-glass            # from a shell on the host
 
 The unit `deploy/systemd/hammerwright-control-room.service` runs it
 as `hammerwright-control` with a watchdog, `Restart=always`,
-`OOMScoreAdjust=-1000` and `CAP_NET_ADMIN` for WireGuard. Run
+`OOMScoreAdjust=-1000`, `CAP_NET_ADMIN` for WireGuard and `CAP_SYSLOG`
+for the kernel log the filesystem scan reads. The sudo list holds one
+read-only `smartctl` line per disk; after adding a disk, run `install`
+again. Run
 `site add` and `site remove` as root: they keep the room's group
 membership and sudo list current, then restart the room so it picks up
 a new group. A site folder must let its group in (0750 or wider for the

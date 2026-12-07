@@ -205,6 +205,17 @@ impl HostKey {
         m.finalize().into_bytes().into()
     }
 
+    /// A MAC of `data` for one purpose, as hex (the room's file
+    /// manifest); check with [`HostKey::verify`].
+    pub fn sign(&self, purpose: &str, data: &[u8]) -> String {
+        hex(&self.mac(&[b"sign", purpose.as_bytes(), data]))
+    }
+
+    /// Whether `mac` is [`HostKey::sign`]'s for `data` (constant time).
+    pub fn verify(&self, purpose: &str, data: &[u8], mac: &str) -> bool {
+        same(&self.sign(purpose, data), mac)
+    }
+
     /// Whether `given` is this credential (constant time).
     pub fn matches(&self, given: &str) -> bool {
         same(&hex(&self.0), given.trim())

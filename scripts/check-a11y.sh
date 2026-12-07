@@ -102,8 +102,9 @@ if echo "$SITES" | awk '{print $3}' | grep -q '^db'; then check_pg_ready; fi
 # link); then signed in as an operator who registered a passkey through
 # the setup link (Chromium's virtual authenticator), and again through a
 # break-glass link: home, the site's panel, a lever's preview (passkey
-# re-check or confirmation code), a refused apply and a restoring lever's
-# answer. The panel must be the panel (compartment rows).
+# re-check or confirmation code), a refused apply, a restoring lever's
+# answer and the host scans' cards. The panel must be the panel
+# (compartment rows).
 control_room() {
   state="$2/control-room"
   C="http://localhost:$CPORT"
@@ -118,12 +119,13 @@ control_room() {
   printf '/\n%s\n/break-glass/x\n' "${OSETUP#"$C"}" > "$2/room-out.txt"
   node "$TOOLS/axe-check.mjs" --base "$C" --paths "$2/room-out.txt" \
     --save "$2/admin-html/control-room/out" || return 1
-  printf '/\n/site/%s/\n' "$1" > "$2/room-paths.txt"
+  printf '/\n/site/%s/\n/scans/\n' "$1" > "$2/room-paths.txt"
   printf '%s\n' \
     "/lever/ /site/$1/ site=$1&lever=mode&mode=files-only&go=preview 200" \
     "/lever/ /site/$1/ site=$1&lever=block&net=192.0.2.0/24&go=preview 200" \
     "/lever/ /site/$1/ site=$1&lever=mode&mode=files-only&go=apply 403" \
     "/lever/ /site/$1/ site=$1&lever=mode&mode=normal&go=apply 200" \
+    "/scans/ /scans/ go=run 200" \
     > "$2/room-posts.txt"
   node "$TOOLS/axe-check.mjs" --base "$C" --paths "$2/room-paths.txt" --posts "$2/room-posts.txt" \
     --control-setup "$OSETUP" --control-panel "/site/$1/" \

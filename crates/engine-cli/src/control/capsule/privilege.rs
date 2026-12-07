@@ -32,6 +32,9 @@ const VISUDO: &str = "/usr/sbin/visudo";
 const USERADD: &str = "/usr/sbin/useradd";
 const GPASSWD: &str = "/usr/bin/gpasswd";
 const NOLOGIN: &str = "/usr/sbin/nologin";
+/// smartmontools' reader; the room's SMART scan needs root for the
+/// disk's pass-through commands.
+pub const SMARTCTL: &str = "/usr/sbin/smartctl";
 
 /// Every command the room may run as root. This is the one list: the
 /// drop-in, the doctor's check and [`run`] all come from it; a new lever
@@ -42,6 +45,9 @@ pub enum Privileged {
     StartSite(String),
     /// Restart a site's server.
     RestartSite(String),
+    /// Read one disk's SMART health, attributes and identity as JSON
+    /// (`/dev/<name>`, a whole disk from /sys/block; read-only).
+    Smart(String),
 }
 
 impl Privileged {
@@ -59,6 +65,18 @@ impl Privileged {
         let (verb, site) = match self {
             Privileged::StartSite(s) => ("start", s),
             Privileged::RestartSite(s) => ("restart", s),
+            Privileged::Smart(disk) => {
+                return [
+                    SMARTCTL,
+                    "--json=c",
+                    "-H",
+                    "-A",
+                    "-i",
+                    &format!("/dev/{disk}"),
+                ]
+                .map(String::from)
+                .to_vec();
+            }
         };
         vec![
             SYSTEMCTL.to_string(),
@@ -73,7 +91,7 @@ impl Privileged {
 }
 
 /// The drop-in for these sites, as the installer writes it.
-pub fn sudoers<S: AsRef<str>>(sites: &[S]) -> String {
+pub fn sudoers<S: AsRef<str>, D: AsRef<str>>(sites: &[S], disks: &[D]) -> String {
     let mut t = String::from(
         "# Written by `engine control-room install` (DECISIONS.md, D022).\n\
          # The control room's exact privileged commands; `engine doctor`\n\
@@ -85,7 +103,36 @@ pub fn sudoers<S: AsRef<str>>(sites: &[S]) -> String {
             t.push('\n');
         }
     }
+    for d in disks {
+        t.push_str(&Privileged::Smart(d.as_ref().to_string()).rule());
+        t.push('\n');
+    }
     t
+}
+
+/// A name a disk may have in /sys/block and in the drop-in: letters and
+/// digits only (`sda`, `nvme0n1`, `vda`), nothing sudoers reads.
+pub fn disk_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// This host's whole disks: /sys/block entries backed by a device
+/// (no loop, ram, zram, device-mapper or md), in name order.
+pub fn disks() -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir("/sys/block")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("device").exists())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| disk_name_ok(n))
+        .collect();
+    out.sort();
+    out
 }
 
 /// The lines of a sudoers file that say something (`#include` is a
@@ -97,8 +144,14 @@ fn rules(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Whether `line` is one of the room's own rules for some site.
+/// Whether `line` is one of the room's own rules for some site or disk.
 fn permitted(line: &str) -> bool {
+    if let Some(disk) = line.rsplit_once(" /dev/").map(|(_, d)| d)
+        && disk_name_ok(disk)
+        && Privileged::Smart(disk.to_string()).rule() == line
+    {
+        return true;
+    }
     let name = line
         .rsplit_once("hammerwright-site@")
         .and_then(|(_, r)| r.strip_suffix(".service"))
@@ -112,12 +165,16 @@ fn permitted(line: &str) -> bool {
 
 /// What is wrong with a drop-in: every rule beyond the room's list, and,
 /// when the room's sites are known, every rule of the list it lacks.
-pub fn check_sudoers<S: AsRef<str>>(text: &str, sites: Option<&[S]>) -> Vec<String> {
+pub fn check_sudoers<S: AsRef<str>, D: AsRef<str>>(
+    text: &str,
+    sites: Option<&[S]>,
+    disks: &[D],
+) -> Vec<String> {
     let have = rules(text);
     let mut out = Vec::new();
     match sites {
         Some(sites) => {
-            let want = sudoers(sites);
+            let want = sudoers(sites, disks);
             let want = rules(&want);
             for l in &have {
                 if !want.contains(l) {
@@ -343,7 +400,7 @@ pub fn sites_changed(
 fn write_sudoers(sites: &[SiteEntry]) -> Result<()> {
     use std::io::Write as _;
     let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
-    let text = sudoers(&names);
+    let text = sudoers(&names, &disks());
     let tmp = Path::new("/etc/sudoers.d/.hammerwright-control.new");
     {
         let mut o = std::fs::OpenOptions::new();
@@ -394,7 +451,14 @@ pub fn hand_over(state: &Path) -> Result<()> {
 /// (no entry, no call) and again with its outcome. Blocking: call it from
 /// `spawn_blocking`.
 pub fn run(store: &Store, actor: &str, cmd: &Privileged) -> Result<String> {
-    run_with(store, actor, SUDO, &["-n", "--"], cmd)
+    run_with(store, actor, SUDO, &["-n", "--"], cmd, |c| c == 0).map(|(said, _)| said)
+}
+
+/// [`run`] for a reader whose exit status is a bit mask: `ok` says which
+/// statuses mean it ran (smartctl sets bits for what it found); its
+/// standard output comes back.
+pub fn read(store: &Store, actor: &str, cmd: &Privileged, ok: fn(i32) -> bool) -> Result<Vec<u8>> {
+    run_with(store, actor, SUDO, &["-n", "--"], cmd, ok).map(|(_, out)| out)
 }
 
 fn run_with(
@@ -403,7 +467,8 @@ fn run_with(
     program: &str,
     pre: &[&str],
     cmd: &Privileged,
-) -> Result<String> {
+    ok: fn(i32) -> bool,
+) -> Result<(String, Vec<u8>)> {
     let line = cmd.argv().join(" ");
     store
         .audit(actor, "privileged", &line)
@@ -414,9 +479,9 @@ fn run_with(
         .stdin(Stdio::null())
         .output()
         .with_context(|| format!("running {program}"));
-    let (ok, said) = match &out {
+    let (good, said) = match &out {
         Ok(o) => (
-            o.status.success(),
+            o.status.code().is_some_and(ok),
             format!(
                 "{}: {}",
                 o.status,
@@ -428,17 +493,17 @@ fn run_with(
     let said: String = said.chars().take(300).collect();
     store.audit_or_alert(
         actor,
-        if ok {
+        if good {
             "privileged done"
         } else {
             "privileged failed"
         },
         &format!("{line}: {said}"),
     );
-    if !ok {
+    if !good {
         bail!("{line}: {said}");
     }
-    Ok(said)
+    Ok((said, out.map(|o| o.stdout).unwrap_or_default()))
 }
 
 /// `engine doctor`'s lines for the room's host user, or nothing when the
@@ -465,7 +530,7 @@ pub fn doctor_report(state: &Path) -> String {
             let sites = super::CapsuleConfig::load(state)
                 .ok()
                 .map(|c| c.sites.into_iter().map(|s| s.name).collect::<Vec<_>>());
-            for w in check_sudoers(&text, sites.as_deref()) {
+            for w in check_sudoers(&text, sites.as_deref(), &disks()) {
                 warn(w);
             }
         }
@@ -488,21 +553,33 @@ mod tests {
 
     #[test]
     fn the_drop_in_is_the_list_and_nothing_else() {
-        let t = sudoers(&["blog", "shop"]);
-        assert_eq!(rules(&t).len(), 4);
+        let t = sudoers(&["blog", "shop"], &["sda", "nvme0n1"]);
+        assert_eq!(rules(&t).len(), 6);
+        assert!(t.contains(
+            "hammerwright-control ALL=(root) NOPASSWD: /usr/sbin/smartctl --json=c -H -A -i /dev/nvme0n1\n"
+        ));
         assert!(t.contains(
             "hammerwright-control ALL=(root) NOPASSWD: /usr/bin/systemctl start hammerwright-site@blog.service\n"
         ));
-        assert!(check_sudoers(&t, Some(&["blog", "shop"])).is_empty());
-        assert!(check_sudoers(&t, None::<&[&str]>).is_empty());
+        assert!(check_sudoers(&t, Some(&["blog", "shop"]), &["sda", "nvme0n1"]).is_empty());
+        assert!(check_sudoers(&t, None::<&[&str]>, &[""; 0]).is_empty());
         // A removed site's rules left behind, a site's rule missing.
-        assert_eq!(check_sudoers(&t, Some(&["blog"])).len(), 2);
-        assert_eq!(check_sudoers(&t, Some(&["blog", "shop", "wiki"])).len(), 2);
+        let disks = ["sda", "nvme0n1"];
+        assert_eq!(check_sudoers(&t, Some(&["blog"]), &disks).len(), 2);
+        assert_eq!(
+            check_sudoers(&t, Some(&["blog", "shop", "wiki"]), &disks).len(),
+            2
+        );
+        // A disk gone from the host, one added.
+        assert_eq!(
+            check_sudoers(&t, Some(&["blog", "shop"]), &["sda", "sdb"]).len(),
+            2
+        );
     }
 
     #[test]
     fn the_doctor_flags_a_widened_drop_in() {
-        let base = sudoers(&["blog"]);
+        let base = sudoers(&["blog"], &["sda"]);
         for wider in [
             "hammerwright-control ALL=(ALL) NOPASSWD: ALL",
             "hammerwright-control ALL=(root) NOPASSWD: /usr/bin/systemctl start hammerwright-site@*.service",
@@ -510,11 +587,15 @@ mod tests {
             "hammerwright-control ALL=(root) NOPASSWD: /usr/bin/systemctl stop hammerwright-site@blog.service",
             "#includedir /etc/elsewhere",
             "Defaults:hammerwright-control !authenticate",
+            "hammerwright-control ALL=(root) NOPASSWD: /usr/sbin/smartctl",
+            "hammerwright-control ALL=(root) NOPASSWD: /usr/sbin/smartctl --json=c -H -A -i /dev/sd*",
+            "hammerwright-control ALL=(root) NOPASSWD: /usr/sbin/smartctl -s off /dev/sda",
+            "hammerwright-control ALL=(root) NOPASSWD: /usr/sbin/smartctl --json=c -H -A -i /dev/../etc",
         ] {
             let t = format!("{base}{wider}\n");
             for w in [
-                check_sudoers(&t, Some(&["blog"])),
-                check_sudoers(&t, None::<&[&str]>),
+                check_sudoers(&t, Some(&["blog"]), &["sda"]),
+                check_sudoers(&t, None::<&[&str]>, &[""; 0]),
             ] {
                 assert_eq!(w.len(), 1, "{wider}: {w:?}");
                 assert!(w[0].contains("wider"), "{w:?}");
@@ -541,8 +622,8 @@ mod tests {
         let state = d.path().join("room");
         let s = Store::open(&state).unwrap();
         let c = Privileged::StartSite("blog".into());
-        run_with(&s, "ana", "/bin/sh", &["-c", "exit 0"], &c).unwrap();
-        assert!(run_with(&s, "ana", "/bin/sh", &["-c", "exit 3"], &c).is_err());
+        run_with(&s, "ana", "/bin/sh", &["-c", "exit 0"], &c, |c| c == 0).unwrap();
+        assert!(run_with(&s, "ana", "/bin/sh", &["-c", "exit 3"], &c, |c| c == 0).is_err());
         let log = std::fs::read_to_string(state.join("audit.jsonl")).unwrap();
         let actions: Vec<String> = log
             .lines()

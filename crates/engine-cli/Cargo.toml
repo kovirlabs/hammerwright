@@ -34,7 +34,7 @@ publish = ["content", "dep:engine-publish", "engine-core/publish"]
 request = ["engine-core/request", "dep:blake2"]
 auth = ["db-postgres", "dep:engine-auth", "engine-core/auth", "request", "engine-mail?/auth"]
 roles = ["auth", "engine-auth/roles", "engine-core/roles", "engine-admin?/roles", "engine-api?/roles"]
-admin = ["auth", "content", "dep:engine-admin", "engine-core/admin", "dep:x25519-dalek", "dep:qrcode", "dep:socket2", "dep:base64", "dep:tokio-rustls"]
+admin = ["auth", "content", "dep:engine-admin", "engine-core/admin", "dep:x25519-dalek", "dep:qrcode", "dep:socket2", "dep:base64", "dep:tokio-rustls", "dep:rustix"]
 workflow = ["admin", "engine-admin/workflow", "engine-core/workflow"]
 # With `admin` too, the admin gets its forms screens (`engine-admin?/forms`
 # only applies when the admin is compiled in).
@@ -141,6 +141,9 @@ base64 = { version = "0.22", optional = true }
 # TLS on the door: browsers offer passkeys on https only (already in the
 # tree through reqwest, with ring).
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+# The control room's filesystem scan: statvfs without unsafe code
+# (already in the tree, with the same features, through tempfile).
+rustix = { version = "1", default-features = false, features = ["std", "fs"], optional = true }
 # The ETag of a page rendered per request: BLAKE2b, a cryptographic hash a
 # few times faster than SHA-256 on CPUs without SHA instructions (already
 # in the tree through argon2; DECISIONS.md, "Contrib set and SEO").
@@ -158,6 +161,9 @@ tower = { version = "0.5", default-features = false, features = ["util"], option
 
 [dev-dependencies]
 tempfile.workspace = true
+# Test-only certificates for the door's TLS handshake and reload tests
+# (ring, not the default aws-lc-rs; never in a release build).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # The software passkey the end-to-end tests sign in with.
 engine-auth = { workspace = true, features = ["softkey"] }
 # Driving routers without a socket in unit tests (dev tools' access gate).

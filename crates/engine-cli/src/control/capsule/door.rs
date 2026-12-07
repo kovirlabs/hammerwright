@@ -14,9 +14,14 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::crypto::CryptoProvider;
+use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
+use tokio_rustls::rustls::sign::CertifiedKey;
 
 use super::store::{Peer, Store};
 use crate::control::key::{self, now_unix};
@@ -167,26 +172,160 @@ pub fn bind(addr: SocketAddr, iface: &str) -> Result<std::net::TcpListener> {
     Ok(s.into())
 }
 
-/// The door's TLS settings, when its origin is https.
-pub fn tls(cfg: &DoorConfig) -> Result<Option<std::sync::Arc<tokio_rustls::rustls::ServerConfig>>> {
-    use tokio_rustls::rustls::pki_types::pem::PemObject as _;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+/// The door's TLS settings, when its origin is https, with the
+/// certificate they serve (reloaded on renewal, [`CertStore::watch`]).
+pub fn tls(cfg: &DoorConfig) -> Result<Option<(Arc<ServerConfig>, Arc<CertStore>)>> {
     let (Some(cert), Some(key)) = (&cfg.tls_cert, &cfg.tls_key) else {
         return Ok(None);
     };
-    let chain = CertificateDer::pem_file_iter(cert)
-        .and_then(|i| i.collect::<Result<Vec<_>, _>>())
-        .with_context(|| format!("reading {}", cert.display()))?;
-    let k =
-        PrivateKeyDer::from_pem_file(key).with_context(|| format!("reading {}", key.display()))?;
-    let provider = std::sync::Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    let mut c = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider)
+    let certs = Arc::new(CertStore::load(cert, key)?);
+    let mut c = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
-        .with_single_cert(chain, k)
-        .context("the door's certificate and key")?;
+        .with_cert_resolver(certs.clone());
     c.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Some(std::sync::Arc::new(c)))
+    Ok(Some((Arc::new(c), certs)))
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
+}
+
+/// The door's certificate and key, read from files the room does not
+/// write (Caddy's store, D021) and swapped in whole when they change:
+/// handshakes in flight keep the pair they started with, new ones get
+/// the new pair, and no connection is dropped.
+#[derive(Debug)]
+pub struct CertStore {
+    cert: PathBuf,
+    key: PathBuf,
+    current: RwLock<(Arc<CertifiedKey>, [u8; 32])>,
+}
+
+impl CertStore {
+    pub fn load(cert: &Path, key: &Path) -> Result<CertStore> {
+        let (ck, sum) = read_pair(cert, key)?;
+        Ok(CertStore {
+            cert: cert.to_path_buf(),
+            key: key.to_path_buf(),
+            current: RwLock::new((Arc::new(ck), sum)),
+        })
+    }
+
+    /// Read the files again: `Ok(true)` when a new pair is now served,
+    /// `Ok(false)` when they are unchanged. A pair that fails to read or
+    /// does not match leaves the old one serving.
+    pub fn reload(&self) -> Result<bool> {
+        let (ck, sum) = read_pair(&self.cert, &self.key)?;
+        let mut cur = self.current.write().unwrap_or_else(|p| p.into_inner());
+        if cur.1 == sum {
+            return Ok(false);
+        }
+        *cur = (Arc::new(ck), sum);
+        Ok(true)
+    }
+
+    /// The served certificate's DER (tests and the log).
+    pub fn served(&self) -> Vec<u8> {
+        let cur = self.current.read().unwrap_or_else(|p| p.into_inner());
+        cur.0.cert.first().map(|c| c.to_vec()).unwrap_or_default()
+    }
+
+    /// Reload on renewal without a restart: when either file's folder
+    /// changes (inotify; Caddy writes beside and renames) and on SIGHUP.
+    /// Events are gathered for a second, so a pair written one file at a
+    /// time is read once both are there. `said` hears each outcome (the
+    /// room's audit log). An error means the folder watch did not start;
+    /// SIGHUP still works.
+    pub fn watch(self: Arc<Self>, said: impl Fn(Result<bool>) + Send + 'static) -> Result<()> {
+        use notify::{RecursiveMode, Watcher as _};
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+        let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .context("SIGHUP handler")?;
+        let ftx = tx.clone();
+        let watcher = (|| -> Result<notify::RecommendedWatcher> {
+            let mut w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+                if ev.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+                    // Full means a reload is already due: nothing is lost.
+                    let _ = ftx.try_send(());
+                }
+            })
+            .context("watching the door's certificate")?;
+            let mut dirs: Vec<&Path> = [&self.cert, &self.key]
+                .iter()
+                .filter_map(|p| p.parent())
+                .collect();
+            dirs.dedup();
+            for d in dirs {
+                w.watch(d, RecursiveMode::NonRecursive)
+                    .with_context(|| format!("watching {}", d.display()))?;
+            }
+            Ok(w)
+        })();
+        let (watcher, failed) = match watcher {
+            Ok(w) => (Some(w), None),
+            Err(e) => (None, Some(e)),
+        };
+        tokio::spawn(async move {
+            tokio::spawn(async move {
+                while hup.recv().await.is_some() {
+                    let _ = tx.try_send(());
+                }
+            });
+            let _watcher = watcher;
+            while rx.recv().await.is_some() {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                while rx.try_recv().is_ok() {}
+                let me = self.clone();
+                let r = tokio::task::spawn_blocking(move || me.reload())
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                said(r);
+            }
+        });
+        // SIGHUP works either way; the caller says the watch did not start.
+        match failed {
+            Some(e) => Err(e.context("SIGHUP (systemctl reload) still reloads it")),
+            None => Ok(()),
+        }
+    }
+}
+
+impl ResolvesServerCert for CertStore {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(
+            self.current
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .0
+                .clone(),
+        )
+    }
+}
+
+/// A certificate chain and its key, checked to match, and a digest of
+/// both files' bytes (what tells a renewal from a touch).
+fn read_pair(cert: &Path, key: &Path) -> Result<(CertifiedKey, [u8; 32])> {
+    use sha2::Digest as _;
+    use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let cb = std::fs::read(cert).with_context(|| format!("reading {}", cert.display()))?;
+    let kb = std::fs::read(key).with_context(|| format!("reading {}", key.display()))?;
+    let chain = CertificateDer::pem_slice_iter(&cb)
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("reading {}", cert.display()))?;
+    if chain.is_empty() {
+        bail!("{} holds no certificate", cert.display());
+    }
+    let k =
+        PrivateKeyDer::from_pem_slice(&kb).with_context(|| format!("reading {}", key.display()))?;
+    let ck = CertifiedKey::from_der(chain, k, &provider())
+        .context("the door's certificate and key do not match")?;
+    let mut h = sha2::Sha256::new();
+    h.update(&cb);
+    h.update([0]);
+    h.update(&kb);
+    Ok((ck, h.finalize().into()))
 }
 
 /// A TLS listener for `axum::serve`: handshakes run in their own tasks
@@ -200,10 +339,7 @@ pub struct TlsListener {
 }
 
 impl TlsListener {
-    pub fn new(
-        l: tokio::net::TcpListener,
-        tls: std::sync::Arc<tokio_rustls::rustls::ServerConfig>,
-    ) -> Result<Self> {
+    pub fn new(l: tokio::net::TcpListener, tls: Arc<ServerConfig>) -> Result<Self> {
         let addr = l.local_addr()?;
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         let acceptor = tokio_rustls::TlsAcceptor::from(tls);
@@ -383,6 +519,51 @@ pub fn write_interface(store: &Store, cfg: &DoorConfig) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// The record as the kernel takes it (`wg::apply`).
+pub fn device(store: &Store, cfg: &DoorConfig) -> Result<super::wg::Device> {
+    let private = unb64std(&door_key(&store.dir)?).context("the door's key")?;
+    let peers = store.read(|d| {
+        d.peers
+            .iter()
+            .map(|p| {
+                let k = unb64std(&p.public_key)
+                    .with_context(|| format!("the key of device {:?}", p.name))?;
+                let a = p
+                    .address
+                    .parse()
+                    .with_context(|| format!("the address of device {:?}", p.name))?;
+                Ok((k, a))
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    Ok(super::wg::Device {
+        interface: cfg.interface.clone(),
+        private_key: private,
+        port: cfg.wg_port,
+        peers,
+    })
+}
+
+/// Make the kernel's WireGuard device match the record, and say so in
+/// the audit log either way. The record is already written: a failure
+/// here leaves it for the room's next start (which applies it again).
+pub fn apply(store: &Store, cfg: &DoorConfig, actor: &str) -> Result<super::wg::Applied> {
+    let r = device(store, cfg).and_then(|d| super::wg::apply(&d));
+    match &r {
+        Ok(a) => store.audit_or_alert(
+            actor,
+            "wireguard applied",
+            &format!("{}: {a}", cfg.interface),
+        ),
+        Err(e) => store.audit_or_alert(
+            actor,
+            "wireguard not applied",
+            &format!("{}: {e:#}", cfg.interface),
+        ),
+    }
+    r
+}
+
 // ----- QR codes --------------------------------------------------------------------
 
 fn qr(text: &str) -> Result<qrcode::QrCode> {
@@ -522,6 +703,105 @@ mod tests {
         c.tls_key = Some("/nonexistent/key.pem".into());
         c.check().unwrap();
         assert!(tls(&c).is_err(), "a missing certificate stops startup");
+    }
+
+    /// A test-only certificate for `localhost` (rcgen, a dev-dependency).
+    fn test_cert(dir: &Path, tag: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+        let c = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let (cp, kp) = (
+            dir.join(format!("{tag}.crt")),
+            dir.join(format!("{tag}.key")),
+        );
+        std::fs::write(&cp, c.cert.pem()).unwrap();
+        std::fs::write(&kp, c.signing_key.serialize_pem()).unwrap();
+        (cp, kp, c.cert.der().to_vec())
+    }
+
+    /// One handshake with the door, trusting only `der`; the answer to
+    /// `GET /health`.
+    async fn handshake(port: u16, der: &[u8]) -> std::io::Result<String> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+        let mut roots = RootCertStore::empty();
+        roots.add(der.to_vec().into()).unwrap();
+        let cc = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut t = tokio_rustls::TlsConnector::from(Arc::new(cc))
+            .connect(name, tcp)
+            .await?;
+        t.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut out = String::new();
+        t.read_to_string(&mut out).await?;
+        Ok(out)
+    }
+
+    /// The door's TLS: a real handshake on a socket bound to `lo` (the
+    /// device binding a WireGuard door uses), then a renewed certificate
+    /// served without a restart, picked up by the folder watch; a pair
+    /// that does not match is refused and the served one stays.
+    #[tokio::test]
+    async fn the_door_speaks_tls_and_reloads_a_renewed_certificate() {
+        let d = tempfile::tempdir().unwrap();
+        let (cp, kp, first) = test_cert(d.path(), "door");
+        let mut c = cfg();
+        c.origin = "https://localhost".into();
+        c.tls_cert = Some(cp.clone());
+        c.tls_key = Some(kp.clone());
+        let (server, certs) = tls(&c).unwrap().unwrap();
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        certs
+            .clone()
+            .watch(move |r| {
+                let _ = tx.send(r.map_err(|e| e.to_string()));
+            })
+            .unwrap();
+        let l = bind("127.0.0.1:0".parse().unwrap(), "lo").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let l = tokio::net::TcpListener::from_std(l).unwrap();
+        let app = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
+        tokio::spawn(async move {
+            axum::serve(TlsListener::new(l, server).unwrap(), app)
+                .await
+                .unwrap()
+        });
+
+        let r = handshake(port, &first).await.unwrap();
+        assert!(r.starts_with("HTTP/1.1 200") && r.ends_with("ok"), "{r}");
+
+        // Renewal: Caddy writes beside and renames into place.
+        let (np, nk, second) = test_cert(d.path(), "renewed");
+        std::fs::rename(&nk, &kp).unwrap();
+        std::fs::rename(&np, &cp).unwrap();
+        let mut reloaded = false;
+        while let Ok(Some(r)) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), heard.recv()).await
+        {
+            if r == Ok(true) {
+                reloaded = true;
+                break;
+            }
+        }
+        assert!(reloaded, "the watch did not reload the renewed pair");
+        assert_eq!(certs.served(), second);
+        let r = handshake(port, &second).await.unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert!(
+            handshake(port, &first).await.is_err(),
+            "the old certificate is no longer served"
+        );
+
+        // A key that is not the certificate's: refused, the pair stays.
+        let (_, other, _) = test_cert(d.path(), "other");
+        std::fs::copy(&other, &kp).unwrap();
+        assert!(certs.reload().is_err());
+        assert_eq!(certs.served(), second);
+        assert!(handshake(port, &second).await.is_ok());
     }
 
     #[test]

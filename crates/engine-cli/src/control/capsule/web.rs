@@ -186,6 +186,10 @@ pub fn router(room: Arc<Room>) -> Router {
         .route("/approve/", post(super::panel::approve))
         .route("/flag/", post(super::panel::flag))
         .route(
+            "/scans/",
+            get(super::panel::scans_page).post(super::panel::scans_run),
+        )
+        .route(
             "/break-glass/{token}",
             get(break_glass_page).post(break_glass_use),
         )
@@ -262,11 +266,11 @@ label{display:block;width:100%}input,select{font:inherit;min-height:44px;padding
 button,a.go{font:inherit;min-height:44px;min-width:44px;display:inline-flex;gap:.4rem;align-items:center;padding:.25rem .75rem;border:1px solid currentColor;border-radius:.4rem;background:none;color:inherit;text-decoration:none;cursor:pointer}\
 :focus-visible{outline:3px solid #1a5fb4;outline-offset:2px}\
 .i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\
-.state{display:flex;gap:.4rem;align-items:center;font-weight:600}.ok{color:#1d6b2f}.bad{color:#a51d2d}\
+.state{display:flex;gap:.4rem;align-items:center;font-weight:600}.ok{color:#1d6b2f}.bad{color:#a51d2d}.warn{color:#7a4d00}\
 meter{width:100%;height:1rem}figure{margin:.5rem 0}\
 .graph{width:100%;height:4rem;border:1px solid #ccc}.graph polyline{fill:none;stroke:currentColor;stroke-width:1.5;vector-effect:non-scaling-stroke}\
 pre{white-space:pre-wrap;overflow-wrap:anywhere}\
-@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.ok{color:#8ff0a4}.bad{color:#ff9a9a}a{color:#9cc4ff}a:visited{color:#d0b0ff}:focus-visible{outline-color:#9cc4ff}}";
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}.ok{color:#8ff0a4}.bad{color:#ff9a9a}.warn{color:#f9d66b}a{color:#9cc4ff}a:visited{color:#d0b0ff}:focus-visible{outline-color:#9cc4ff}}";
 
 pub(super) fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
@@ -326,6 +330,7 @@ async fn home(State(room): S, headers: HeaderMap) -> Response {
             ""
         }
     );
+    body.push_str("<p><a class=\"go\" href=\"/scans/\">Host scans: disks, filesystems, the room's files</a></p>");
     body.push_str(&super::panel::cards(&room, &s).await);
     page("Control room", &body).into_response()
 }
@@ -713,6 +718,22 @@ mod tests {
         let (st, _, _) = call(&r, "POST", "/login/", "", &[("credential", &cred)]).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
 
+        // Host scans: signed in only, cards for each kind, audited.
+        let (st, _, _) = call(&r, "POST", "/scans/", "", &[]).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (_, html, _) = call(&r, "GET", "/", &c, &[]).await;
+        assert!(html.contains("href=\"/scans/\""));
+        let (st, html, _) = call(&r, "POST", "/scans/", &c, &[]).await;
+        assert_eq!(st, StatusCode::OK);
+        for want in [
+            "<h2>Disks</h2>",
+            "<h2>Filesystems</h2>",
+            "No manifest yet",
+            "Run the scans",
+        ] {
+            assert!(html.contains(want), "{want} in {html}");
+        }
+
         // A site that is stopped: the cutting lever still needs the re-check.
         let site = t.path().join("blog");
         std::fs::create_dir(&site).unwrap();
@@ -742,7 +763,13 @@ mod tests {
         assert!(html.contains("not running"));
 
         let log = std::fs::read_to_string(dir.join("audit.jsonl")).unwrap();
-        for a in ["passkey added", "sign-in", "lever refused", "\"lever\""] {
+        for a in [
+            "passkey added",
+            "sign-in",
+            "\"scan\"",
+            "lever refused",
+            "\"lever\"",
+        ] {
             assert!(log.contains(a), "{a} in {log}");
         }
     }

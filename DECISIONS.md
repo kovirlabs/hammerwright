@@ -6618,8 +6618,9 @@ store of "The control room" above, and keeps everything else there
   RFC 7748's test vector), the next free address, a client config shown once as
   a QR code (terminal or SVG) whose private key is never kept, and the
   door's side written as `<state>/<interface>.conf` for `wg-quick`.
-  Applying peers to the kernel through netlink is left for later: the
-  host already needs `wg-quick` to bring the interface up.
+  Applying peers to the kernel through netlink came in job 170 (see
+  "Host scans, live WireGuard and certificate reload" below); the host
+  still needs `wg-quick` to bring the interface up.
 - **Each site's socket.** The room asks every site's existing control
   socket (`Op::Status`, `Op::Lever`) in parallel with
   `socket::ask_within` (2 s for readings, 30 s for levers), so a stopped
@@ -6641,8 +6642,9 @@ store of "The control room" above, and keeps everything else there
   run in their own tasks with a 10 s limit, so a slow peer never holds
   the accept loop. How the certificate is obtained and renewed for a
   name that resolves to a WireGuard address (DNS-01 through the host's
-  Caddy, or a private CA on the operators' devices) is an owner question;
-  a renewed certificate is picked up on restart.
+  Caddy, or a private CA on the operators' devices) was settled by D021
+  (DNS-01 through Caddy); a renewed certificate is reloaded without a
+  restart since job 170.
 
 #### The room's host user and narrow sudo (D022, 2026-12-07)
 Owner decision D022 (Q26): the room is not root. Code:
@@ -6780,7 +6782,7 @@ interface only, which a CI runner does not have. Code:
   operator who registered a passkey with Chromium's virtual
   authenticator, then through a break-glass link: home, the site's
   panel (which must show its compartment rows), two lever previews, a
-  refused apply (403) and a restoring lever's answer. The saved HTML is
+  refused apply (403), a restoring lever's answer and the host scans' cards (since job 170). The saved HTML is
   TagChecked with the admin's. The break-glass alert must be in the
   room's log.
 - **check-control-room.sh** proves the same two boxes against the room:
@@ -6797,6 +6799,85 @@ interface only, which a CI runner does not have. Code:
   the checks (root or user namespaces on every runner, for no more
   coverage of the pages), and a release-build flag (D026 keeps release
   builds WireGuard-only).
+
+### Host scans, live WireGuard and certificate reload (v0.1.1, 2026-12-07)
+D010 third capsule chunk (job 170), with D021 and D025. Code:
+`control::capsule::{scan, wg, door}`, `privilege::Privileged::Smart`.
+- **The door's certificate reloads itself.** rustls asks a resolver
+  (`door::CertStore`) for the pair on each handshake; the pair is
+  swapped whole under a lock, so a handshake in flight keeps the one it
+  started with and no connection drops. Triggers: an inotify watch on
+  the certificate's and key's folders (the `notify` crate, already in
+  the tree; Caddy writes beside and renames, which a watch on the file
+  itself would lose) and SIGHUP (`ExecReload`). Events are gathered for
+  one second, so a pair written one file at a time is read once. A
+  digest of both files' bytes tells a renewal from a touch. A pair that
+  fails (unreadable, key not the certificate's) is refused and the old
+  one keeps serving, with an audit entry and an alert. Rejected: polling
+  the mtime (wakes the room forever for an event every 60 days), and a
+  restart on renewal (drops operators mid-crisis).
+- **Tests use a generated certificate.** `rcgen` (ring, no aws-lc-rs) is
+  a dev-dependency only. The handshake test binds the door's socket on
+  `lo` with `SO_BINDTODEVICE` (the same call a WireGuard door makes),
+  completes a real TLS handshake, renames a renewed pair into place,
+  waits for the watch, and proves the old certificate is no longer
+  served and a mismatched key is refused.
+- **WireGuard through generic netlink, one path.** `wg::apply` reads the
+  kernel's peers (`WG_CMD_GET_DEVICE`) and sends only the difference
+  (`WG_CMD_SET_DEVICE`): removed peers with `REMOVE_ME`, the record's
+  peers with `REPLACE_ALLOWEDIPS` and their one /32, 32 peers a message.
+  Peers that stay keep their sessions; a full `REPLACE_PEERS` would make
+  every connected device handshake again. No new dependency: the
+  socket is `socket2`'s, the messages are built and parsed by hand
+  (about 150 lines, no unsafe code). `<state>/hwcr0.conf` stays the
+  record of truth: `peer add`/`remove` write it first, then apply; the
+  room applies it again at start, before the door opens, so a device
+  revoked while the room was down is gone before it can knock. A
+  failure (interface down, no `CAP_NET_ADMIN`) keeps the record and is
+  audited (`wireguard not applied`). **Rejected: `wg syncconf` as a
+  fallback.** It uses the same netlink family with the same permission,
+  so it fails exactly when netlink does, and it would be a second code
+  path and a runtime dependency on `wireguard-tools`. The round trip
+  against a real device is the env-gated test
+  `apply_round_trip_in_a_namespace` (needs a WireGuard interface,
+  e.g. in `unshare -rn`); unprivileged user namespaces are off on the
+  factory host, so it ran only up to the kernel's `EPERM` there.
+- **Scans run when asked, never in the background.** The room's idle
+  cost stays nil (D011's reserve). "Host scans" posts to `/scans/`; the
+  work runs in `spawn_blocking`; every run is one `scan` audit entry
+  naming each card's state.
+  - *SMART*: `smartctl --json=c -H -A -i /dev/<disk>` needs root for
+    the pass-through commands, so it is a new `Privileged::Smart`
+    variant (D025): one exact rule per whole disk in /sys/block (names of
+    letters and digits only), rendered into the drop-in by `install`
+    and checked exactly by `engine doctor`; each call is audited by
+    `privilege::read`. Its exit status is a bit mask, so bits 0–1
+    (could not run) fail and the rest grade the card. No smartctl, or a
+    device without SMART (a VM's disk), shows "not available" with the
+    reason. A disk added later needs `install` again (doctor says so).
+  - *Filesystems*: `/proc/self/mounts` (disk filesystems, each device
+    once), `statvfs` through `rustix` (already in the tree; no unsafe
+    code in engine-cli), ext4's `errors_count` in sysfs, and the kernel
+    log's filesystem and block-layer complaints since boot from
+    /dev/kmsg, counted by device. /dev/kmsg is closed when
+    `kernel.dmesg_restrict=1`, so the unit adds `CAP_SYSLOG` to its
+    ambient capabilities (narrower than sudo; D022 prefers capabilities)
+    and keeps `ProtectKernelLogs` off. 85 % space or inodes warns, 95 %
+    fails; a read-only mount or any logged error warns.
+  - *Integrity*: `<state>/manifest.json` lists SHA-256 of the engine
+    binary and the room's unit (and any `--also` files), MACed with the
+    room's host key; `install` writes it, `engine control-room manifest`
+    rewrites it after an upgrade. The scan hashes `/proc/self/exe` (the
+    running image, even if the file was replaced) and each listed file.
+    **Limit:** the key lives with the room, so this catches a binary or
+    unit changed by anything but root or the room's own user, and
+    corruption; it is not a defence against root. A release-signed
+    manifest comes with the images and A/B slots (v0.1.4, item 17).
+- **Not here:** the one-shot recovery boot, debug shell and A/B slots
+  (v0.1.4, item 17); D011's `hammerwright-sites.slice` and the PSI
+  supervisor (next capsule chunk).
+- **Touches the privilege boundary (a new sudo rule and a capability):
+  flagged for the v0.1.1 review gate.**
 
 ### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
 

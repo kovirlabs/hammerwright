@@ -12,9 +12,11 @@
 pub mod door;
 mod panel;
 pub mod privilege;
+pub mod scan;
 pub mod sites;
 pub mod store;
 mod web;
+pub mod wg;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -190,6 +192,13 @@ pub fn serve(state: &Path) -> Result<()> {
         .unwrap_or_else(|p| p.into_inner())
         .door
         .clone();
+    // The record of truth into the kernel before the door opens: a
+    // device revoked while the room was down is gone before it can knock.
+    if door::is_wireguard(&cfg.interface)
+        && let Ok(a) = door::apply(&room.store, &cfg, "host")
+    {
+        eprintln!("control room: WireGuard {} ({a})", cfg.interface);
+    }
     let listener = door::open(&cfg)?;
     let tls = door::tls(&cfg)?;
     let addr = listener.local_addr()?;
@@ -234,7 +243,22 @@ pub fn serve(state: &Path) -> Result<()> {
         };
         let app = web::router(room.clone());
         match tls {
-            Some(t) => {
+            Some((t, certs)) => {
+                let r = room.clone();
+                let watching = certs.watch(move |res| match res {
+                    Ok(true) => r.store.audit_or_alert("host", "certificate reloaded", ""),
+                    Ok(false) => {}
+                    Err(e) => {
+                        let m = format!("the door's renewed certificate was not loaded, the old one stays: {e:#}");
+                        r.store.audit_or_alert("host", "certificate not reloaded", &m);
+                        crate::control::alert(&format!("control room: {m}"));
+                    }
+                });
+                if let Err(e) = watching {
+                    let m = format!("not watching the door's certificate: {e:#}");
+                    room.store.audit_or_alert("host", "certificate watch", &m);
+                    crate::control::alert(&format!("control room: {m}"));
+                }
                 axum::serve(door::TlsListener::new(l, t)?, app)
                     .with_graceful_shutdown(stop)
                     .await?
@@ -246,6 +270,19 @@ pub fn serve(state: &Path) -> Result<()> {
         room.store.audit_or_alert("host", "stop", "");
         Ok(())
     })
+}
+
+/// Apply a device change to the kernel now, from a shell, and say how it
+/// went; the record is written whatever happens here.
+fn apply_door(s: &Store, door: &DoorConfig) {
+    let who = format!("{} (shell)", crate::control::socket::local_user());
+    match door::apply(s, door, &who) {
+        Ok(a) => println!("Applied to {} ({a}).", door.interface),
+        Err(e) => println!(
+            "Not applied to the kernel yet: {e:#}.\nThe record is written ({}); the room applies it when it starts.",
+            s.dir.join(format!("{}.conf", door.interface)).display()
+        ),
+    }
 }
 
 // ----- the command -----------------------------------------------------------------
@@ -299,6 +336,16 @@ pub enum RoomCmd {
     Peer {
         #[command(subcommand)]
         cmd: PeerCmd,
+    },
+    /// Run the live scans (SMART, filesystems, the room's files) and
+    /// print them; the room's page runs the same.
+    Scan,
+    /// Record the engine binary, the room's unit and any `--also` files,
+    /// signed with the room's key, for the integrity scan. `install`
+    /// writes it; run it again after upgrading the binary.
+    Manifest {
+        #[arg(long)]
+        also: Vec<PathBuf>,
     },
     /// A one-time sign-in link, signed here on the host.
     BreakGlass {
@@ -391,6 +438,36 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                 .map(|c| c.sites)
                 .unwrap_or_default();
             privilege::install(state, &sites)?;
+            let n = scan::write_manifest(state, &HostKey::load(state)?, &[])?.len();
+            println!(
+                "Wrote {} ({n} files).",
+                state.join(scan::MANIFEST).display()
+            );
+        }
+        RoomCmd::Scan => {
+            let s = Store::open(state)?;
+            let who = format!("{} (shell)", crate::control::socket::local_user());
+            for c in scan::all(&s, &HostKey::load(state)?, &who) {
+                println!("{} · {}: {}", c.kind, c.title, c.health.label());
+                if !c.note.is_empty() {
+                    println!("  {}", c.note);
+                }
+                for (k, v) in &c.rows {
+                    println!("  {k}: {v}");
+                }
+            }
+        }
+        RoomCmd::Manifest { also } => {
+            let s = Store::open(state)?;
+            let files = scan::write_manifest(state, &HostKey::load(state)?, &also)?;
+            s.audit_or_alert(
+                &format!("{} (shell)", crate::control::socket::local_user()),
+                "manifest written",
+                &format!("{} files", files.len()),
+            );
+            for f in files {
+                println!("{}  {}", f.sha256, f.path.display());
+            }
         }
         RoomCmd::Site { cmd } => {
             let mut c = CapsuleConfig::load(state)?;
@@ -467,12 +544,8 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                         use std::io::Write as _;
                         f.write_all(door::qr_svg(&conf)?.as_bytes())?;
                     }
-                    println!(
-                        "The private key above is shown once and not kept. Apply the door's side with \
-                         `wg syncconf {} <(wg-quick strip {})`.",
-                        c.door.interface,
-                        state.join(format!("{}.conf", c.door.interface)).display()
-                    );
+                    println!("The private key above is shown once and not kept.");
+                    apply_door(&s, &c.door);
                 }
                 PeerCmd::Remove { name } => {
                     door::remove_peer(&s, &c.door, &name)?;
@@ -482,6 +555,7 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                         &name,
                     );
                     println!("Removed {name}.");
+                    apply_door(&s, &c.door);
                 }
                 PeerCmd::List => s.read(|d| {
                     for p in &d.peers {
