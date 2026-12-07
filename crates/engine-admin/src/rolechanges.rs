@@ -111,9 +111,16 @@ pub(crate) async fn approve(
     if let Some(r) = Admin::change_recheck(&s, "/admin/role-requests/") {
         return r;
     }
+    // The roles the approver was shown (the request may have changed since).
+    let shown: Vec<String> = form
+        .0
+        .iter()
+        .filter(|(k, _)| k == "roles")
+        .map(|(_, v)| v.clone())
+        .collect();
     match a
         .auth()
-        .approve_role_change(&s, id, &Admin::actor(&s, &headers))
+        .approve_role_change(&s, id, &shown, &Admin::actor(&s, &headers))
         .await
     {
         Ok(c) => after_request(id, c),

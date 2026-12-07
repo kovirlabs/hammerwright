@@ -368,7 +368,9 @@ async fn contrib_set_and_seo() {
     // editor to the re-check and publishes nothing.
     let db = app.db();
     let age = "UPDATE engine_sessions SET checked_at = now() - interval '13 hours'";
-    engine_cli::engine_db::testing::exec_sql(db, age).await.unwrap();
+    engine_cli::engine_db::testing::exec_sql(db, age)
+        .await
+        .unwrap();
     let due = editor
         .post("/admin/content/article/bulk/")
         .form(&pairs)
@@ -390,7 +392,9 @@ async fn contrib_set_and_seo() {
     .unwrap();
     assert_eq!(published, 0, "nothing published before the re-check");
     let fresh = "UPDATE engine_sessions SET checked_at = now()";
-    engine_cli::engine_db::testing::exec_sql(db, fresh).await.unwrap();
+    engine_cli::engine_db::testing::exec_sql(db, fresh)
+        .await
+        .unwrap();
     let bulk = editor
         .post("/admin/content/article/bulk/")
         .form(&pairs)

@@ -449,12 +449,24 @@ impl Auth {
         &self,
         s: &Session,
         user_id: i64,
+        shown: &[String],
         actor: &engine_lifecycle::Actor,
     ) -> Result<RoleChange, AuthError> {
         if !s.checked_within(CHANGE_MINUTES) {
             return Err(stale());
         }
         let (roles, by) = self.waiting(user_id).await?;
+        // Only the change the approver was shown: the requester may have
+        // replaced the request (one per account) since the page was read.
+        let mut shown = shown.to_vec();
+        shown.sort();
+        shown.dedup();
+        if shown != roles {
+            return Err(AuthError::invalid(
+                "roles",
+                "changed since this page was shown; look at the request again",
+            ));
+        }
         if by == s.user.id || user_id == s.user.id {
             return Err(refuse(
                 "a second administrator, other than the one who asked and the account changed, \

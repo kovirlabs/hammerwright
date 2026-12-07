@@ -14,7 +14,8 @@
 {% else %}
 <form method="post" action="/admin/role-requests/{{ r.user_id }}/approve/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<button type="submit">{{ t("admin-role-approve") }}</button>
+{% for role in r.roles %}<input type="hidden" name="roles" value="{{ role }}">
+{% endfor %}<button type="submit">{{ t("admin-role-approve") }}</button>
 </form>
 {% endif %}
 <form method="post" action="/admin/role-requests/{{ r.user_id }}/cancel/">

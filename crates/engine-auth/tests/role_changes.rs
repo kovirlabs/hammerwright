@@ -180,14 +180,23 @@ async fn role_set_and_privileged_changes() {
     assert_eq!(auth.role_requests().await.unwrap().len(), 1);
     // Not by the one who asked.
     assert!(
-        auth.approve_role_change(&s, dev.id, &actor(&sup))
+        auth.approve_role_change(&s, dev.id, &["developer".into()], &actor(&sup))
             .await
             .is_err()
     );
     // An administrator (not super) may approve a developer change.
     let (_, s_admin) = session(&auth, &ed).await;
+    // Only the change the approver was shown: a request replaced after
+    // the page was read (here: shown none, asked for developer) is not
+    // approved, and stays waiting.
+    let r = auth
+        .approve_role_change(&s_admin, dev.id, &[], &actor(&ed))
+        .await;
+    assert!(matches!(r, Err(AuthError::Invalid(_))), "{r:?}");
+    assert!(roles_of(&auth.user(dev.id).await.unwrap().unwrap()).is_empty());
+    assert_eq!(auth.role_requests().await.unwrap().len(), 1);
     let c = auth
-        .approve_role_change(&s_admin, dev.id, &actor(&ed))
+        .approve_role_change(&s_admin, dev.id, &["developer".into()], &actor(&ed))
         .await
         .unwrap();
     assert_eq!(c, RoleChange::Applied);
@@ -205,7 +214,7 @@ async fn role_set_and_privileged_changes() {
     auth.request_role_change(&s2, sup.id, &["admin".into()])
         .await
         .unwrap();
-    auth.approve_role_change(&s_admin, sup.id, &actor(&ed))
+    auth.approve_role_change(&s_admin, sup.id, &["admin".into()], &actor(&ed))
         .await
         .unwrap_err();
     drop(auth);
