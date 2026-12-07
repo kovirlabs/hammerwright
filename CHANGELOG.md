@@ -510,6 +510,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- The control room's forms work in a browser again: the room sent
+  `Referrer-Policy: no-referrer`, under which a browser posts a form with
+  `Origin: null`, and its same-origin check refused every sign-in, setup
+  and lever form. It now sends `same-origin`. The browser checks
+  (`scripts/check-a11y.sh`, `scripts/check-control-room.sh`) drive the
+  capsule on a loopback door that only fault-injection debug builds have
+  (D026), so they would catch this.
 - Sign-in's `next` and the return pages of forms and the shop share one
   check, `engine_core::routes::safe_path`, for every redirect to a path a
   request names: a path of this site with no backslash, control character

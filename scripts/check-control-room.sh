@@ -1,12 +1,14 @@
 #!/bin/sh
 # The control room's acceptance (spec v0.9, "The control room: the capsule";
-# DECISIONS.md, "The control room (2026-11-30)"): the two boxes, timed.
+# DECISIONS.md, "The control room (2026-11-30)", "The control room as a
+# host process (D010)"): the two boxes, timed, against the capsule.
 #
 #  1. While the public site is flooded past capacity and two compartments
-#     are failing, an operator signs in within five seconds, switches the
-#     site to published-files-only, blocks the flood's source and brings
-#     the compartments back.
-#  2. A break-glass sign-in works with the database stopped.
+#     are failing, an operator signs in to the room within five seconds,
+#     switches the site to published-files-only, blocks the flood's source
+#     and brings the compartments back.
+#  2. A break-glass sign-in works with the database stopped (and the
+#     room's own passkey sign-in does too: its store is not the site's).
 #
 #   scripts/check-control-room.sh
 #
@@ -20,8 +22,12 @@
 # connects to the engine from 127.0.0.3, so the flood has a source address
 # of its own (wrk cannot choose one, and a container on Docker's bridge
 # cannot reach this host where the firewall drops it). The operator and the
-# script's own checks come from 127.0.0.1; the control room has its own
-# listener. Every container is removed afterwards, also on failure. Needs
+# script's own checks come from 127.0.0.1. The control room is its own
+# process (`engine control-room serve`, the capsule, with a state folder
+# of its own) on its loopback door, which exists only in debug builds with
+# `fault-injection` (D026; a real room listens on WireGuard only), and
+# steers the site through its control socket, as on a host. Every
+# container and process is removed afterwards, also on failure. Needs
 # Docker, python3, taskset and at least three CPUs.
 #   HAMMERWRIGHT_PGCONTROL_PORT   the database's port (55497)
 #   HAMMERWRIGHT_CONTROL_SIGN_IN_S  the sign-in budget (5)
@@ -41,8 +47,10 @@ RCPU=0
 WORK="$(mktemp -d)"
 PID=""
 RELAY=""
+ROOM=""
 cleanup() {
   stop_pid "$RELAY"
+  stop_pid "$ROOM"
   stop_pid "$PID"
   docker rm -f "$FLOOD" >/dev/null 2>&1 || true
   docker rm -f -v "$PGNAME" >/dev/null 2>&1 || true
@@ -87,33 +95,41 @@ RPORT=$(free_port 127.0.0.1)
 SITE="$WORK/site"
 cp -r examples/cms-site "$SITE"
 rm -rf "$SITE/public" "$SITE/data"
-printf '\n[control]\nlisten = "127.0.0.1:%s"\n' "$CPORT" >> "$SITE/site.toml"
 export ENGINE_DATABASE_URL="postgres://wrought:wrought@127.0.0.1:${PGPORT}/wrought"
 export ENGINE_SECRET_KEY="control room check key, not a secret, 0123456789abcdef"
 "$ENGINE" migrate --site "$SITE" >/dev/null
 "$ENGINE" content seed --site "$SITE" >/dev/null
 "$ENGINE" build --site "$SITE" >/dev/null
-OPERATOR_EMAIL=operator@example.org
-# Administrators have no password: the operator enrols a software
-# passkey (fault-injection debug builds only) and signs the door's and the
-# levers' challenges with it, as a phone would.
-OPERATOR_KEY="$WORK/operator-passkey.json"
-"$ENGINE" user create --site "$SITE" --email "$OPERATOR_EMAIL" >/dev/null
-"$ENGINE" control --site "$SITE" softkey enrol "$OPERATOR_EMAIL" "$OPERATOR_KEY"
+# The room: its own state folder, the site added by name, its door on
+# 127.0.0.1 with a localhost origin (passkeys need a host name).
+ROOM_STATE="$WORK/control-room"
+SITE_NAME=cms
+CONTROL_ORIGIN="http://localhost:$CPORT"
+"$ENGINE" control-room --state "$ROOM_STATE" init --origin "$CONTROL_ORIGIN" \
+  --endpoint localhost:51820 --interface lo --address 127.0.0.1/24 --port "$CPORT" >/dev/null
+"$ENGINE" control-room --state "$ROOM_STATE" site add "$SITE_NAME" "$SITE" >/dev/null
 
-echo "== engine serve on 127.0.0.1:$APORT (CPU $ECPU), control room on 127.0.0.1:$CPORT"
+echo "== engine serve on 127.0.0.1:$APORT (CPU $ECPU), the control room on 127.0.0.1:$CPORT"
 taskset -c "$ECPU" "$ENGINE" serve --site "$SITE" --port "$APORT" --no-workers \
   >"$WORK/serve.log" 2>&1 &
 PID=$!
+"$ENGINE" control-room --state "$ROOM_STATE" serve >"$WORK/room.log" 2>&1 &
+ROOM=$!
 i=0
-until curl -fs -o /dev/null "http://127.0.0.1:$APORT/about/" && curl -fs -o /dev/null "http://127.0.0.1:$CPORT/admin/control/login/"; do
-  i=$((i + 1)); [ "$i" -le 300 ] || { cat "$WORK/serve.log"; exit 1; }
+until curl -fs -o /dev/null "http://127.0.0.1:$APORT/about/" && curl -fs -o /dev/null "http://127.0.0.1:$CPORT/health"; do
+  i=$((i + 1)); [ "$i" -le 300 ] || { cat "$WORK/serve.log" "$WORK/room.log"; exit 1; }
   sleep 0.1
 done
+grep -q "LOOPBACK DOOR" "$WORK/room.log" || { cat "$WORK/room.log"; echo "FAIL: not the loopback door" >&2; exit 1; }
 
-export ENGINE SITE OPERATOR_EMAIL OPERATOR_KEY
+# Operators have no password: the operator registers a software passkey
+# (fault-injection debug builds only) through the room's setup link and
+# signs the door's and the levers' challenges with it, as a phone would.
+OPERATOR_KEY="$WORK/operator-passkey.json"
+export ENGINE SITE SITE_NAME ROOM_STATE OPERATOR_KEY CONTROL_ORIGIN
 export PUBLIC="http://127.0.0.1:$APORT" CONTROL="http://127.0.0.1:$CPORT"
 export SIGN_IN_BUDGET_S="${HAMMERWRIGHT_CONTROL_SIGN_IN_S:-5}"
+python3 scripts/control/acceptance.py enrol || { tail -40 "$WORK/room.log"; exit 1; }
 
 # The flood: pages rendered per request (a query string), 512 connections,
 # through the relay, from 127.0.0.3.
@@ -123,21 +139,21 @@ docker run -d --name "$FLOOD" --network host --cpuset-cpus "$LCPU" wrought-bench
   -t 2 -c 512 --timeout 10s -d 180s \
   "http://127.0.0.1:$RPORT/articles/flattening-a-plane-sole/?flood=1" >/dev/null
 export FLOOD_SOURCE=127.0.0.3
-python3 scripts/control/acceptance.py flood || { tail -40 "$WORK/serve.log"; exit 1; }
+python3 scripts/control/acceptance.py flood || { tail -40 "$WORK/serve.log"; tail -20 "$WORK/room.log"; exit 1; }
 docker rm -f "$FLOOD" >/dev/null
 stop_pid "$RELAY"
 RELAY=""
 
 docker stop -t 5 "$PGNAME" >/dev/null
-python3 scripts/control/acceptance.py dbdown || { tail -40 "$WORK/serve.log"; exit 1; }
+python3 scripts/control/acceptance.py dbdown || { tail -40 "$WORK/serve.log"; tail -20 "$WORK/room.log"; exit 1; }
 docker start "$PGNAME" >/dev/null
 pg_ready
-python3 scripts/control/acceptance.py replayed || { tail -40 "$WORK/serve.log"; exit 1; }
+python3 scripts/control/acceptance.py replayed || { tail -40 "$WORK/serve.log"; tail -20 "$WORK/room.log"; exit 1; }
 n=$(docker exec -e PGPASSWORD=wrought "$PGNAME" psql -h 127.0.0.1 -U wrought -d wrought -Atc \
   "SELECT count(*) FROM engine_audit WHERE source = 'control' AND note LIKE '%recorded on the host%'")
 echo "  audit entries replayed from the host: $n"
 [ "$n" -ge 2 ] || { echo "FAIL: the host's record is not in the audit log" >&2; exit 1; }
-grep -q "ALERT: control room: break-glass sign-in" "$WORK/serve.log" ||
+grep -q "ALERT: .*break-glass link was used" "$WORK/room.log" ||
   { echo "FAIL: no alert for the break-glass sign-in" >&2; exit 1; }
 grep "^control room: .* took" "$WORK/serve.log" || true
 echo "check-control-room: both acceptance boxes pass"

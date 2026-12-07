@@ -6751,11 +6751,52 @@ with it. Code: `control::view` (site side), `control::capsule::panel`
   choice.
 - **Break-glass with no database** is unchanged: `engine control` on the
   socket with the host key, and offline levers saved for the next start.
-- **Open.** The browser checks (`scripts/check-a11y.sh` control pages,
-  `scripts/check-control-room.sh`) drove the in-site door; the capsule
-  only listens on a WireGuard interface, so they need a way to run the
-  room in a check (an owner question). **Touches auth: flagged for the
-  v0.1.1 review gate.**
+- **Touches auth: flagged for the v0.1.1 review gate.**
+
+### The browser checks reach the capsule on a loopback door (D026) (v0.1.1, 2026-12-07)
+Owner decision D026 (Q31). The browser and acceptance checks drove the
+in-site door, which is gone; the capsule listens on a WireGuard
+interface only, which a CI runner does not have. Code:
+`control::capsule::door` (`LOOPBACK_DOOR`, `loopback`).
+- **The gate is the software passkey's**: `cfg(all(feature =
+  "fault-injection", debug_assertions))`. Only there may `[door]` name
+  `interface = "lo"`, and then only with the address `127.0.0.1` and an
+  `http://localhost` origin; the room logs `LOOPBACK DOOR` at start.
+  Every other build refuses `lo` like any interface that is not
+  WireGuard (`this_build_has_no_loopback_door`; the gated build's test,
+  `the_loopback_door_is_127_0_0_1_only`, proves nothing wider opens).
+  Nothing else changes: passkey sign-in from the room's own store, the
+  `confirm` re-check (or the break-glass code) on cutting levers, the
+  Origin check on every post.
+- **`engine control softkey create FILE ORIGIN`** (same gate) answers
+  the room's `setup` creation options, so the acceptance registers its
+  operator through a real setup link (`engine control-room operator
+  add`), as a phone would; `sign` is unchanged.
+- **check-a11y.sh** builds `app,fault-injection` (one binary for the
+  whole run; the fault hooks are inert unless injected, the pages are
+  the same) and, for every `db+admin` site, runs a room of its own on
+  `localhost:59311` (`HAMMERWRIGHT_A11Y_CONTROL_PORT`): signed out (the
+  sign-in page, a setup page, a break-glass page), then signed in as an
+  operator who registered a passkey with Chromium's virtual
+  authenticator, then through a break-glass link: home, the site's
+  panel (which must show its compartment rows), two lever previews, a
+  refused apply (403) and a restoring lever's answer. The saved HTML is
+  TagChecked with the admin's. The break-glass alert must be in the
+  room's log.
+- **check-control-room.sh** proves the same two boxes against the room:
+  sign-in within 5 s and the three levers under the flood (each opens
+  the site's preview and is re-checked with a fresh passkey), and
+  break-glass with the database stopped (link used once, wrong code
+  refused, a lever with the printed code, the host record replayed, the
+  room's audit log has the sign-in and the lever). One property changed
+  because the thing it tested is gone: the in-site door could not check
+  a passkey with the database down and pointed to break-glass; the
+  room's passkeys are in its own store, so the check now requires a
+  passkey sign-in to *work* with the site's database stopped.
+- **Rejected:** a network namespace with a real WireGuard interface in
+  the checks (root or user namespaces on every runner, for no more
+  coverage of the pages), and a release-build flag (D026 keeps release
+  builds WireGuard-only).
 
 ### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
 

@@ -73,6 +73,10 @@ pub enum SoftkeyCmd {
     /// Register a new software passkey for `email`, kept in `file`
     /// (private key included; 0600).
     Enrol { email: String, file: PathBuf },
+    /// Answer the creation options JSON on standard input (the control
+    /// room's setup link, D026) with a new key kept in `file` for
+    /// `origin`; prints the credential JSON a browser would post.
+    Create { file: PathBuf, origin: String },
     /// Answer the options JSON on standard input with the key in `file`;
     /// prints the credential JSON a browser would post.
     Sign { file: PathBuf },
@@ -116,6 +120,17 @@ fn softkey_cmd(site: &Path, cmd: SoftkeyCmd) -> Result<()> {
                 anyhow::Ok(key)
             })?;
             write(&file, &key, &origin)
+        }
+        SoftkeyCmd::Create { file, origin } => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let options: serde_json::Value =
+                serde_json::from_str(&input).context("options: not JSON")?;
+            let mut key = SoftKey::new();
+            let answer = key.create(&options, &origin);
+            write(&file, &key, &origin)?;
+            println!("{answer}");
+            Ok(())
         }
         SoftkeyCmd::Sign { file } => {
             let saved: serde_json::Value = serde_json::from_slice(
