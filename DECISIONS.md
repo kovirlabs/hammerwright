@@ -6670,7 +6670,8 @@ possible: without `admin_url` nothing changes. Code: `engine_core::door`
   unless the site ships its own in `static/`. `[security] contact`,
   `policy`, `languages`; without a contact it names the engine's GitHub
   private-reporting address with a comment saying so, and `engine check`
-  warns for https sites. `Expires` is the build time plus 180 days, so
+  warns for https sites. `Expires` is midnight UTC of the build day plus
+  180 days (whole days, so same-day builds are byte-identical), so
   every publish renews it. SECURITY.md points at GitHub private
   vulnerability reporting (no email address) and has a safe-harbour
   section.

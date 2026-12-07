@@ -16,8 +16,9 @@
 //! Without a `contact`, the file names the engine's own private reporting
 //! address (GitHub private vulnerability reporting), so a finding in the
 //! engine still reaches someone; `engine doctor` reminds the operator to
-//! add theirs. `Expires` is the build date plus [`EXPIRES_DAYS`]: every
-//! publish renews it.
+//! add theirs. `Expires` is midnight UTC of the build day plus
+//! [`EXPIRES_DAYS`]: every publish renews it, and builds on the same day
+//! write the same bytes.
 
 use serde::{Deserialize, Serialize};
 
@@ -88,9 +89,10 @@ pub fn render(cfg: &Config, base_url: &str, now: jiff::Timestamp) -> String {
     for c in contacts {
         out.push_str(&format!("Contact: {}\n", one_line(c)));
     }
-    let expires = now
-        .checked_add(jiff::SignedDuration::from_hours(EXPIRES_DAYS * 24))
-        .unwrap_or(now);
+    // Whole days (midnight UTC): two builds on the same day write the same
+    // bytes, so a rebuild changes nothing and caches keep their validators.
+    let day = now.as_second() - now.as_second().rem_euclid(86_400);
+    let expires = jiff::Timestamp::from_second(day + EXPIRES_DAYS * 86_400).unwrap_or(now);
     out.push_str(&format!(
         "Expires: {}\n",
         expires.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -121,7 +123,7 @@ mod tests {
     fn default_names_the_engine_contact_and_expires() {
         let t = render(&Config::default(), "https://example.org/", at());
         assert!(t.contains(&format!("Contact: {ENGINE_CONTACT}\n")), "{t}");
-        assert!(t.contains("Expires: 2027-06-04T12:00:00Z\n"), "{t}");
+        assert!(t.contains("Expires: 2027-06-04T00:00:00Z\n"), "{t}");
         assert!(t.contains("Canonical: https://example.org/.well-known/security.txt\n"));
     }
 

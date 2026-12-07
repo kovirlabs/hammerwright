@@ -124,6 +124,13 @@ check_site() {
       (cd "$src" && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$site" && tar -xf -)
       ;;
   esac
+  # A comments form held for moderation (in the copy only), so the admin
+  # crawl reaches the moderation queue (/admin/moderation/, g3).
+  if [ "$kind" = db+admin ] && ! ls "$site"/forms/*.toml >/dev/null 2>&1; then
+    mkdir -p "$site/forms"
+    printf '%s\n' 'title = "Comment"' 'moderation = "all"' '' '[[fields]]' 'name = "comment"' \
+      'label = "Your comment"' 'type = "textarea"' 'required = true' > "$site/forms/comment.toml"
+  fi
   case $kind in
     db*)
       check_db "a11y_$name"
@@ -202,6 +209,8 @@ check_site() {
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/editor-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
+    # The moderation queue (g3), on every site with forms.
+    if ls "$site"/forms/*.toml >/dev/null 2>&1; then echo /admin/moderation/ >> "$site/admin-paths.txt"; fi
     # The control room: its sign-in pages signed out, then its panel
     # through a break-glass link (the admin session does not open it).
     printf '/admin/control/login/\n/admin/control/break-glass/?token=x\n' > "$site/control-paths.txt"
