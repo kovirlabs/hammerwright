@@ -66,10 +66,18 @@ fn ask(port: u16, email: &str) -> (Browser, Resp) {
     (b, r)
 }
 
+/// The sign-in messages to `to`, once there are `n` (other mail, such as
+/// hold notices and new-device alerts, is left out).
 fn sign_in_codes(mail: &Mailpit, to: &str, n: usize) -> Vec<Received> {
-    let mut got = mail.wait_for(to, n, Duration::from_secs(30)).unwrap();
-    got.retain(|m| m.text.contains("/account/email/link/"));
-    got
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut got = mail.wait_for(to, n, Duration::from_secs(30)).unwrap();
+        got.retain(|m| m.text.contains("/account/email/link/"));
+        if got.len() >= n || std::time::Instant::now() > deadline {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 fn scenario(db: &str, mail: &Mailpit) {
@@ -175,7 +183,17 @@ fn scenario(db: &str, mail: &Mailpit) {
     let r = p.login(&ann, PW);
     assert_eq!(r.status, 429, "{}", r.body);
     assert!(r.body.contains("emailed code"), "step up: {}", r.body);
-    let all = mail.wait_for(&ann, 3, Duration::from_secs(30)).unwrap();
+    // The hold notice, among sign-in codes and new-device alerts.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let all = loop {
+        let all = mail.wait_for(&ann, 3, Duration::from_secs(30)).unwrap();
+        if all.iter().any(|m| m.text.contains("account_failures"))
+            || std::time::Instant::now() > deadline
+        {
+            break all;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     let hold = all
         .iter()
         .find(|m| m.text.contains("account_failures"))
@@ -191,7 +209,7 @@ fn scenario(db: &str, mail: &Mailpit) {
         hold.subject
     );
     let (mut c, _) = ask(port, &ann);
-    let got = sign_in_codes(mail, &ann, 4);
+    let got = sign_in_codes(mail, &ann, 3);
     let (_, l3) = got
         .iter()
         .map(code_and_link)

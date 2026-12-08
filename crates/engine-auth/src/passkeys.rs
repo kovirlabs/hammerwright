@@ -248,7 +248,14 @@ impl Auth {
         name: &str,
     ) -> Result<Passkey, AuthError> {
         let cred = self.verify_new_passkey(user, credential).await?;
-        self.store_passkey(user, cred, name).await
+        let key = self.store_passkey(user, cred, name).await?;
+        self.security_alert_logged(
+            user,
+            "passkey_added",
+            serde_json::json!({ "name": key.name }),
+        )
+        .await;
+        Ok(key)
     }
 
     /// `user`'s passkeys, oldest first.
@@ -292,6 +299,8 @@ impl Auth {
             .execute(self.db())
             .await?;
         if n == 1 {
+            self.security_alert_logged(user, "passkey_removed", serde_json::json!({}))
+                .await;
             return Ok(());
         }
         if self
@@ -542,6 +551,10 @@ impl Auth {
                 .await?;
         }
         tx.commit().await?;
+        if let Some(user) = self.user(user_id).await? {
+            self.security_alert_logged(&user, "recovery_codes_new", serde_json::json!({}))
+                .await;
+        }
         Ok(codes)
     }
 

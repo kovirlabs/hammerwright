@@ -241,6 +241,17 @@ impl Auth {
         .await?;
         tx.commit().await?;
         self.policy_cache().0.store(-1, Ordering::Relaxed);
+        if on && !before.on {
+            let by = actor.name.clone().unwrap_or_else(|| "unknown".into());
+            self.raise_alert(crate::alerts::Raise {
+                kind: crate::alerts::kind::PASSWORDS_ON,
+                severity: crate::alerts::Severity::Warning,
+                subject: format!("Passwords were turned on for this site by {by}"),
+                detail: serde_json::json!({ "by": by, "disclosure": DISCLOSURE_VERSION }),
+                key: String::new(),
+            })
+            .await;
+        }
         Ok(())
     }
 }

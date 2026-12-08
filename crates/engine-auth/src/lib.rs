@@ -39,7 +39,9 @@
 
 pub mod access;
 mod accounts;
+pub mod alerts;
 pub mod breached;
+pub mod devices;
 pub mod door;
 pub mod notify;
 #[cfg(feature = "roles")]
@@ -96,6 +98,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0008_recovery_backup", "0008_recovery_backup.sql"));
     v.push(m!("auth/0009_recheck", "0009_recheck.sql"));
     v.push(m!("auth/0010_door", "0010_door.sql"));
+    v.push(m!("auth/0011_notify", "0011_notify.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]

@@ -435,6 +435,15 @@ async fn run_one(
     };
     if let Err(e) = res {
         eprintln!("jobs: recording the result of job {}: {e:#}", job.id);
+    } else if let (Err(msg), Some(hook)) = (&outcome, handlers.dead_hook())
+        && job.attempts >= job.max_attempts
+    {
+        hook(crate::DeadJob {
+            id: job.id,
+            kind: job.kind.clone(),
+            error: msg.clone(),
+        })
+        .await;
     }
     match outcome {
         Ok(()) => Outcome::Done(job.id, job.kind),

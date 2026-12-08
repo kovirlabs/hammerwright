@@ -179,6 +179,11 @@ impl Mailer {
         self.inner.capture.get()
     }
 
+    /// The queue messages go through.
+    pub fn jobs(&self) -> &Jobs {
+        &self.inner.jobs
+    }
+
     pub fn config(&self) -> &MailConfig {
         &self.inner.cfg
     }

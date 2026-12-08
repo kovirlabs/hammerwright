@@ -411,6 +411,32 @@ pub(crate) async fn preference_cookies(web: &Web, user_id: i64) -> Vec<HeaderVal
     }
 }
 
+/// After a full sign-in by `method`: the device cookie to set when this
+/// browser is new to the account (its owner is alerted, [`crate::devices`]).
+pub(crate) async fn device_cookie(
+    auth: &Auth,
+    user: &crate::User,
+    method: &str,
+    client: &Client,
+    headers: &HeaderMap,
+) -> Option<HeaderValue> {
+    let secure = auth.config().cookie_secure;
+    let name = crate::devices::device_cookie_name(secure);
+    let have = engine_core::web::cookie(headers, name);
+    let addr = client.addr.as_ref().map(|a| a.ip);
+    auth.note_device(user, method, have.as_deref(), &client.user_agent, addr)
+        .await
+        .map(|t| {
+            set_cookie(
+                name,
+                &t,
+                crate::devices::DEVICE_DAYS * 86_400,
+                secure,
+                "Lax",
+            )
+        })
+}
+
 pub(crate) fn with_cookies(
     mut r: Response,
     cookies: impl IntoIterator<Item = HeaderValue>,
@@ -431,6 +457,8 @@ pub fn router(web: Web) -> Router {
         .route("/account/register/", get(register_page).post(register_post))
         .route("/account/verify/", get(verify_page))
         .route("/account/profile/", get(profile_page).post(profile_post))
+        .route("/account/not-me/", get(not_me_page).post(not_me_post))
+        .route("/account/notices/", get(notices_page).post(notices_post))
         .route(
             "/account/reset/confirm/",
             get(reset_confirm_page).post(reset_confirm_post),
@@ -538,7 +566,16 @@ async fn login_post(
     };
     match result {
         LoginResult::Ok(user) => {
-            begin_session(&web, &client, &user, explicit_next.is_none(), next).await
+            begin_session(
+                &web,
+                &client,
+                &headers,
+                "password",
+                &user,
+                explicit_next.is_none(),
+                next,
+            )
+            .await
         }
         LoginResult::Invalid => {
             login_form(
@@ -598,6 +635,8 @@ async fn login_post(
 pub(crate) async fn begin_session(
     web: &Web,
     client: &Client,
+    headers: &HeaderMap,
+    method: &str,
     user: &crate::User,
     default_next: bool,
     mut next: String,
@@ -633,6 +672,9 @@ pub(crate) async fn begin_session(
     };
     let mut cookies = vec![web.auth.session_cookie(&token)];
     cookies.extend(preference_cookies(web, user.id).await);
+    if stage == Stage::Full {
+        cookies.extend(device_cookie(&web.auth, user, method, client, headers).await);
+    }
     with_cookies(see_other(&to), cookies)
 }
 
@@ -701,7 +743,9 @@ async fn totp_post(
                 Ok(t) => t,
                 Err(e) => return server_error(&web, e),
             };
-            return with_cookies(see_other(&next), [web.auth.session_cookie(&token)]);
+            let mut cookies = vec![web.auth.session_cookie(&token)];
+            cookies.extend(device_cookie(&web.auth, &user, "totp", &client, &headers).await);
+            return with_cookies(see_other(&next), cookies);
         }
         LoginResult::Invalid | LoginResult::Unverified(_) => "totp-wrong",
         LoginResult::Limited => "totp-limited",
@@ -735,6 +779,137 @@ async fn logout(
         see_other("/account/login/?done=logout"),
         [web.auth.clear_session_cookie()],
     )
+}
+
+// ----- "not me" and the notices -------------------------------------------------
+
+/// The "not me" link's page: a button, so a mail scanner opening the link
+/// changes nothing. Shows the same page for a dead link.
+async fn not_me_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let token = q.token.unwrap_or_default();
+    let live = match web.auth.not_me_valid(&token).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    let (csrf, set) = anon_csrf(&web, &headers);
+    let mut r = with_cookies(
+        web.ui.page(
+            if live {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            "engine/not_me.html",
+            context! { title => "not-me-title", csrf, token, live, done => false },
+        ),
+        set,
+    );
+    // The token is in the address: keep it out of any Referer.
+    r.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    r
+}
+
+async fn not_me_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    if !anon_csrf_ok(&web, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let token = form.get("token").unwrap_or("");
+    let done = match web.auth.not_me(token).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    // This browser's session ended too (it is one of the account's, or
+    // another account's that has nothing to do with this): sign it out.
+    with_cookies(
+        web.ui.page(
+            if done {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            "engine/not_me.html",
+            context! { title => "not-me-title", live => done, done },
+        ),
+        done.then(|| web.auth.clear_session_cookie()),
+    )
+}
+
+/// The in-admin channel: the account's notices and its preferences.
+async fn notices_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/notices/");
+    };
+    let (notices, prefs) = match tokio::try_join!(
+        web.auth.notices(s.user.id, 50),
+        web.auth.notify_prefs(s.user.id)
+    ) {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    if let Err(e) = web.auth.mark_notices_read(s.user.id).await {
+        return server_error(&web, e);
+    }
+    let prefs: Vec<_> = prefs
+        .into_iter()
+        .map(|(c, p)| {
+            context! {
+                category => c.as_str(),
+                email => p.email,
+                admin => p.admin,
+                email_optional => c.email_optional(),
+            }
+        })
+        .collect();
+    web.ui.page(
+        StatusCode::OK,
+        "engine/notices.html",
+        context! {
+            title => "notices-title",
+            csrf => s.csrf,
+            notices,
+            prefs,
+            saved => q.done.as_deref() == Some("saved"),
+        },
+    )
+}
+
+async fn notices_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/notices/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    for c in crate::notify::Category::ALL {
+        let on = |ch: &str| form.get(&format!("{}_{ch}", c.as_str())).is_some();
+        let prefs = crate::notify::Prefs {
+            email: on("email"),
+            admin: on("admin"),
+        };
+        if let Err(e) = web.auth.set_notify_pref(s.user.id, c, prefs).await {
+            return server_error(&web, e);
+        }
+    }
+    see_other("/account/notices/?done=saved")
 }
 
 async fn reset_page(State(web): State<Web>, headers: HeaderMap) -> Response {
@@ -986,7 +1161,9 @@ async fn register_post(
             };
             // A password account: suggest a passkey (a prompt, not a block).
             let to = format!("/account/passkey-prompt/?next={}", url_encode(&next));
-            with_cookies(see_other(&to), [web.auth.session_cookie(&token)])
+            let mut cookies = vec![web.auth.session_cookie(&token)];
+            cookies.extend(device_cookie(&web.auth, &user, "password", &client, &headers).await);
+            with_cookies(see_other(&to), cookies)
         }
         Err(AuthError::Invalid(errs)) => {
             register_form(

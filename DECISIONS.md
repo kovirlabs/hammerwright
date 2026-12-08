@@ -6758,3 +6758,61 @@ Spec "Inbound email" and "Mail deliverability".
 - **Not in chunk 1:** DKIM signing and its key command, the SMTP
   listener behind a switch, the admin page for the suppression list,
   ClamAV on inbound attachments.
+
+### Notifications, new-device alerts, operator alerts (h2, chunk 2 of 2) (v0.9, 2026-12-08)
+
+- **Context:** job 190 (h2). One notification layer over h1's mail; D008
+  (alerts on credential changes), D012 (the password switch), spec line
+  293 (break-glass is logged and alerted), D010 (the control room
+  subscribes later). Run in the factory clone (D027).
+- **Decision:**
+  - *One layer:* `Auth::notify(user, Notice)` in `engine_auth::notify`.
+    Categories `security` (cannot be turned off by email), `workflow`,
+    `operator`; per-user preferences (`engine_notify_prefs`, no row = both
+    channels on); an email limit per kind per hour (security 5, workflow
+    30, operator 20) and once per hour per `key`. A held-back notice still
+    shows in the in-admin channel (`engine_notices`, `/account/notices/`,
+    which also holds the preferences form). The email channel is the
+    `AccountNotifier`; `MailNotifier` now checks the suppression list
+    before queueing (delivery still checks). Mail carries the account's
+    `locale`. Stored notices drop every `*link` key (bearer secrets).
+    The decision is the pure `notify::channels`, unit-tested.
+  - *New device:* a random `hammerwright_device` cookie (`__Host-` when
+    secure, 400 days, HttpOnly, Lax); the account stores its SHA-256 and
+    a coarse name (`devices::device_name`). Every full sign-in (password,
+    TOTP, emailed code, passkey, recovery code, provider, registration)
+    calls `Auth::note_device`. Unknown browser on an account that knows
+    one: `new_device` mail with time (UTC), the device, the network (IPv4
+    /24, IPv6 /48 from `Trust::client`, never the full address), the
+    method and a "not me" link. An account's first browser is learnt
+    silently (existing accounts after upgrade too). No GeoIP: the network
+    is the approximate place.
+  - *Credential changes:* `add_passkey`, `remove_passkey` and
+    `new_recovery_codes` send `passkey_added`, `passkey_removed`,
+    `recovery_codes_new` with the same link. Registration's first passkey
+    does not.
+  - *Not me:* `engine_not_me` (hash only, 7 days, single use). The GET
+    page only shows a button (mail scanners), `Referrer-Policy:
+    no-referrer`; the POST ends every session, voids pending emailed
+    sign-ins and other links, forgets the known devices, raises an
+    `account_reported` operator alert and mails `not_me_done` (sign in
+    with your passkey, check passkeys and codes). It creates no session
+    and is no credential. No hold is placed (reversible default: a hold
+    for review would lock out editors who sign in by emailed code).
+  - *Operator alerts:* `engine_auth::alerts`, one stream in `engine_alerts`
+    with a stable shape (`Alert`, `v` 1: id, at, kind, severity, subject,
+    detail), `pg_notify('hammerwright_alerts', id)`, and
+    `Auth::alerts_after(cursor)` for the control room. Each alert is sent
+    to active administrators (category `operator`); the same key within
+    an hour is recorded but not sent again. Sources: dead jobs (new
+    `Handlers::on_dead` hook in engine-jobs, wired in `jobs::parts`),
+    `set_passwords(true)` (D012), the door's break-glass enrolment link,
+    "not me". `engine` commands now build their `Auth` with the mailer
+    (`jobs::alerts_auth`), so CLI-raised alerts are queued as mail.
+- **Consequences:** migration `auth/0011_notify`. New English strings
+  (`mail-device-*`, `mail-alert-*`, `not-me-*`, `notices-*`, ...) are
+  untranslated. Tests counting mail now filter by template.
+- **Not yet:** certificate expiry has its kind
+  (`certificate_expiring`) but no source; break-glass of the control room
+  (`engine admin break-glass`) is in the room's audit, not this per-site
+  stream; a lease-expired (reaped) dead job raises no alert.

@@ -1,0 +1,11 @@
+{% block subject %}{{ t("mail-codes-subject", site=site_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-codes-text", site=site_name, at=at) }}
+
+{{ t("mail-device-if-you") }}
+
+{{ t("mail-not-me-intro", days=days) }}
+{{ not_me_link }}
+{% endblock %}

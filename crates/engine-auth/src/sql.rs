@@ -282,4 +282,47 @@ engine_db::statements! {
         RETURNING user_id";
     EMAIL_LINK_EXISTS = "SELECT count(*) FROM engine_email_signins
         WHERE link_hash = $1 AND expires_at > $2";
+
+    // ----- notifications (h2) ----------------------------------------------------------
+    NOTIFY_PREF = "SELECT email, admin FROM engine_notify_prefs WHERE user_id = $1 AND category = $2";
+    NOTIFY_PREFS = "SELECT category, email, admin FROM engine_notify_prefs WHERE user_id = $1";
+    SET_NOTIFY_PREF = "INSERT INTO engine_notify_prefs (user_id, category, email, admin)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id, category) DO UPDATE SET email = $3, admin = $4";
+    // Emails of `$2` (kind) sent to `$1` since `$3`, and of key `$4` (when not empty).
+    NOTICES_EMAILED = "SELECT count(*) FILTER (WHERE kind = $2),
+            count(*) FILTER (WHERE $4 <> '' AND key = $4)
+        FROM engine_notices WHERE user_id = $1 AND emailed AND created_at > $3";
+    INSERT_NOTICE = "INSERT INTO engine_notices
+            (user_id, category, kind, key, emailed, shown, data, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    NOTICES = "SELECT id, category, kind, data, created_at, read_at FROM engine_notices
+        WHERE user_id = $1 AND shown ORDER BY created_at DESC LIMIT $2";
+    UNREAD_NOTICES = "SELECT count(*) FROM engine_notices WHERE user_id = $1 AND shown AND read_at IS NULL";
+    READ_NOTICES = "UPDATE engine_notices SET read_at = $2 WHERE user_id = $1 AND shown AND read_at IS NULL";
+    PRUNE_NOTICES = "DELETE FROM engine_notices WHERE created_at < $1";
+    DEVICE_KNOWN = "UPDATE engine_known_devices SET last_seen_at = $3
+        WHERE user_id = $1 AND device_hash = $2";
+    DEVICE_COUNT = "SELECT count(*) FROM engine_known_devices WHERE user_id = $1";
+    INSERT_DEVICE = "INSERT INTO engine_known_devices (user_id, device_hash, name, created_at, last_seen_at)
+        VALUES ($1, $2, $3, $4, $4) ON CONFLICT (user_id, device_hash) DO UPDATE SET last_seen_at = $4";
+    FORGET_DEVICES = "DELETE FROM engine_known_devices WHERE user_id = $1";
+    INSERT_NOT_ME = "INSERT INTO engine_not_me (token_hash, user_id, expires_at) VALUES ($1, $2, $3)";
+    NOT_ME_VALID = "SELECT user_id FROM engine_not_me WHERE token_hash = $1 AND expires_at > $2";
+    USE_NOT_ME = "DELETE FROM engine_not_me WHERE token_hash = $1 AND expires_at > $2 RETURNING user_id";
+    CLEAR_NOT_ME = "DELETE FROM engine_not_me WHERE user_id = $1 OR expires_at < $2";
+    END_EMAIL_SIGNINS = "DELETE FROM engine_email_signins WHERE user_id = $1";
+    // ----- operator alerts -----------------------------------------------------------
+    ALERT_SEEN = "SELECT count(*) FROM engine_alerts WHERE key = $1 AND at > $2";
+    INSERT_ALERT = "INSERT INTO engine_alerts (at, kind, severity, subject, detail, key)
+        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id";
+    NOTIFY_ALERT = "SELECT pg_notify('hammerwright_alerts', $1)";
+    ALERTS_AFTER = "SELECT id, at, kind, severity, subject, detail FROM engine_alerts
+        WHERE id > $1 ORDER BY id LIMIT $2";
+    PRUNE_ALERTS = "DELETE FROM engine_alerts WHERE at < $1";
+    ACTIVE_ADMIN_USERS = "SELECT DISTINCT u.id FROM engine_users u
+        JOIN engine_user_roles ur ON ur.user_id = u.id
+        JOIN engine_roles r ON r.name = ur.role
+        WHERE u.active AND r.is_admin ORDER BY u.id LIMIT 50";
+    ACTIVE_USERS_FIRST = "SELECT id FROM engine_users WHERE active ORDER BY id LIMIT 50";
 }

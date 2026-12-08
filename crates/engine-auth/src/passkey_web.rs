@@ -117,7 +117,14 @@ async fn options_post(
 }
 
 /// Start a full session for `user` and go to `to`.
-async fn signed_in(web: &Web, client: &Client, user: &User, to: &str) -> Response {
+async fn signed_in(
+    web: &Web,
+    client: &Client,
+    headers: &HeaderMap,
+    method: &str,
+    user: &User,
+    to: &str,
+) -> Response {
     let ip = web.auth.client_ip(client);
     match web
         .auth
@@ -127,6 +134,8 @@ async fn signed_in(web: &Web, client: &Client, user: &User, to: &str) -> Respons
         Ok(token) => {
             let mut cookies = vec![web.auth.session_cookie(&token)];
             cookies.extend(preference_cookies(web, user.id).await);
+            cookies
+                .extend(crate::web::device_cookie(&web.auth, user, method, client, headers).await);
             with_cookies(see_other(to), cookies)
         }
         Err(e) => server_error(web, e),
@@ -143,7 +152,9 @@ async fn finish_login(
     email: &str,
 ) -> Response {
     let (status, error) = match result {
-        Ok(LoginResult::Ok(user)) => return signed_in(web, client, &user, next).await,
+        Ok(LoginResult::Ok(user)) => {
+            return signed_in(web, client, headers, "passkey", &user, next).await;
+        }
         Ok(LoginResult::Invalid) => (StatusCode::UNAUTHORIZED, "passkey-invalid"),
         Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
         Ok(LoginResult::Unverified(user)) => {
@@ -584,7 +595,13 @@ async fn setup_post(
         .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
         .await
     {
-        Ok(t) => with_cookies(page, vec![web.auth.session_cookie(&t)]),
+        Ok(t) => {
+            let mut cookies = vec![web.auth.session_cookie(&t)];
+            cookies.extend(
+                crate::web::device_cookie(&web.auth, &user, "passkey", &client, &headers).await,
+            );
+            with_cookies(page, cookies)
+        }
         Err(e) => server_error(&web, e),
     }
 }
@@ -630,7 +647,15 @@ async fn recover_post(
         .await
     {
         Ok(LoginResult::Ok(user)) => {
-            return signed_in(&web, &client, &user, "/account/passkeys/?done=recovered").await;
+            return signed_in(
+                &web,
+                &client,
+                &headers,
+                "recovery",
+                &user,
+                "/account/passkeys/?done=recovered",
+            )
+            .await;
         }
         Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
         Ok(LoginResult::Unverified(_)) | Ok(LoginResult::Invalid) => {

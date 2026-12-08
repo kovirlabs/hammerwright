@@ -1,0 +1,33 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("notices-title") }}</h1>
+{% if saved %}<p role="status">{{ t("notices-saved") }}</p>{% endif %}
+{% if notices %}
+<ul class="cards">
+{% for n in notices %}
+<li class="card">
+<h2>{% if not n.read_at %}<span aria-hidden="true">●</span> {% endif %}{{ t("notices-kind-" ~ n.kind) }}</h2>
+{% if n.data.subject %}<p>{{ n.data.subject }}</p>{% endif %}
+{% if n.data.device %}<p>{{ t("mail-device-what", device=n.data.device, place=n.data.place) }}</p>{% endif %}
+{% if n.data.name %}<p>{{ n.data.name }}</p>{% endif %}
+<p><time datetime="{{ n.created_at }}">{{ n.data.at or n.created_at }}</time></p>
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("notices-empty") }}</p>
+{% endif %}
+<h2>{{ t("notices-prefs") }}</h2>
+<form method="post" action="/account/notices/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% for p in prefs %}
+<fieldset>
+<legend>{{ t("notices-category-" ~ p.category) }}</legend>
+<p><label><input type="checkbox" name="{{ p.category }}_email"{% if p.email %} checked{% endif %}{% if not p.email_optional %} checked disabled{% endif %}> {{ t("notices-email") }}</label>
+{% if not p.email_optional %}<input type="hidden" name="{{ p.category }}_email" value="on"><br><small>{{ t("notices-security-always") }}</small>{% endif %}</p>
+<p><label><input type="checkbox" name="{{ p.category }}_admin"{% if p.admin %} checked{% endif %}> {{ t("notices-admin") }}</label></p>
+</fieldset>
+{% endfor %}
+<p><button type="submit">{{ t("notices-save") }}</button></p>
+</form>
+{% endblock %}

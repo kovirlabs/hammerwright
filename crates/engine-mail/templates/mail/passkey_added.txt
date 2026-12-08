@@ -1,0 +1,11 @@
+{% block subject %}{{ t("mail-passkey-added-subject", site=site_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-passkey-added-text", site=site_name, name=name, at=at) }}
+
+{{ t("mail-device-if-you") }}
+
+{{ t("mail-not-me-intro", days=days) }}
+{{ not_me_link }}
+{% endblock %}

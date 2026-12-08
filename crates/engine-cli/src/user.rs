@@ -115,6 +115,21 @@ pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
                 cfg.site.base_url.clone()
             }
         });
+    // Notices and alerts raised by commands (`engine user passwords on`,
+    // break-glass) are queued as mail like the server's.
+    #[cfg(feature = "mail")]
+    {
+        let mc = engine_mail::MailConfig::from_site(cfg.mail.as_ref())?;
+        let m = engine_mail::Mailer::new(
+            engine_jobs::Jobs::new(db.clone()),
+            mc,
+            site,
+            &cfg.site.name,
+            &url,
+        )?;
+        return crate::jobs::alerts_auth(&cfg, &db, &url, Some(&m));
+    }
+    #[allow(unreachable_code)]
     Ok(Auth::new(
         db,
         AuthConfig::from_site(cfg.auth.as_ref())?,

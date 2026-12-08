@@ -49,6 +49,14 @@ pub fn door_cmd(cmd: DoorCmd) -> Result<()> {
             let link =
                 rt.block_on(auth.door_link("/admin/", engine_auth::door::Via::BreakGlass, None))?;
             engine_core::log::info("door: break-glass enrolment link made in the host shell");
+            // Logged and alerted (spec: break-glass access).
+            rt.block_on(auth.raise_alert(engine_auth::alerts::Raise {
+                kind: engine_auth::alerts::kind::BREAK_GLASS,
+                severity: engine_auth::alerts::Severity::Critical,
+                subject: "A break-glass door enrolment link was made in the host shell".into(),
+                detail: serde_json::json!({ "what": "door_enrol" }),
+                key: String::new(),
+            }));
             println!("One-time enrolment link (valid 15 minutes, this browser only):");
             println!("  {link}");
         }
