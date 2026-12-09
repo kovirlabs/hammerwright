@@ -9,6 +9,14 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **The sites' slice** (D033): every site unit runs in
+  `hammerwright-sites.slice`, whose hard memory, CPU and task limits are the
+  machine minus a reserve for the OS and the control room. The reserve is
+  computed from the hardware or set in `[reserve]` in `host.toml`;
+  `engine host slice --write` writes the limits and `engine doctor` checks
+  them. Existing hosts: install the slice and the new units, then restart
+  the sites. A fractional CPU quota now counts as a whole CPU when the
+  engine sizes its threads.
 - **Federation-ready records, part 1** (D004): each site has a cell
   identity, and terms, redirects, media, form entries and content types
   get `record_id` (UUIDv7), `origin_cell`, a hybrid-logical-clock `hlc`,

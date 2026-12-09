@@ -22,6 +22,8 @@ Type=simple
 # Site names up to 19 characters (user names stop at 32).
 User=hammerwright-%i
 Group=hammerwright-%i
+# All sites together stay below hammerwright-sites.slice's hard limits.
+Slice=hammerwright-sites.slice
 WorkingDirectory=/srv/hammerwright/%i
 # The site's secrets (ENGINE_DATABASE_URL, ENGINE_SECRET_KEY, SMTP, ...).
 EnvironmentFile=/etc/hammerwright/sites/%i.env

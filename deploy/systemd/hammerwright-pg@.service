@@ -20,6 +20,8 @@ After=network.target
 Type=notify
 User=postgres
 Group=postgres
+# All sites together stay below hammerwright-sites.slice's hard limits.
+Slice=hammerwright-sites.slice
 Environment=PG_BIN=/usr/lib/postgresql/17/bin
 Environment=PGDATA=/srv/hammerwright-pg/%i
 ExecStart=/bin/sh -c 'exec "$PG_BIN/postgres" -D "$PGDATA"'

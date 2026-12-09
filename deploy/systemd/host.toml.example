@@ -11,6 +11,19 @@
 # stay off until a site's administrator turns them on (DECISIONS.md D012).
 passwords = "allow"
 
+# What all sites together can never take: kept for the OS and the control
+# room. `engine host slice --write` turns it into the hard limits of
+# hammerwright-sites.slice (this machine minus the reserve); run it and
+# `systemctl daemon-reload` after a change. A key left out is computed from
+# the machine: an eighth of the memory (512M to 8G), a tenth of the CPUs
+# (0.25 to 2), an eighth of the tasks (4096 to 32768). Refused below 256M,
+# 0.1 CPU or 512 tasks. A PostgreSQL server shared by the sites runs outside
+# the slice: add its memory here.
+[reserve]
+# memory = "1G"
+# cpu = 0.5
+# tasks = 4096
+
 [defaults]
 # Exit the engine after this many seconds without a request or a running
 # job (0: never; the default). Needs socket activation

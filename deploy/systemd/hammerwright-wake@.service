@@ -8,4 +8,6 @@ Description=Wake the Hammerwright engine of site %i for scheduled jobs
 
 [Service]
 Type=oneshot
+# All sites together stay below hammerwright-sites.slice's hard limits.
+Slice=hammerwright-sites.slice
 ExecStart=/usr/bin/systemctl start hammerwright-site@%i.service

@@ -1,7 +1,8 @@
 //! The systemd units of a many-site host (`deploy/systemd`) keep sites
 //! apart (DECISIONS.md, "Many sites on one host"): a user per site, the
 //! other sites' folders and secrets hidden, other users' processes hidden,
-//! and the owner login of the database only in the migrate unit.
+//! the owner login of the database only in the migrate unit, and every site
+//! unit, but nothing of the host's own, in the slice with the hard limits.
 
 fn unit(name: &str) -> String {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -52,4 +53,56 @@ fn only_the_migrate_unit_has_the_owner_login() {
     let serve = unit("hammerwright-site@.service");
     assert!(!serve.contains(".owner.env"));
     assert!(!serve.contains("ENGINE_DATABASE_OWNER_URL"));
+}
+
+/// Every template service is a site's (one instance per site); a service
+/// without an instance is the host's own (the control room) and must keep
+/// running when the slice is full.
+#[test]
+fn every_site_unit_and_no_host_unit_is_in_the_sites_slice() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/systemd");
+    let mut sites = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        if !name.ends_with(".service") {
+            continue;
+        }
+        let text = unit(&name);
+        let slices: Vec<&str> = lines(&text)
+            .into_iter()
+            .filter(|l| l.starts_with("Slice="))
+            .collect();
+        if name.contains("@.") {
+            assert_eq!(slices, ["Slice=hammerwright-sites.slice"], "{name}");
+            sites.push(name);
+        } else {
+            assert!(
+                slices.iter().all(|s| *s == "Slice=system.slice"),
+                "{name}: {slices:?}"
+            );
+        }
+    }
+    sites.sort();
+    assert_eq!(
+        sites,
+        [
+            "hammerwright-migrate@.service",
+            "hammerwright-pg@.service",
+            "hammerwright-site@.service",
+            "hammerwright-wake@.service",
+        ]
+    );
+}
+
+#[test]
+fn the_slice_is_limited_even_before_its_drop_in() {
+    let text = unit("hammerwright-sites.slice");
+    let l = lines(&text);
+    assert!(l.contains(&"[Slice]"));
+    for key in ["MemoryMax=", "TasksMax="] {
+        assert!(
+            l.iter().any(|x| x.starts_with(key) && x.ends_with('%')),
+            "{key}"
+        );
+    }
 }

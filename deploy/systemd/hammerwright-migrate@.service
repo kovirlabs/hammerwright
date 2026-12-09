@@ -12,6 +12,8 @@ After=network-online.target postgresql.service
 Type=oneshot
 User=hammerwright-%i
 Group=hammerwright-%i
+# All sites together stay below hammerwright-sites.slice's hard limits.
+Slice=hammerwright-sites.slice
 WorkingDirectory=/srv/hammerwright/%i
 EnvironmentFile=/etc/hammerwright/sites/%i.env
 EnvironmentFile=/etc/hammerwright/sites/%i.owner.env

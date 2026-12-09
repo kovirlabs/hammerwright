@@ -1,0 +1,21 @@
+# Every unit of every site runs in this slice (Slice= in hammerwright-site@,
+# -migrate@, -wake@ and -pg@.service), so all sites together can't take the
+# memory, CPU or process slots the OS and the control room need. Those stay
+# outside it, in system.slice (DECISIONS.md, "The sites' slice and the host
+# reserve").
+#
+#   cp hammerwright-sites.slice /etc/systemd/system/
+#   engine host slice --write && systemctl daemon-reload
+#
+# The second line sizes the limits for this machine in a drop-in
+# (hammerwright-sites.slice.d/50-reserve.conf), from [reserve] in
+# /etc/hammerwright/host.toml or from defaults. Run it again after changing
+# [reserve] or the hardware. `engine doctor` shows the limits in force.
+[Unit]
+Description=All Hammerwright sites of this host
+
+[Slice]
+# Until the drop-in is written: never unlimited. CPUQuota= has no "percent
+# of the machine", so the CPU limit comes only with the drop-in.
+MemoryMax=80%
+TasksMax=80%

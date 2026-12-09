@@ -412,7 +412,55 @@ user can't read the other's secrets, folder, media, control socket,
 process environment or database. The `engine control` commands answer
 "permission denied" for another site's socket.
 
-Set up a site:
+### The sites' slice and the host's reserve
+
+Every site unit (the engine, migrations, the wake timer's service and a
+site's own PostgreSQL) runs in `hammerwright-sites.slice`. The slice has hard
+limits: all sites together get this machine minus a reserve, so the OS, SSH
+and the control room keep working when every site is at its limit. Install it
+once per host:
+
+```sh
+cp deploy/systemd/hammerwright-sites.slice /etc/systemd/system/
+engine host slice            # look at the numbers
+engine host slice --write    # write them as the slice's drop-in
+systemctl daemon-reload
+engine doctor                # the limits in force, and any unit outside
+```
+
+Without settings the reserve follows the hardware:
+
+| Machine | Memory kept | CPU kept | Tasks kept |
+| --- | --- | --- | --- |
+| Rule | 1/8, from 512 MiB to 8 GiB | 1/10, from 0.25 to 2 CPUs | 1/8, from 4096 to 32768 |
+| Raspberry Pi, 4 GB | 512 MiB | 0.4 | 4096 |
+| Raspberry Pi, 8 GB | 1 GiB | 0.4 | 4096 |
+| 4 cores, 16 GB | 2 GiB | 0.4 | about 16,000 |
+| 32 cores, 128 GB | 8 GiB | 2 | 32768 |
+
+No default takes more than half the machine. `[reserve]` in
+`/etc/hammerwright/host.toml` wins, key by key:
+
+```toml
+[reserve]
+memory = "2G"    # a whole number with K, M or G
+cpu = 0.5        # CPUs
+tasks = 4096
+```
+
+Run `engine host slice --write` and `systemctl daemon-reload` again after
+changing it or the hardware. A reserve below 256 MiB, 0.1 CPU or 512 tasks is
+refused, and so is one that leaves the sites nothing to run in.
+
+- **A PostgreSQL server shared by the sites** (`postgresql.service`) runs
+  outside the slice, so its memory comes out of the reserve: add what it
+  uses to `[reserve] memory`.
+- **Upgrading a host:** a running unit stays where it was started. Install
+  the new units, then restart each site and each `hammerwright-pg@<site>`.
+- The limits are for the sites together. Inside the slice, CPU is shared
+  evenly between busy units; there is no per-site memory limit.
+
+### Set up a site
 
 ```sh
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog
