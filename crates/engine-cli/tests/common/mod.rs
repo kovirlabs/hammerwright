@@ -57,14 +57,15 @@ pub fn engine_env(
     env: &[(&str, &str)],
 ) -> String {
     let mut c = Command::new(ENGINE);
+    c.env("ENGINE_DATABASE_URL", db_url)
+        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
+        .env("ENGINE_SECRET_KEY", SITE_KEY);
+    // The caller's variables win (a site key of its own, for one).
     for (k, v) in env {
         c.env(k, v);
     }
     let mut c = c
         .args(args)
-        .env("ENGINE_DATABASE_URL", db_url)
-        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
-        .env("ENGINE_SECRET_KEY", SITE_KEY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -443,15 +444,74 @@ impl Browser {
         credential
     }
 
+    /// A passkey sign-in on this server with the software passkey `email`
+    /// enrolled on the server at port `key_of` (by [`Self::sign_in`]): a
+    /// containment check presents another site's passkey. The assertion
+    /// answers this server's own challenge, from this server's origin, so
+    /// only the credential itself is foreign. Returns the answer and the
+    /// assertion sent.
+    #[allow(dead_code)]
+    pub fn sign_in_with_key_of(&mut self, key_of: u16, email: &str) -> (Resp, String) {
+        let origin = format!("http://localhost:{}", self.port);
+        let id = (key_of, email.to_string());
+        let mut key = KEYS
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .expect("sign in on that server with `sign_in` first");
+        let page = self.get("/account/login/");
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "login")],
+        );
+        assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let credential = key.get(&opts, &origin);
+        KEYS.lock().unwrap().insert(id, key);
+        let r = self.post(
+            "/account/passkey/login/",
+            &[
+                ("_csrf", &csrf),
+                ("credential", &credential),
+                ("next", "/admin/"),
+            ],
+        );
+        (r, credential)
+    }
+
+    /// The setup token in `engine user setup-link`'s output. With the
+    /// admin door on, the link enrols this browser at the door first (on
+    /// the admin name, through this server) and redirects to the setup page.
+    pub fn setup_token(&mut self, out: &str) -> String {
+        let from = |s: &str| {
+            s.split("token=")
+                .nth(1)
+                .and_then(|t| t.split(['&', ' ', '\n']).next())
+                .map(str::to_string)
+        };
+        if let Some(t) = from(out) {
+            return t;
+        }
+        let link = out
+            .split_whitespace()
+            .find(|w| w.contains("/_engine/door/"))
+            .unwrap_or_else(|| panic!("no setup link in: {out}"));
+        let rest = link.split_once("://").map(|(_, r)| r).unwrap_or(link);
+        let (host, path) = rest.split_at(rest.find('/').unwrap());
+        let r = self.request("GET", path, None, &[("Host", host)]);
+        from(r.location()).unwrap_or_else(|| panic!("the door link led to {r:?}"))
+    }
+
     /// Register a software passkey for `email` through a setup link.
     fn enrol(&mut self, email: &str) -> SoftKey {
-        let (db, site) = SITES
+        let (db, site, key) = SITES
             .lock()
             .unwrap()
             .get(&self.port)
             .cloned()
             .expect("sign_in needs a server started by `serve`");
-        let out = engine(
+        let out = engine_env(
             &db,
             &[
                 "user",
@@ -462,13 +522,9 @@ impl Browser {
                 email,
             ],
             None,
+            &[("ENGINE_SECRET_KEY", &key)],
         );
-        let token = out
-            .split("token=")
-            .nth(1)
-            .and_then(|t| t.split_whitespace().next())
-            .unwrap_or_else(|| panic!("no setup link for {email}: {out}"))
-            .to_string();
+        let token = self.setup_token(&out);
         let page = self.get(&format!("/account/setup/?token={token}"));
         let csrf = hidden(&page.body, "_csrf");
         let opts = self.post(
@@ -495,8 +551,10 @@ impl Browser {
 
 /// Software passkeys of test accounts, by server port and address.
 static KEYS: LazyLock<Mutex<BTreeMap<(u16, String), SoftKey>>> = LazyLock::new(Default::default);
-/// The database and site of each server [`serve_on`] started, by port.
-static SITES: LazyLock<Mutex<BTreeMap<u16, (String, PathBuf)>>> = LazyLock::new(Default::default);
+/// The database, site and site key of each server [`serve_on`] started,
+/// by port.
+static SITES: LazyLock<Mutex<BTreeMap<u16, (String, PathBuf, String)>>> =
+    LazyLock::new(Default::default);
 
 /// Value of a hidden input `name` in a page.
 pub fn hidden(html: &str, name: &str) -> String {
@@ -599,6 +657,12 @@ pub fn serve_on(
     }
     let child = cmd.spawn().unwrap();
     served(port, db, site);
+    // A site key of the caller's (sites side by side) signs its links too.
+    if let Some((_, k)) = env.iter().find(|(k, _)| *k == "ENGINE_SECRET_KEY") {
+        if let Some(e) = SITES.lock().unwrap().get_mut(&port) {
+            e.2 = k.to_string();
+        }
+    }
     let server = Server {
         child,
         log: log.to_path_buf(),
@@ -642,7 +706,7 @@ pub fn served(port: u16, db: &str, site: &Path) {
     SITES
         .lock()
         .unwrap()
-        .insert(port, (db.to_string(), site.to_path_buf()));
+        .insert(port, (db.to_string(), site.to_path_buf(), SITE_KEY.into()));
     // A new server on this port has new accounts.
     KEYS.lock().unwrap().retain(|(p, _), _| *p != port);
 }
