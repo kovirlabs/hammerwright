@@ -10,23 +10,19 @@
 <li><a href="/admin/orders/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
 </ul>
 </nav>
-<table>
-<caption>{{ pager.total }} {% if status != "all" %}{{ status }} {% endif %}order{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">{{ t("order") }}</th><th scope="col">{{ t("placed") }}</th><th scope="col">{{ t("items") }}</th><th scope="col">{{ t("total") }}</th><th scope="col">{{ t("status") }}</th></tr></thead>
-<tbody>
+<p>{{ pager.total }} {% if status != "all" %}{{ status }} {% endif %}order{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</p>
+<ul role="list">
 {% for o in orders %}
-<tr>
-<th scope="row"><a href="/admin/orders/{{ o.id }}/"><code>{{ o.public_id }}</code></a></th>
-<td>{{ o.created_at | date }}</td>
-<td>{% for l in o.lines %}{{ l.quantity }} × {{ l.name }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-<td>{{ o.total_display }}</td>
-<td>{{ o.status }}{% if o.note %}: {{ o.note }}{% endif %}</td>
-</tr>
+<li><article aria-labelledby="order-{{ o.id }}">
+<h2 id="order-{{ o.id }}"><a href="/admin/orders/{{ o.id }}/"><code>{{ o.public_id }}</code></a></h2>
+<p><span aria-hidden="true">{% if o.status == "paid" %}✓{% elif o.status == "flagged" %}⚠{% elif o.status in ["refunded", "returned"] %}↩{% else %}•{% endif %}</span> <strong>{{ o.status | capitalize }}</strong>, {{ o.total_display }}{% if o.note %}: {{ o.note }}{% endif %}</p>
+<p>{{ t("placed") }} {{ o.created_at | date }}</p>
+<p>{% for l in o.lines %}{{ l.quantity }} × {{ l.name }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+</article></li>
 {% else %}
-<tr><td colspan="5">No {% if status != "all" %}{{ status }} {% endif %}orders.</td></tr>
+<li>No {% if status != "all" %}{{ status }} {% endif %}orders.</li>
 {% endfor %}
-</tbody>
-</table>
+</ul>
 {% if pager.pages > 1 %}
 <nav aria-label="{{ t('admin-pages') }}">
 <ul>

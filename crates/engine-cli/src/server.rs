@@ -1158,8 +1158,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
             }
             #[cfg(feature = "payments")]
-            if extras.shop.is_some() {
-                admin = admin.with_orders(engine_payments::OrderStore::new(db.clone()));
+            if let Some(shop) = &extras.shop {
+                admin = admin.with_orders(
+                    engine_payments::OrderStore::new(db.clone()),
+                    shop.running.clone(),
+                );
             }
             #[cfg(feature = "api")]
             {
@@ -1270,6 +1273,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                         &public_url,
                     )?;
                     let name = payments.provider().name();
+                    let _ = shop.running.set(payments.clone());
                     if !late.is_set() {
                         late.set(engine_payments::web::router(
                             payments,

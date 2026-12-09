@@ -339,5 +339,50 @@ fn scenario(db: &str) {
     let admin = b.get("/admin/orders/?status=all");
     assert_eq!(admin.status, 200);
     assert!(admin.body.contains(&order) && admin.body.contains(&second));
+
+    // A refund through the provider (fresh sign-in: no re-check due),
+    // audited; the provider's refund webhook moves the order.
+    let id = sql_i64(
+        db,
+        &format!("SELECT id FROM engine_orders WHERE public_id = '{order}'"),
+    );
+    let page = b.get(&format!("/admin/orders/{id}/"));
+    assert!(
+        page.body.contains("/refund/"),
+        "a paid order offers a refund"
+    );
+    let acsrf = hidden(&page.body, "_csrf");
+    let r = b.post(&format!("/admin/orders/{id}/refund/"), &[("_csrf", &acsrf)]);
+    assert_eq!(path_of(r.location()), format!("/admin/orders/{id}/"));
+    wait_for("the refund to settle", || {
+        sql_text(
+            db,
+            &format!("SELECT status FROM engine_orders WHERE id = {id}"),
+        ) == "refunded"
+    });
+    assert_eq!(
+        sql_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_audit WHERE source = 'payments' \
+                 AND object_type = 'order' AND object_id = '{id}'"
+            )
+        ),
+        1
+    );
+    // A second refund is refused (not paid any more) and audited too.
+    b.post(&format!("/admin/orders/{id}/refund/"), &[("_csrf", &acsrf)]);
+    assert_eq!(
+        sql_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_audit WHERE object_id = '{id}' AND source = 'payments'"
+            )
+        ),
+        2
+    );
+    let d = b.get("/admin/donations/");
+    assert_eq!(d.status, 200);
+    assert!(d.body.contains("<article") || d.body.contains("No donations"));
     drop(server);
 }

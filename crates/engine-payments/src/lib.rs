@@ -132,9 +132,6 @@ pub struct PaymentsConfig {
     /// sandbox keys. Off: live.
     #[serde(default)]
     pub paypal_sandbox: bool,
-    /// Accept donations at `/_engine/donate/` (any provider).
-    #[serde(default)]
-    pub donations: bool,
 }
 
 impl PaymentsConfig {
@@ -239,6 +236,10 @@ struct Inner {
     config: PaymentsConfig,
     public_url: String,
 }
+
+/// The running shop, shared with the admin once the payments compartment
+/// has started (it may start late: see `engine-cli`'s compartments).
+pub type Slot = Arc<std::sync::OnceLock<Payments>>;
 
 /// What became of a webhook delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

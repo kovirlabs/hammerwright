@@ -6816,3 +6816,54 @@ Spec "Inbound email" and "Mail deliverability".
   (`certificate_expiring`) but no source; break-glass of the control room
   (`engine admin break-glass`) is in the room's audit, not this per-site
   stream; a lease-expired (reaped) dead job raises no alert.
+
+### Payments: PayPal, donations, admin refunds (i1, chunk 1 of 2) (v0.9, 2026-12-09)
+
+- **Context:** roadmap item 9, spec "Payments and donations". Fake
+  providers and local mocks only; real sandbox keys are a later owner
+  step. D005 (phone-first lists), D020 (publish-style re-check).
+- **Decision:**
+  - *PayPal* (`engine_payments::paypal`) behind the one `Provider`
+    trait: Orders v2 checkout with the engine's prices and a
+    `PayPal-Request-Id`; capture when `CHECKOUT.ORDER.APPROVED` arrives
+    (idempotent; the `PAYMENT.CAPTURE.COMPLETED` that follows pays the
+    order through the shared state machine); refund to the capture.
+  - *Webhook trust the way PayPal does it:* PayPal has no shared secret,
+    so a delivery is accepted only when PayPal's verification call
+    (`/v1/notifications/verify-webhook-signature`) answers `SUCCESS`.
+    Checked first, without calling out: all five transmission headers,
+    the transmission time within the tolerance (replays of old
+    deliveries), the certificate URL on `*.paypal.com` over https. The
+    event id stays the replay guard. PayPal unreachable → **fail closed**:
+    503, nothing stored, PayPal retries. Chosen over self-verifying the
+    certificate chain, which would add an X.509 parser to the tree.
+  - *Keys:* `ENGINE_PAYPAL_CLIENT_ID`, `_CLIENT_SECRET`, `_WEBHOOK_ID`
+    from the environment only, sent only to `api-m.paypal.com` (or the
+    sandbox host with `[payments] paypal_sandbox = true`); no redirects
+    followed. Missing keys start the provider **degraded** (cart and
+    order pages work, checkout says payments are unavailable, webhooks
+    get 503) instead of keeping the payments compartment off. Stripe
+    still refuses to start without its keys (unchanged).
+  - *Trait:* `parse_webhook` is async (PayPal's check calls out);
+    `capture` (default no-op) and `refund` are new. Stripe refunds by
+    `POST /v1/refunds` with an idempotency key.
+  - *Donations* are their own record (`engine_donations`, 0003) beside
+    orders, through the same state machine (`decide`): amount chosen by
+    the giver, optional employer and occupation, the order states
+    including `pending` and `returned`. An event no order claims makes a
+    donation when the provider marks it as one (Stripe `metadata[kind] =
+    donation`, PayPal `custom_id = donation`, or a `don_` reference), in
+    the event's state; `source_event` (unique per provider) and the
+    event table's replay guard de-duplicate on the event id.
+  - *Admin refunds* (`/admin/orders/<id>/refund/`,
+    `/admin/donations/<id>/refund/`): administrators only, the publish
+    re-check (D020), full refunds only, the same idempotency key on a
+    repeat. Every attempt, refused or not, writes an audit entry
+    (`source = payments`). The record moves when the provider's refund
+    webhook arrives. Order and donation lists are cards (D005).
+  - *Fake provider:* PayPal-shaped bodies (`Shape::Paypal`), donation
+    events with no order, and a refund outbox delivered through the same
+    webhook handling.
+- **Not yet:** the public donation form route (the store side,
+  `DonationStore::create_pending`, is built); capture on the buyer's
+  return (only the approval webhook captures); partial refunds.

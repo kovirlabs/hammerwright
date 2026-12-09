@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 952
+[ar] 965
 account-profile
 add-passkey
 add-to-cart
@@ -25,6 +25,7 @@ admin-add-block
 admin-added-when-the-slug-changed
 admin-address
 admin-administrator-roles-may-do
+admin-all-donations
 admin-all-endpoints
 admin-all-media
 admin-all-orders
@@ -96,6 +97,10 @@ admin-deliveries-are-kept-for-30-days
 admin-description
 admin-description-alt-text
 admin-discard-your-changes-and-reload-it
+admin-donation
+admin-donation-by-webhook
+admin-donations
+admin-donations-intro
 admin-download
 admin-download-all-as-csv
 admin-draft
@@ -112,6 +117,7 @@ admin-edit-with-the-form
 admin-email
 admin-email-a-receipt-to-the-address-in
 admin-email-new-submissions-to-optional
+admin-employer
 admin-empty
 admin-empty-for-410
 admin-endpoint
@@ -145,6 +151,8 @@ admin-from-day
 admin-give-rights
 admin-give-these-rights
 admin-given-by
+admin-giver
+admin-giver-unnamed
 admin-gone
 admin-hammerwright-signature
 admin-help-text-optional
@@ -226,6 +234,7 @@ admin-newer
 admin-newest-first-a-delivery-that-fails
 admin-next-page
 admin-no-blocks-yet
+admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
@@ -264,6 +273,7 @@ admin-notice-totp-off
 admin-notice-totp-on
 admin-notice-withdrawn
 admin-number
+admin-occupation
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
 admin-old-page
@@ -320,6 +330,9 @@ admin-recheck
 admin-recheck-hint
 admin-recheck-minutes
 admin-redirects
+admin-refund
+admin-refund-explain
+admin-refund-not-running
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -956,7 +969,7 @@ your-name
 your-orders
 your-profile
 
-[es] 692
+[es] 705
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -975,6 +988,7 @@ admin-add-a-field
 admin-added-when-the-slug-changed
 admin-address
 admin-administrator-roles-may-do
+admin-all-donations
 admin-all-endpoints
 admin-all-media
 admin-all-orders
@@ -1028,6 +1042,10 @@ admin-deliveries-are-kept-for-30-days
 admin-description
 admin-description-alt-text
 admin-discard-your-changes-and-reload-it
+admin-donation
+admin-donation-by-webhook
+admin-donations
+admin-donations-intro
 admin-download
 admin-download-all-as-csv
 admin-drafts-sent-for-review-that-you-may
@@ -1039,6 +1057,7 @@ admin-edit-with-the-form
 admin-email
 admin-email-a-receipt-to-the-address-in
 admin-email-new-submissions-to-optional
+admin-employer
 admin-empty
 admin-empty-for-410
 admin-endpoint
@@ -1069,6 +1088,8 @@ admin-from-day
 admin-give-rights
 admin-give-these-rights
 admin-given-by
+admin-giver
+admin-giver-unnamed
 admin-gone
 admin-hammerwright-signature
 admin-help-text-optional
@@ -1142,6 +1163,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
@@ -1166,6 +1188,7 @@ admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
 admin-number
+admin-occupation
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
 admin-old-page
@@ -1211,6 +1234,9 @@ admin-received
 admin-recheck
 admin-recheck-hint
 admin-recheck-minutes
+admin-refund
+admin-refund-explain
+admin-refund-not-running
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -1650,7 +1676,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 692
+[fr] 705
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1669,6 +1695,7 @@ admin-add-a-field
 admin-added-when-the-slug-changed
 admin-address
 admin-administrator-roles-may-do
+admin-all-donations
 admin-all-endpoints
 admin-all-media
 admin-all-orders
@@ -1722,6 +1749,10 @@ admin-deliveries-are-kept-for-30-days
 admin-description
 admin-description-alt-text
 admin-discard-your-changes-and-reload-it
+admin-donation
+admin-donation-by-webhook
+admin-donations
+admin-donations-intro
 admin-download
 admin-download-all-as-csv
 admin-drafts-sent-for-review-that-you-may
@@ -1733,6 +1764,7 @@ admin-edit-with-the-form
 admin-email
 admin-email-a-receipt-to-the-address-in
 admin-email-new-submissions-to-optional
+admin-employer
 admin-empty
 admin-empty-for-410
 admin-endpoint
@@ -1763,6 +1795,8 @@ admin-from-day
 admin-give-rights
 admin-give-these-rights
 admin-given-by
+admin-giver
+admin-giver-unnamed
 admin-gone
 admin-hammerwright-signature
 admin-help-text-optional
@@ -1836,6 +1870,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
@@ -1860,6 +1895,7 @@ admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
 admin-number
+admin-occupation
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
 admin-old-page
@@ -1905,6 +1941,9 @@ admin-received
 admin-recheck
 admin-recheck-hint
 admin-recheck-minutes
+admin-refund
+admin-refund-explain
+admin-refund-not-running
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -2344,7 +2383,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 692
+[pt] 705
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2363,6 +2402,7 @@ admin-add-a-field
 admin-added-when-the-slug-changed
 admin-address
 admin-administrator-roles-may-do
+admin-all-donations
 admin-all-endpoints
 admin-all-media
 admin-all-orders
@@ -2416,6 +2456,10 @@ admin-deliveries-are-kept-for-30-days
 admin-description
 admin-description-alt-text
 admin-discard-your-changes-and-reload-it
+admin-donation
+admin-donation-by-webhook
+admin-donations
+admin-donations-intro
 admin-download
 admin-download-all-as-csv
 admin-drafts-sent-for-review-that-you-may
@@ -2427,6 +2471,7 @@ admin-edit-with-the-form
 admin-email
 admin-email-a-receipt-to-the-address-in
 admin-email-new-submissions-to-optional
+admin-employer
 admin-empty
 admin-empty-for-410
 admin-endpoint
@@ -2457,6 +2502,8 @@ admin-from-day
 admin-give-rights
 admin-give-these-rights
 admin-given-by
+admin-giver
+admin-giver-unnamed
 admin-gone
 admin-hammerwright-signature
 admin-help-text-optional
@@ -2530,6 +2577,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
@@ -2554,6 +2602,7 @@ admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
 admin-number
+admin-occupation
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
 admin-old-page
@@ -2599,6 +2648,9 @@ admin-received
 admin-recheck
 admin-recheck-hint
 admin-recheck-minutes
+admin-refund
+admin-refund-explain
+admin-refund-not-running
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms
@@ -3038,7 +3090,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 692
+[zh-Hans] 705
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3057,6 +3109,7 @@ admin-add-a-field
 admin-added-when-the-slug-changed
 admin-address
 admin-administrator-roles-may-do
+admin-all-donations
 admin-all-endpoints
 admin-all-media
 admin-all-orders
@@ -3110,6 +3163,10 @@ admin-deliveries-are-kept-for-30-days
 admin-description
 admin-description-alt-text
 admin-discard-your-changes-and-reload-it
+admin-donation
+admin-donation-by-webhook
+admin-donations
+admin-donations-intro
 admin-download
 admin-download-all-as-csv
 admin-drafts-sent-for-review-that-you-may
@@ -3121,6 +3178,7 @@ admin-edit-with-the-form
 admin-email
 admin-email-a-receipt-to-the-address-in
 admin-email-new-submissions-to-optional
+admin-employer
 admin-empty
 admin-empty-for-410
 admin-endpoint
@@ -3151,6 +3209,8 @@ admin-from-day
 admin-give-rights
 admin-give-these-rights
 admin-given-by
+admin-giver
+admin-giver-unnamed
 admin-gone
 admin-hammerwright-signature
 admin-help-text-optional
@@ -3224,6 +3284,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
@@ -3248,6 +3309,7 @@ admin-notice-token-revoked
 admin-notice-totp-off
 admin-notice-totp-on
 admin-number
+admin-occupation
 admin-off-two-factor-sign-in-is-not
 admin-old-addresses-that-lead-to-new-ones
 admin-old-page
@@ -3293,6 +3355,9 @@ admin-received
 admin-recheck
 admin-recheck-hint
 admin-recheck-minutes
+admin-refund
+admin-refund-explain
+admin-refund-not-running
 admin-refuse-forms-sent-faster-than
 admin-rename
 admin-rename-and-delete-taxonomy-terms

@@ -158,6 +158,8 @@ struct Inner {
     api_tokens: Option<engine_api::TokenStore>,
     #[cfg(feature = "payments")]
     orders: Option<engine_payments::OrderStore>,
+    #[cfg(feature = "payments")]
+    payments: Option<engine_payments::Slot>,
     design: Option<design::Design>,
     /// The site's output folder (the redirect file is written there).
     output: Option<std::path::PathBuf>,
@@ -196,6 +198,8 @@ impl Admin {
                 api_tokens: None,
                 #[cfg(feature = "payments")]
                 orders: None,
+                #[cfg(feature = "payments")]
+                payments: None,
                 design: None,
                 output: None,
             }),
@@ -266,11 +270,23 @@ impl Admin {
         self.inner.jobs.as_ref()
     }
 
-    /// Add the orders screen (`payments`).
+    /// Add the orders and donations screens (`payments`); refunds go
+    /// through the running shop in `running` once it has started.
     #[cfg(feature = "payments")]
-    pub fn with_orders(mut self, orders: engine_payments::OrderStore) -> Self {
+    pub fn with_orders(
+        mut self,
+        orders: engine_payments::OrderStore,
+        running: engine_payments::Slot,
+    ) -> Self {
         self.inner_mut().orders = Some(orders);
+        self.inner_mut().payments = Some(running);
         self
+    }
+
+    /// The running shop (`None` until its compartment has started).
+    #[cfg(feature = "payments")]
+    pub(crate) fn payments(&self) -> Option<&engine_payments::Payments> {
+        self.inner.payments.as_ref().and_then(|s| s.get())
     }
 
     #[cfg(feature = "payments")]

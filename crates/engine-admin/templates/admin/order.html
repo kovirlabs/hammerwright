@@ -1,5 +1,6 @@
 {% extends "admin/base.html" %}
 {% block content %}
+{% set record = order %}{% set refund_to = "/admin/orders/" ~ order.id ~ "/refund/" %}
 <p><a href="/admin/orders/">{{ t("admin-all-orders") }}</a></p>
 <h1>{{ t("order") }} <code>{{ order.public_id }}</code></h1>
 <dl>
@@ -11,6 +12,7 @@
 <dt>{{ t("admin-provider") }}</dt><dd>{{ order.provider }}{% if order.provider_session %}, checkout <code>{{ order.provider_session }}</code>{% endif %}{% if order.provider_payment %}, payment <code>{{ order.provider_payment }}</code>{% endif %}</dd>
 <dt>{{ t("admin-version") }}</dt><dd>{{ order.version }}</dd>
 </dl>
+{% include "admin/refund.html" %}
 <table>
 <caption>{{ t("admin-lines") }}</caption>
 <thead><tr><th scope="col">{{ t("product") }}</th><th scope="col">{{ t("price") }}</th><th scope="col">{{ t("quantity") }}</th><th scope="col">{{ t("amount") }}</th></tr></thead>

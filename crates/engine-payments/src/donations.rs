@@ -2,7 +2,8 @@
 //!
 //! The giver picks the amount. A donation is made one of two ways:
 //!
-//! * **The donation form** (`/_engine/donate/`): a `pending` donation with
+//! * **A donation form** ([`DonationStore::create_pending`]; the public
+//!   form route is still to come): a `pending` donation with
 //!   the giver's amount and the optional compliance fields (employer,
 //!   occupation), then a hosted checkout whose events move it like an
 //!   order (`pending → processing → paid → refunded | returned`, or
