@@ -14,12 +14,24 @@
 #                      folder and deleted afterwards; the output gets a
 #                      DRY-RUN file and must never be published
 #   --presets "..."    default "static cms app"
-#   --targets "..."    default: HAMMERWRIGHT_RELEASE_TARGETS, else the host's
-#                      target (x86_64-unknown-linux-gnu on the CI runner);
-#                      aarch64-unknown-linux-gnu cross-compiles with
-#                      aarch64-linux-gnu-gcc (Debian/Ubuntu package
-#                      gcc-aarch64-linux-gnu)
+#   --targets "..."    default: HAMMERWRIGHT_RELEASE_TARGETS, else both
+#                      x86_64-unknown-linux-musl and
+#                      aarch64-unknown-linux-musl (the only targets a release
+#                      ships: static binaries with no runtime dependencies)
 #   --out DIR          default dist/ (git-ignored); emptied first
+#   --skip-editor-check  dry runs only: skip the editor bundle rebuild (the
+#                      ci `reproducible` job; `editor-bundle` checks it)
+#
+# Toolchain (DECISIONS.md, "Static musl release binaries"): cargo-zigbuild
+# with a pinned zig cross-compiles both targets and the C dependencies (ring,
+# libdeflate, bundled SQLite) from any Linux host. scripts/release-tools.sh
+# installs both (exact versions and wheel hashes) outside the repository;
+# this script runs it first, so it needs only python3 with venv.
+# Each binary is checked with readelf (no program interpreter, no dynamic
+# section or NEEDED entry, the right machine); the run fails otherwise.
+# Builds are reproducible: paths are remapped (--remap-path-prefix,
+# -ffile-prefix-map) and archives use SOURCE_DATE_EPOCH, so two clean builds
+# of one commit give byte-identical binaries and archives.
 #
 # Environment (never put the key in a file inside the repository):
 #   HAMMERWRIGHT_SIGNING_KEY       the private key (OpenSSH format), e.g. from a
@@ -48,6 +60,7 @@ DRY_RUN=0
 PRESETS="static cms app"
 TARGETS="${HAMMERWRIGHT_RELEASE_TARGETS:-}"
 OUT=dist
+SKIP_EDITOR=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -55,7 +68,8 @@ while [ $# -gt 0 ]; do
     --presets) PRESETS="$2"; shift ;;
     --targets) TARGETS="$2"; shift ;;
     --out) OUT="$2"; shift ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    --skip-editor-check) SKIP_EDITOR=1 ;;
+    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -65,6 +79,12 @@ die() { echo "release: $*" >&2; exit 1; }
 
 command -v ssh-keygen >/dev/null || die "ssh-keygen (OpenSSH 8.1+) is needed"
 command -v sha256sum >/dev/null || die "sha256sum is needed"
+command -v cargo >/dev/null || die "cargo is needed (rustup: https://rustup.rs)"
+command -v readelf >/dev/null || die "readelf (binutils) is needed to check the binaries are static"
+TOOLS_BIN=$(scripts/release-tools.sh) || die "cannot install the release toolchain (scripts/release-tools.sh)"
+PATH="$TOOLS_BIN:$PATH"
+export PATH
+[ "$SKIP_EDITOR" = 0 ] || [ "$DRY_RUN" = 1 ] || die "--skip-editor-check is for dry runs only"
 
 VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 [ -n "$VERSION" ] || die "cannot read the workspace version from Cargo.toml"
@@ -72,9 +92,13 @@ if [ -n "${HAMMERWRIGHT_RELEASE_TAG:-}" ] && [ "$HAMMERWRIGHT_RELEASE_TAG" != "v
   die "tag $HAMMERWRIGHT_RELEASE_TAG does not match the workspace version $VERSION"
 fi
 
-if [ -z "$TARGETS" ]; then
-  TARGETS=$(rustc -vV | sed -n 's/^host: //p')
-fi
+TARGETS="${TARGETS:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl}"
+for t in $TARGETS; do
+  case "$t" in
+    x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) ;;
+    *) die "unsupported target $t: releases are static musl binaries (x86_64/aarch64-unknown-linux-musl)" ;;
+  esac
+done
 
 for p in $PRESETS; do
   case "$p" in static|cms|app) ;; *) die "unknown preset: $p" ;; esac
@@ -113,7 +137,9 @@ umask 022
 # The visual editor's bundle is committed (building the engine needs no
 # Node); a release rebuilds it from the locked packages and refuses to
 # ship when the committed one differs.
-if command -v npm >/dev/null; then
+if [ "$SKIP_EDITOR" = 1 ]; then
+  echo "release: skipping the editor bundle check (dry run, --skip-editor-check)"
+elif command -v npm >/dev/null; then
   echo "== checking the visual editor bundle against editor/"
   scripts/build-editor.sh --check
 elif [ "$DRY_RUN" = 1 ]; then
@@ -126,6 +152,50 @@ fi
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}"
 export SOURCE_DATE_EPOCH
 
+# Reproducible binaries: no build path may reach the output. rustc remaps
+# the workspace, cargo and rustup homes (and a target folder outside the
+# workspace) in panic locations and debug info; the C compilers get the
+# same maps for __FILE__. Two checkouts at different paths, with different
+# target folders, give byte-identical binaries (ci.yml `reproducible`).
+ROOT=$(pwd -P)
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+mkdir -p "$TARGET_DIR"
+TARGET_ABS=$(cd "$TARGET_DIR" && pwd -P)
+CARGO_HOME_ABS=$(cd "${CARGO_HOME:-$HOME/.cargo}" 2>/dev/null && pwd -P || echo "${CARGO_HOME:-$HOME/.cargo}")
+RUSTUP_HOME_ABS=$(cd "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null && pwd -P || echo "${RUSTUP_HOME:-$HOME/.rustup}")
+# Last matching map wins: the more specific target folder goes last.
+MAPS="$CARGO_HOME_ABS=/cargo $RUSTUP_HOME_ABS=/rustup $ROOT=/hammerwright $TARGET_ABS=/target"
+RUSTFLAGS=""
+CMAPS=""
+for m in $MAPS; do
+  RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$m"
+  CMAPS="$CMAPS -ffile-prefix-map=$m"
+done
+RUSTFLAGS="${RUSTFLAGS# }"
+export RUSTFLAGS
+# The build itself must not differ by machine: no incremental state, and
+# cargo's own fingerprints stay inside the target folder.
+export CARGO_INCREMENTAL=0
+
+# A release binary must run with nothing else installed: no program
+# interpreter (dynamic loader), no dynamic section or NEEDED libraries,
+# and the machine the target names.
+check_static() { # file target
+  hdr=$(readelf -hW "$1") || die "$1 is not an ELF file"
+  case "$2" in
+    x86_64-*) want="Advanced Micro Devices X86-64" ;;
+    aarch64-*) want="AArch64" ;;
+  esac
+  printf '%s\n' "$hdr" | grep -q "Machine: *$want" || die "$1 is not built for $2"
+  readelf -lW "$1" | grep -q 'INTERP' && die "$1 asks for a program interpreter (not static)"
+  readelf -dW "$1" | grep -q 'NEEDED' && die "$1 needs shared libraries (not static)"
+  readelf -lW "$1" | grep -q 'DYNAMIC' && die "$1 has a dynamic section (not static)"
+  if command -v file >/dev/null; then
+    file -b "$1" | grep -q 'statically linked' || die "$1: file(1) does not report it statically linked"
+  fi
+  echo "   static: no interpreter, no dynamic section, $want"
+}
+
 rm -rf "$OUT"
 mkdir -p "$OUT"
 STAGE="$WORK/stage"
@@ -134,29 +204,33 @@ for target in $TARGETS; do
   if command -v rustup >/dev/null; then
     rustup target add "$target" >/dev/null 2>&1 || true
   fi
-  case "$target" in
-    aarch64-unknown-linux-gnu)
-      if [ "$(uname -m)" != aarch64 ]; then
-        command -v aarch64-linux-gnu-gcc >/dev/null \
-          || die "cross-compiling to $target needs aarch64-linux-gnu-gcc (package gcc-aarch64-linux-gnu)"
-        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-gcc}"
-        export CC_aarch64_unknown_linux_gnu="${CC_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-gcc}"
-        export AR_aarch64_unknown_linux_gnu="${AR_aarch64_unknown_linux_gnu:-aarch64-linux-gnu-ar}"
-      fi ;;
-  esac
+  tvar=$(printf '%s' "$target" | tr '-' '_')
+  cflags="$CMAPS"
+  # zig's clang turns evex512 off for a baseline x86-64 CPU, which breaks
+  # libdeflate's runtime-selected AVX-512 functions; it only affects
+  # functions that ask for AVX-512 in their target attribute, so the binary
+  # still runs on any x86-64.
+  case "$target" in x86_64-*) cflags="-mevex512$cflags" ;; esac
+  eval "export CFLAGS_$tvar=\"\$cflags\""
   for preset in $PRESETS; do
     echo "== building $preset for $target"
     if [ "$preset" = static ]; then
-      cargo build --release --locked -p engine-cli --target "$target"
+      cargo zigbuild --release --locked -p engine-cli --target "$target"
     else
-      cargo build --release --locked -p engine-cli --target "$target" --features "$preset"
+      cargo zigbuild --release --locked -p engine-cli --target "$target" --features "$preset"
     fi
     name="hammerwright-$VERSION-$preset-$target"
     rm -rf "$STAGE"
     mkdir -p "$STAGE/$name"
-    cp "target/$target/release/engine" "$STAGE/$name/engine"
+    check_static "$TARGET_DIR/$target/release/engine" "$target"
+    cp "$TARGET_DIR/$target/release/engine" "$STAGE/$name/engine"
     cp LICENSE-MIT LICENSE-APACHE README.md SECURITY.md "$STAGE/$name/"
+    # Modes from the checkout depend on the umask; fix them.
+    chmod 0755 "$STAGE/$name" "$STAGE/$name/engine"
+    chmod 0644 "$STAGE/$name/LICENSE-MIT" "$STAGE/$name/LICENSE-APACHE" \
+      "$STAGE/$name/README.md" "$STAGE/$name/SECURITY.md"
     printf 'Hammerwright %s, preset %s, target %s\n' "$VERSION" "$preset" "$target" > "$STAGE/$name/BUILD.txt"
+    chmod 0644 "$STAGE/$name/BUILD.txt"
     find "$STAGE/$name" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
     tar -C "$STAGE" --sort=name --owner=0 --group=0 --numeric-owner \
       --mtime="@$SOURCE_DATE_EPOCH" -cf - "$name" | gzip -n -9 > "$OUT/$name.tar.gz"

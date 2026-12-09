@@ -303,3 +303,65 @@ jobs:
           export PATH="$RUNNER_TEMP/nonode"
           ! command -v node
           cargo build --locked -p engine-cli --features cms
+
+  # Release builds are reproducible: the static preset for x86_64 musl,
+  # built twice by scripts/release.sh (the same flags a release uses) from
+  # two checkouts at different paths into two clean target folders, must
+  # give byte-identical binaries and archives. Dry run: a throwaway key,
+  # no secrets; the editor bundle has its own job.
+  reproducible:
+    name: release build is reproducible
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Toolchain and registry only: both target folders start empty.
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: reproducible
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - name: Second checkout at another path
+        run: |
+          mkdir -p "$RUNNER_TEMP/second"
+          git clone -q --no-hardlinks "$GITHUB_WORKSPACE" "$RUNNER_TEMP/second/hw"
+          git -C "$RUNNER_TEMP/second/hw" checkout -q --detach "$(git rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/second/hw" rev-parse HEAD)" = "$(git rev-parse HEAD)"
+      - name: Build twice
+        run: |
+          set -eu
+          build() { # checkout name
+            (cd "$1" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$2" \
+              scripts/release.sh --dry-run --skip-editor-check --presets static \
+                --targets x86_64-unknown-linux-musl --out "$RUNNER_TEMP/out-$2")
+          }
+          build "$GITHUB_WORKSPACE" a
+          build "$RUNNER_TEMP/second/hw" b
+      - name: Compare
+        run: |
+          set -u
+          T=x86_64-unknown-linux-musl
+          A="$RUNNER_TEMP/target-a/$T/release/engine" B="$RUNNER_TEMP/target-b/$T/release/engine"
+          sha256sum "$A" "$B" "$RUNNER_TEMP"/out-a/*.tar.gz "$RUNNER_TEMP"/out-b/*.tar.gz
+          fail=0
+          if ! cmp -s "$A" "$B"; then
+            fail=1
+            echo "::error::the two engine binaries differ"
+            cmp -l "$A" "$B" | head -n 40
+            cmp -l "$A" "$B" | wc -l
+            readelf -SW "$A" > "$RUNNER_TEMP/sec-a"; readelf -SW "$B" > "$RUNNER_TEMP/sec-b"
+            diff "$RUNNER_TEMP/sec-a" "$RUNNER_TEMP/sec-b" | head -n 40 || true
+            command -v diffoscope >/dev/null && diffoscope --max-report-size 200000 "$A" "$B" | head -n 200
+          fi
+          if ! diff <(cut -d' ' -f1 "$RUNNER_TEMP/out-a/SHA256SUMS") <(cut -d' ' -f1 "$RUNNER_TEMP/out-b/SHA256SUMS"); then
+            fail=1
+            echo "::error::the release archives differ"
+            for f in "$RUNNER_TEMP"/out-a/*.tar.gz; do
+              n=$(basename "$f")
+              cmp "$f" "$RUNNER_TEMP/out-b/$n" || diff <(tar -tvzf "$f") <(tar -tvzf "$RUNNER_TEMP/out-b/$n") | head -n 40
+            done
+          fi
+          exit "$fail"

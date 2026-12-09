@@ -4971,3 +4971,49 @@ The owner: the admin sign-in and admin panel "are like the space capsule". They 
 ### Names and vocabulary: forged in a flight-grade craft (owner, 2026-11-29)
 
 The owner considered a space-themed name and decided to keep Hammerwright, with the space idea in the vocabulary instead. Hammerwright is "the place the web is forged, but it's done in a spaceship Ingotyard". The product is durable, and it is forged with and within a highly resilient and predictable craft. The spec's "Names and vocabulary" section sets the rule: forge words for making, flight words for running and safety, used only where the analogy is exact, each with its plain meaning first. Reasons for not renaming: crowded space names (Rocket, Apollo, Gemini, Artemis, Astro's "Houston"); a third rename after the repo and crates.io changes; and the reputation comes from behaviour, not the name.
+
+### Static musl release binaries, cross-compiled with zig; reproducible builds (2026-12-09)
+
+- **Decision:** release binaries target `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl` only (`scripts/release.sh` refuses any other
+  target). Both are built with **cargo-zigbuild and a pinned zig**
+  (`scripts/release-tools.sh`: ziglang 0.16.0 and cargo-zigbuild 0.24.1
+  from PyPI, exact wheel SHA-256 hashes, installed in a virtual environment
+  outside the repository; release.sh runs it first). zig is the C compiler
+  and linker for the C dependencies (ring, libdeflate, bundled SQLite) and
+  ships its own musl, so both targets build static from any Linux host,
+  x86-64 or ARM64, with no apt packages and no root.
+- **Rejected:** musl-tools plus a separate aarch64 musl cross compiler.
+  Ubuntu packages no aarch64 musl gcc; the usual prebuilt ones (musl.cc)
+  are unsigned downloads from a single host, and it would be two toolchains
+  instead of one. `cross` needs Docker on the release runner, which the
+  runner rules forbid. Keeping `-gnu` targets: they need glibc of a given
+  age at run time, and the owner's rule is no runtime dependencies (Q33).
+- **Static check:** every binary is checked with `readelf` before it is
+  archived: the ELF machine matches the target, no `INTERP` (program
+  interpreter), no `DYNAMIC` segment, no `NEEDED` entry, and `file` (when
+  present) says "statically linked". Any failure fails the release.
+- **evex512:** zig's clang turns the `evex512` feature off for a baseline
+  x86-64 CPU, which breaks libdeflate's AVX-512 functions (selected at run
+  time by CPUID). release.sh passes `-mevex512` to the x86-64 C builds; it
+  only changes functions whose target attribute already asks for AVX-512,
+  so the binary still runs on any x86-64.
+- **Reproducible:** release.sh sets `--remap-path-prefix` for the cargo home
+  (`/cargo`), the rustup home (`/rustup`), the checkout (`/hammerwright`) and
+  the target folder (`/target`), the same maps as `-ffile-prefix-map` for the
+  C code, and `CARGO_INCREMENTAL=0`; archives already used
+  `SOURCE_DATE_EPOCH`, sorted names, numeric owner 0 and `gzip -n`, and now
+  also fixed file modes (0755/0644), since checkout modes follow the umask.
+  Measured: two builds from different checkout paths and target folders
+  gave the same archive SHA-256, and the binaries contain no home path.
+  The ci job `reproducible` builds the static preset for x86-64 musl twice
+  that way and fails on any byte difference (printing `cmp` and section
+  differences, and diffoscope output when it is installed). It uses a dry
+  run (throwaway key) and `--skip-editor-check` (dry runs only; the
+  `editor-bundle` job checks the bundle).
+- **Allocator (open):** the binaries use musl's own allocator, which is
+  known to be slower than glibc's under many threads. This chunk could not
+  touch the engine crates, so a `#[global_allocator]` (for example
+  mimalloc, which builds static with zig) and a bench comparison are left
+  to their own job and decision; until then, measure the musl binaries
+  before relying on their throughput.

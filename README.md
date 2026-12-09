@@ -167,7 +167,7 @@ deploy/            Caddy front doors; Postgres, Mailpit, MinIO and Dex for
 bench/             the benchmark against WordPress, Drupal, Astro, Phoenix, Loco, Rails, Hugo, Zola
 scripts/           test-postgres.sh, check-queries.sh,
                    check-features.sh, check-a11y.sh, check-editor.sh,
-                   build-editor.sh, release.sh
+                   build-editor.sh, release.sh, release-tools.sh
 spec/              the specification
 ```
 

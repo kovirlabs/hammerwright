@@ -8,18 +8,19 @@ Each release has prebuilt `engine` binaries for Linux, one per preset and
 processor:
 
 ```text
-hammerwright-<version>-static-x86_64-unknown-linux-gnu.tar.gz
-hammerwright-<version>-cms-x86_64-unknown-linux-gnu.tar.gz
-hammerwright-<version>-app-x86_64-unknown-linux-gnu.tar.gz
-hammerwright-<version>-<preset>-aarch64-unknown-linux-gnu.tar.gz   (Raspberry Pi 4/5, ARM servers)
+hammerwright-<version>-static-x86_64-unknown-linux-musl.tar.gz
+hammerwright-<version>-cms-x86_64-unknown-linux-musl.tar.gz
+hammerwright-<version>-app-x86_64-unknown-linux-musl.tar.gz
+hammerwright-<version>-<preset>-aarch64-unknown-linux-musl.tar.gz   (Raspberry Pi 4/5, ARM servers)
 SHA256SUMS
-*.sig                                                         (one signature per file)
+*.sig                                                          (one signature per file)
 ```
 
 Each archive holds the `engine` binary, the licences, the README and
-`SECURITY.md`. The binaries are built on Ubuntu 22.04 and need glibc 2.35 or
-later. For another feature set, build from source
-(`cargo build --release --features ...`).
+`SECURITY.md`. The binaries are static (musl): they need no C library, no
+dynamic loader and no other package, and run on any 64-bit Linux kernel
+for their processor, whatever the distribution. For another feature set,
+build from source (`cargo build --release --features ...`).
 
 ## Verifying a download
 
@@ -31,7 +32,7 @@ in the repository; compare it with the copy on the project website before
 you trust it the first time.
 
 ```sh
-V=0.6.0 F=hammerwright-$V-cms-x86_64-unknown-linux-gnu.tar.gz
+V=0.6.0 F=hammerwright-$V-cms-x86_64-unknown-linux-musl.tar.gz
 # 1. The signature of the checksum file, then the checksum of your archive.
 ssh-keygen -Y verify -f allowed_signers -I hammerwright-release -n hammerwright-release \
   -s SHA256SUMS.sig < SHA256SUMS
@@ -45,15 +46,54 @@ A good signature prints `Good "hammerwright-release" signature for
 hammerwright-release with ED25519 key SHA256:...`; anything else means the file
 is not the one the project released. Do not run it.
 
+Then check that the binary is the static one you expect:
+
+```sh
+tar -xzf "$F" && cd "${F%.tar.gz}"
+file engine    # ELF 64-bit LSB executable, x86-64, ..., statically linked, stripped
+ldd engine     # not a dynamic executable
+./engine --version
+```
+
+`ldd` must say `not a dynamic executable` (some versions say `statically
+linked`); a list of libraries means it is not a release binary.
+
+## Rebuilding a release yourself
+
+Release builds are reproducible: building the tagged commit gives the same
+bytes as the published archive, so you can check a binary without trusting
+the build machine. You need git, rustup (the toolchain in
+`rust-toolchain.toml` is installed for you), Python 3 with `venv`, and GNU
+tar and gzip.
+
+```sh
+git clone https://github.com/kovirlabs/hammerwright && cd hammerwright
+git checkout v$V
+scripts/release.sh --dry-run --skip-editor-check --presets cms \
+  --targets x86_64-unknown-linux-musl --out /path/to/rebuild
+sha256sum /path/to/rebuild/*.tar.gz    # compare with the published SHA256SUMS
+```
+
+The dry run signs with a throwaway key, so only the `.tar.gz` checksums are
+comparable, not the signatures. The script maps every build path (the
+checkout, the cargo and rustup homes, the target folder) to a fixed name,
+so where you clone does not matter.
+
 ## How releases are made
 
 For contributors: a release is a tag `v<version>` matching the workspace
 version in `Cargo.toml`. The release workflow
 (`.github/workflows/release.yml`) runs `scripts/release.sh`, which builds
-every preset for each target, writes reproducible archives (fixed file
-order, owners and times), `SHA256SUMS`, and a signature for each file, then
-verifies them against `release/allowed_signers`. The private key exists only
-as the CI secret `RELEASE_SIGNING_KEY`.
+every preset for `x86_64-unknown-linux-musl` and
+`aarch64-unknown-linux-musl` with cargo-zigbuild and a pinned zig
+(`scripts/release-tools.sh`, exact versions and wheel hashes), refuses any
+binary that `readelf` shows with a program interpreter, a dynamic section or
+a `NEEDED` library, writes reproducible archives (remapped build paths,
+fixed file order, modes, owners and times), `SHA256SUMS`, and a signature for
+each file, then verifies them against `release/allowed_signers`. The private
+key exists only as the CI secret `RELEASE_SIGNING_KEY`. On every pull
+request, the ci job `reproducible` builds the static preset twice, from two
+checkout paths into two target folders, and fails on any byte difference.
 
 What protects the key and the artefacts:
 
@@ -77,7 +117,7 @@ configure.
 To test the script locally without the real key:
 
 ```sh
-scripts/release.sh --dry-run --presets static   # signs with a throwaway key
+scripts/release.sh --dry-run --presets static   # throwaway key, both targets
 ```
 
 The output in `dist/` then carries a `DRY-RUN` file and the throwaway public
