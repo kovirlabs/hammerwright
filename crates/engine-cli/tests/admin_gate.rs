@@ -272,7 +272,7 @@ fn scenario(db: &str) {
         for (m, p) in routes.iter().filter(|(_, p)| operator_only(p)) {
             let r = send(&mut dev, m, p, Some(&token));
             assert!(
-                matches!(r.status, 403 | 404 | 405),
+                matches!(r.status, 403..=405),
                 "{m} {p} as a developer: {}",
                 r.status
             );
