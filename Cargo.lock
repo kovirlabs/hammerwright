@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "custom-app"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "axum",
  "engine-cli",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "engine-admin"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "engine-api"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "engine-auth"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "argon2",
@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "engine-cdn"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "engine-cli"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "engine-content"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "engine-core"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "engine-db"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "chrono",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "engine-forms"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "engine-jobs"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "engine-core",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "engine-lifecycle"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "engine-mail"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "engine-media"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "engine-payments"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "engine-publish"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "engine-realtime"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "engine-s3"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "engine-search"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "engine-content",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "engine-webhooks"
-version = "0.7.0"
+version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",

@@ -611,6 +611,20 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- **Licence:** the engine is now `AGPL-3.0-or-later` (`LICENSE`), with an
+  extension exception (`LICENSE-EXCEPTION.md`, a draft pending legal review):
+  App crates using the documented `App` registration API, WebAssembly
+  plugins, themes, templates, content and configuration, and programs that
+  talk to a site over HTTP, the API or MCP may be under any licence. The
+  editor's sources, the themes and the examples stay MIT OR Apache-2.0.
+  Release archives carry all four licence files.
+- **Version:** the workspace version is `0.0.9-alpha` (was 0.7.0); releases
+  are tagged in short form, `v0.0.9a`. `hammerwright.manifest.toml` lists
+  engine, edge, Ingotyard, editor and themes with version, licence and
+  release stage, checked against Cargo.toml by `scripts/check-manifest.py`.
+- **Contributions:** commits in pull requests from forks need a DCO
+  `Signed-off-by` line (`scripts/check-dco.sh`, the `dco` CI job); still no
+  CLA.
 - The engine's pages (the admin, sign-in, account) show times in the
   reader's language and time zone with the zone named (`Nov 30, 2026,
   10:00 AM UTC`), where they showed `2026-11-30 10:00 UTC`.

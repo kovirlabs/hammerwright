@@ -1145,7 +1145,10 @@ below is one of them.
   is the only copyleft one: file-level, used by `cssparser`/`dtoa-short`
   (through ammonia's sanitiser), shipped unmodified with source on
   crates.io, which is compatible with distributing binaries under MIT OR
-  Apache-2.0. GPL, LGPL-only and AGPL are not allowed.
+  Apache-2.0. GPL, LGPL-only and AGPL are not allowed. **Superseded in
+  part** (2026-12-07, "Licence and version: AGPL-3.0-or-later with an
+  extension exception"): our own engine crates are AGPL-3.0-or-later by
+  per-crate exceptions; third-party dependencies keep this list.
 - **Bans:** duplicate versions warn (all current duplicates are upstream:
   base64, getrandom, hashbrown, miniz_oxide, syn, winnow, and the RustCrypto
   0.10/0.11 split that sqlx 0.9 brings: sha2, hmac, digest); wildcards are
@@ -1239,7 +1242,9 @@ below is one of them.
 - **CONTRIBUTING.md:** labels `crate: <name>` per crate plus `good first issue` and
   `help wanted`; the project rules (feature discipline, statement
   catalogue, security baseline, components, DECISIONS log, dependencies).
-- **No DCO, no CLA:** contributions are inbound = outbound under MIT OR
+- **No DCO, no CLA** (**superseded** 2026-12-07 by "Licence and version:
+  AGPL-3.0-or-later with an extension exception": DCO sign-off on fork pull
+  requests, still no CLA): contributions are inbound = outbound under MIT OR
   Apache-2.0 (the Rust project's convention and Apache-2.0 section 5).
   **Rejected:** DCO sign-off (friction for small fixes, little gain for a
   permissive project with one owner); a CLA (would allow relicensing and
@@ -6965,3 +6970,61 @@ Spec "Inbound email" and "Mail deliverability".
   installing real systemd units in CI (no units on hosts, and the unit
   test already reads them); one test with the database and file halves in
   Rust (file checks need two real users, so root).
+
+### Licence and version: AGPL-3.0-or-later with an extension exception (owner, 2026-12-07)
+Owner answers Q6, Q8, Q10 and Q11, and R7 to R9 as recommended
+(spec/Planning-Questions_2026-11-30.md). Supersedes the `deny.toml` licence
+rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
+- **Licence:** the engine (every crate under `crates/`, Cargo.toml
+  `[workspace.package] license`) is `AGPL-3.0-or-later` (`LICENSE`, the FSF
+  text). The sole author relicenses; nothing else had to agree.
+  **Rejected:** AGPL-3.0-only (a later version could only be adopted with
+  every contributor's consent); waiting for a lawyer before switching (the
+  exception can only be widened later, never narrowed).
+- **Extension exception** (`LICENSE-EXCEPTION.md`, an AGPL section 7
+  additional permission, marked "draft, pending legal review"): a work that
+  uses the engine only through (a) the documented `App` registration API
+  (a `hammerwright` facade crate later), (b) the WebAssembly plugin
+  interface, (c) themes, templates, components, content and configuration,
+  or (d) HTTP, the API or MCP may be under any terms, also when statically
+  linked with the engine. Copying or changing engine source, or reaching
+  into undocumented items, stays AGPL. Built output is not covered by the
+  AGPL. The file has no SPDX identifier (none exists for it), so the
+  manifest names it in an `exception` field instead of `WITH`.
+- **Permissive parts (R8):** `editor/` (npm package), `themes/`, `examples/`
+  and Ingotyard keep MIT OR Apache-2.0, strictly more permissive than
+  Apache-only and the Rust norm. `examples/custom-app` declares MIT OR
+  Apache-2.0 in its own manifest: it uses the engine only through the App
+  registration API, which the exception covers, and it exists to be copied.
+  `LICENSE-MIT` and `LICENSE-APACHE` stay for these parts.
+- **`deny.toml`:** one `[[licenses.exceptions]]` entry per engine crate
+  allowing `AGPL-3.0-or-later`, so an AGPL third-party crate can never pass
+  by name; the third-party allow list is unchanged (permissive plus MPL-2.0),
+  which keeps the exception's promise that an App crate picks up no other
+  copyleft. `publish = false` crates stay ignored (`[licenses.private]`).
+  **Rejected:** allowing AGPL globally (would admit third-party AGPL).
+- **DCO, no CLA:** every commit of a pull request from a fork needs a
+  `Signed-off-by` for its author's email (`scripts/check-dco.sh`, the `dco`
+  job in ci.yml). Branches of this repository (the owner's and the
+  factory's) are not checked (owner, Q35): keep the `if:` on the `dco` job
+  until the owner says otherwise. The factory never adds a `Signed-off-by`
+  line in the owner's name or anyone's; for factory work the owner's review
+  and merge is the certification. No CLA, so the project cannot relicense
+  contributions away from AGPL.
+- **Version (R9):** the workspace is `0.0.9-alpha` (was 0.7.0; Cargo needs
+  semver). Release tags use the short form `v0.0.9a` (`-alpha` -> `a`,
+  `-beta.N` -> `bN`, `-rc.N` -> `rcN`); `scripts/release.sh` maps the
+  version to the tag and refuses any other tag. Archive names keep the
+  semver form. The editor's package version follows. Release archives now
+  carry `LICENSE` and `LICENSE-EXCEPTION.md` beside the permissive texts.
+- **Manifest:** `hammerwright.manifest.toml` lists engine, edge (stage
+  `planned`), Ingotyard, editor and themes with version, licence and stage,
+  plus the release version, tag and stage. `scripts/check-manifest.py`
+  (stdlib only; the `manifest` job in ci.yml) fails when it disagrees with
+  Cargo.toml, a crate's manifest or `editor/package.json`. Ingotyard's entry
+  cannot be checked from here: it is 0.0.9-alpha like the workspace (owner,
+  Q36), the two versions move together, and Ingotyard's own repository gets
+  the same check against its Cargo.toml.
+- **Lock file:** `serde_json` 1.0.154 -> 1.0.157 (RUSTSEC-2026-0649/0650)
+  and `pin-project-lite` 0.2.18 -> 0.2.19 (yanked), new advisories that had
+  turned `cargo deny check` red independently of this change.
