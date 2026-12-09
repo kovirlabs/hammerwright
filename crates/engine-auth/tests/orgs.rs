@@ -222,17 +222,13 @@ async fn members_invitations_and_handover() {
             .await
             .unwrap()
     );
-    assert!(
-        auth.may_manage_subscription(&admin, Subscriber::Organisation(org.id))
+    // Boxed: this test's future is large, and a debug build's stack small.
+    for (who, may) in [(&admin, true), (&member, false)] {
+        let r = Box::pin(auth.may_manage_subscription(who, Subscriber::Organisation(org.id)))
             .await
-            .unwrap()
-    );
-    assert!(
-        !auth
-            .may_manage_subscription(&member, Subscriber::Organisation(org.id))
-            .await
-            .unwrap()
-    );
+            .unwrap();
+        assert_eq!(r, may);
+    }
 
     // The hand-over: offered by the owner to a member, accepted by that
     // member only; the old owner stays as an admin.
