@@ -51,6 +51,18 @@ fn allowed(a: &Admin, s: &Session, need: Need) -> Result<(), Refusal> {
     }
 }
 
+/// A form's `[notify]` list emails every submission's values, so only
+/// someone who may read submissions sets or changes it; a developer's
+/// save must keep the list it found (`current`; none for a new form)
+/// (D039).
+fn notify_refusal(s: &Session, def: &FormDef, current: Option<&Notify>) -> Option<String> {
+    (!s.access.can_manage_forms() && def.notify.as_ref() != current).then(|| {
+        "Only an administrator can change who is emailed this form's submissions \
+         (the notify list): it sends what people fill in."
+            .to_string()
+    })
+}
+
 /// Where a saved definition goes: its submissions for whoever reads
 /// them, the form list for a developer (D039).
 fn after_save(s: &Session, name: &str, notice: &str) -> String {
@@ -666,6 +678,16 @@ pub(crate) async fn create(
             );
         }
     };
+    if let Some(e) = notify_refusal(&s, &def, None) {
+        return builder_page(
+            &a,
+            &s,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &draft,
+            None,
+            Some(e),
+        );
+    }
     if forms.is_file_form(&def.name) {
         return builder_page(
             &a,
@@ -760,6 +782,23 @@ pub(crate) async fn save(
             );
         }
     };
+    if !s.access.can_manage_forms() {
+        let current = match forms.get(&name).await {
+            Ok(Some(f)) if f.source == Source::Admin => f.def.notify,
+            Ok(_) => return a.not_found(&s),
+            Err(e) => return a.error(&s, e),
+        };
+        if let Some(e) = notify_refusal(&s, &def, current.as_ref()) {
+            return builder_page(
+                &a,
+                &s,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &draft,
+                Some(version),
+                Some(e),
+            );
+        }
+    }
     let Some(store) = forms.store() else {
         return a.not_found(&s);
     };

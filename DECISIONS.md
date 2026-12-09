@@ -7091,6 +7091,12 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   and audit were already `is_admin`. Each route checks on the server; the
   nav only mirrors it. Components, themes, styles and embeds have no admin
   page yet (they are site files), so nothing gates them here.
+- **Notify list (v0.9 review gate, 2026-12-09):** a form's `[notify] to`
+  list emails every submission's values, so it is submissions access, not
+  a definition detail. A developer may create and edit forms but a save
+  that sets or changes the list is refused (`formsadmin::notify_refusal`;
+  a new form has none, an edit must keep the stored one). Rejected:
+  hiding the list and silently keeping it (the refusal says why).
 - **One role per account:** `roles::check_role_set` refuses any set of
   more than one role, whatever the pair, with "each role needs its own
   account with its own email address and passkeys"
