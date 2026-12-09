@@ -3,26 +3,16 @@
 //! values (`m`), lights (`l`) and graph lines (`g`), and what each lever
 //! row needs (compartments, flags, which levers this build has). The room
 //! renders its pages from this alone, so a site never renders the room's
-//! HTML and the room never reads a site's database.
-
-use std::collections::BTreeMap;
+//! HTML and the room never reads a site's database. The same readings,
+//! without the levers' data, feed the site's own read-only page
+//! (`/admin/readings/`, D032) through [`engine_core::readings::Source`].
 
 use engine_core::compartments::Compartment;
+pub use engine_core::readings::{Item, View};
 use serde::{Deserialize, Serialize};
 
 use super::levers::Lever;
 use super::{ControlRoom, Readings, Sample};
-
-/// The readings flattened for the page and its live updates: text by key
-/// (`r`), meter values (`m`), lights (`l`) and graph lines (`g`). The page
-/// renders from these alone.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct View {
-    pub r: BTreeMap<String, String>,
-    pub m: BTreeMap<String, f64>,
-    pub l: BTreeMap<String, String>,
-    pub g: BTreeMap<String, String>,
-}
 
 fn mib(b: u64) -> String {
     if b >= 10 << 30 {
@@ -211,17 +201,6 @@ pub fn view(rd: &Readings, samples: &[Sample]) -> View {
     v
 }
 
-/// One compartment's row.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Item {
-    pub name: String,
-    pub label: String,
-    pub priority: String,
-    pub state: String,
-    pub reason: Option<String>,
-    pub manual: bool,
-}
-
 /// Everything the room's page for one site shows.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Panel {
@@ -255,23 +234,22 @@ pub struct PanelApproval {
     pub asked_by: String,
 }
 
+fn items(rd: &Readings) -> Vec<Item> {
+    rd.compartments
+        .iter()
+        .map(|x| Item {
+            name: x.name.into(),
+            label: x.compartment.label().into(),
+            priority: x.priority.to_string(),
+            state: x.state.name().into(),
+            reason: x.reason.clone(),
+            manual: x.manual,
+        })
+        .collect()
+}
+
 impl ControlRoom {
-    /// The panel's data for the room.
-    pub fn panel(&self) -> Panel {
-        let rd = self.readings();
-        let v = view(&rd, &self.samples());
-        let items = rd
-            .compartments
-            .iter()
-            .map(|x| Item {
-                name: x.name.into(),
-                label: x.compartment.label().into(),
-                priority: x.priority.to_string(),
-                state: x.state.name().into(),
-                reason: x.reason.clone(),
-                manual: x.manual,
-            })
-            .collect();
+    fn flag_list(&self) -> Vec<(String, bool)> {
         let mut flags: Vec<(String, bool)> = self
             .flags
             .snapshot()
@@ -279,6 +257,15 @@ impl ControlRoom {
             .map(|(k, v)| (k.clone(), *v))
             .collect();
         flags.sort();
+        flags
+    }
+
+    /// The panel's data for the room.
+    pub fn panel(&self) -> Panel {
+        let rd = self.readings();
+        let v = view(&rd, &self.samples());
+        let items = items(&rd);
+        let flags = self.flag_list();
         let purge = self.preview(&Lever::PurgeCdn, None);
         let rollback = self.preview(&Lever::Rollback, None);
         Panel {
@@ -311,6 +298,24 @@ impl ControlRoom {
             purge_why: purge.effect,
             rollback_why: rollback.effect,
             flags,
+        }
+    }
+}
+
+/// The site's read-only readings page (D032): the same readings as the
+/// room's panel, without anything a lever needs.
+impl engine_core::readings::Source for ControlRoom {
+    fn page(&self) -> engine_core::readings::Page {
+        let rd = self.readings();
+        engine_core::readings::Page {
+            v: view(&rd, &self.samples()),
+            items: items(&rd),
+            flags: self.flag_list(),
+            db_max: rd.db.max,
+            mem_total: rd.memory.total,
+            disk_total: rd.disk.as_ref().map(|d| d.total),
+            has_jobs: self.reg.present(Compartment::Jobs),
+            publishing: rd.publishing_paused,
         }
     }
 }

@@ -1,0 +1,85 @@
+{#- The site's own readings, read-only (D032). Every reading is text, with
+    a meter or a graph beside it where one helps; icons are decorative and
+    always sit beside a text label. No forms and no levers: those live in
+    the control-room capsule (D010), named here in plain text only. -#}
+{% extends "admin/base.html" %}
+{% block head %}{{ super() }}
+<link rel="stylesheet" href="/_engine/ui/readings-1.css">
+{% endblock %}
+{% macro icon(name) -%}
+{%- if name == "gauge" -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16a8 8 0 1 1 16 0M12 16l4-5"/></svg>
+{%- elif name == "up" -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>
+{%- elif name == "down" -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
+{%- elif name == "shield" -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z"/></svg>
+{%- elif name == "flag" -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h11l-2 4 2 4H5"/></svg>
+{%- else -%}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 3 6-8 3 4"/></svg>
+{%- endif -%}
+{%- endmacro %}
+{% macro meter(id, max, value) -%}
+{%- if max and max > 0 and value is not none %}<meter min="0" max="{{ max }}" value="{{ value }}" aria-labelledby="{{ id }}"></meter>{% endif -%}
+{%- endmacro %}
+{% block content %}
+<h1>{{ t("admin-readings") }}</h1>
+<p>{{ t("control-readings-as-of") }} {{ p.v.r["at"] }}. <a href="/admin/readings/">{{ t("admin-readings-refresh") }}</a></p>
+<p role="note">{{ t("admin-readings-levers-note") }}</p>
+<div class="grid">
+
+<section class="card" aria-labelledby="h-gauges">
+<h2 id="h-gauges">{{ icon("gauge") }}{{ t("control-gauges") }}</h2>
+<dl>
+<dt id="g-db">{{ t("control-database") }}</dt><dd>{{ meter("g-db", p.db_max, p.v.m["db"]) }}{{ p.v.r["db.state"] }}; {{ p.v.r["db.use"] }}</dd>
+<dt id="g-mem">{{ t("control-memory") }}</dt><dd>{{ meter("g-mem", p.mem_total, p.v.m["mem"]) }}{{ p.v.r["mem"] }}</dd>
+<dt id="g-disk">{{ t("control-disk") }}</dt><dd>{{ meter("g-disk", p.disk_total, p.v.m["disk"]) }}{{ p.v.r["disk"] }}</dd>
+<dt id="g-shed">{{ t("control-shedding") }}</dt><dd>{{ meter("g-shed", 4, p.v.m["shed"]) }}{{ t("control-level") }} {{ p.v.r["shed"] }} ({{ p.v.r["queue"] }})</dd>
+{% if p.has_jobs %}<dt>{{ t("control-job-queue") }}</dt><dd>{{ p.v.r["jobs"] }}</dd>{% endif %}
+{% if p.publishing is not none %}<dt>{{ t("admin-readings-publishing") }}</dt><dd>{{ p.v.r["publishing"] }}</dd>{% endif %}
+</dl>
+</section>
+
+<section class="card" aria-labelledby="h-site">
+<h2 id="h-site">{{ icon("shield") }}{{ t("control-the-site") }}</h2>
+<dl>
+<dt>{{ t("control-mode") }}</dt><dd>{{ p.v.r["mode"] }}</dd>
+<dt>{{ t("control-turned-away-so-far") }}</dt><dd>{{ p.v.r["turned"] }}</dd>
+<dt>{{ t("control-rate-limit") }}</dt><dd>{{ p.v.r["rate"] }}</dd>
+<dt>{{ t("control-under-attack-check") }}</dt><dd>{{ p.v.r["challenge"] }}</dd>
+<dt>{{ t("admin-readings-hold") }}</dt><dd>{{ p.v.r["hold"] }}</dd>
+</dl>
+</section>
+
+<section class="card" aria-labelledby="h-comp">
+<h2 id="h-comp">{{ t("control-compartments") }}</h2>
+<p>{{ t("control-each-feature-that-can-fail-on-its") }}</p>
+<ul>
+{% for c in p.items %}
+<li><strong>{{ c.label }}</strong> <small>({{ c.name }})</small>: {{ icon("up" if c.state == "up" else "down") }}{{ c.state }}{% if c.manual %} <small>({{ t("admin-readings-set-by-hand") }})</small>{% endif %}{% if c.reason %}<br><small>{{ c.reason }}</small>{% endif %}</li>
+{% endfor %}
+</ul>
+</section>
+
+<section class="card" aria-labelledby="h-flags">
+<h2 id="h-flags">{{ icon("flag") }}{{ t("control-feature-flags") }}</h2>
+{% if p.flags %}
+<ul>
+{% for f in p.flags %}
+<li><code>{{ f[0] }}</code>: {{ icon("up" if f[1] else "down") }}{{ t("control-flag-is-on") if f[1] else t("control-flag-is-off") }}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("control-no-flags-yet") }}</p>
+{% endif %}
+</section>
+
+<section class="card" aria-labelledby="h-traffic">
+<h2 id="h-traffic">{{ icon("graph") }}{{ t("control-traffic") }}</h2>
+<p>{{ t("control-the-last-five-minutes-one-point-a") }} {{ p.v.r["lat.max"] }}).</p>
+{% for g in [["rps", t("admin-readings-requests")], ["lat", t("admin-readings-latency")], ["eps", t("admin-readings-errors")]] %}
+<figure>
+<figcaption id="graph-{{ g[0] }}">{{ g[1] }}: {{ p.v.r["g." ~ g[0]] }}</figcaption>
+<svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-labelledby="graph-{{ g[0] }}"><polyline points="{{ p.v.g[g[0]] }}"></polyline></svg>
+</figure>
+{% endfor %}
+</section>
+
+</div>
+{% endblock %}

@@ -38,6 +38,7 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+mod readings;
 #[cfg(feature = "roles")]
 mod rolechanges;
 mod security;
@@ -90,6 +91,14 @@ const UPLOAD_JS: UiAsset = UiAsset {
     content_type: "text/javascript; charset=utf-8",
 };
 
+/// The readings page's style (`templates/admin/readings.html`, D032):
+/// loaded by that page only.
+const READINGS_CSS: UiAsset = UiAsset {
+    name: "readings-1.css",
+    body: include_bytes!("../assets/readings.css"),
+    content_type: "text/css; charset=utf-8",
+};
+
 /// Items per admin list page.
 pub const PER_PAGE: i64 = 25;
 
@@ -98,7 +107,7 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE, UPLOAD_JS];
+    let mut assets = vec![HTMX, HTMX_LICENSE, UPLOAD_JS, READINGS_CSS];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]
@@ -158,6 +167,8 @@ struct Inner {
     design: Option<design::Design>,
     /// The site's output folder (the redirect file is written there).
     output: Option<std::path::PathBuf>,
+    /// The site's own readings, in process (`/admin/readings/`, D032).
+    readings: Option<Arc<dyn engine_core::readings::Source>>,
 }
 
 /// The `workflow` feature's schema.
@@ -197,6 +208,7 @@ impl Admin {
                 payments: None,
                 design: None,
                 output: None,
+                readings: None,
             }),
         }
     }
@@ -206,6 +218,17 @@ impl Admin {
     pub fn with_output(mut self, dir: std::path::PathBuf) -> Self {
         self.inner_mut().output = Some(dir);
         self
+    }
+
+    /// Show the site's own readings, read-only, at `/admin/readings/`
+    /// (D032). Levers stay in the control-room capsule.
+    pub fn with_readings(mut self, src: Arc<dyn engine_core::readings::Source>) -> Self {
+        self.inner_mut().readings = Some(src);
+        self
+    }
+
+    pub(crate) fn readings(&self) -> Option<&dyn engine_core::readings::Source> {
+        self.inner.readings.as_deref()
     }
 
     pub(crate) fn output(&self) -> Option<&std::path::Path> {
@@ -454,6 +477,7 @@ impl Admin {
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
                 audit => a.is_admin(),
+                readings => self.readings().is_some() && readings::may_see(a),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
@@ -794,7 +818,9 @@ pub fn router(admin: Admin) -> Router {
         Some(m) => media::routes(r, m.config().max_bytes()),
         None => r,
     };
-    let r = r.route("/admin/audit/", get(audit::list));
+    let r = r
+        .route("/admin/audit/", get(audit::list))
+        .route("/admin/readings/", get(readings::page));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
         jobs::routes(r).route("/admin/webhooks/", get(webhooks::list))

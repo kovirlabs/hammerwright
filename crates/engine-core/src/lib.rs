@@ -40,6 +40,7 @@ pub mod limits;
 pub mod log;
 pub mod memory;
 pub mod precompress;
+pub mod readings;
 pub mod redirects;
 pub mod resources;
 pub mod routes;
