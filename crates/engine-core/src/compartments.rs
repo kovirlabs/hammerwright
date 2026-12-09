@@ -1755,22 +1755,24 @@ impl Late {
         let mut r = Router::new();
         for p in prefixes {
             let me = self.clone();
-            r = r.route(
-                &format!("{p}{{*rest}}"),
-                axum::routing::any(move |req: Request| {
-                    let me = me.clone();
-                    async move {
-                        use tower::ServiceExt as _;
-                        match me.0.get() {
-                            Some(r) => match r.clone().oneshot(fresh(req)).await {
-                                Ok(resp) => resp,
-                                Err(never) => match never {},
-                            },
-                            None => unavailable_response(c, Duration::from_secs(5), false),
-                        }
+            let handler = axum::routing::any(move |req: Request| {
+                let me = me.clone();
+                async move {
+                    use tower::ServiceExt as _;
+                    match me.0.get() {
+                        Some(r) => match r.clone().oneshot(fresh(req)).await {
+                            Ok(resp) => resp,
+                            Err(never) => match never {},
+                        },
+                        None => unavailable_response(c, Duration::from_secs(5), false),
                     }
-                }),
-            );
+                }
+            });
+            // The prefix itself (a page such as `/account/payments/`) and
+            // everything under it (a catch-all never matches the empty rest).
+            r = r
+                .route(p, handler.clone())
+                .route(&format!("{p}{{*rest}}"), handler);
         }
         r
     }

@@ -9,6 +9,18 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Subscriptions** (docs: "Payments", Subscriptions): `[payments.plans]`,
+  personal or organisation subscriptions on Stripe, PayPal and the fake
+  provider (start, pause, resume, cancel; renewals, failed renewals and the
+  end kept in sync from webhooks), an account page `/account/payments/` with
+  the member's subscriptions and donations and a confirmation page for each
+  change, row-level security on organisation-owned subscriptions, and
+  `fake_shape = "stripe" | "paypal"` for the fake provider. An organisation's
+  owner and admins now manage its subscriptions (was the owner only).
+- **Acceptance: two sites, two languages, two gateways** (`engine-cli`
+  `two_sites` test): one binary serves an English shop paying through the
+  fake Stripe and a French one through the fake PayPal; neither sees the
+  other's orders, subscriptions or webhooks.
 - **Inbound mail, deliverability checks and the suppression list** (docs: "Jobs and
   mail"): received mail from the provider's signed webhook is size-capped,
   parsed (`mail-parser`), its attachments content-checked like uploads,

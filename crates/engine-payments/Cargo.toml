@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# Organisation-owned subscriptions under row-level security.
+organisations = ["engine-auth/organisations"]
+
 [dependencies]
 engine-core = { workspace = true, features = ["auth"] }
 engine-db.workspace = true

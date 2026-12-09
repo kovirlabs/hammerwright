@@ -204,7 +204,8 @@ async fn members_invitations_and_handover() {
     invalid(auth.remove_member(org.id, &admin, owner.id).await, "member");
     invalid(auth.remove_member(org.id, &owner, owner.id).await, "member");
 
-    // Subscriptions: a person's own; an organisation's, its owner only.
+    // Subscriptions: a person's own; an organisation's, its owner and
+    // admins, never a member.
     assert!(
         auth.may_manage_subscription(&member, Subscriber::Person(member.id))
             .await
@@ -222,8 +223,13 @@ async fn members_invitations_and_handover() {
             .unwrap()
     );
     assert!(
+        auth.may_manage_subscription(&admin, Subscriber::Organisation(org.id))
+            .await
+            .unwrap()
+    );
+    assert!(
         !auth
-            .may_manage_subscription(&admin, Subscriber::Organisation(org.id))
+            .may_manage_subscription(&member, Subscriber::Organisation(org.id))
             .await
             .unwrap()
     );

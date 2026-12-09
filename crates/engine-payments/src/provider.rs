@@ -70,6 +70,10 @@ pub enum EventKind {
     Refunded,
     /// A bank debit came back unpaid after it was submitted or settled.
     Returned,
+    /// A subscription's collection was paused.
+    Paused,
+    /// A subscription started or was resumed (active again).
+    Resumed,
 }
 
 impl EventKind {
@@ -82,6 +86,8 @@ impl EventKind {
             EventKind::Cancelled => "cancelled",
             EventKind::Refunded => "refunded",
             EventKind::Returned => "returned",
+            EventKind::Paused => "paused",
+            EventKind::Resumed => "resumed",
         }
     }
 
@@ -94,6 +100,8 @@ impl EventKind {
             "cancelled" => EventKind::Cancelled,
             "refunded" => EventKind::Refunded,
             "returned" => EventKind::Returned,
+            "paused" => EventKind::Paused,
+            "resumed" => EventKind::Resumed,
             _ => return None,
         })
     }
@@ -122,6 +130,79 @@ pub struct Event {
     /// Set when the payment is a donation (a giver's own amount, possibly
     /// with no order made first): what the provider knows of the giver.
     pub donation: Option<Giver>,
+    /// The provider's subscription id when the event is about one (a
+    /// renewal, a failed renewal, a pause, a resume, a cancellation). With
+    /// it, `order` is the engine's subscription id (`sub_...`) when the
+    /// provider sends it back.
+    pub subscription: Option<String>,
+    /// When the paid period ends (seconds since 1970), for renewals.
+    pub period_end: Option<i64>,
+}
+
+/// A recurring plan's interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Interval {
+    Month,
+    Year,
+}
+
+impl Interval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Interval::Month => "month",
+            Interval::Year => "year",
+        }
+    }
+}
+
+/// A hosted checkout that starts a subscription.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubscriptionRequest {
+    /// The engine's subscription id (`sub_...`), sent back in events.
+    pub subscription: String,
+    /// What the plan is called on the provider's page.
+    pub label: String,
+    /// Each period's price, in minor units.
+    pub amount: i64,
+    pub currency: String,
+    pub interval: Interval,
+    /// The plan made at the provider beforehand, for providers that need
+    /// one (PayPal's `P-...`).
+    pub provider_plan: Option<String>,
+    pub success_url: String,
+    pub cancel_url: String,
+    pub idempotency_key: String,
+    pub customer_email: Option<String>,
+}
+
+/// What a member (or an organisation's owner or admin) does to a running
+/// subscription. The record moves when the provider's webhook arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubAction {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+impl SubAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubAction::Pause => "pause",
+            SubAction::Resume => "resume",
+            SubAction::Cancel => "cancel",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SubAction> {
+        Some(match s {
+            "pause" => SubAction::Pause,
+            "resume" => SubAction::Resume,
+            "cancel" => SubAction::Cancel,
+            _ => return None,
+        })
+    }
 }
 
 /// A giver, as far as the provider or the donation form knows. Employer
@@ -247,6 +328,23 @@ pub trait Provider: Send + Sync {
         &'a self,
         req: &'a RefundRequest,
     ) -> BoxFuture<'a, Result<RefundOutcome, ProviderError>>;
+
+    /// Create a hosted checkout that starts a subscription. The returned
+    /// session id is what the provider's events carry until the
+    /// subscription has its own id.
+    fn create_subscription<'a>(
+        &'a self,
+        req: &'a SubscriptionRequest,
+    ) -> BoxFuture<'a, Result<CheckoutSession, ProviderError>>;
+
+    /// Pause, resume or cancel a running subscription (`subscription`: the
+    /// provider's id). Idempotent at the provider.
+    fn manage_subscription<'a>(
+        &'a self,
+        subscription: &'a str,
+        action: SubAction,
+        idempotency_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProviderError>>;
 }
 
 /// Check an address a provider's secret goes to: `https` to one of

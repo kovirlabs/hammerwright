@@ -36,7 +36,8 @@ use serde_json::{Value as Json, json};
 use crate::money;
 use crate::provider::{
     BoxFuture, CheckoutRequest, CheckoutSession, Event, EventKind, Giver, Provider, ProviderError,
-    RefundOutcome, RefundRequest, WebhookError, acceptable_redirect, check_origin,
+    RefundOutcome, RefundRequest, SubAction, SubscriptionRequest, WebhookError,
+    acceptable_redirect, check_origin,
 };
 
 pub const CLIENT_ID_ENV: &str = "ENGINE_PAYPAL_CLIENT_ID";
@@ -319,6 +320,84 @@ impl Paypal {
         }
     }
 
+    /// The Subscriptions v1 request body: the plan made in PayPal, the
+    /// engine's id as `custom_id`, the return addresses.
+    pub fn subscription_body(req: &SubscriptionRequest, plan: &str) -> Json {
+        json!({
+            "plan_id": plan,
+            "custom_id": req.subscription,
+            "subscriber": req.customer_email.as_ref().map(|e| json!({ "email_address": e })),
+            "application_context": {
+                "user_action": "SUBSCRIBE_NOW",
+                "shipping_preference": "NO_SHIPPING",
+                "return_url": req.success_url,
+                "cancel_url": req.cancel_url,
+            },
+        })
+    }
+
+    async fn create_sub(
+        &self,
+        req: &SubscriptionRequest,
+    ) -> Result<CheckoutSession, ProviderError> {
+        let Some(plan) = req.provider_plan.as_deref().filter(|p| valid_id(p)) else {
+            return Err(ProviderError::Unexpected(
+                "this plan has no PayPal plan id ([payments.plans.<id>] paypal_plan)".into(),
+            ));
+        };
+        let v = self
+            .post(
+                "/v1/billing/subscriptions",
+                &req.idempotency_key,
+                &Self::subscription_body(req, plan),
+            )
+            .await?;
+        let link = v["links"].as_array().and_then(|ls| {
+            ls.iter()
+                .find(|l| l["rel"].as_str() == Some("approve"))
+                .and_then(|l| l["href"].as_str())
+        });
+        match (v["id"].as_str(), link) {
+            (Some(id), Some(url))
+                if valid_id(id) && acceptable_redirect(url, self.allow_loopback_http) =>
+            {
+                Ok(CheckoutSession {
+                    id: id.to_string(),
+                    url: url.to_string(),
+                })
+            }
+            _ => Err(ProviderError::Unexpected(
+                "the PayPal subscription has no id or no https approval link".into(),
+            )),
+        }
+    }
+
+    /// Suspend, activate again or cancel (PayPal answers 204).
+    async fn manage_sub(
+        &self,
+        sub: &str,
+        action: SubAction,
+        key: &str,
+    ) -> Result<(), ProviderError> {
+        if !valid_id(sub) {
+            return Err(ProviderError::Unexpected(
+                "not a PayPal subscription id".into(),
+            ));
+        }
+        let (verb, reason) = match action {
+            SubAction::Pause => ("suspend", "Paused by the subscriber"),
+            SubAction::Resume => ("activate", "Resumed by the subscriber"),
+            SubAction::Cancel => ("cancel", "Cancelled by the subscriber"),
+        };
+        self.post(
+            &format!("/v1/billing/subscriptions/{sub}/{verb}"),
+            key,
+            &json!({ "reason": reason }),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn capture_order(&self, order: &str) -> Result<(), ProviderError> {
         if !valid_id(order) {
             return Err(ProviderError::Unexpected("not a PayPal order id".into()));
@@ -500,6 +579,9 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
     let id = s(&v["id"]).ok_or_else(|| WebhookError::Payload("no event id".into()))?;
     let ty = s(&v["event_type"]).ok_or_else(|| WebhookError::Payload("no event type".into()))?;
     let r = &v["resource"];
+    if let Some(ev) = subscription_event(&id, &ty, r) {
+        return Ok(ev);
+    }
     let kind = match ty.as_str() {
         "PAYMENT.CAPTURE.COMPLETED" => EventKind::Paid,
         "PAYMENT.CAPTURE.PENDING" => EventKind::Processing,
@@ -569,7 +651,107 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
         amount,
         currency,
         donation,
+        subscription: None,
+        period_end: None,
     }))
+}
+
+/// PayPal's subscription events (`BILLING.SUBSCRIPTION.*`, and a
+/// subscription's payment, `PAYMENT.SALE.COMPLETED` with a
+/// `billing_agreement_id`). `None`: not a subscription's event;
+/// `Some(None)`: one the engine does not act on.
+fn subscription_event(id: &str, ty: &str, r: &Json) -> Option<Option<Event>> {
+    let ev = |kind, sub: Option<String>, custom: Option<String>, amount, currency, end| Event {
+        id: id.to_string(),
+        kind,
+        provider_type: ty.to_string(),
+        order: custom,
+        session: None,
+        payment: None,
+        amount,
+        currency,
+        donation: None,
+        subscription: sub,
+        period_end: end,
+    };
+    if ty == "PAYMENT.SALE.COMPLETED" {
+        let sub = s(&r["billing_agreement_id"])?;
+        let currency = s(&r["amount"]["currency"]).map(|c| c.to_ascii_uppercase());
+        let amount = match (r["amount"]["total"].as_str(), &currency) {
+            (Some(t), Some(c)) => from_value(t, c),
+            _ => None,
+        };
+        return Some(Some(Event {
+            payment: s(&r["id"]),
+            ..ev(
+                EventKind::Paid,
+                Some(sub),
+                s(&r["custom"]),
+                amount,
+                currency,
+                None,
+            )
+        }));
+    }
+    let rest = ty.strip_prefix("BILLING.SUBSCRIPTION.")?;
+    let kind = match rest {
+        "ACTIVATED" | "RE-ACTIVATED" => EventKind::Resumed,
+        "SUSPENDED" => EventKind::Paused,
+        "CANCELLED" | "EXPIRED" => EventKind::Cancelled,
+        "PAYMENT.FAILED" => EventKind::Failed,
+        _ => return Some(None),
+    };
+    let end = s(&r["billing_info"]["next_billing_time"])
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+        .map(|t| t.timestamp());
+    Some(Some(ev(
+        kind,
+        s(&r["id"]),
+        s(&r["custom_id"]),
+        None,
+        None,
+        end,
+    )))
+}
+
+/// A PayPal-shaped subscription webhook body (the fake provider's PayPal
+/// mode and the tests).
+pub fn shaped_subscription_event(
+    id: &str,
+    event_type: &str,
+    sub: &str,
+    custom: &str,
+    amount: i64,
+    currency: &str,
+    period_end: i64,
+) -> Json {
+    let resource = if event_type == "PAYMENT.SALE.COMPLETED" {
+        json!({
+            "id": format!("SALE{}", &sub[sub.len().saturating_sub(12)..]),
+            "state": "completed",
+            "billing_agreement_id": sub,
+            "custom": custom,
+            "amount": { "currency": currency, "total": to_value(amount, currency) },
+        })
+    } else {
+        json!({
+            "id": sub,
+            "custom_id": custom,
+            "status": event_type.rsplit('.').next(),
+            "billing_info": {
+                "next_billing_time": chrono::DateTime::from_timestamp(period_end, 0)
+                    .filter(|_| period_end > 0)
+                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            },
+        })
+    };
+    json!({
+        "id": id,
+        "event_version": "1.0",
+        "resource_type": if event_type.starts_with("PAYMENT.") { "sale" } else { "subscription" },
+        "event_type": event_type,
+        "resource": resource,
+    })
 }
 
 /// A PayPal-shaped webhook body (the fake provider's PayPal mode and the
@@ -665,6 +847,22 @@ impl Provider for Paypal {
         req: &'a RefundRequest,
     ) -> BoxFuture<'a, Result<RefundOutcome, ProviderError>> {
         Box::pin(self.refund_capture(req))
+    }
+
+    fn create_subscription<'a>(
+        &'a self,
+        req: &'a SubscriptionRequest,
+    ) -> BoxFuture<'a, Result<CheckoutSession, ProviderError>> {
+        Box::pin(self.create_sub(req))
+    }
+
+    fn manage_subscription<'a>(
+        &'a self,
+        subscription: &'a str,
+        action: SubAction,
+        idempotency_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(self.manage_sub(subscription, action, idempotency_key))
     }
 }
 

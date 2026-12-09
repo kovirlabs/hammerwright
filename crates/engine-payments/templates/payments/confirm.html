@@ -1,0 +1,11 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("pay-confirm-" ~ action) }}</h1>
+<p><strong>{{ s.label }}</strong>, {{ s.amount_display }} {{ t("pay-per-" ~ s.interval) }}{% if org_name %} ({{ org_name }}){% endif %}</p>
+<p>{{ t("pay-confirm-" ~ action ~ "-text") }}</p>
+<form method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit">{{ t("pay-yes-" ~ action) }}</button></p>
+</form>
+<p><a href="/account/payments/">{{ t("pay-keep-it") }}</a></p>
+{% endblock %}

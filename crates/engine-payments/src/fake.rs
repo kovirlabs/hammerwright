@@ -33,8 +33,8 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 
 use crate::provider::{
-    BoxFuture, CheckoutRequest, CheckoutSession, Event, EventKind, Giver, Provider, ProviderError,
-    RefundOutcome, RefundRequest, WebhookError,
+    BoxFuture, CheckoutRequest, CheckoutSession, Event, EventKind, Giver, Interval, Provider,
+    ProviderError, RefundOutcome, RefundRequest, SubAction, SubscriptionRequest, WebhookError,
 };
 use crate::signature;
 
@@ -56,6 +56,12 @@ pub struct FakeSession {
     /// `open`, `paid`, `failed`, `cancelled`, `expired`, `refunded`.
     pub state: String,
     pub payment: String,
+    /// For a subscription's checkout: the fake's subscription id.
+    pub subscription: Option<String>,
+    /// For a subscription: the period's length in seconds and when the
+    /// paid period ends.
+    pub period: i64,
+    pub period_end: i64,
 }
 
 /// One webhook delivery, kept for replays.
@@ -77,6 +83,10 @@ pub enum Outcome {
     Cancel,
     Expire,
     Refund,
+    /// A subscription's next period is paid.
+    Renew,
+    /// A subscription's renewal fails.
+    FailRenewal,
 }
 
 impl Outcome {
@@ -88,6 +98,8 @@ impl Outcome {
             "cancel" => Outcome::Cancel,
             "expire" => Outcome::Expire,
             "refund" => Outcome::Refund,
+            "renew" => Outcome::Renew,
+            "fail-renewal" => Outcome::FailRenewal,
             _ => return None,
         })
     }
@@ -101,6 +113,9 @@ pub enum Shape {
     Native,
     /// PayPal's webhook bodies (`event_type`, `resource`).
     Paypal,
+    /// Stripe's webhook bodies (`checkout.session.completed`, `invoice.paid`,
+    /// `customer.subscription.*`), read by [`crate::stripe::parse_event`].
+    Stripe,
 }
 
 /// A signed delivery waiting to be handed to the webhook handling.
@@ -182,6 +197,9 @@ impl Fake {
             cancel_url: String::new(),
             state: "paid".into(),
             payment: rand_id("pi_fake_"),
+            subscription: None,
+            period: 0,
+            period_end: 0,
         };
         let id = rand_id("evt_fake_");
         let body = self.body(&id, "paid", &session, amount, Some(giver));
@@ -204,7 +222,46 @@ impl Fake {
         amount: i64,
         giver: Option<&Giver>,
     ) -> Vec<u8> {
+        if let Some(sub) = &s.subscription {
+            return self.subscription_body(id, what, s, sub, amount);
+        }
         let v = match self.shape {
+            Shape::Stripe => {
+                let object = json!({
+                    "id": s.id,
+                    "object": "checkout.session",
+                    "mode": "payment",
+                    "client_reference_id": (!s.order.is_empty()).then_some(&s.order),
+                    "payment_intent": s.payment,
+                    "payment_status": if what == "paid" { "paid" } else { "unpaid" },
+                    "amount_total": amount,
+                    "currency": s.currency.to_ascii_lowercase(),
+                    "metadata": match giver {
+                        Some(g) => json!({ "kind": "donation", "name": g.name, "email": g.email,
+                                           "employer": g.employer, "occupation": g.occupation }),
+                        None => json!({ "order": s.order }),
+                    },
+                });
+                let (ty, object) = match what {
+                    "paid" => ("checkout.session.completed", object),
+                    "failed" => ("checkout.session.async_payment_failed", object),
+                    "cancelled" | "expired" => ("checkout.session.expired", object),
+                    _ => (
+                        "charge.refunded",
+                        json!({
+                            "id": format!("ch_{}", &s.payment[s.payment.len().saturating_sub(16)..]),
+                            "object": "charge",
+                            "payment_intent": s.payment,
+                            "refunded": true,
+                            "amount_refunded": amount,
+                            "currency": s.currency.to_ascii_lowercase(),
+                            "metadata": { "order": s.order },
+                        }),
+                    ),
+                };
+                json!({ "id": id, "object": "event", "type": ty, "created": crate::now(),
+                        "data": { "object": object } })
+            }
             Shape::Native => {
                 let ty = match what {
                     "paid" if s.order.is_empty() => "donation.paid",
@@ -249,6 +306,110 @@ impl Fake {
         v.to_string().into_bytes()
     }
 
+    /// A subscription event body in the fake's shape. `what`: `paid`,
+    /// `failed`, `paused`, `resumed`, `cancelled`, `expired`.
+    fn subscription_body(
+        &self,
+        id: &str,
+        what: &str,
+        s: &FakeSession,
+        sub: &str,
+        amount: i64,
+    ) -> Vec<u8> {
+        let v = match self.shape {
+            Shape::Native => {
+                let ty = match what {
+                    "paid" => "subscription.paid",
+                    "failed" => "subscription.payment_failed",
+                    "paused" => "subscription.paused",
+                    "resumed" => "subscription.resumed",
+                    "expired" => "checkout.expired",
+                    _ => "subscription.cancelled",
+                };
+                json!({
+                    "id": id, "type": ty, "created": crate::now(), "session": s.id,
+                    "order": s.order, "subscription": sub, "amount": amount,
+                    "currency": s.currency, "period_end": s.period_end,
+                })
+            }
+            Shape::Stripe => {
+                let meta = json!({ "subscription": s.order });
+                let sub_obj = |status: &str, paused: bool| {
+                    json!({ "id": sub, "object": "subscription", "status": status,
+                            "pause_collection": if paused { json!({ "behavior": "void" }) } else { Json::Null },
+                            "metadata": meta })
+                };
+                let invoice = |reason: &str| {
+                    json!({ "id": rand_id("in_fake_"), "object": "invoice", "subscription": sub,
+                            "billing_reason": reason, "amount_paid": amount, "amount_due": amount,
+                            "currency": s.currency.to_ascii_lowercase(),
+                            "subscription_details": { "metadata": meta },
+                            "lines": { "data": [{ "period": { "end": s.period_end } }] } })
+                };
+                let (ty, object) = match what {
+                    "paid" if s.payment.is_empty() => {
+                        ("invoice.paid", invoice("subscription_cycle"))
+                    }
+                    "paid" => (
+                        "checkout.session.completed",
+                        json!({ "id": s.id, "object": "checkout.session", "mode": "subscription",
+                                "client_reference_id": s.order, "subscription": sub,
+                                "payment_status": "paid", "amount_total": amount,
+                                "currency": s.currency.to_ascii_lowercase(),
+                                "metadata": { "subscription": s.order } }),
+                    ),
+                    "failed" => ("invoice.payment_failed", invoice("subscription_cycle")),
+                    "paused" => ("customer.subscription.updated", sub_obj("active", true)),
+                    "resumed" => ("customer.subscription.updated", sub_obj("active", false)),
+                    "expired" => (
+                        "checkout.session.expired",
+                        json!({ "id": s.id, "object": "checkout.session", "mode": "subscription",
+                                "client_reference_id": s.order, "payment_status": "unpaid",
+                                "currency": s.currency.to_ascii_lowercase() }),
+                    ),
+                    _ => ("customer.subscription.deleted", sub_obj("canceled", false)),
+                };
+                json!({ "id": id, "object": "event", "type": ty, "created": crate::now(),
+                        "data": { "object": object } })
+            }
+            Shape::Paypal => {
+                let ty = match what {
+                    "paid" if s.payment.is_empty() => "PAYMENT.SALE.COMPLETED",
+                    "paid" | "resumed" => "BILLING.SUBSCRIPTION.ACTIVATED",
+                    "failed" => "BILLING.SUBSCRIPTION.PAYMENT.FAILED",
+                    "paused" => "BILLING.SUBSCRIPTION.SUSPENDED",
+                    _ => "BILLING.SUBSCRIPTION.CANCELLED",
+                };
+                crate::paypal::shaped_subscription_event(
+                    id,
+                    ty,
+                    sub,
+                    &s.order,
+                    amount,
+                    &s.currency,
+                    s.period_end,
+                )
+            }
+        };
+        v.to_string().into_bytes()
+    }
+
+    /// Queue a signed subscription event for [`crate::Payments::deliver_fake_outbox`].
+    fn queue(&self, s: &FakeSession, what: &str) {
+        let Some(sub) = &s.subscription else { return };
+        let id = rand_id("evt_fake_");
+        let body = self.subscription_body(&id, what, s, sub, s.total);
+        let signature = signature::header(&self.secret, crate::now(), &body);
+        if let Ok(mut o) = self.outbox.lock() {
+            o.push(Pending {
+                session: s.id.clone(),
+                event: id,
+                body,
+                signature,
+            });
+        }
+    }
+
     pub fn from_env() -> Self {
         let secret = std::env::var(SECRET_ENV)
             .ok()
@@ -282,6 +443,40 @@ impl Fake {
         let mut sessions = self.sessions.lock().ok()?;
         let s = sessions.get_mut(session)?;
         let open = s.state == "open";
+        if s.subscription.is_some() {
+            let (what, state) = match outcome {
+                Outcome::Pay if open => ("paid", "paid"),
+                Outcome::Underpay if open => ("paid", "paid"),
+                Outcome::Decline if open => ("failed", "failed"),
+                Outcome::Cancel | Outcome::Expire if open => ("expired", "expired"),
+                Outcome::Renew if matches!(s.state.as_str(), "paid" | "past_due") => {
+                    ("paid", "paid")
+                }
+                Outcome::FailRenewal if s.state == "paid" => ("failed", "past_due"),
+                _ => return None,
+            };
+            let amount = if outcome == Outcome::Underpay {
+                s.total - 1
+            } else {
+                s.total
+            };
+            if what == "paid" {
+                s.period_end = s.period_end.max(crate::now()) + s.period;
+            }
+            // After the first payment, the next "paid" is a renewal.
+            let first = open;
+            s.state = state.into();
+            let mut snap = s.clone();
+            if !first {
+                snap.payment = String::new();
+            }
+            drop(sessions);
+            let id = rand_id("evt_fake_");
+            let sub = snap.subscription.clone().unwrap_or_default();
+            let body = self.subscription_body(&id, what, &snap, &sub, amount);
+            let header = signature::header(&self.secret, crate::now(), &body);
+            return Some((id, body, header));
+        }
         let (ty, state, amount) = match outcome {
             Outcome::Pay if open => ("checkout.paid", "paid", s.total),
             Outcome::Underpay if open => ("checkout.paid", "paid", s.total - 1),
@@ -312,6 +507,9 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
     if v.get("event_type").is_some() {
         return crate::paypal::parse_event(v);
     }
+    if v["object"].as_str() == Some("event") {
+        return crate::stripe::parse_event(v);
+    }
     let s = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let id = s("id").ok_or_else(|| WebhookError::Payload("no event id".into()))?;
     let ty = s("type").ok_or_else(|| WebhookError::Payload("no event type".into()))?;
@@ -322,6 +520,11 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
         "checkout.expired" => EventKind::Expired,
         "payment.refunded" => EventKind::Refunded,
         "donation.paid" => EventKind::Paid,
+        "subscription.paid" => EventKind::Paid,
+        "subscription.payment_failed" => EventKind::Failed,
+        "subscription.paused" => EventKind::Paused,
+        "subscription.resumed" => EventKind::Resumed,
+        "subscription.cancelled" => EventKind::Cancelled,
         _ => return Ok(None),
     };
     let order = s("order");
@@ -343,6 +546,8 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
         amount: v["amount"].as_i64(),
         currency: s("currency"),
         donation,
+        subscription: s("subscription"),
+        period_end: v["period_end"].as_i64().filter(|t| *t > 0),
     }))
 }
 
@@ -385,6 +590,9 @@ impl Provider for Fake {
                             cancel_url: req.cancel_url.clone(),
                             state: "open".into(),
                             payment: rand_id("pi_fake_"),
+                            subscription: None,
+                            period: 0,
+                            period_end: 0,
                         },
                     );
                     keys.insert(req.idempotency_key.clone(), id.clone());
@@ -411,6 +619,109 @@ impl Provider for Fake {
             let v: Json = serde_json::from_slice(body)
                 .map_err(|e| WebhookError::Payload(format!("not JSON ({e})")))?;
             parse_event(&v)
+        })
+    }
+
+    fn create_subscription<'a>(
+        &'a self,
+        req: &'a SubscriptionRequest,
+    ) -> BoxFuture<'a, Result<CheckoutSession, ProviderError>> {
+        Box::pin(async move {
+            let lock = || ProviderError::Unexpected("lock".into());
+            let mut keys = self.by_key.lock().map_err(|_| lock())?;
+            let mut sessions = self.sessions.lock().map_err(|_| lock())?;
+            let id = match keys.get(&req.idempotency_key) {
+                Some(id) => id.clone(),
+                None => {
+                    let id = rand_id("cs_fake_");
+                    sessions.insert(
+                        id.clone(),
+                        FakeSession {
+                            id: id.clone(),
+                            order: req.subscription.clone(),
+                            currency: req.currency.clone(),
+                            total: req.amount,
+                            total_display: crate::money::format(req.amount, &req.currency),
+                            lines: vec![crate::provider::CheckoutLine {
+                                name: req.label.clone(),
+                                unit_amount: req.amount,
+                                quantity: 1,
+                            }],
+                            success_url: req.success_url.clone(),
+                            cancel_url: req.cancel_url.clone(),
+                            state: "open".into(),
+                            payment: rand_id("pi_fake_"),
+                            subscription: Some(rand_id("sub_fake_")),
+                            period: match req.interval {
+                                Interval::Month => 30 * 86_400,
+                                Interval::Year => 365 * 86_400,
+                            },
+                            period_end: 0,
+                        },
+                    );
+                    keys.insert(req.idempotency_key.clone(), id.clone());
+                    id
+                }
+            };
+            Ok(CheckoutSession {
+                url: format!("/_engine/payments/fake/checkout/{id}/"),
+                id,
+            })
+        })
+    }
+
+    fn manage_subscription<'a>(
+        &'a self,
+        subscription: &'a str,
+        action: SubAction,
+        idempotency_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async move {
+            let _ = idempotency_key;
+            let snap = {
+                let mut sessions = self
+                    .sessions
+                    .lock()
+                    .map_err(|_| ProviderError::Unexpected("lock".into()))?;
+                let Some(s) = sessions
+                    .values_mut()
+                    .find(|s| s.subscription.as_deref() == Some(subscription))
+                else {
+                    return Err(ProviderError::Refused {
+                        status: 404,
+                        message: "no such subscription".into(),
+                    });
+                };
+                let (ok, to) = match action {
+                    SubAction::Pause => (matches!(s.state.as_str(), "paid" | "past_due"), "paused"),
+                    SubAction::Resume => (s.state == "paused", "paid"),
+                    SubAction::Cancel => (
+                        matches!(s.state.as_str(), "paid" | "past_due" | "paused"),
+                        "cancelled",
+                    ),
+                };
+                if !ok {
+                    // Already there: the provider answers as if it did it.
+                    if s.state == to || (to == "cancelled" && s.state == "cancelled") {
+                        return Ok(());
+                    }
+                    return Err(ProviderError::Refused {
+                        status: 409,
+                        message: format!("the subscription is {}", s.state),
+                    });
+                }
+                s.state = to.into();
+                s.clone()
+            };
+            let what = match action {
+                SubAction::Pause => "paused",
+                SubAction::Resume => "resumed",
+                SubAction::Cancel => "cancelled",
+            };
+            let mut snap = snap;
+            snap.payment = String::new();
+            self.queue(&snap, what);
+            Ok(())
         })
     }
 

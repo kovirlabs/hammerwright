@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 965
+[ar] 1005
 account-profile
 add-passkey
 add-to-cart
@@ -851,6 +851,43 @@ password-help-words
 password-length-help
 passwords-disclosure
 pay-amount
+pay-asked-cancel
+pay-asked-pause
+pay-asked-resume
+pay-cancel
+pay-confirm-cancel
+pay-confirm-cancel-text
+pay-confirm-pause
+pay-confirm-pause-text
+pay-confirm-resume
+pay-confirm-resume-text
+pay-finish-checkout
+pay-for-me
+pay-for-whom
+pay-heading
+pay-keep-it
+pay-no-donations
+pay-no-subscriptions
+pay-notice-asked
+pay-notice-refused
+pay-paid-until
+pay-pause
+pay-per-month
+pay-per-year
+pay-plan
+pay-resume
+pay-sub-active
+pay-sub-cancelled
+pay-sub-failed
+pay-sub-past_due
+pay-sub-paused
+pay-sub-pending
+pay-subscribe
+pay-yes-cancel
+pay-yes-pause
+pay-yes-resume
+pay-your-donations
+pay-your-subscriptions
 placed
 previous
 previous-and-next
@@ -915,8 +952,11 @@ shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
 shop-engine-payments-fake-1
+shop-fail-renewal
 shop-let-the-checkout-expire
+shop-next-period
 shop-pay-one-minor-unit-too-little
+shop-renew
 shop-signed-bodies-for-replaying
 shop-state
 shop-test-checkout
@@ -969,7 +1009,7 @@ your-name
 your-orders
 your-profile
 
-[es] 705
+[es] 745
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1619,6 +1659,43 @@ passkeys-intro
 passkeys-required
 passwords-disclosure
 pay-amount
+pay-asked-cancel
+pay-asked-pause
+pay-asked-resume
+pay-cancel
+pay-confirm-cancel
+pay-confirm-cancel-text
+pay-confirm-pause
+pay-confirm-pause-text
+pay-confirm-resume
+pay-confirm-resume-text
+pay-finish-checkout
+pay-for-me
+pay-for-whom
+pay-heading
+pay-keep-it
+pay-no-donations
+pay-no-subscriptions
+pay-notice-asked
+pay-notice-refused
+pay-paid-until
+pay-pause
+pay-per-month
+pay-per-year
+pay-plan
+pay-resume
+pay-sub-active
+pay-sub-cancelled
+pay-sub-failed
+pay-sub-past_due
+pay-sub-paused
+pay-sub-pending
+pay-subscribe
+pay-yes-cancel
+pay-yes-pause
+pay-yes-resume
+pay-your-donations
+pay-your-subscriptions
 placed
 price
 product
@@ -1657,8 +1734,11 @@ shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
 shop-engine-payments-fake-1
+shop-fail-renewal
 shop-let-the-checkout-expire
+shop-next-period
 shop-pay-one-minor-unit-too-little
+shop-renew
 shop-signed-bodies-for-replaying
 shop-state
 shop-test-checkout
@@ -1676,7 +1756,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 705
+[fr] 745
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2326,6 +2406,43 @@ passkeys-intro
 passkeys-required
 passwords-disclosure
 pay-amount
+pay-asked-cancel
+pay-asked-pause
+pay-asked-resume
+pay-cancel
+pay-confirm-cancel
+pay-confirm-cancel-text
+pay-confirm-pause
+pay-confirm-pause-text
+pay-confirm-resume
+pay-confirm-resume-text
+pay-finish-checkout
+pay-for-me
+pay-for-whom
+pay-heading
+pay-keep-it
+pay-no-donations
+pay-no-subscriptions
+pay-notice-asked
+pay-notice-refused
+pay-paid-until
+pay-pause
+pay-per-month
+pay-per-year
+pay-plan
+pay-resume
+pay-sub-active
+pay-sub-cancelled
+pay-sub-failed
+pay-sub-past_due
+pay-sub-paused
+pay-sub-pending
+pay-subscribe
+pay-yes-cancel
+pay-yes-pause
+pay-yes-resume
+pay-your-donations
+pay-your-subscriptions
 placed
 price
 product
@@ -2364,8 +2481,11 @@ shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
 shop-engine-payments-fake-1
+shop-fail-renewal
 shop-let-the-checkout-expire
+shop-next-period
 shop-pay-one-minor-unit-too-little
+shop-renew
 shop-signed-bodies-for-replaying
 shop-state
 shop-test-checkout
@@ -2383,7 +2503,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 705
+[pt] 745
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3033,6 +3153,43 @@ passkeys-intro
 passkeys-required
 passwords-disclosure
 pay-amount
+pay-asked-cancel
+pay-asked-pause
+pay-asked-resume
+pay-cancel
+pay-confirm-cancel
+pay-confirm-cancel-text
+pay-confirm-pause
+pay-confirm-pause-text
+pay-confirm-resume
+pay-confirm-resume-text
+pay-finish-checkout
+pay-for-me
+pay-for-whom
+pay-heading
+pay-keep-it
+pay-no-donations
+pay-no-subscriptions
+pay-notice-asked
+pay-notice-refused
+pay-paid-until
+pay-pause
+pay-per-month
+pay-per-year
+pay-plan
+pay-resume
+pay-sub-active
+pay-sub-cancelled
+pay-sub-failed
+pay-sub-past_due
+pay-sub-paused
+pay-sub-pending
+pay-subscribe
+pay-yes-cancel
+pay-yes-pause
+pay-yes-resume
+pay-your-donations
+pay-your-subscriptions
 placed
 price
 product
@@ -3071,8 +3228,11 @@ shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
 shop-engine-payments-fake-1
+shop-fail-renewal
 shop-let-the-checkout-expire
+shop-next-period
 shop-pay-one-minor-unit-too-little
+shop-renew
 shop-signed-bodies-for-replaying
 shop-state
 shop-test-checkout
@@ -3090,7 +3250,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 705
+[zh-Hans] 745
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3740,6 +3900,43 @@ passkeys-intro
 passkeys-required
 passwords-disclosure
 pay-amount
+pay-asked-cancel
+pay-asked-pause
+pay-asked-resume
+pay-cancel
+pay-confirm-cancel
+pay-confirm-cancel-text
+pay-confirm-pause
+pay-confirm-pause-text
+pay-confirm-resume
+pay-confirm-resume-text
+pay-finish-checkout
+pay-for-me
+pay-for-whom
+pay-heading
+pay-keep-it
+pay-no-donations
+pay-no-subscriptions
+pay-notice-asked
+pay-notice-refused
+pay-paid-until
+pay-pause
+pay-per-month
+pay-per-year
+pay-plan
+pay-resume
+pay-sub-active
+pay-sub-cancelled
+pay-sub-failed
+pay-sub-past_due
+pay-sub-paused
+pay-sub-pending
+pay-subscribe
+pay-yes-cancel
+pay-yes-pause
+pay-yes-resume
+pay-your-donations
+pay-your-subscriptions
 placed
 price
 product
@@ -3778,8 +3975,11 @@ shop-back-to-the-shop
 shop-cancel-and-go-back
 shop-decline-the-card
 shop-engine-payments-fake-1
+shop-fail-renewal
 shop-let-the-checkout-expire
+shop-next-period
 shop-pay-one-minor-unit-too-little
+shop-renew
 shop-signed-bodies-for-replaying
 shop-state
 shop-test-checkout

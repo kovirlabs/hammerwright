@@ -184,6 +184,47 @@ Tables: `engine_cart_lines`, `engine_orders`, `engine_order_lines` (names
 and prices copied at checkout, so later catalogue edits do not rewrite
 history), `engine_payment_events`.
 
+## Subscriptions
+
+A plan is a recurring price in the shop's currency, set in `site.toml`:
+
+```toml
+[payments.plans.member]
+label = "Membership"
+amount = 500          # minor units, each period
+interval = "month"    # or "year"
+paypal_plan = "P-..." # PayPal only: the plan made in PayPal first
+for_whom = "both"     # "person", "organisation" or "both"
+```
+
+A signed-in member subscribes from **`/account/payments/`** for themselves
+or, with the `organisations` feature, for an organisation they own or
+administer (members of an organisation can't). The page lists their own
+subscriptions and donations and their organisations' subscriptions as
+cards, phone first, each with pause, resume or cancel behind a
+server-rendered confirmation page.
+
+The provider's webhooks move a subscription, through the same event
+table, replay guard and job as orders: the first payment and each renewal
+(`active`, the paid-until date moves on), a failed renewal (`past_due`), a
+pause, a resume, the end (`cancelled`). Pause, resume and cancel are asked
+of the provider; the record changes when its webhook arrives, so the page
+says "waiting for the provider" until then.
+
+| Provider | Starts with                         | Events read                                                       |
+|----------|-------------------------------------|-------------------------------------------------------------------|
+| Stripe   | Checkout Session, `mode=subscription` | `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`/`deleted` |
+| PayPal   | Subscriptions v1 (`paypal_plan`)    | `BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`                |
+| fake     | its test checkout page (renew, fail a renewal) | its own, or Stripe's or PayPal's with `fake_shape`     |
+
+With `organisations`, the subscriptions table is under row-level security:
+an organisation's rows show only in a transaction keyed to it, a person's
+only in one keyed to their account.
+
+The fake provider can send Stripe- or PayPal-shaped bodies
+(`[payments] fake_shape = "stripe"` or `"paypal"`), so that provider's
+event mapping runs end to end without it.
+
 ## Providers
 
 The provider is a Rust trait (`engine_payments::Provider`): create a

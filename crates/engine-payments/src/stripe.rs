@@ -75,7 +75,9 @@ impl StripeConfig {
 }
 
 pub use crate::provider::is_loopback;
-use crate::provider::{RefundOutcome, RefundRequest, acceptable_redirect};
+use crate::provider::{
+    RefundOutcome, RefundRequest, SubAction, SubscriptionRequest, acceptable_redirect,
+};
 
 /// Check the address the secret key would be sent to: `https` to exactly
 /// `api.stripe.com` (see [`crate::provider::check_origin`]).
@@ -167,6 +169,18 @@ impl Stripe {
         idempotency_key: &str,
         form: &[(String, String)],
     ) -> Result<Json, ProviderError> {
+        self.send(reqwest::Method::POST, path, idempotency_key, form)
+            .await
+    }
+
+    /// [`Stripe::post`] with any method (`DELETE` cancels a subscription).
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        idempotency_key: &str,
+        form: &[(String, String)],
+    ) -> Result<Json, ProviderError> {
         // Checked again right before the key is attached.
         let base = check_api_base(self.api_base.as_str(), self.allow_loopback_http)
             .map_err(|e| ProviderError::Unexpected(e.to_string()))?;
@@ -175,7 +189,7 @@ impl Stripe {
             .map_err(|e| ProviderError::Unexpected(e.to_string()))?;
         let resp = self
             .http
-            .post(url)
+            .request(method, url)
             .bearer_auth(&self.cfg.secret_key)
             .header("Idempotency-Key", idempotency_key)
             .form(form)
@@ -211,12 +225,17 @@ impl Stripe {
     }
 
     async fn create(&self, req: &CheckoutRequest) -> Result<CheckoutSession, ProviderError> {
+        self.checkout_session(&req.idempotency_key, &Self::session_form(req))
+            .await
+    }
+
+    async fn checkout_session(
+        &self,
+        idempotency_key: &str,
+        form: &[(String, String)],
+    ) -> Result<CheckoutSession, ProviderError> {
         let v = self
-            .post(
-                "/v1/checkout/sessions",
-                &req.idempotency_key,
-                &Self::session_form(req),
-            )
+            .post("/v1/checkout/sessions", idempotency_key, form)
             .await?;
         match (v["id"].as_str(), v["url"].as_str()) {
             (Some(id), Some(url)) if acceptable_redirect(url, self.allow_loopback_http) => {
@@ -284,6 +303,8 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
         amount: o["amount_total"].as_i64(),
         currency: s(&o["currency"]).map(|c| c.to_ascii_uppercase()),
         donation: giver_of(o),
+        subscription: s(&o["subscription"]),
+        period_end: None,
     };
     Ok(match ty.as_str() {
         "checkout.session.completed" => match o["payment_status"].as_str() {
@@ -306,9 +327,146 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
             amount: o["amount_refunded"].as_i64(),
             currency: s(&o["currency"]).map(|c| c.to_ascii_uppercase()),
             donation: giver_of(o),
+            subscription: None,
+            period_end: None,
         }),
+        "invoice.paid" | "invoice.payment_succeeded" | "invoice.payment_failed" => {
+            let Some(sub) = s(&o["subscription"])
+                .or_else(|| s(&o["parent"]["subscription_details"]["subscription"]))
+            else {
+                return Ok(None);
+            };
+            let meta = if o["subscription_details"]["metadata"].is_object() {
+                &o["subscription_details"]["metadata"]
+            } else {
+                &o["parent"]["subscription_details"]["metadata"]
+            };
+            let failed = ty == "invoice.payment_failed";
+            // The first invoice starts the subscription (its checkout's
+            // completion pays it); later ones are renewals.
+            let kind = match (failed, o["billing_reason"].as_str()) {
+                (true, _) => EventKind::Failed,
+                (false, Some("subscription_create")) => EventKind::Resumed,
+                (false, _) => EventKind::Paid,
+            };
+            Some(Event {
+                id,
+                kind,
+                provider_type: ty,
+                order: s(&meta["subscription"]),
+                session: None,
+                payment: s(&o["payment_intent"]),
+                amount: if failed {
+                    o["amount_due"].as_i64()
+                } else {
+                    o["amount_paid"].as_i64()
+                },
+                currency: s(&o["currency"]).map(|c| c.to_ascii_uppercase()),
+                donation: None,
+                subscription: Some(sub),
+                period_end: o["lines"]["data"][0]["period"]["end"].as_i64(),
+            })
+        }
+        "customer.subscription.updated" | "customer.subscription.deleted" => {
+            let kind = if ty.ends_with("deleted") {
+                EventKind::Cancelled
+            } else if o["pause_collection"].is_object() {
+                EventKind::Paused
+            } else if o["status"].as_str() == Some("active") {
+                EventKind::Resumed
+            } else {
+                return Ok(None);
+            };
+            Some(Event {
+                id,
+                kind,
+                provider_type: ty,
+                order: s(&o["metadata"]["subscription"]),
+                session: None,
+                payment: None,
+                amount: None,
+                currency: None,
+                donation: None,
+                subscription: s(&o["id"]),
+                period_end: o["current_period_end"].as_i64(),
+            })
+        }
         _ => None,
     })
+}
+
+/// The Checkout Session form for a subscription: the engine's price as
+/// recurring `price_data`, the engine's id on the session and on the
+/// subscription (its events carry it back).
+pub fn subscription_form(req: &SubscriptionRequest) -> Vec<(String, String)> {
+    let mut f: Vec<(String, String)> = vec![
+        ("mode".into(), "subscription".into()),
+        ("success_url".into(), req.success_url.clone()),
+        ("cancel_url".into(), req.cancel_url.clone()),
+        ("client_reference_id".into(), req.subscription.clone()),
+        ("metadata[subscription]".into(), req.subscription.clone()),
+        (
+            "subscription_data[metadata][subscription]".into(),
+            req.subscription.clone(),
+        ),
+        ("line_items[0][quantity]".into(), "1".into()),
+        (
+            "line_items[0][price_data][currency]".into(),
+            req.currency.to_ascii_lowercase(),
+        ),
+        (
+            "line_items[0][price_data][unit_amount]".into(),
+            req.amount.to_string(),
+        ),
+        (
+            "line_items[0][price_data][product_data][name]".into(),
+            req.label.clone(),
+        ),
+        (
+            "line_items[0][price_data][recurring][interval]".into(),
+            req.interval.as_str().into(),
+        ),
+    ];
+    if let Some(e) = &req.customer_email {
+        f.push(("customer_email".into(), e.clone()));
+    }
+    f
+}
+
+/// Stripe's id of a subscription (`sub_...`): checked before it goes in a
+/// URL path.
+fn valid_sub_id(id: &str) -> bool {
+    id.starts_with("sub_")
+        && id.len() <= 255
+        && id[4..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+async fn manage_of(
+    s: &Stripe,
+    sub: &str,
+    action: SubAction,
+    key: &str,
+) -> Result<(), ProviderError> {
+    if !valid_sub_id(sub) {
+        return Err(ProviderError::Unexpected(
+            "not a Stripe subscription id".into(),
+        ));
+    }
+    let path = format!("/v1/subscriptions/{sub}");
+    let form: Vec<(String, String)> = match action {
+        SubAction::Pause => vec![("pause_collection[behavior]".into(), "void".into())],
+        // An empty value unsets the pause.
+        SubAction::Resume => vec![("pause_collection".into(), String::new())],
+        SubAction::Cancel => Vec::new(),
+    };
+    let method = if action == SubAction::Cancel {
+        reqwest::Method::DELETE
+    } else {
+        reqwest::Method::POST
+    };
+    s.send(method, &path, key, &form).await.map(|_| ())
 }
 
 impl Stripe {
@@ -362,6 +520,25 @@ impl Provider for Stripe {
         req: &'a RefundRequest,
     ) -> BoxFuture<'a, Result<RefundOutcome, ProviderError>> {
         Box::pin(refund_of(self, req))
+    }
+
+    fn create_subscription<'a>(
+        &'a self,
+        req: &'a SubscriptionRequest,
+    ) -> BoxFuture<'a, Result<CheckoutSession, ProviderError>> {
+        Box::pin(async move {
+            self.checkout_session(&req.idempotency_key, &subscription_form(req))
+                .await
+        })
+    }
+
+    fn manage_subscription<'a>(
+        &'a self,
+        subscription: &'a str,
+        action: SubAction,
+        idempotency_key: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(manage_of(self, subscription, action, idempotency_key))
     }
 }
 

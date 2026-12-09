@@ -442,6 +442,16 @@ impl Tx {
         Ok(())
     }
 
+    /// Re-key this transaction to an account (its own rows under
+    /// row-level security), like [`Tx::set_org`].
+    pub async fn set_user(&mut self, user: i64) -> Result<(), sqlx::Error> {
+        crate::scope::sql::SET_USER
+            .bind(user.to_string())
+            .execute(&mut *self)
+            .await?;
+        Ok(())
+    }
+
     /// The database this transaction belongs to.
     pub fn db(&self) -> &Db {
         &self.db

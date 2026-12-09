@@ -25,7 +25,17 @@
 <button type="submit" name="outcome" value="underpay" class="outline">{{ t("shop-pay-one-minor-unit-too-little") }}</button></p>
 </fieldset>
 </form>
-{% elif session.state == "paid" %}
+{% elif session.subscription and session.state in ["paid", "past_due"] %}
+<form method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<fieldset>
+<legend>{{ t("shop-next-period") }}</legend>
+<p><button type="submit" name="outcome" value="renew">{{ t("shop-renew") }}</button>
+{% if session.state == "paid" %}<button type="submit" name="outcome" value="fail-renewal" class="outline">{{ t("shop-fail-renewal") }}</button>{% endif %}</p>
+</fieldset>
+</form>
+<p><a href="{{ session.success_url }}">{{ t("shop-back-to-the-shop") }}</a></p>
+{% elif session.state == "paid" and not session.subscription %}
 <form method="post">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p><button type="submit" name="outcome" value="refund">Refund {{ session.total_display }}</button></p>

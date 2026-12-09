@@ -470,7 +470,8 @@ impl Auth {
     }
 
     /// Who may manage a subscription: a person their own; an
-    /// organisation's only its owner.
+    /// organisation's its owner and its admins (spec "Organisations and
+    /// teams"; members never).
     pub async fn may_manage_subscription(
         &self,
         user: &User,
@@ -479,9 +480,11 @@ impl Auth {
         Ok(user.active
             && match subscriber {
                 Subscriber::Person(id) => id == user.id,
-                Subscriber::Organisation(org) => {
-                    self.org_role(org, user.id).await?.as_deref() == Some(OWNER)
-                }
+                Subscriber::Organisation(org) => self
+                    .org_role(org, user.id)
+                    .await?
+                    .as_deref()
+                    .is_some_and(manages),
             })
     }
 

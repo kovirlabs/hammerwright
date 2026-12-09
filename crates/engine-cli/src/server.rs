@@ -1288,7 +1288,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             app = app.merge(cm::guard(
                 late.router(
                     Compartment::Payments,
-                    &["/_engine/shop/", "/_engine/payments/"],
+                    &["/_engine/shop/", "/_engine/payments/", "/account/payments/"],
                 ),
                 &reg,
                 Compartment::Payments,

@@ -137,6 +137,16 @@ impl DonationStore {
         Ok(r.map(Into::into))
     }
 
+    /// An account's own donations, newest first.
+    pub async fn of_user(&self, user: i64, limit: i64) -> Result<Vec<Donation>> {
+        let rows: Vec<DonationRow> = sql::DONATIONS_OF_USER
+            .bind(user)
+            .bind(limit)
+            .fetch_all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     /// Every donation, newest first; `status` filters.
     pub async fn page(
         &self,

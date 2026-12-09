@@ -81,6 +81,9 @@ pub mod sql {
         /// Change the organisation inside a transaction (after an insert
         /// returned its id, or a claimed link named it).
         SET_ORG = "SELECT set_config('hammerwright.org_id', $1, true)";
+        /// Change the account key inside a transaction (a job that learnt
+        /// whose row an event is about).
+        SET_USER = "SELECT set_config('hammerwright.user_id', $1, true)";
     }
 }
 

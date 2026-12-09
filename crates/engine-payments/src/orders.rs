@@ -117,6 +117,8 @@ pub fn decide(
                 ),
             }
         }
+        // Subscription events; an order never takes them.
+        EventKind::Paused | EventKind::Resumed => illegal(),
     }
 }
 
@@ -228,6 +230,9 @@ pub(crate) struct EventRow {
     pub received_at: Timestamp,
     /// What the provider said of the giver, when the event is a donation.
     pub donation: Option<serde_json::Value>,
+    /// The provider's subscription id, for subscription events.
+    pub subscription: Option<String>,
+    pub period_end: Option<Timestamp>,
 }
 
 /// Stored events for the admin.
@@ -642,6 +647,8 @@ impl OrderStore {
                     .as_ref()
                     .map(|g| serde_json::to_value(g).unwrap_or_default()),
             )
+            .bind(ev.subscription.as_deref())
+            .bind(ev.period_end.map(|t| t as f64))
             .scalar_opt(&mut tx)
             .await?;
         let Some(id) = id else {
@@ -675,6 +682,11 @@ impl OrderStore {
             });
         }
         let kind = EventKind::parse(&ev.kind).context("unknown event kind")?;
+        // A subscription's (a renewal, a failed renewal, a pause, the end).
+        if let Some(done) = crate::subscriptions::apply(&mut tx, &ev, kind).await? {
+            tx.commit().await?;
+            return Ok(done);
+        }
         // Find the order: by its public id, else the session, else the
         // payment (refunds); always within the event's provider.
         let mut row: Option<OrderRow> = None;

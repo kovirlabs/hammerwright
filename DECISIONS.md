@@ -6867,3 +6867,44 @@ Spec "Inbound email" and "Mail deliverability".
 - **Not yet:** the public donation form route (the store side,
   `DonationStore::create_pending`, is built); capture on the buyer's
   return (only the approval webhook captures); partial refunds.
+
+### Payments: subscriptions and the two-site acceptance (i2, chunk 2 of 2) (v0.9, 2026-12-09)
+
+- **Context:** roadmap item 9, spec "Payments and donations" and
+  "Organisations and teams"; fakes and local mocks only. D005 (phone
+  first), DECISIONS "Row-level security by organisation", "Many sites on
+  one host".
+- **Decision:**
+  - *One trait, two new calls:* `create_subscription` (a hosted checkout)
+    and `manage_subscription(id, Pause | Resume | Cancel)`. Stripe:
+    Checkout `mode=subscription` with recurring `price_data`;
+    `pause_collection` to pause and resume; `DELETE` to cancel. PayPal:
+    Subscriptions v1 against a plan made in PayPal (`paypal_plan`, PayPal
+    has no ad-hoc prices); `suspend`, `activate`, `cancel`.
+  - *Events, not a second path:* subscription events go through the
+    order events' table, replay guard and job; two new kinds (`paused`,
+    `resumed`) and the provider's subscription id on the event. A renewal
+    is `paid` (amount checked, else flagged), a failed one `failed`
+    (`past_due`), the end `cancelled`. Stripe's first invoice
+    (`billing_reason = subscription_create`) only starts it, so it is not
+    counted as a renewal.
+  - *Holder:* a person or an organisation (`engine_subscriptions`,
+    payments/0004). Owner **and admins** manage an organisation's
+    (`Auth::may_manage_subscription`, was owner only; the spec says
+    "owner or admins"); members never.
+  - *Row-level security:* payments/0005 (only with `organisations`) puts
+    the table under `engine_org_rows` plus a policy for a person's own
+    rows (`engine_user_id()`). Every query opens a keyed transaction. The
+    job that applies an event first reads the key through
+    `engine_subscription_key(...)`, a `SECURITY DEFINER` function that
+    returns the key only, never the row, then re-keys its transaction
+    (`Tx::set_user`, new beside `set_org`). Rejected: running the job as
+    the owner (it would bypass every policy).
+  - *Fake shapes:* `[payments] fake_shape = "stripe" | "paypal"` makes the
+    fake send that provider's bodies, so each mapping runs end to end; the
+    two-site acceptance uses one of each.
+  - *Late routers also take their bare prefix* (`/account/payments/`): a
+    catch-all never matched the empty rest.
+- **Not yet:** an admin list of subscriptions; plan changes (upgrade or
+  downgrade); proration; the public donation form route (from i1).
+
