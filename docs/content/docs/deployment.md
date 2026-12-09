@@ -403,6 +403,15 @@ the others at every layer:
 | Media and pages in a bucket | a bucket (or `prefix`) and an access key per site, in that site's credentials |
 | CDN | a `key_prefix` per site when sites share a zone |
 
+Two checks keep this honest (D012): `engine-cli`'s `containment` test runs
+two sites side by side and shows that every credential one issues (session
+and admin-door cookies, API tokens, setup and emailed sign-in links and
+codes, passkeys, upload links, payment-webhook signatures) is refused by the
+other, and `scripts/check-containment.sh` (root; host CI) shows one site's
+user can't read the other's secrets, folder, media, control socket,
+process environment or database. The `engine control` commands answer
+"permission denied" for another site's socket.
+
 Set up a site:
 
 ```sh

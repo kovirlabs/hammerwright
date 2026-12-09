@@ -249,6 +249,11 @@ pub fn ask(site: &Path, op: Op) -> Result<Option<Answer>> {
     let p = path(site);
     let mut s = match std::os::unix::net::UnixStream::connect(&p) {
         Ok(s) => s,
+        // Another site's (or another user's) socket: not "not running".
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => bail!(
+            "{}: permission denied; the control socket is its site user's only",
+            p.display()
+        ),
         Err(_) => return Ok(None),
     };
     let key = key::HostKey::load(site)?;

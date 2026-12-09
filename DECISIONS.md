@@ -6908,3 +6908,60 @@ Spec "Inbound email" and "Mail deliverability".
 - **Not yet:** an admin list of subscriptions; plan changes (upgrade or
   downgrade); proration; the public donation form route (from i1).
 
+### Cross-site containment: the gate for many sites in one process (j1; D012) (v0.9, 2026-12-09)
+
+- **Context:** roadmap item 11, left open by the D001 rework (job 120):
+  a session on site A gets nothing from site B. DECISIONS "Many sites on
+  one host" (a Unix user, folder, database and process per site),
+  "Two database logins", "Row-level security by organisation", "Separate
+  admin origin and the black-hole door", "Uploads: user-content origin".
+- **Decision:** three checks, one per layer, each pairing every refusal
+  with the same credential working on its own site (a refusal from a
+  broken setup proves nothing):
+  - *Requests* (`engine-cli/tests/containment.rs`, in host.yml's
+    test-postgres): two small-app sites, one `engine serve` each, own
+    database, site key, admin origin with the door, user-content origin and
+    fake webhook secret, the same accounts on both. B refuses A's session
+    cookie, door cookie (on B's admin name and on A's), API token, setup
+    link and its door link, emailed code and link (in a browser that asked
+    B), passkey (a fresh assertion to B's challenge and a replay of one A
+    took; both sites are `localhost`, so only the credential is foreign),
+    user-content link (signed by A for an id and name B has), and a webhook
+    signed with A's secret. Every credential is either a random token
+    looked up in the site's own database or a MAC under a key derived from
+    the site's own key, so nothing is shared to leak.
+  - *Database* (`engine-db/tests/containment.rs`): A's request role can't
+    open B's database, become another role (`SET ROLE`, `SET SESSION
+    AUTHORIZATION`, `GRANT`, `ALTER ROLE ... BYPASSRLS`), reach across
+    (`dblink`, `postgres_fdw`, server files, large objects, `COPY ... FROM
+    PROGRAM`), read B's statements in `pg_stat_activity`, or slip out of
+    row-level security in its own database (`row_security = off` fails
+    the query; disabling, dropping or replacing the policy and `SECURITY
+    DEFINER` functions are refused).
+  - *Unix users* (`scripts/check-containment.sh`, root, host.yml's
+    `containment` job): two system users with the deployment guide's
+    layout under a scratch root; A's user can't read B's environment files
+    (site key, both logins), folder, settings, media, `.engine` state,
+    control socket (status or levers), `/proc/<pid>/environ`, open files or
+    signal B's process, and A's logins can't open B's database. Plain
+    permissions only: the systemd units' walls (TemporaryFileSystem,
+    InaccessiblePaths, ProtectProc) come on top and are checked by
+    `deploy_units.rs`. It never skips (D015): missing tools or a
+    `noexec` scratch folder fail it.
+  - *Fix found on the way:* `engine control` treated a socket it may not
+    open as "no server running" and printed the offline state with exit 0;
+    a permission error now fails with "permission denied".
+- **The gate (D012):** these three checks are the gate any later
+  many-sites-per-process tier must pass unchanged before it ships: the same
+  credentials refused, the same files, socket, process and database out of
+  reach, with sites sharing a process. Rows filtered by a per-transaction
+  key are not enough for that: inside one database, a request role that
+  can run `SET` can set any key (the organisation key is a second lock
+  behind the engine's checks, not a tenant wall), so such a tier needs a
+  database (or at least a login without access to the others' tables) per
+  site, and per-site keys never held by a shared process's other tenants.
+- **Rejected:** checking file access with `test -r` instead of trying
+  (permission bits are not the whole story: ACLs, capabilities);
+  installing real systemd units in CI (no units on hosts, and the unit
+  test already reads them); one test with the database and file halves in
+  Rust (file checks need two real users, so root).

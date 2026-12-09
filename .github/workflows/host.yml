@@ -272,6 +272,27 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-control-room.sh
 
+  # Cross-site containment, the Unix-user half (roadmap item 11; D012):
+  # two sites, each its own system user, folder, secrets, database logins
+  # and engine process; site A's user can't read B's secrets, folder,
+  # media, control socket, process environment or database. Root only (it
+  # makes and removes the two users), so the engine is built as the runner
+  # first. The request half is engine-cli/tests/containment.rs in
+  # test-postgres (scripts/check-containment.sh; DECISIONS.md, "Cross-site
+  # containment: the gate for many sites in one process").
+  containment:
+    name: cross-site containment (two site users, root)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: cargo build -q -p engine-cli --features app
+      - run: sudo -E env "PATH=$PATH" scripts/check-containment.sh
+
   queries:
     name: statement catalogue (PostgreSQL)
     needs: test-postgres

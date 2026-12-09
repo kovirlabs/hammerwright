@@ -9,6 +9,16 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Acceptance: cross-site containment** (D012; docs: "Deployment", many
+  sites on one host): `engine-cli` `containment` test (two `engine serve`
+  processes, own keys, admin and user-content origins: B refuses A's session
+  and door cookies, API token, setup link, emailed code and link, passkey,
+  upload link and webhook signature), `engine-db` `containment` test (A's
+  request role can't open B's database, change role, reach across or slip
+  out of row-level security) and root-only `scripts/check-containment.sh`
+  (host CI: two site users; A can't read B's secrets, folder, media, control
+  socket, process environment or database).
+
 - **Subscriptions** (docs: "Payments", Subscriptions): `[payments.plans]`,
   personal or organisation subscriptions on Stripe, PayPal and the fake
   provider (start, pause, resume, cancel; renewals, failed renewals and the
@@ -531,6 +541,8 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- `engine control` against a control socket the user may not open says
+  "permission denied" and fails, instead of reporting no running server.
 - Sign-in's `next` and the return pages of forms and the shop share one
   check, `engine_core::routes::safe_path`, for every redirect to a path a
   request names: a path of this site with no backslash, control character

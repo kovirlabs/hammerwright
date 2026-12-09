@@ -553,8 +553,9 @@ impl Browser {
 static KEYS: LazyLock<Mutex<BTreeMap<(u16, String), SoftKey>>> = LazyLock::new(Default::default);
 /// The database, site and site key of each server [`serve_on`] started,
 /// by port.
-static SITES: LazyLock<Mutex<BTreeMap<u16, (String, PathBuf, String)>>> =
-    LazyLock::new(Default::default);
+static SITES: LazyLock<Mutex<BTreeMap<u16, Served>>> = LazyLock::new(Default::default);
+/// A served site: its database URL, folder and site key.
+type Served = (String, PathBuf, String);
 
 /// Value of a hidden input `name` in a page.
 pub fn hidden(html: &str, name: &str) -> String {
@@ -658,10 +659,10 @@ pub fn serve_on(
     let child = cmd.spawn().unwrap();
     served(port, db, site);
     // A site key of the caller's (sites side by side) signs its links too.
-    if let Some((_, k)) = env.iter().find(|(k, _)| *k == "ENGINE_SECRET_KEY") {
-        if let Some(e) = SITES.lock().unwrap().get_mut(&port) {
-            e.2 = k.to_string();
-        }
+    if let Some((_, k)) = env.iter().find(|(k, _)| *k == "ENGINE_SECRET_KEY")
+        && let Some(e) = SITES.lock().unwrap().get_mut(&port)
+    {
+        e.2 = k.to_string();
     }
     let server = Server {
         child,

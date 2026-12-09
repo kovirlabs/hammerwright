@@ -177,7 +177,7 @@ async fn a_sites_request_role_reads_nothing_of_another() {
             refused(&app, st).await;
         }
         // 4. B's statements are hidden from A's role.
-        let visible: i64 = query(&format!(
+        let visible: i64 = query(format!(
             "SELECT count(*) FROM pg_stat_activity \
              WHERE usename = '{}' AND query LIKE '%pg-stat-marker-b%'",
             b.app
@@ -185,7 +185,7 @@ async fn a_sites_request_role_reads_nothing_of_another() {
         .scalar(&app)
         .await?;
         assert_eq!(visible, 0, "A's role read B's statement text");
-        let hidden: i64 = query(&format!(
+        let hidden: i64 = query(format!(
             "SELECT count(*) FROM pg_stat_activity \
              WHERE usename = '{}' AND query = '<insufficient privilege>'",
             b.app
