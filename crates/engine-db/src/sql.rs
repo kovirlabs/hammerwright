@@ -309,7 +309,7 @@ pub(crate) async fn pg_checkout(
     health: &std::sync::Arc<crate::Health>,
     shares: &crate::share::Shares,
 ) -> Result<crate::share::Checked, sqlx::Error> {
-    let (c, share) = fail_fast(p, health, shares, p.acquire()).await?;
+    let (c, share) = fail_fast(p, health, shares, Box::pin(p.acquire())).await?;
     Ok(crate::share::Checked::new(c, share))
 }
 
@@ -329,6 +329,10 @@ pub(crate) async fn usable(health: &std::sync::Arc<crate::Health>) -> bool {
 /// Work in a compartment (`engine_core::compartments::current`) first takes
 /// a permit of its share of the pool ([`crate::share`]), returned with the
 /// result to be held as long as the connection.
+///
+/// Callers pass `acquire` boxed and the probes here are boxed: inline,
+/// they made every query's future (and so every caller's) about 11 KB
+/// instead of 3 KB (DECISIONS.md, "Small query futures").
 async fn fail_fast<T>(
     p: &sqlx::PgPool,
     health: &std::sync::Arc<crate::Health>,
@@ -357,7 +361,7 @@ async fn fail_fast<T>(
         tokio::select! {
             r = &mut acquire => r,
             () = tokio::time::sleep(SLOW_CHECKOUT) => {
-                if !health.check_recent(PROBE_AT_MOST).await {
+                if !Box::pin(health.check_recent(PROBE_AT_MOST)).await {
                     return Err(crate::health::unavailable());
                 }
                 acquire.await
@@ -369,7 +373,7 @@ async fn fail_fast<T>(
     }
     match r {
         Err(e) if crate::health::is_unavailable(&e) => {
-            if !health.check_recent(PROBE_AT_MOST).await {
+            if !Box::pin(health.check_recent(PROBE_AT_MOST)).await {
                 return Err(crate::health::unavailable());
             }
             Err(e)
@@ -404,7 +408,7 @@ impl Tx {
                     None => db.pool.begin().await,
                 }
             };
-            match fail_fast(&db.pool, &db.health, &db.shares, start).await {
+            match fail_fast(&db.pool, &db.health, &db.shares, Box::pin(start)).await {
                 Ok(t) => break t,
                 Err(e) => {
                     if crate::health::disconnect(&e).is_none() {
@@ -921,4 +925,23 @@ pub async fn console(
         c.close_on_drop();
     }
     result.map(|()| out)
+}
+
+#[cfg(test)]
+mod future_size_tests {
+    /// Every query's future holds a checkout, and every caller's future
+    /// holds that: a test of sixty awaited auth calls overflowed the 2 MB
+    /// test-thread stack when the checkout was 10 KB (unoptimised builds
+    /// keep a stack slot per awaited future). The pool's `acquire` and the
+    /// rare probe are boxed, so a checkout stays small.
+    #[tokio::test]
+    async fn a_checkout_future_stays_small() {
+        let p = sqlx::PgPool::connect_lazy("postgres://x@127.0.0.1:1/x").unwrap();
+        let health = std::sync::Arc::new(crate::Health::new(None));
+        let shares = crate::share::Shares::new(4);
+        let f = super::pg_checkout(&p, &health, &shares);
+        let size = std::mem::size_of_val(&f);
+        drop(f);
+        assert!(size <= 1024, "pg_checkout future is {size} bytes");
+    }
 }

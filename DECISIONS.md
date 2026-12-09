@@ -7244,3 +7244,11 @@ The existing admin is reworked phone first without new screens, URLs or wording 
 - **One code path:** `Pick` is gone. `retry_many`/`delete_many` take ids; "everything matching" exists only as `matching` + `apply_matching`.
 - **Checks:** `scripts/check-phone.sh` and `check-a11y.sh` (cms-site) visit the confirmation page with a paths line `PATH >> SELECTOR` (open PATH, click the submit button, check the page it leads to); the click is a DOM click, because headless Chromium may run no animation frames and Playwright's stable-element wait would never end.
 - **Strings:** English in the template. This branch has no message catalogue yet; v0.9-i18n moves them with the rest of the admin.
+
+### Small query futures: the checkout boxes `acquire` (v0.1, 2026-12-09)
+
+`engine-auth --test orgs` (`members_invitations_and_handover`) overflowed the 2 MB test-thread stack after `migrate::apply_with` gained two queries (`engine_records_ensure`). The cause was the size of every query's future, not the stack.
+- **Measured (debug):** `pg_checkout` was 10 KB, because `fail_fast` held the pool's 2.4 KB `acquire` future in several slots (argument, `pin!`, `select!`) and two 2.1 KB `check_recent` probes. Every `Query` future embeds a checkout, so each was 11 KB, and every caller's future held that again. Unoptimised builds keep a stack slot per awaited future, so a test of about 130 awaits needed a 1.5 MB poll frame.
+- **Now:** `pg_checkout` and `Tx::begin` pass `Box::pin(acquire)`, and the probes run as `Box::pin(check_recent(..))`, but only on the slow or failed path. A checkout's future is 680 bytes and a query's about 3 KB; the test runs in 768 KB.
+- **Cost:** one small allocation (about 2.4 KB) per checkout, which is nothing next to the round trip it waits for. In return, every in-flight request holds less memory. The stack size is not raised anywhere (no `RUST_MIN_STACK`, no bigger-stack threads).
+- **Guarded by** `engine-db` unit test `a_checkout_future_stays_small` (≤ 1 KB).
