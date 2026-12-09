@@ -8,8 +8,11 @@
 //     JavaScript size; over 100 KB or 30 KB is reported.
 //
 //   node phone-check.mjs --base http://127.0.0.1:PORT --out DIR
-//        [--login email --password-env VAR] [--crawl /admin/]
+//        [--login email --setup-link URL] [--crawl /admin/]
 //        [--paths file] [--max 80]
+//
+// `--login` signs in with a passkey through the account's setup link
+// (passkey.mjs), so the base is then http://localhost:PORT.
 //
 // A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
 // button) and checks the page that leads to: a page only a POST shows,
@@ -20,6 +23,7 @@
 // Exit status 1 when any page has a small tap target or sideways scroll.
 import { chromium } from "playwright";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { passkeySignIn } from "./passkey.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -29,7 +33,7 @@ const opt = (name) => {
 const base = opt("--base");
 const out = opt("--out") ?? "phone-shots";
 const login = opt("--login");
-const passwordEnv = opt("--password-env");
+const setupLink = opt("--setup-link");
 const crawl = opt("--crawl");
 const max = Number(opt("--max") ?? 80);
 const pathsFile = opt("--paths");
@@ -37,17 +41,8 @@ mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, deviceScaleFactor: 1 });
+if (login) await passkeySignIn(context, base, { setupLink, label: login });
 const page = await context.newPage();
-if (login) {
-  await page.goto(new URL("/account/login/", base).href);
-  await page.fill('input[name="email"]', login);
-  await page.fill('input[name="password"]', process.env[passwordEnv] ?? "");
-  await Promise.all([page.waitForLoadState("load"), page.click('main button[type="submit"]')]);
-  if (new URL(page.url()).pathname.startsWith("/account/login/")) {
-    console.error(`phone-check: could not sign in as ${login}`);
-    process.exit(2);
-  }
-}
 
 const paths = pathsFile ? readFileSync(pathsFile, "utf8").split("\n").filter(Boolean) : [];
 const seen = new Set(paths);

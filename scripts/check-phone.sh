@@ -22,7 +22,7 @@ export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 require_free_port "$PORT"
 cargo build -q -p engine-cli --features app
 E=$ROOT/target/debug/engine
-cp scripts/a11y/phone-check.mjs "$TOOLS/phone-check.mjs"
+cp scripts/a11y/phone-check.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 SERVER=""
@@ -45,10 +45,13 @@ for f in "$site"/media-samples/*.jpg; do
 done
 "$E" content seed --site "$site" >/dev/null
 "$E" build --site "$site" >/dev/null
-PHONE_PASSWORD=$(head -c 18 /dev/urandom | base64)
-export PHONE_PASSWORD
-printf '%s\n' "$PHONE_PASSWORD" |
-  "$E" user create --site "$site" --email phone@example.org --name "Phone Check" --password-stdin >/dev/null
+# The administrator signs in with a passkey (scripts/a11y/passkey.mjs), which
+# needs a host name: the server's public address is localhost.
+ENGINE_PUBLIC_URL="http://localhost:$PORT"
+export ENGINE_PUBLIC_URL
+SETUP=$("$E" user create --site "$site" --email phone@example.org --name "Phone Check" |
+  sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1)
+[ -n "$SETUP" ] || { echo "check-phone: no setup link for the administrator" >&2; exit 1; }
 # Dead jobs, so the jobs screen has rows for select mode and the
 # everything-matching confirmation page has kinds to list.
 JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
@@ -69,6 +72,6 @@ done
 printf '/admin/\n/admin/jobs/?status=all&select=1\n/admin/users/new/\n/account/login/\n' > "$site/paths.txt"
 # The confirmation page "Delete all but running" shows first (it changes nothing).
 echo '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/paths.txt"
-node "$TOOLS/phone-check.mjs" --base "http://127.0.0.1:$PORT" --out "$WORK/shots" \
-  --login phone@example.org --password-env PHONE_PASSWORD --paths "$site/paths.txt" \
+node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
+  --login phone@example.org --setup-link "http://localhost:$PORT$SETUP" --paths "$site/paths.txt" \
   --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}"
