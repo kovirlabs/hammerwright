@@ -131,6 +131,30 @@ pub struct FieldDef {
     /// Text, markdown and url: maximum length in characters.
     #[serde(default)]
     pub max_length: Option<usize>,
+    /// Text, markdown and url: minimum length in characters (when given;
+    /// `required` decides whether it must be).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+    /// Text and url: a regular expression the whole value must match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<engine_lifecycle::Pattern>,
+    /// The message when `pattern` does not match (default: "must match
+    /// the pattern ...").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_message: Option<String>,
+    /// Text, url and integer: the allowed values (a select field has
+    /// `options` for its menu).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_of: Vec<String>,
+    /// No other item of the type has the same value (text, url, integer,
+    /// date, select): checked on save, guaranteed by a unique index that
+    /// `engine types sync` adds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique: bool,
+    /// Kept out of the audit log and webhooks (`[redacted]`). Fields named
+    /// like secrets (`password`, `api_token`...) are redacted anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
     /// Integer bounds.
     #[serde(default)]
     pub min: Option<i64>,
@@ -164,10 +188,51 @@ struct TypeFile {
     label: Option<String>,
     #[serde(default)]
     singleton: bool,
+    /// Items have translations: each translation its own item, in one
+    /// language, linked to the others by a translation group.
+    #[serde(default)]
+    translatable: bool,
     title_field: Option<String>,
     slug_from: Option<String>,
     #[serde(default)]
     fields: Vec<FieldDef>,
+    /// Checks across fields (`[[checks]]`).
+    #[serde(default)]
+    checks: Vec<engine_lifecycle::Check>,
+    /// Structured data for search engines (`[jsonld]`).
+    #[serde(default)]
+    jsonld: Option<JsonLd>,
+    /// The admin's list of this type (`[admin]`).
+    #[serde(default)]
+    admin: Option<AdminFile>,
+}
+
+/// `[admin]` of a type file.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminFile {
+    /// Fields shown as columns of the admin's list, editable in place when
+    /// they are simple (text, number, true/false, a choice, a date, a
+    /// link).
+    #[serde(default)]
+    list: Vec<String>,
+}
+
+/// `[jsonld]` of a type file: the item's page carries a schema.org object
+/// of `type`, with the properties mapped from fields. `url`,
+/// `datePublished`, `dateModified` and (unless mapped) `headline` or
+/// `name` are added by the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonLd {
+    /// A schema.org type: `Article`, `BlogPosting`, `Product`, `Event`...
+    #[serde(rename = "type")]
+    pub schema_type: String,
+    /// schema.org property = field name (`headline = "title"`). A
+    /// relation gives the related item's title as a `name`; a media field
+    /// its file's address.
+    #[serde(default)]
+    pub properties: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,11 +262,24 @@ pub struct TypeDef {
     pub label: String,
     /// Exactly one item (site settings, a menu). Tagged `s:<name>`.
     pub singleton: bool,
+    /// Items have translations (DECISIONS.md, "Internationalisation"):
+    /// each its own item, with `locale`, `translation_group` and
+    /// `source_version` columns; slugs are unique per language.
+    pub translatable: bool,
+    /// The site's default language (new items of a translatable type are
+    /// in it unless told otherwise).
+    pub default_locale: String,
     /// The text field used as the item's title, if any.
     pub title_field: Option<String>,
     /// The text field new slugs are made from.
     pub slug_from: Option<String>,
     pub fields: Vec<FieldDef>,
+    /// Checks across fields (`[[checks]]`), run on every save.
+    pub checks: Vec<engine_lifecycle::Check>,
+    /// Structured data of its pages (`[jsonld]`).
+    pub jsonld: Option<JsonLd>,
+    /// Fields shown in the admin's list (`[admin] list`).
+    pub admin_list: Vec<String>,
     pub source: PathBuf,
 }
 
@@ -273,6 +351,9 @@ pub struct Registry {
     types: BTreeMap<String, TypeDef>,
     blocks: BTreeMap<String, BlockDef>,
     vocabularies: BTreeSet<String>,
+    /// The site's languages (`[i18n]`), for translatable types; one
+    /// language when the site has none.
+    locales: Option<std::sync::Arc<engine_core::i18n::Locales>>,
 }
 
 /// Whether `s` is a valid type/field/block/vocabulary name.
@@ -426,6 +507,12 @@ pub fn fields_from_manifest(
             help: a.help.clone(),
             required: a.required,
             max_length: None,
+            min_length: None,
+            pattern: None,
+            pattern_message: None,
+            one_of: Vec::new(),
+            unique: false,
+            sensitive: false,
             min: None,
             max: None,
             options: a.options.clone(),
@@ -445,6 +532,16 @@ impl Registry {
     pub fn load(site_dir: &Path) -> Result<Self> {
         let dir = site_dir.join("types");
         let mut reg = Registry::default();
+        // The site's languages, for translatable types (a site without
+        // site.toml, as in some tests, has one language).
+        if let Ok(cfg) = engine_core::config::SiteConfig::load(&site_dir.join("site.toml")) {
+            // A broken `[i18n]` leaves the site in its `[site] language`
+            // (the configuration's warning says so).
+            reg.locales = Some(std::sync::Arc::new(
+                engine_core::i18n::Locales::from_config(&cfg.site.language, &cfg.i18n)
+                    .unwrap_or_else(|_| engine_core::i18n::Locales::single(&cfg.site.language)),
+            ));
+        }
         for p in toml_files(&dir.join("blocks"))? {
             let name = stem(&p)?;
             let text = std::fs::read_to_string(&p)?;
@@ -482,16 +579,29 @@ impl Registry {
                 TypeDef {
                     label: f.label.unwrap_or_else(|| default_label(&name)),
                     singleton: f.singleton,
+                    translatable: f.translatable,
+                    default_locale: String::new(),
                     slug_from: f.slug_from.or_else(|| title_field.clone()),
                     title_field,
                     fields: f.fields,
+                    checks: f.checks,
+                    jsonld: f.jsonld,
+                    admin_list: f.admin.map(|a| a.list).unwrap_or_default(),
                     source: p.strip_prefix(site_dir).unwrap_or(&p).to_path_buf(),
                     name,
                 },
             );
         }
         reg.validate()?;
+        reg.set_default_locale();
         Ok(reg)
+    }
+
+    fn set_default_locale(&mut self) {
+        let d = self.default_locale();
+        for t in self.types.values_mut() {
+            t.default_locale = d.clone();
+        }
     }
 
     /// Build a registry from definitions (tests, tools).
@@ -504,7 +614,30 @@ impl Registry {
             reg.types.insert(t.name.clone(), t);
         }
         reg.validate()?;
+        reg.set_default_locale();
         Ok(reg)
+    }
+
+    /// The site's languages (one, English, when it has none).
+    pub fn locales(&self) -> std::sync::Arc<engine_core::i18n::Locales> {
+        self.locales.clone().unwrap_or_else(|| {
+            static ONE: std::sync::OnceLock<std::sync::Arc<engine_core::i18n::Locales>> =
+                std::sync::OnceLock::new();
+            ONE.get_or_init(|| std::sync::Arc::new(engine_core::i18n::Locales::single("en")))
+                .clone()
+        })
+    }
+
+    /// Set the site's languages (tests, tools).
+    pub fn with_locales(mut self, l: engine_core::i18n::Locales) -> Self {
+        self.locales = Some(std::sync::Arc::new(l));
+        self.set_default_locale();
+        self
+    }
+
+    /// The default language's tag.
+    pub fn default_locale(&self) -> String {
+        self.locales().default().tag.to_string()
     }
 
     fn validate(&mut self) -> Result<()> {
@@ -538,6 +671,50 @@ impl Registry {
                         Some(f) if f.kind == FieldKind::Text => {}
                         Some(_) => bail!("{what}: `{key}` must name a text field"),
                         None => bail!("{what}: `{key}` names no field `{name}`"),
+                    }
+                }
+            }
+            if let Some(j) = &t.jsonld {
+                if j.schema_type.is_empty()
+                    || !j.schema_type.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    bail!("{what}: [jsonld] type must be a schema.org type like `Article`");
+                }
+                for (prop, field) in &j.properties {
+                    if prop.is_empty()
+                        || prop.starts_with('@')
+                        || !prop.bytes().all(|b| b.is_ascii_alphanumeric())
+                    {
+                        bail!("{what}: [jsonld.properties] `{prop}` is not a schema.org property");
+                    }
+                    match t.field(field) {
+                        Some(f) if f.kind != FieldKind::Blocks => {}
+                        Some(_) => bail!("{what}: [jsonld] `{prop}` cannot be a blocks field"),
+                        None => bail!("{what}: [jsonld] `{prop}` names no field `{field}`"),
+                    }
+                }
+            }
+            for name in &t.admin_list {
+                match t.field(name) {
+                    Some(f) if f.kind.has_column() && f.kind != FieldKind::Blocks => {}
+                    Some(_) => bail!(
+                        "{what}: [admin] list names `{name}`, which is not a plain value \
+                         (blocks, terms)"
+                    ),
+                    None => bail!("{what}: [admin] list names no field `{name}`"),
+                }
+            }
+            for c in &t.checks {
+                c.well_formed()
+                    .map_err(|e| anyhow::anyhow!("{what}: {e}"))?;
+                for name in c.fields() {
+                    match t.field(name) {
+                        Some(f) if f.kind.has_column() && f.kind != FieldKind::Blocks => {}
+                        Some(_) => bail!(
+                            "{what}: a check names `{name}`, which is not a plain value \
+                             (blocks, terms)"
+                        ),
+                        None => bail!("{what}: a check names no field `{name}`"),
                     }
                 }
             }
@@ -699,6 +876,45 @@ fn check_fields(what: &str, fields: &[FieldDef]) -> Result<()> {
             && !matches!(k, FieldKind::Text | FieldKind::Markdown | FieldKind::Url)
         {
             bail!("{what}: field `{fname}`: `max_length` only applies to text, markdown and url");
+        }
+        if f.min_length.is_some()
+            && !matches!(k, FieldKind::Text | FieldKind::Markdown | FieldKind::Url)
+        {
+            bail!("{what}: field `{fname}`: `min_length` only applies to text, markdown and url");
+        }
+        if let (Some(a), Some(b)) = (f.min_length, f.max_length)
+            && a > b
+        {
+            bail!("{what}: field `{fname}`: `min_length` is larger than `max_length`");
+        }
+        if f.pattern.is_some() && !matches!(k, FieldKind::Text | FieldKind::Url) {
+            bail!("{what}: field `{fname}`: `pattern` only applies to text and url");
+        }
+        if f.pattern_message.is_some() && f.pattern.is_none() {
+            bail!("{what}: field `{fname}`: `pattern_message` needs `pattern`");
+        }
+        if !f.one_of.is_empty()
+            && !matches!(k, FieldKind::Text | FieldKind::Url | FieldKind::Integer)
+        {
+            bail!(
+                "{what}: field `{fname}`: `one_of` only applies to text, url and integer (a \
+                 select has `options`)"
+            );
+        }
+        if f.unique
+            && !matches!(
+                k,
+                FieldKind::Text
+                    | FieldKind::Url
+                    | FieldKind::Integer
+                    | FieldKind::Date
+                    | FieldKind::Select
+            )
+        {
+            bail!(
+                "{what}: field `{fname}`: `unique` only applies to text, url, integer, date and \
+                 select"
+            );
         }
         if (f.min.is_some() || f.max.is_some()) && k != FieldKind::Integer {
             bail!("{what}: field `{fname}`: `min`/`max` only apply to integer fields");

@@ -107,6 +107,22 @@ pub struct Publisher {
     rt: tokio::runtime::Handle,
     lock: Mutex<()>,
     events: broadcast::Sender<PublishReport>,
+    /// Paused by an operator (the control room): changes wait in the
+    /// change log, the cursor stays, and they are published on resume.
+    paused: std::sync::atomic::AtomicBool,
+    /// The server's compartments: feeds, the sitemap, social cards and
+    /// the redirect file are written in `sharing` (`None`: commands and
+    /// tests, where only their panics are caught).
+    compartments: RwLock<Option<Arc<engine_core::compartments::Registry>>>,
+    /// The local output folder, where the redirect file goes (with a
+    /// bucket target too: `engine serve` answers redirects from it).
+    local_output: RwLock<Option<std::path::PathBuf>>,
+    /// Cards drawn (or found current) by this process, by file: a target
+    /// that cannot read back (a bucket) draws each card once.
+    cards: Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+    /// URL paths of files written beside the pages during a batch (cards),
+    /// for the batch's CDN invalidation.
+    extra_changed: Mutex<Vec<String>>,
 }
 
 impl Publisher {
@@ -126,7 +142,153 @@ impl Publisher {
             rt,
             lock: Mutex::new(()),
             events,
+            paused: std::sync::atomic::AtomicBool::new(false),
+            compartments: RwLock::new(None),
+            local_output: RwLock::new(None),
+            cards: Mutex::new(std::collections::HashMap::new()),
+            extra_changed: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Run the `sharing` work (feeds, sitemap, cards, redirects) in the
+    /// server's compartment (`engine serve` calls this).
+    pub fn set_compartments(&self, reg: Arc<engine_core::compartments::Registry>) {
+        *self.compartments.write().unwrap_or_else(|p| p.into_inner()) = Some(reg);
+    }
+
+    /// Where the redirect file is written.
+    pub fn set_local_output(&self, dir: std::path::PathBuf) {
+        *self.local_output.write().unwrap_or_else(|p| p.into_inner()) = Some(dir);
+    }
+
+    fn sharing<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let reg = self
+            .compartments
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        engine_core::compartments::isolated(
+            reg.as_ref(),
+            engine_core::compartments::Compartment::Sharing,
+            f,
+        )
+    }
+
+    /// Draw the cards a page asked for, unless the published copy already
+    /// shows the same (its hash). A card that fails keeps its last good
+    /// copy; the error is the batch's to report.
+    fn write_cards(&self, cards: &[engine_core::cards::Request]) -> Vec<String> {
+        let mut errors = Vec::new();
+        for card in cards {
+            let known = self
+                .cards
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&card.rel)
+                .cloned();
+            if known.as_deref() == Some(card.hash.as_str()) {
+                continue;
+            }
+            let current = self
+                .target
+                .read_head(&card.rel, engine_core::cards::HEAD_BYTES)
+                .and_then(|h| engine_core::cards::hash_in(&h));
+            if current.as_deref() != Some(card.hash.as_str()) {
+                let drawn = self.sharing(|| {
+                    let png = engine_core::cards::draw(card)?;
+                    self.target.put(&card.rel, &png)
+                });
+                if drawn.is_ok() {
+                    self.extra_changed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(format!("/{}", card.rel.to_string_lossy()));
+                }
+                if let Err(e) = drawn {
+                    errors.push(format!(
+                        "{}: {e:#} (its last good copy is kept)",
+                        card.rel.display()
+                    ));
+                    continue;
+                }
+            }
+            self.cards
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(card.rel.clone(), card.hash.clone());
+        }
+        errors
+    }
+
+    /// Write `sitemap.xml` for the pages now published: the tag index's
+    /// pages (with `add` and without `gone`, a batch not yet recorded) and
+    /// the `build` routes. Called when a batch added or removed a page,
+    /// before its CDN invalidation; `true` when the file changed.
+    fn write_sitemap(&self, add: &[PageEntry], gone: &[String]) -> Result<Vec<String>> {
+        let renderer = self.renderer();
+        let base = renderer.config().site.base_url.clone();
+        if base.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.sharing(|| {
+            let mut paths: BTreeSet<String> = self
+                .block_on(self.index.all())?
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            for g in gone {
+                paths.remove(g);
+            }
+            paths.extend(add.iter().map(|e| e.path.clone()));
+            paths.extend(
+                renderer
+                    .static_routes()?
+                    .into_iter()
+                    .filter(|r| r.mode == RenderMode::Build)
+                    .map(|r| r.path),
+            );
+            // One file, or (a multilingual site) an index and one per
+            // language.
+            let mut changed = Vec::new();
+            for (rel, xml) in engine_core::builder::sitemaps(
+                &base,
+                &renderer.i18n().locales,
+                paths.iter().map(String::as_str),
+            ) {
+                if self.target.is_current(Path::new(&rel), xml.as_bytes()) {
+                    continue;
+                }
+                self.target.put(Path::new(&rel), xml.as_bytes())?;
+                changed.push(format!("/{rel}"));
+            }
+            Ok(changed)
+        })
+    }
+
+    /// The batch's changed paths plus what was written beside its pages.
+    fn with_extras(&self, mut changed: Vec<String>) -> Vec<String> {
+        changed.extend(
+            self.extra_changed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .drain(..),
+        );
+        changed
+    }
+
+    /// Write the redirect file from the database (a change to the
+    /// redirects, and at start).
+    pub fn write_redirects(&self) -> Result<bool> {
+        let Some(dir) = self
+            .local_output
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        else {
+            return Ok(false);
+        };
+        let r = engine_content::redirects::Redirects::new(self.content.store().db().clone());
+        self.sharing(|| self.block_on(r.write_file(&dir)))
     }
 
     /// The current renderer (also used for `request`-mode pages).
@@ -256,7 +418,19 @@ impl Publisher {
         marks: &mut Vec<(std::path::PathBuf, Vec<String>)>,
     ) -> Result<(Option<PageEntry>, bool)> {
         let renderer = self.renderer();
-        let (html, tags) = renderer.render(route)?;
+        let is_feed = renderer
+            .route_config(route)
+            .is_some_and(|rc| rc.feed.is_some());
+        // A feed is the `sharing` compartment's: refused while it is
+        // degraded (its last copy stays), its failures counted there.
+        let (html, tags, cards) = if is_feed {
+            self.sharing(|| renderer.render_for_publish(route))?
+        } else {
+            renderer.render_for_publish(route)?
+        };
+        for e in self.write_cards(&cards) {
+            eprintln!("social card: {e}");
+        }
         let tags: Vec<String> = tags.iter().map(ToString::to_string).collect();
         if renderer.config().cache.cdn.enabled {
             marks.push((route.output.clone(), tags.clone()));
@@ -343,7 +517,7 @@ impl Publisher {
                     // The first pages are written at once; the rest are
                     // written (and compressed) several at a time.
                     let defer = (i >= n_first).then_some(&mut pending);
-                    let rendered = self.render_route_into(&route, defer, &mut marks);
+                    let rendered = caught(|| self.render_route_into(&route, defer, &mut marks));
                     if pending.len() >= FLUSH_EVERY {
                         self.flush(&mut pending)?;
                     }
@@ -371,8 +545,24 @@ impl Publisher {
         self.flush(&mut pending)?;
         self.write_marks(marks)?;
         drop(bulk);
+        // A page that appears or goes changes the sitemap.
+        let new_pages = if report.deleted.is_empty() {
+            let rendered: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
+            self.block_on(self.index.unknown(&rendered))?
+        } else {
+            1
+        };
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
+        if new_pages > 0 {
+            match self.write_sitemap(&entries, &report.deleted) {
+                Ok(files) => changed.extend(files),
+                Err(e) => report
+                    .errors
+                    .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
+            }
+        }
+        let changed = self.with_extras(changed);
         self.target.finish_batch(&changed)?;
         // The batch's index entries and, for a batch of changes, the
         // cursor past them: one transaction, one disk sync. After the
@@ -382,8 +572,23 @@ impl Publisher {
         Ok(())
     }
 
-    /// Publish everything the change log holds past the cursor.
+    /// Pause or resume publishing (the control room's lever). While
+    /// paused, [`Publisher::process_pending`] publishes nothing and keeps
+    /// the cursor, so every change is published after the resume.
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Publish everything the change log holds past the cursor (nothing
+    /// while paused).
     pub fn process_pending(&self) -> Result<PublishReport> {
+        if self.paused() {
+            return Ok(PublishReport::default());
+        }
         let _g = self.guard();
         let started = Instant::now();
         let cursor = self.block_on(self.index.cursor())?;
@@ -398,7 +603,12 @@ impl Publisher {
         let mut tags = BTreeSet::new();
         let mut own = BTreeSet::new();
         let mut seen = BTreeSet::new();
+        let mut redirects = false;
         for c in &changes {
+            if c.content_type == engine_content::redirects::CHANGE_KIND {
+                redirects = true;
+                continue;
+            }
             if !seen.insert((c.content_type.clone(), c.item_id)) {
                 continue;
             }
@@ -412,6 +622,18 @@ impl Publisher {
         // Advance even if some pages failed: their old files stay, the
         // errors are reported, and a later `engine rebuild` retries them.
         // Not advancing would retry a broken template on every change.
+        if redirects {
+            match self.write_redirects() {
+                Ok(true) => report
+                    .rendered
+                    .push(format!("/{}", engine_core::redirects::FILE)),
+                Ok(false) => {}
+                Err(e) => report.errors.push(format!(
+                    "{}: {e:#} (the redirects it had stay)",
+                    engine_core::redirects::FILE
+                )),
+            }
+        }
         self.publish_paths(paths, &own, Some(last), &mut report)?;
         report.elapsed_ms = started.elapsed().as_millis();
         self.emit(&report);
@@ -463,7 +685,7 @@ impl Publisher {
         let mut marks = Vec::new();
         for route in &routes {
             live.insert(route.path.clone());
-            let rendered = self.render_route_into(route, Some(&mut pending), &mut marks);
+            let rendered = caught(|| self.render_route_into(route, Some(&mut pending), &mut marks));
             if pending.len() >= FLUSH_EVERY {
                 self.flush(&mut pending)?;
             }
@@ -497,8 +719,21 @@ impl Publisher {
         }
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
+        match self.write_sitemap(&[], &[]) {
+            Ok(files) => changed.extend(files),
+            Err(e) => report
+                .errors
+                .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
+        }
+        let changed = self.with_extras(changed);
         self.target.finish_batch(&changed)?;
         self.block_on(self.index.advance(cursor))?;
+        if let Err(e) = self.write_redirects() {
+            report.errors.push(format!(
+                "{}: {e:#} (the redirects it had stay)",
+                engine_core::redirects::FILE
+            ));
+        }
         report.elapsed_ms = started.elapsed().as_millis();
         self.emit(&report);
         Ok(report)
@@ -518,7 +753,7 @@ impl Publisher {
             return Ok(true);
         }
         let started = Instant::now();
-        self.publish_route(&route)
+        caught(|| self.publish_route(&route))
             .with_context(|| format!("rendering {} on a miss", route.path))?;
         let report = PublishReport {
             reason: format!("miss {}", route.path),
@@ -528,6 +763,19 @@ impl Publisher {
         };
         self.emit(&report);
         Ok(true)
+    }
+}
+
+/// `f`, a page's render, with a panic turned into its error: the page
+/// fails alone (its old file is kept) and the batch carries on
+/// (DECISIONS.md, "Compartments: the core").
+fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(p) => Err(anyhow::anyhow!(
+            "the render panicked: {}",
+            engine_core::compartments::panic_message(&*p)
+        )),
     }
 }
 

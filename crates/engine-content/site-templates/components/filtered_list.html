@@ -7,10 +7,10 @@
 {% set h = level or 2 %}
 {% set terms = term_counts(vocabulary) %}
 <section aria-labelledby="filter-{{ type }}-title">
-<h{{ h }} id="filter-{{ type }}-title">{{ heading or "Browse" }}</h{{ h }}>
-<nav aria-label="Filter by {{ vocabulary }}">
+<h{{ h }} id="filter-{{ type }}-title">{{ heading or t("browse") }}</h{{ h }}>
+<nav aria-label="{{ t('filter-by', vocabulary=vocabulary) }}">
 <ul>
-<li><a href="?"{% if not current %} aria-current="true"{% endif %}>All</a></li>
+<li><a href="?"{% if not current %} aria-current="true"{% endif %}>{{ t("all") }}</a></li>
 {% for t in terms %}
 <li><a href="{% if request is defined and request %}?term={{ t.slug | urlencode }}{% else %}{{ t.url }}{% endif %}"{% if current == t.slug %} aria-current="true"{% endif %}>{{ t.name }} <small>({{ t.count }})</small></a></li>
 {% endfor %}
@@ -24,6 +24,6 @@
 {% endfor %}
 </ul>
 {% else %}
-<p>Nothing here yet.</p>
+<p>{{ t("nothing-yet") }}</p>
 {% endif %}
 </section>

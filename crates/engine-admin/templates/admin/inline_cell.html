@@ -1,0 +1,4 @@
+{#- The cell after a save in place, and the message for the page's live
+    region (out of band). -#}
+{{ value }} <a href="{{ href }}" hx-get="{{ href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ label }} of {{ title }}</span></a>
+<div id="flash" role="status" hx-swap-oob="true"><p class="flash flash-success"><strong>{{ message }}</strong></p></div>

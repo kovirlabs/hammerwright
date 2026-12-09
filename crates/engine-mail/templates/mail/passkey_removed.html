@@ -1,0 +1,11 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-security-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-security-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-passkey-removed-text", site=site_name, at=at) }}</p>
+<p>{{ t("mail-device-if-you") }}</p>
+<p>{{ t("mail-not-me-intro", days=days) }}</p>
+<p><a href="{{ not_me_link }}" style="display:inline-block;padding:12px 18px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">{{ t("mail-not-me-button") }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-copy-link", link=not_me_link) }}</p>
+{% endblock %}

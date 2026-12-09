@@ -12,8 +12,8 @@
 {% block content %}
 <h1>{{ item_title }} <small>{{ ty.label }}, visual editor</small></h1>
 <div id="hammerwright-editor" data-type="{{ ty.name }}" data-id="{{ id }}" data-csrf="{{ csrf }}" data-edit-url="{{ edit_url }}" data-frame-css="{{ frame_css }}">
-<p role="status">Loading the editor…</p>
-<noscript><p>The visual editor needs JavaScript. <a href="{{ edit_url }}">Edit this {{ ty.label | lower }} with the form</a> instead: it edits the same blocks.</p></noscript>
+<p role="status">{{ t("admin-loading-the-editor") }}</p>
+<noscript><p>{{ t("admin-the-visual-editor-needs-javascript") }} <a href="{{ edit_url }}">Edit this {{ ty.label | lower }} with the form</a> {{ t("admin-instead-it-edits-the-same-blocks") }}</p></noscript>
 </div>
-<p><small><a href="{{ edit_url }}">Edit with the form</a> · <a href="{{ licenses }}">Licences of the editor's components</a></small></p>
+<p><small><a href="{{ edit_url }}">{{ t("admin-edit-with-the-form") }}</a> · <a href="{{ licenses }}">{{ t("admin-licences-of-the-editor-s-components") }}</a></small></p>
 {% endblock %}

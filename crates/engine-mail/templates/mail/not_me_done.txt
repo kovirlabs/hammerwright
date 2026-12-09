@@ -1,0 +1,9 @@
+{% block subject %}{{ t("mail-not-me-done-subject", site=site_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-not-me-done-text", site=site_name, at=at) }}
+
+{{ t("mail-not-me-done-steps") }}
+{{ link }}
+{% endblock %}

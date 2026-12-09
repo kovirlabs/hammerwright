@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use engine_core::builder::SiteExtension;
 use engine_core::tags::{self, CacheTag};
 use minijinja::value::Value;
-use minijinja::{Error, ErrorKind};
+use minijinja::{Error, ErrorKind, State};
 use serde::Serialize;
 
 use crate::{Media, MediaStore};
@@ -69,6 +69,29 @@ impl MediaExtension {
         }
     }
 
+    /// [`MediaExtension::lookup`] once per render: `jsonld(page)` in the
+    /// `<head>` and the page's own `media()` ask for the same file, and a
+    /// page rendered per request would otherwise query it twice. Kept in
+    /// the render's temporaries; the cache tag is recorded on every call.
+    fn lookup_once(&self, state: &State, id: &Value) -> Result<Value, Error> {
+        if id.is_undefined() || id.is_none() {
+            return Ok(Value::from(()));
+        }
+        let memo = format!("\0media\0{id:?}");
+        if let Some(v) = state.get_temp(&memo) {
+            if let Some(n) = i64::try_from(id.clone())
+                .ok()
+                .or_else(|| id.as_str().and_then(|s| s.trim().parse().ok()))
+            {
+                tags::record(CacheTag::item("media", n.to_string()));
+            }
+            return Ok(v);
+        }
+        let v = self.lookup(id)?;
+        state.set_temp(&memo, v.clone());
+        Ok(v)
+    }
+
     fn lookup(&self, id: &Value) -> Result<Value, Error> {
         if id.is_undefined() || id.is_none() {
             return Ok(Value::from(()));
@@ -113,7 +136,9 @@ impl MediaExtension {
 impl SiteExtension for MediaExtension {
     fn extend_env(&self, env: &mut minijinja::Environment<'static>) {
         let me = Arc::new(self.clone());
-        env.add_function("media", move |id: Value| me.lookup(&id));
+        env.add_function("media", move |state: &State, id: Value| {
+            me.lookup_once(state, &id)
+        });
     }
 
     fn begin_bulk(&self) -> anyhow::Result<()> {

@@ -15,7 +15,12 @@
 //! * a seed function for `db seed` (one signup to work with) and a
 //!   factory for tests (`tests/test_client.rs`);
 //! * a command, `signups`, printing the latest signups;
-//! * the site's own tables, as a migration embedded in the binary.
+//! * the site's own tables, as migrations embedded in the binary, and a
+//!   data migration in Rust that fills a new column in batches (with a
+//!   down step, so `migrate rollback` can undo it);
+//! * the model lifecycle: `signup` is a model (its rules, the audit log,
+//!   webhooks), notes get a validator and a before hook, and each
+//!   published note queues a job in the publish's own transaction.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -23,6 +28,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use engine_cli::app::{Context, HandlerResult, JobContext, TaskContext};
+use engine_cli::lifecycle::model::{Model, SaveError};
+use engine_cli::lifecycle::{Action, Actor, Rules};
 use engine_cli::{App, anyhow, clap, engine_db, minijinja, serde_json};
 
 /// Everything this site adds to the engine (`src/main.rs` runs it; the
@@ -30,6 +37,65 @@ use engine_cli::{App, anyhow, clap, engine_db, minijinja, serde_json};
 pub fn app() -> App {
     App::new()
         .migration("0001_signups", include_str!("migrations/0001_signups.sql"))
+        .migration(
+            "0002_note_events",
+            include_str!("migrations/0002_note_events.sql"),
+        )
+        // Fill the new column of existing signups, 500 rows per
+        // transaction (progress kept: an interrupted run resumes).
+        .data_migration_with_down(
+            "0003_signup_source",
+            |cx| async move {
+                cx.batches("app_signups", "id", 500, |b| async move {
+                    engine_db::query(
+                        "UPDATE app_signups SET source = 'web'
+                         WHERE id > $1 AND id <= $2 AND source IS NULL",
+                    )
+                    .bind(b.from)
+                    .bind(b.to)
+                    .execute(&mut *b.tx().await)
+                    .await?;
+                    Ok(())
+                })
+                .await?;
+                Ok(())
+            },
+            |cx| async move {
+                engine_db::query("UPDATE app_signups SET source = NULL")
+                    .execute(&mut *cx.tx().await)
+                    .await?;
+                Ok(())
+            },
+        )
+        // Signups are saved through the lifecycle: these rules, the audit
+        // log and `model.signup.*` webhooks, wherever they come from.
+        .model(
+            Model::new("signup", "app_signups").field(
+                "email",
+                Rules::new()
+                    .required()
+                    .max_length(254)
+                    .pattern("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")
+                    .pattern_message("is not an email address")
+                    .unique(),
+            ),
+        )
+        // Notes: a rule only code can say, a tidy-up before every save,
+        // and a job for every publish (queued with the change itself).
+        .validate("note", |r, errors| {
+            if r.text("title").is_some_and(|t| t.contains("TODO")) {
+                errors.push("title", "still says TODO");
+            }
+        })
+        .before("note", Action::SAVES, |mut ch| async move {
+            if let Some(t) = ch.text("title") {
+                let tidy = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                ch.set("title", tidy);
+            }
+            Ok(ch)
+        })
+        .after_job("note", &[Action::Create, Action::Publish], "note.published")
+        .job("note.published", note_published)
         .route("/signups/", post(add_signup))
         .route("/signups/{id}/", get(show_signup))
         .query(
@@ -62,13 +128,16 @@ pub fn app() -> App {
         // How tests make a valid signup (the test client's factories).
         .factory("signup", |cx| async move {
             let email = cx.string("email", |n| format!("signup{n}@example.org"));
-            let row: serde_json::Value = engine_db::query(
-                "INSERT INTO app_signups (email) VALUES ($1) RETURNING to_jsonb(app_signups)",
-            )
-            .bind(email)
-            .scalar(cx.db())
-            .await?;
-            Ok(row)
+            // Through the model, so a factory's rows pass its rules too.
+            let row = cx
+                .models()
+                .create(
+                    "signup",
+                    serde_json::json!({ "email": email }),
+                    &Actor::system("factory"),
+                )
+                .await?;
+            Ok(serde_json::Value::Object(row))
         })
         .on_publish(|cx: Context, report| async move {
             for path in &report.rendered {
@@ -110,26 +179,36 @@ async fn add_signup(
     if !engine_cli::engine_core::web::same_origin(&headers) {
         return Ok((StatusCode::FORBIDDEN, Json(serde_json::json!({}))));
     }
-    let email = body.email.trim().to_lowercase();
-    if email.len() > 254 || !email.contains('@') {
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({ "error": "an email address, please" })),
-        ));
-    }
-    let id: Option<i64> = engine_db::query(
-        "INSERT INTO app_signups (email) VALUES ($1)
-         ON CONFLICT (email) DO NOTHING RETURNING id",
-    )
-    .bind(email.as_str())
-    .scalar_opt(cx.db())
-    .await?;
-    let Some(id) = id else {
-        return Ok((
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "already signed up" })),
-        ));
+    // Through the model: its rules decide, and the audit log records it.
+    let saved = cx
+        .models()
+        .create(
+            "signup",
+            serde_json::json!({ "email": body.email.trim().to_lowercase(), "source": "web" }),
+            &Actor::app("signups"),
+        )
+        .await;
+    let row = match saved {
+        Ok(row) => row,
+        Err(SaveError::Invalid(e)) if e.get("email") == Some("is already used") => {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": "already signed up" })),
+            ));
+        }
+        Err(SaveError::Invalid(e)) => {
+            let fields: serde_json::Map<String, serde_json::Value> =
+                e.0.into_iter()
+                    .map(|(f, m)| (f, serde_json::Value::String(m)))
+                    .collect();
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({ "error": "not saved", "fields": fields })),
+            ));
+        }
+        Err(e) => return Err(anyhow::Error::from(e).into()),
     };
+    let id = row["id"].as_i64().unwrap_or_default();
     cx.enqueue("signup.welcome", serde_json::json!({ "id": id }))
         .await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
@@ -161,6 +240,19 @@ async fn welcome(cx: JobContext) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("payload without an id"))?;
     engine_db::query("UPDATE app_signups SET welcomed_at = now() WHERE id = $1")
         .bind(id)
+        .execute(&cx.db)
+        .await?;
+    Ok(())
+}
+
+/// The `note.published` job: queued by `after_job` in the transaction of
+/// each note created or published, with the event as its payload.
+async fn note_published(cx: JobContext) -> anyhow::Result<()> {
+    let p = &cx.job.payload;
+    engine_db::query("INSERT INTO app_note_events (event, note_id, title) VALUES ($1, $2, $3)")
+        .bind(p["event"].as_str().unwrap_or(""))
+        .bind(p["object"]["id"].as_str().unwrap_or(""))
+        .bind(p["data"]["title"].as_str())
         .execute(&cx.db)
         .await?;
     Ok(())

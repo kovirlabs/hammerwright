@@ -7,6 +7,7 @@
 //!
 //! Skipped unless ENGINE_TEST_DATABASE_URL is set (see engine_db::testing).
 
+use engine_content::store::Actor;
 use std::path::{Path, PathBuf};
 
 use engine_content::store::{Changes, Key, SaveError};
@@ -71,7 +72,7 @@ async fn author_bio_and_website_cannot_carry_script() {
         .await
         .unwrap();
     let store = cms.store.clone();
-    engine_content::seed::seed_dir(&store, &site, Some("test"))
+    engine_content::seed::seed_dir(&store, &site, &Actor::system("test"))
         .await
         .unwrap();
 
@@ -95,7 +96,7 @@ async fn author_bio_and_website_cannot_carry_script() {
                 ada.id,
                 ada.version,
                 &Changes::default().set("website", bad),
-                Some("test"),
+                &Actor::system("test"),
             )
             .await
             .unwrap_err();
@@ -111,7 +112,7 @@ async fn author_bio_and_website_cannot_carry_script() {
             &Changes::default()
                 .set("bio", HOSTILE_MARKDOWN)
                 .set("name", "<b onclick=alert(6)>Ada</b>"),
-            Some("test"),
+            &Actor::system("test"),
         )
         .await
         .unwrap();

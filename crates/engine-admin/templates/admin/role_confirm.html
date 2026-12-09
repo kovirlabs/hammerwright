@@ -1,0 +1,25 @@
+{% extends "admin/base.html" %}
+{% block head %}{{ super() }}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
+{% block body_attrs %}{% endblock %}
+{% block content %}
+<h1>{{ t("admin-role-confirm") }}</h1>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<p>{{ t("admin-role-request-row", who=request.requested_by, account=request.email, roles=(request.roles | join(", ")) or "—") }}</p>
+<p>{{ t("admin-role-confirm-intro") }}</p>
+<form method="post" action="/admin/role-requests/{{ request.user_id }}/confirm/" data-passkey="confirm">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="credential" value="">
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p><button type="submit">{{ t("admin-role-confirm-passkey") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+<form method="post" action="/admin/role-requests/{{ request.user_id }}/confirm/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="code">{{ t("admin-role-confirm-code") }}</label>
+<input id="code" name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false">
+</p>
+<p><button type="submit">{{ t("admin-role-confirm-code-button") }}</button></p>
+</form>
+<p><a href="/admin/role-requests/">{{ t("recheck-cancel") }}</a></p>
+{% endblock %}

@@ -1,17 +1,25 @@
 #!/bin/sh
 # Idle memory budget: the `cms` preset serving examples/cms-site on
 # PostgreSQL, after a warm-up of pages, search and the admin sign-in page,
-# must stay under the recorded budget (resident set, KiB). Fails when it
-# grows past it, so a memory regression is a decision, not an accident.
+# must keep its anonymous memory (RssAnon: heap, stacks, private data;
+# KiB) under the recorded budget. Fails when it grows past it, so a memory
+# regression is a decision, not an accident.
+#
+# Total RSS is printed too, against the old 28,672 KiB figure, as an
+# advisory WARNING only: most of it is the binary's code mapped from disk,
+# shared between engine processes, and it moves with the host and kernel
+# (D024).
 #
 #   scripts/check-memory.sh            # uses wrought-test-postgres (55432)
 #
-# The budget was recorded with the release build on the benchmark machine
-# (DECISIONS.md, "Engine memory budget"); raise it only with a reason.
+# The budget was recorded with the release build on the factory host and
+# the host.yml runner (DECISIONS.md, "Engine memory budget"); raise it only
+# with a reason there.
 set -eu
 cd "$(dirname "$0")/.."
 PORT="${HAMMERWRIGHT_PG_PORT:-55432}"
-BUDGET_KIB="${HAMMERWRIGHT_MEMORY_BUDGET_KIB:-28672}"
+ANON_BUDGET_KIB="${HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB:-6144}"
+RSS_ADVISORY_KIB="${HAMMERWRIGHT_MEMORY_BUDGET_KIB:-28672}"
 . scripts/lib.sh
 
 start_postgres
@@ -51,8 +59,15 @@ done
 sleep 3
 RSS=$(awk '/^VmRSS:/ {print $2}' "/proc/$PID/status")
 ANON=$(awk '/^RssAnon:/ {print $2}' "/proc/$PID/status")
-echo "engine serve (cms preset, PostgreSQL) idle after warm-up: RSS ${RSS} KiB (anon ${ANON} KiB), budget ${BUDGET_KIB} KiB"
-if [ "$RSS" -gt "$BUDGET_KIB" ]; then
-  echo "FAIL: idle memory is over the budget" >&2
+echo "engine serve (cms preset, PostgreSQL) idle after warm-up: anon ${ANON} KiB, budget ${ANON_BUDGET_KIB} KiB (RSS ${RSS} KiB, advisory ${RSS_ADVISORY_KIB} KiB)"
+if [ -z "$ANON" ] || [ -z "$RSS" ]; then
+  echo "FAIL: could not read RssAnon/VmRSS from /proc/$PID/status" >&2
+  exit 1
+fi
+if [ "$RSS" -gt "$RSS_ADVISORY_KIB" ]; then
+  echo "WARNING: total RSS ${RSS} KiB is over the advisory ${RSS_ADVISORY_KIB} KiB (file-backed pages vary by host; not a failure)"
+fi
+if [ "$ANON" -gt "$ANON_BUDGET_KIB" ]; then
+  echo "FAIL: idle anonymous memory is over the budget" >&2
   exit 1
 fi

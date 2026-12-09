@@ -5,6 +5,6 @@
     Args: label ("Search this site"). -#}
 <link rel="stylesheet" href="/pagefind/pagefind-ui.css">
 <div data-pagefind-search role="search" aria-label="{{ label or 'Search this site' }}"></div>
-<noscript><p>Search on this site needs JavaScript.</p></noscript>
+<noscript><p>{{ t("search-needs-js") }}</p></noscript>
 <script src="/pagefind/pagefind-ui.js" defer></script>
 <script src="/pagefind/hammerwright-start.js" defer></script>

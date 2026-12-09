@@ -1,12 +1,12 @@
-{% block subject %}New {{ form_title | lower }} #{{ submission_id }}{% endblock %}
+{% block subject %}{{ t("mail-notify-subject", form=form_title | lower, id=submission_id) }}{% endblock %}
 {% block body %}
-A new {{ form_title | lower }} arrived at {{ site_name }} on {{ received_at }} (#{{ submission_id }}).
+{{ t("mail-notify-text", form=form_title | lower, site=site_name, at=received_at, id=submission_id) }}
 
 {% for f in fields %}
 {{ f.label }}: {{ f.value }}
 {% endfor %}
 {% if admin_url %}
 
-See it in the admin: {{ admin_url }}
+{{ t("mail-see-in-admin") }}: {{ admin_url }}
 {% endif %}
 {% endblock %}

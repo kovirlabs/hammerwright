@@ -1,0 +1,1 @@
+{"alert_id": 1, "kind": "job_failed", "severity": "warning", "subject": "Job 42 (mail.send) failed after 8 attempts", "at": "2026-12-07T14:03:00Z", "admin_link": "https://admin.example.org/admin/", "to_name": "Ada"}

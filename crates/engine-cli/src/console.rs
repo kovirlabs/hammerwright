@@ -63,6 +63,8 @@ pub struct ConsoleOptions {
     /// Inputs to run instead of reading them (`-c`, repeatable).
     pub commands: Vec<String>,
     pub read_only: bool,
+    /// Act as this account (`--as`, `roles`).
+    pub as_user: Option<String>,
 }
 
 const HELP: &str = "\
@@ -91,10 +93,21 @@ pub fn run(site: &Path, o: ConsoleOptions) -> Result<ExitCode> {
         .rt
         .block_on(conn.db.acquire())
         .context("connecting to the site's database")?;
+    #[cfg(all(feature = "roles", feature = "content"))]
+    let acting = match &o.as_user {
+        Some(email) => Some(crate::contrib::ActingAs::load(&conn.db, &conn.rt, email)?),
+        None => None,
+    };
+    #[cfg(not(all(feature = "roles", feature = "content")))]
+    if o.as_user.is_some() {
+        anyhow::bail!("--as needs the `roles` and `content` features, which this build lacks");
+    }
     let mut sh = Shell {
         site: site.to_path_buf(),
         conn,
         held: Some(held),
+        #[cfg(all(feature = "roles", feature = "content"))]
+        acting,
         read_only: o.read_only,
         timing: true,
         #[cfg(feature = "content")]
@@ -188,6 +201,9 @@ struct Shell {
     conn: crate::db::Conn,
     /// The session's connection (`Some` until the shell is dropped).
     held: Option<engine_db::sql::Conn>,
+    /// `--as`: the account content commands are checked against.
+    #[cfg(all(feature = "roles", feature = "content"))]
+    acting: Option<crate::contrib::ActingAs>,
     read_only: bool,
     timing: bool,
     #[cfg(feature = "content")]
@@ -234,7 +250,22 @@ impl Shell {
         }
     }
 
+    /// `--as` refuses what it cannot check.
+    fn as_account(&self) -> bool {
+        #[cfg(all(feature = "roles", feature = "content"))]
+        {
+            self.acting.is_some()
+        }
+        #[cfg(not(all(feature = "roles", feature = "content")))]
+        {
+            false
+        }
+    }
+
     fn sql(&mut self, sql: &str) -> Result<()> {
+        if self.as_account() {
+            bail!("SQL is refused with --as: it would bypass the account's rights (use \\content)");
+        }
         let started = Instant::now();
         let outcomes = self.conn.rt.block_on(engine_db::sql::console(
             self.held.as_mut().expect("held until dropped"),
@@ -302,6 +333,11 @@ impl Shell {
                 }
             }
             "query" => {
+                if self.as_account() {
+                    bail!(
+                        "named queries are refused with --as: they are not checked against an account's rights"
+                    );
+                }
                 let Some((name, rest)) = args.split_first() else {
                     bail!("\\query NAME [ARG...]");
                 };
@@ -362,13 +398,23 @@ impl Shell {
         if cmd == "types" {
             return crate::cms::print_types(app.store.registry());
         }
-        let parsed = crate::cms::parse_content_args(args)?;
+        #[allow(unused_mut)]
+        let mut parsed = crate::cms::parse_content_args(args)?;
         if self.read_only && parsed.writes() {
             bail!("the console is read-only (--read-only): content changes are refused");
         }
+        #[cfg(feature = "roles")]
+        if let Some(acting) = &self.acting {
+            if let Some(granted) = acting.check(app, &parsed)? {
+                return crate::contrib::list_granted(app, &parsed, granted);
+            }
+            parsed.act_as(&acting.email);
+        }
         let log = RequestLog::new();
         let started = Instant::now();
-        engine_core::dev::on_thread(log.clone(), || crate::cms::content_with(app, parsed))?;
+        engine_core::dev::on_thread(log.clone(), || {
+            crate::cms::content_with(app, parsed, engine_content::store::ActorKind::Console)
+        })?;
         self.footer("done", started.elapsed(), &log);
         Ok(())
     }

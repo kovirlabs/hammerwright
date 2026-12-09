@@ -17,8 +17,10 @@
 
 #[cfg(feature = "api")]
 mod apitokens;
+mod audit;
 mod blocksapi;
 mod content;
+mod contrib;
 pub mod design;
 #[cfg(feature = "visual-editor")]
 mod editor;
@@ -29,11 +31,19 @@ mod formsadmin;
 pub mod jobs;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "forms")]
+mod moderation;
 #[cfg(feature = "payments")]
 mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+#[cfg(feature = "roles")]
+mod rolechanges;
+mod security;
+mod translations;
+#[cfg(feature = "jobs")]
+mod webhooks;
 #[cfg(feature = "workflow")]
 pub mod workflow;
 
@@ -72,6 +82,19 @@ const HTMX_LICENSE: UiAsset = UiAsset {
     content_type: "text/plain; charset=utf-8",
 };
 
+/// The control room's style and script (`templates/admin/control/`): the
+/// module is loaded by its pages only.
+const CONTROL_CSS: UiAsset = UiAsset {
+    name: "control-1.css",
+    body: include_bytes!("../assets/control.css"),
+    content_type: "text/css; charset=utf-8",
+};
+const CONTROL_JS: UiAsset = UiAsset {
+    name: "control-1.mjs",
+    body: include_bytes!("../assets/control.mjs"),
+    content_type: "text/javascript; charset=utf-8",
+};
+
 /// Items per admin list page.
 pub const PER_PAGE: i64 = 25;
 
@@ -80,7 +103,7 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE];
+    let mut assets = vec![HTMX, HTMX_LICENSE, CONTROL_CSS, CONTROL_JS];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]
@@ -101,7 +124,14 @@ pub(crate) enum Denied {
     /// The session could not be read: the database is unavailable.
     Unavailable,
     NoAdminAccess(Box<Session>),
-    TotpRequired,
+    /// An administrator with fewer passkeys than `[auth] admin_passkeys`.
+    PasskeysRequired,
+    /// An administrator with the passkeys but no confirmed backup (D008):
+    /// a passkey more or confirmed recovery codes.
+    BackupRequired,
+    /// An account that held the old all-powerful `admin` role chooses its
+    /// role first (R14; `/admin/role-choice/`).
+    RoleChoice,
 }
 
 /// What the admin needs. Cheap to clone.
@@ -128,7 +158,11 @@ struct Inner {
     api_tokens: Option<engine_api::TokenStore>,
     #[cfg(feature = "payments")]
     orders: Option<engine_payments::OrderStore>,
+    #[cfg(feature = "payments")]
+    payments: Option<engine_payments::Slot>,
     design: Option<design::Design>,
+    /// The site's output folder (the redirect file is written there).
+    output: Option<std::path::PathBuf>,
 }
 
 /// The `workflow` feature's schema.
@@ -164,9 +198,23 @@ impl Admin {
                 api_tokens: None,
                 #[cfg(feature = "payments")]
                 orders: None,
+                #[cfg(feature = "payments")]
+                payments: None,
                 design: None,
+                output: None,
             }),
         }
+    }
+
+    /// The site's output folder, where the redirects manager writes the
+    /// redirect file as soon as a redirect changes.
+    pub fn with_output(mut self, dir: std::path::PathBuf) -> Self {
+        self.inner_mut().output = Some(dir);
+        self
+    }
+
+    pub(crate) fn output(&self) -> Option<&std::path::Path> {
+        self.inner.output.as_deref()
     }
 
     fn inner_mut(&mut self) -> &mut Inner {
@@ -222,11 +270,23 @@ impl Admin {
         self.inner.jobs.as_ref()
     }
 
-    /// Add the orders screen (`payments`).
+    /// Add the orders and donations screens (`payments`); refunds go
+    /// through the running shop in `running` once it has started.
     #[cfg(feature = "payments")]
-    pub fn with_orders(mut self, orders: engine_payments::OrderStore) -> Self {
+    pub fn with_orders(
+        mut self,
+        orders: engine_payments::OrderStore,
+        running: engine_payments::Slot,
+    ) -> Self {
         self.inner_mut().orders = Some(orders);
+        self.inner_mut().payments = Some(running);
         self
+    }
+
+    /// The running shop (`None` until its compartment has started).
+    #[cfg(feature = "payments")]
+    pub(crate) fn payments(&self) -> Option<&engine_payments::Payments> {
+        self.inner.payments.as_ref().and_then(|s| s.get())
     }
 
     #[cfg(feature = "payments")]
@@ -306,17 +366,26 @@ impl Admin {
                 "No access",
                 "Your account has no rights in the admin. Ask an administrator for a role.",
             ))),
-            Err(Denied::TotpRequired) => {
-                Err(Box::new(see_other("/admin/profile/?notice=totp-required")))
+            Err(Denied::PasskeysRequired) => Err(Box::new(see_other("/account/passkeys/"))),
+            Err(Denied::BackupRequired) => {
+                let next = uri
+                    .path_and_query()
+                    .map(|p| p.as_str())
+                    .unwrap_or("/admin/");
+                Err(Box::new(see_other(&format!(
+                    "/account/backup/?next={}",
+                    url_encode(next)
+                ))))
             }
+            Err(Denied::RoleChoice) => Err(Box::new(see_other("/admin/role-choice/"))),
             Err(Denied::Unavailable) => Err(Box::new(engine_core::serve::unavailable(UNAVAILABLE))),
         }
     }
 
     /// The one admin gate, shared by the HTML admin and its JSON endpoints:
-    /// a session, admin access (`can_use_admin`), and, when
-    /// `require_totp_for_admins` is on, an administrator enrolled in TOTP
-    /// (only the profile pages, where they enrol, are open before that).
+    /// a session, admin access (`can_use_admin`), and an administrator with the passkeys `[auth] admin_passkeys`
+    /// asks for (they add them under `/account/passkeys/`) and a confirmed
+    /// backup (D008, the step at `/account/backup/`).
     /// Per-type and per-field rights are checked by each handler on top.
     pub(crate) async fn gate(&self, headers: &HeaderMap, path: &str) -> Result<Session, Denied> {
         let s = match self.auth().try_signed_in(headers).await {
@@ -334,12 +403,16 @@ impl Admin {
         if !s.access.can_use_admin() {
             return Err(Denied::NoAdminAccess(Box::new(s)));
         }
-        if self.auth().config().require_totp_for_admins
-            && s.access.is_admin()
-            && !s.user.totp_enabled
-            && !path.starts_with("/admin/profile/")
-        {
-            return Err(Denied::TotpRequired);
+        // Every privileged role (developers too) needs the passkey rule;
+        // the backup step is for administrators (D008, D012).
+        if s.user.passkeys < self.auth().passkeys_required(s.access.is_privileged()) {
+            return Err(Denied::PasskeysRequired);
+        }
+        if !self.auth().backup_confirmed(&s.user, s.access.is_admin()) {
+            return Err(Denied::BackupRequired);
+        }
+        if s.access.role_choice_due && path != "/admin/role-choice/" {
+            return Err(Denied::RoleChoice);
         }
         Ok(s)
     }
@@ -364,11 +437,13 @@ impl Admin {
         let reg = self.store().registry();
         let types: Vec<Value> = reg
             .types()
-            .filter(|t| a.can(&t.name, Action::View))
+            .filter(|t| a.can_some(&t.name, Action::View))
             .map(|t| context! { name => t.name, label => t.label })
             .collect();
         context! {
             title => title,
+            // A message from the action before (engine_core::flash).
+            flash => engine_core::flash::take(),
             user => context! { name => s.user.display_name(), email => s.user.email, roles => s.access.roles },
             csrf => s.csrf,
             nav => context! {
@@ -376,10 +451,18 @@ impl Admin {
                 taxonomy => a.can_manage_taxonomy() && reg.vocabularies().next().is_some(),
                 users => a.can_manage_users(),
                 roles => a.can_manage_users() && cfg!(feature = "roles"),
-                forms => self.has_forms() && a.can_manage_forms(),
+                security => a.is_admin(),
+                forms => self.has_forms() && a.can_edit_forms(),
+                moderation => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 media => self.has_media() && a.can_manage_media(),
-                jobs => self.has_jobs() && a.is_admin(),
+                jobs => self.has_jobs() && a.can_operate(),
+                webhooks => self.has_jobs() && a.can_operate(),
+                audit => a.is_admin(),
+                control => a.is_super_admin(),
+                redirects => a.can_operate(),
+                role_requests => a.is_admin() && cfg!(feature = "roles"),
+                models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
                 orders => self.has_orders() && a.is_admin(),
                 api => self.has_api(),
             },
@@ -495,9 +578,49 @@ impl Admin {
         )
     }
 
-    /// Who revisions are attributed to.
-    pub(crate) fn author(s: &Session) -> String {
-        s.user.email.clone()
+    /// A redirect to `to` that carries a flash message to the next page
+    /// (engine_core::flash: shown once, in a polite live region).
+    pub(crate) fn flash_to(&self, to: &str, f: engine_core::flash::Flash) -> Response {
+        let mut r = see_other(to);
+        r.headers_mut().append(
+            axum::http::header::SET_COOKIE,
+            engine_core::flash::set_cookie(&f, self.auth().config().cookie_secure),
+        );
+        r
+    }
+
+    /// `/account/recheck/`, then back to `next` (g2a).
+    pub(crate) fn recheck_redirect(next: &str) -> Response {
+        see_other(&format!("/account/recheck/?next={}", url_encode(next)))
+    }
+
+    /// Role and security changes need a credential check within the last
+    /// few minutes (`engine_auth::recheck::CHANGE_MINUTES`).
+    pub(crate) fn change_recheck(s: &Session, next: &str) -> Option<Response> {
+        (!s.checked_within(engine_auth::recheck::CHANGE_MINUTES))
+            .then(|| Self::recheck_redirect(next))
+    }
+
+    /// Publishing needs a credential check within the site's policy (R17,
+    /// default 4 hours): `Some` response (the way to the re-check) when
+    /// one is due.
+    pub(crate) async fn publish_recheck(&self, s: &Session, next: &str) -> Option<Response> {
+        match self.auth().may_publish_now(s).await {
+            Ok(true) => None,
+            Ok(false) => Some(Self::recheck_redirect(next)),
+            Err(e) => Some(self.error(s, e)),
+        }
+    }
+
+    /// Who a change is made by: the signed-in user, with the request's id
+    /// (the audit log's actor; the revision's author).
+    pub(crate) fn actor(s: &Session, headers: &HeaderMap) -> engine_content::store::Actor {
+        engine_content::store::Actor::admin(
+            &s.user.email,
+            engine_content::lifecycle::request_id(
+                headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+            ),
+        )
     }
 }
 
@@ -560,6 +683,14 @@ pub fn router(admin: Admin) -> Router {
             get(content::revisions),
         )
         .route(
+            "/admin/content/{ty}/{id}/translate/",
+            post(translations::create),
+        )
+        .route(
+            "/admin/content/{ty}/{id}/translations/",
+            get(translations::compare),
+        )
+        .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",
             get(content::revision),
         )
@@ -591,12 +722,30 @@ pub fn router(admin: Admin) -> Router {
         .route("/admin/users/{id}/reset/", post(people::send_reset))
         .route("/admin/users/{id}/totp-off/", post(people::user_totp_off))
         .route("/admin/profile/", get(people::profile))
+        .route("/admin/security/", get(security::page).post(security::save))
         .route("/admin/profile/password/", post(people::change_password))
         .route("/admin/profile/totp/", post(people::enable_totp))
         .route("/admin/profile/totp/disable/", post(people::disable_totp));
     let r = design::routes(r);
     #[cfg(feature = "roles")]
     let r = r
+        .route("/admin/role-requests/", get(rolechanges::page))
+        .route(
+            "/admin/role-requests/{id}/approve/",
+            post(rolechanges::approve),
+        )
+        .route(
+            "/admin/role-requests/{id}/cancel/",
+            post(rolechanges::cancel),
+        )
+        .route(
+            "/admin/role-requests/{id}/confirm/",
+            get(rolechanges::confirm_page).post(rolechanges::confirm),
+        )
+        .route(
+            "/admin/role-choice/",
+            get(rolechanges::choice_page).post(rolechanges::choose),
+        )
         .route("/admin/roles/", get(people::roles))
         .route(
             "/admin/roles/new/",
@@ -634,14 +783,17 @@ pub fn router(admin: Admin) -> Router {
             "/admin/forms/{name}/submissions/{id}/delete/",
             post(formsadmin::delete_submission),
         );
+    #[cfg(feature = "forms")]
+    let r = moderation::routes(r);
     #[cfg(feature = "media")]
     let r = match admin.media() {
         Some(m) => media::routes(r, m.config().max_bytes()),
         None => r,
     };
+    let r = r.route("/admin/audit/", get(audit::list));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
-        jobs::routes(r)
+        jobs::routes(r).route("/admin/webhooks/", get(webhooks::list))
     } else {
         r
     };
@@ -659,5 +811,7 @@ pub fn router(admin: Admin) -> Router {
     };
     #[cfg(feature = "visual-editor")]
     let r = editor::routes(r);
+    let r = contrib::routes(r);
     r.with_state(admin)
+        .layer(axum::middleware::from_fn(engine_core::flash::layer))
 }

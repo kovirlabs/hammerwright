@@ -1,29 +1,31 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<p><a href="/admin/orders/">All orders</a></p>
-<h1>Order <code>{{ order.public_id }}</code></h1>
+{% set record = order %}{% set refund_to = "/admin/orders/" ~ order.id ~ "/refund/" %}
+<p><a href="/admin/orders/">{{ t("admin-all-orders") }}</a></p>
+<h1>{{ t("order") }} <code>{{ order.public_id }}</code></h1>
 <dl>
-<dt>Status</dt><dd><strong>{{ order.status }}</strong>{% if order.note %} ({{ order.note }}){% endif %}</dd>
-<dt>Buyer</dt><dd>{{ buyer or "account deleted" }}</dd>
-<dt>Total</dt><dd>{{ order.total_display }}</dd>
-<dt>Placed</dt><dd>{{ order.created_at | date }}</dd>
-{% if order.paid_at %}<dt>Paid</dt><dd>{{ order.paid_at | date }}</dd>{% endif %}
-<dt>Provider</dt><dd>{{ order.provider }}{% if order.provider_session %}, checkout <code>{{ order.provider_session }}</code>{% endif %}{% if order.provider_payment %}, payment <code>{{ order.provider_payment }}</code>{% endif %}</dd>
-<dt>Version</dt><dd>{{ order.version }}</dd>
+<dt>{{ t("status") }}</dt><dd><strong>{{ order.status }}</strong>{% if order.note %} ({{ order.note }}){% endif %}</dd>
+<dt>{{ t("admin-buyer") }}</dt><dd>{{ buyer or "account deleted" }}</dd>
+<dt>{{ t("total") }}</dt><dd>{{ order.total_display }}</dd>
+<dt>{{ t("placed") }}</dt><dd>{{ order.created_at | date }}</dd>
+{% if order.paid_at %}<dt>{{ t("order-paid") }}</dt><dd>{{ order.paid_at | date }}</dd>{% endif %}
+<dt>{{ t("admin-provider") }}</dt><dd>{{ order.provider }}{% if order.provider_session %}, checkout <code>{{ order.provider_session }}</code>{% endif %}{% if order.provider_payment %}, payment <code>{{ order.provider_payment }}</code>{% endif %}</dd>
+<dt>{{ t("admin-version") }}</dt><dd>{{ order.version }}</dd>
 </dl>
+{% include "admin/refund.html" %}
 <table>
-<caption>Lines</caption>
-<thead><tr><th scope="col">Product</th><th scope="col">Price</th><th scope="col">Quantity</th><th scope="col">Amount</th></tr></thead>
+<caption>{{ t("admin-lines") }}</caption>
+<thead><tr><th scope="col">{{ t("product") }}</th><th scope="col">{{ t("price") }}</th><th scope="col">{{ t("quantity") }}</th><th scope="col">{{ t("amount") }}</th></tr></thead>
 <tbody>
 {% for l in order.lines %}
 <tr><th scope="row">{{ l.name }} <small><code>{{ l.product }}</code></small></th><td>{{ l.unit_display }}</td><td>{{ l.quantity }}</td><td>{{ l.amount_display }}</td></tr>
 {% endfor %}
 </tbody>
-<tfoot><tr><th scope="row" colspan="3">Total</th><td>{{ order.total_display }}</td></tr></tfoot>
+<tfoot><tr><th scope="row" colspan="3">{{ t("total") }}</th><td>{{ order.total_display }}</td></tr></tfoot>
 </table>
 <table>
-<caption>Provider events</caption>
-<thead><tr><th scope="col">Received</th><th scope="col">Event</th><th scope="col">Kind</th><th scope="col">Amount</th><th scope="col">Result</th></tr></thead>
+<caption>{{ t("admin-provider-events") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-received") }}</th><th scope="col">{{ t("admin-event") }}</th><th scope="col">{{ t("admin-kind") }}</th><th scope="col">{{ t("amount") }}</th><th scope="col">{{ t("admin-result") }}</th></tr></thead>
 <tbody>
 {% for e in events %}
 <tr>
@@ -34,7 +36,7 @@
 <td>{{ e.status }}{% if e.note %}: {{ e.note }}{% endif %}</td>
 </tr>
 {% else %}
-<tr><td colspan="5">No events yet.</td></tr>
+<tr><td colspan="5">{{ t("admin-no-events-yet") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>

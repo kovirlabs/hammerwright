@@ -2,10 +2,12 @@
 //! the admin's router source (so a route added later is covered without
 //! touching this test), filled with sample parameters, and each one must
 //! refuse: (a) no session, (b) a signed-in member without admin access,
-//! (c) an administrator who has not turned on TOTP while
-//! `require_totp_for_admins` is set (profile pages excepted, that is where
-//! they enrol), and (d) a state-changing request (POST/PUT) without the
-//! CSRF token, from an administrator who is otherwise allowed.
+//! and (d) a state-changing request (POST/PUT) without the CSRF token, from
+//! an administrator who is otherwise allowed; and (e) every route that
+//! keeps the site in trust or holds personal data, as a developer (D039).
+//! ((c), the retired
+//! `require_totp_for_admins`, went with D012: administrators never use
+//! TOTP.)
 //!
 //! Needs the `cms` features (`--all-features`) and ENGINE_TEST_DATABASE_URL.
 
@@ -26,8 +28,21 @@ const MEMBER_PW: &str = "member password, long enough";
 fn admin_routes() -> Vec<(String, String)> {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine-admin/src");
     let mut out = Vec::new();
-    for e in std::fs::read_dir(&src_dir).unwrap() {
-        let text = std::fs::read_to_string(e.unwrap().path()).unwrap();
+    // Every source file, in subfolders too (`contrib/`).
+    let mut files = Vec::new();
+    let mut dirs = vec![src_dir];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    for f in files {
+        let text = std::fs::read_to_string(f).unwrap();
         // `.route("/admin/...", get(x).post(y))`, possibly over several lines.
         let mut rest = text.as_str();
         while let Some(i) = rest.find(".route(") {
@@ -182,15 +197,143 @@ fn scenario(db: &str) {
             Some(&format!("{pw}\n")),
         );
     }
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            "dev@example.org",
+            "--role",
+            "developer",
+        ],
+        None,
+    );
 
     // (a), (b), (d) with the default settings.
     {
+        passwords_on(db, &site);
         let (_server, port) = serve(db, &site, &dir.path().join("serve1.log"), &[]);
         let mut anon = Browser::new(port);
         let mut member = Browser::new(port);
-        assert_eq!(member.login("member@example.org", MEMBER_PW).status, 303);
+        let r = member.login("member@example.org", MEMBER_PW);
+        assert_eq!(r.status, 303, "{}\n{}", r.body, _server.log());
         let mut admin = Browser::new(port);
-        assert_eq!(admin.login("admin@example.org", ADMIN_PW).status, 303);
+        assert_eq!(admin.sign_in("admin@example.org").status, 303);
+        let mut dev = Browser::new(port);
+        assert_eq!(dev.sign_in("dev@example.org").status, 303);
+        // (e) A developer builds (models, form definitions) but never
+        // operates the site or reads personal data (D039).
+        for p in ["/admin/models/", "/admin/forms/", "/admin/forms/new/"] {
+            let r = dev.get(p);
+            assert_eq!(r.status, 200, "{p} as a developer: {}", r.body);
+        }
+        let nav = dev.get("/admin/").body;
+        for p in [
+            "/admin/jobs/",
+            "/admin/webhooks/",
+            "/admin/redirects/",
+            "/admin/moderation/",
+            "/admin/users/",
+            "/admin/security/",
+            "/admin/audit/",
+        ] {
+            assert!(
+                !nav.contains(&format!("href=\"{p}\"")),
+                "{p} in a developer's nav"
+            );
+        }
+        let operator_only = |p: &str| {
+            [
+                "/admin/jobs",
+                "/admin/webhooks",
+                "/admin/redirects",
+                "/admin/moderation",
+            ]
+            .iter()
+            .any(|x| p.starts_with(x))
+                || [
+                    "/admin/users",
+                    "/admin/roles",
+                    "/admin/security",
+                    "/admin/audit",
+                ]
+                .iter()
+                .any(|x| p.starts_with(x))
+                || (p.starts_with("/admin/forms/")
+                    && (p.contains("/submissions/") || p.ends_with("/export.csv")))
+        };
+        // With the CSRF token, so the refusal is the role's, not the form's.
+        let token = hidden(&dev.get("/admin/forms/").body, "_csrf");
+        assert!(!token.is_empty());
+        let mut checked = 0;
+        for (m, p) in routes.iter().filter(|(_, p)| operator_only(p)) {
+            let r = send(&mut dev, m, p, Some(&token));
+            assert!(
+                matches!(r.status, 403..=405),
+                "{m} {p} as a developer: {}",
+                r.status
+            );
+            checked += 1;
+        }
+        assert!(checked > 10, "developer refusals checked: {checked}");
+        // A form's submissions page (its personal data) is refused too.
+        let r = dev.get("/admin/forms/contact/");
+        assert!(
+            matches!(r.status, 403 | 404),
+            "submissions as a developer: {}",
+            r.status
+        );
+        // Nor can a developer route submissions to themselves: a form's
+        // notify list emails every submission's values, so only someone
+        // who may read submissions sets it (D039).
+        let new_form = |notify: &str| {
+            vec![
+                ("_csrf", token.clone()),
+                ("name", "devform".to_string()),
+                ("title", "Dev form".to_string()),
+                ("store", "true".to_string()),
+                ("notify_to", notify.to_string()),
+                ("_rows", "1".to_string()),
+                ("f0.name", "email".to_string()),
+                ("f0.type", "email".to_string()),
+            ]
+        };
+        let f = new_form("dev@example.org");
+        let r = dev.post("/admin/forms/new/", &as_refs(&f));
+        assert_eq!(r.status, 422, "a developer set a notify list: {}", r.body);
+        let f = new_form("");
+        let r = dev.post("/admin/forms/new/", &as_refs(&f));
+        assert_eq!(r.status, 303, "a developer's form: {}", r.body);
+        let edit = dev.get("/admin/forms/devform/edit/");
+        assert_eq!(edit.status, 200, "{}", edit.body);
+        let version = hidden(&edit.body, "_version");
+        let mut f = new_form("dev@example.org");
+        f.push(("_version", version.clone()));
+        let r = dev.post("/admin/forms/devform/edit/", &as_refs(&f));
+        assert_eq!(
+            r.status, 422,
+            "a developer changed a notify list: {}",
+            r.body
+        );
+        // An administrator sets it; the developer's later save keeps it.
+        let atoken = hidden(&admin.get("/admin/forms/").body, "_csrf");
+        let mut f = new_form("office@example.org");
+        f[0].1 = atoken;
+        f.push(("_version", version));
+        let r = admin.post("/admin/forms/devform/edit/", &as_refs(&f));
+        assert_eq!(r.status, 303, "an admin's notify list: {}", r.body);
+        let edit = dev.get("/admin/forms/devform/edit/");
+        let mut f = new_form("office@example.org");
+        f.push(("_version", hidden(&edit.body, "_version")));
+        let r = dev.post("/admin/forms/devform/edit/", &as_refs(&f));
+        assert_eq!(
+            r.status, 303,
+            "a developer's save, list unchanged: {}",
+            r.body
+        );
         for (m, p) in &routes {
             let r = send(&mut anon, m, p, None);
             assert!(refused(&r), "{m} {p} without a session: {}", r.status);
@@ -218,37 +361,8 @@ fn scenario(db: &str) {
             }
         }
     }
+}
 
-    // (c) administrators must enrol in TOTP first.
-    let cfg = site.join("site.toml");
-    let text = std::fs::read_to_string(&cfg).unwrap().replace(
-        "require_totp_for_admins = false",
-        "require_totp_for_admins = true",
-    );
-    assert!(text.contains("require_totp_for_admins = true"));
-    std::fs::write(&cfg, text).unwrap();
-    let (_server, port) = serve(db, &site, &dir.path().join("serve2.log"), &[]);
-    let mut admin = Browser::new(port);
-    assert_eq!(admin.login("admin@example.org", ADMIN_PW).status, 303);
-    for (m, p) in routes
-        .iter()
-        .filter(|(_, p)| !p.starts_with("/admin/profile/"))
-    {
-        let r = send(&mut admin, m, p, None);
-        assert!(
-            refused(&r),
-            "{m} {p} by an admin without TOTP: {}",
-            r.status
-        );
-        if r.status == 303 {
-            assert!(
-                r.location().contains("totp-required") || m != "GET",
-                "{m} {p}: {}",
-                r.location()
-            );
-        }
-        if p.starts_with("/admin/api/") {
-            assert!(r.body.contains("totp_required"), "{m} {p}: {}", r.body);
-        }
-    }
+fn as_refs<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    v.iter().map(|(k, v)| (*k, v.as_str())).collect()
 }

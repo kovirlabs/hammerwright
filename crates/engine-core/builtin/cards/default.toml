@@ -1,0 +1,35 @@
+# The built-in social card: the image a link preview shows (1200 x 630).
+# Copy it to the site's templates/cards/default.toml to change it, or add
+# templates/cards/<name>.toml and call social_card(page, template="<name>").
+# Every string is a template expression; the values are the page (`page`),
+# the site (`site`), the card's `title` and `subtitle`, and the colours of
+# [seo] (`background`, `foreground`, `accent`).
+width = 1200
+height = 630
+background = "{{ background }}"
+
+[[rect]]
+x = 0
+y = 0
+width = 24
+height = 630
+color = "{{ accent }}"
+
+[[text]]
+text = "{{ title }}"
+x = 96
+y = 96
+width = 1008
+size = 76
+min_size = 52
+max_lines = 4
+color = "{{ foreground }}"
+
+[[text]]
+text = "{{ site.name }}"
+x = 96
+y = 520
+width = 1008
+size = 36
+max_lines = 1
+color = "{{ accent }}"

@@ -1,0 +1,10 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-alert-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-alert-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-alert-text", site=site_name, at=at) }}</p>
+<p><strong>{{ subject }}</strong></p>
+<p><a href="{{ admin_link }}" style="display:inline-block;padding:12px 18px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">{{ t("mail-alert-button") }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-alert-why", site=site_name) }}</p>
+{% endblock %}

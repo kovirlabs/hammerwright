@@ -24,6 +24,10 @@
 //!   misread cannot run script on the site's origin. Private files (form
 //!   attachments) are only reachable through the admin.
 //!
+//! * a visitor's upload (a form attachment) is held in **quarantine** when
+//!   it is stored: the admin will not hand it out until a malware scan
+//!   ([`scan`], optional) or a moderator clears it.
+//!
 //! Resized copies (`widths`, default 320 to 1920 px) are written at upload
 //! time next to the original, for `srcset`.
 //!
@@ -36,10 +40,12 @@
 //! max_megapixels = 40
 //! widths = [320, 640, 960, 1280, 1920]
 //! jpeg_quality = 82
+//! clamav = "tcp://127.0.0.1:3310"   # optional malware scan (off by default)
 //! ```
 
 pub mod ext;
 pub mod process;
+pub mod scan;
 pub mod sniff;
 pub mod sql;
 pub mod storage;
@@ -54,16 +60,23 @@ use engine_db::Migration;
 use serde::Deserialize;
 
 pub use ext::{ImageData, MediaExtension};
+pub use scan::{Scanner, Verdict};
 pub use sniff::Kind;
 pub use storage::PublicStorage;
-pub use store::{Media, MediaError, MediaStore, Upload};
+pub use store::{Media, MediaError, MediaStore, Quarantine, Upload};
 
 /// The `media` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "media/0001_media",
-        include_str!("../migrations/postgres/0001_media.sql"),
-    )]
+    vec![
+        Migration::new(
+            "media/0001_media",
+            include_str!("../migrations/postgres/0001_media.sql"),
+        ),
+        Migration::new(
+            "media/0003_quarantine",
+            include_str!("../migrations/postgres/0003_quarantine.sql"),
+        ),
+    ]
 }
 
 /// With `content`: media changes feed the change log, so pages showing an
@@ -112,6 +125,16 @@ pub struct MediaConfig {
     pub widths: Vec<u32>,
     #[serde(default = "d_quality")]
     pub jpeg_quality: u8,
+    /// A ClamAV daemon to scan every upload with: `tcp://host:port` or
+    /// `unix:/path` ([`scan`]). Off when unset.
+    #[serde(default)]
+    pub clamav: Option<String>,
+    /// The user-content origin visitors' uploads are downloaded from
+    /// (`https://<a name of its own>`, see
+    /// [`engine_core::usercontent`]). Unset: they are downloaded from the
+    /// admin under the strict headers alone.
+    #[serde(default)]
+    pub user_content_url: Option<String>,
 }
 
 impl Default for MediaConfig {
@@ -140,6 +163,17 @@ impl MediaConfig {
         }
         if !(30..=100).contains(&cfg.jpeg_quality) {
             anyhow::bail!("[media] jpeg_quality must be between 30 and 100");
+        }
+        if let Some(u) = &cfg.user_content_url
+            && (engine_core::door::authority(u).is_none()
+                || u.trim_end_matches('/').contains(['?', '#']))
+        {
+            anyhow::bail!(
+                "[media] user_content_url must be an http(s):// origin, e.g. https://files.example-usercontent.org"
+            );
+        }
+        if let Some(a) = &cfg.clamav {
+            scan::ClamdAddr::parse(a).map_err(|e| anyhow::anyhow!(e))?;
         }
         if cfg.dir.trim().is_empty() {
             anyhow::bail!("[media] dir must not be empty");

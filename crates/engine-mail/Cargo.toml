@@ -1,6 +1,6 @@
 [package]
 name = "engine-mail"
-description = "Hammerwright mail: SMTP sending with minijinja templates (text + HTML), delivered through the job queue"
+description = "Hammerwright mail: SMTP sending with minijinja templates (text + HTML) through the job queue, inbound mail, the suppression list and deliverability checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,15 +17,27 @@ engine-core.workspace = true
 engine-db.workspace = true
 engine-jobs.workspace = true
 engine-auth = { workspace = true, optional = true }
+# Attachments get the uploads' content checks.
+engine-media.workspace = true
+# Provider webhooks are signed in the same scheme as payments'.
+engine-webhooks.workspace = true
 anyhow.workspace = true
+axum.workspace = true
+base64 = "0.22"
 include_dir.workspace = true
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "hostname", "pool", "tokio1-rustls-tls"] }
+mail-parser = { version = "0.11", default-features = false }
 minijinja.workspace = true
+getrandom = "0.2"
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+axum = { workspace = true, features = ["http1", "tokio"] }
+base64 = "0.22"
+reqwest.workspace = true

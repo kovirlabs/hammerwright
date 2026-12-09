@@ -21,6 +21,7 @@ fn options() -> WorkerOptions {
         retry_max_seconds: 0.5,
         timeout: Duration::from_secs(30),
         schedules: Vec::new(),
+        compartments: None,
     }
 }
 
@@ -32,9 +33,12 @@ async fn queued_mail_reaches_the_smtp_server_and_the_payload_is_scrubbed() {
     let Some(t) = TestDb::create("queued_mail_reaches_the_smtp_server").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_jobs::migrations())
-        .await
-        .unwrap();
+    migrate::apply(
+        &t.db,
+        &[engine_jobs::migrations(), engine_mail::migrations()].concat(),
+    )
+    .await
+    .unwrap();
     let jobs = Jobs::new(t.db.clone());
     let table: toml::Table = toml::from_str(&format!(
         "from = 'Test Site <noreply@example.test>'\nsmtp_url = '{}'",
@@ -109,9 +113,12 @@ async fn without_an_smtp_server_mail_fails_and_is_retried() {
     let Some(t) = TestDb::create("without_an_smtp_server_mail_fails").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_jobs::migrations())
-        .await
-        .unwrap();
+    migrate::apply(
+        &t.db,
+        &[engine_jobs::migrations(), engine_mail::migrations()].concat(),
+    )
+    .await
+    .unwrap();
     let jobs = Jobs::new(t.db.clone());
     // Nothing listens on port 9 (discard) here: connection refused.
     let table: toml::Table =

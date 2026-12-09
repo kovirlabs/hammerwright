@@ -1,0 +1,26 @@
+{#- The built-in RSS 2.0 feed of a route with [routes.feed] and
+    format = "rss". Copy it to the site's templates/feeds/rss.xml to change
+    it. -#}
+<?xml version="1.0" encoding="utf-8"?>
+{% set f = feed_entries(feed) %}
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>{{ page.title or site.name }}</title>
+<link>{{ '/' | absolute_url }}</link>
+<description>{{ page.description or site.description or site.name }}</description>
+<atom:link rel="self" type="application/rss+xml" href="{{ page.url | absolute_url }}"/>
+<language>{{ site.language or 'en' }}</language>
+<lastBuildDate>{{ f.updated | rfc822 }}</lastBuildDate>
+<generator>Hammerwright</generator>
+{% for e in f.entries %}
+<item>
+<title>{{ e.title }}</title>
+<link>{{ e.url }}</link>
+<guid isPermaLink="true">{{ e.id }}</guid>
+<pubDate>{{ (e.published or e.updated) | rfc822 }}</pubDate>
+{% if e.content or e.summary %}<description>{{ e.content or e.summary }}</description>
+{% endif %}
+</item>
+{% endfor %}
+</channel>
+</rss>

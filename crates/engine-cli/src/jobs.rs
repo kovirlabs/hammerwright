@@ -66,8 +66,11 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     let j = jobs.clone();
     #[cfg(feature = "forms")]
     let forms = engine_forms::FormStore::new(db.clone());
+    let audit = crate::life::audit_config(cfg)?;
+    let cleanup_db = db.clone();
     handlers.register("engine.cleanup", move |_ctx| {
         let j = j.clone();
+        let (audit, db) = (audit.clone(), cleanup_db.clone());
         #[cfg(feature = "forms")]
         let forms = forms.clone();
         async move {
@@ -83,9 +86,24 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
             if n > 0 {
                 eprintln!("jobs: removed {n} finished job(s)");
             }
+            // The audit log's retention (`[audit] retention_days`), and
+            // webhook deliveries a month (the delivery log).
+            let a = engine_lifecycle::audit::prune(&db, &audit).await?;
+            if a > 0 {
+                eprintln!(
+                    "audit: removed {a} entries older than {} days",
+                    audit.retention_days
+                );
+            }
+            engine_webhooks::prune(&db, 30).await?;
             Ok(())
         }
     });
+    // Outbound webhooks (`[[webhooks]]`): the deliveries the lifecycle
+    // queued in each save's transaction.
+    if let Some(w) = engine_webhooks::Webhooks::from_config(&cfg.webhooks)? {
+        engine_webhooks::register(&mut handlers, w, db.clone());
+    }
     // Purges by tag at the CDN after publishing (`[cache.cdn] purge`).
     if let Some(purger) = engine_cdn::from_config(&cfg.cache.cdn)? {
         engine_cdn::register(&mut handlers, purger);
@@ -100,6 +118,35 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         m.register(&mut handlers);
         m
     };
+    // A dead job is an operator alert (`engine_auth::alerts`).
+    #[cfg(feature = "auth")]
+    {
+        let auth = alerts_auth(
+            cfg,
+            db,
+            public_url,
+            #[cfg(feature = "mail")]
+            Some(&mailer),
+        )?;
+        handlers.on_dead(move |d: engine_jobs::DeadJob| {
+            let auth = auth.clone();
+            async move {
+                let error: String = d.error.chars().take(300).collect();
+                auth.raise_alert(engine_auth::alerts::Raise {
+                    kind: engine_auth::alerts::kind::JOB_FAILED,
+                    severity: engine_auth::alerts::Severity::Warning,
+                    subject: format!("Job {} ({}) failed on its last attempt", d.id, d.kind),
+                    detail: serde_json::json!({
+                        "job_id": d.id,
+                        "job_kind": d.kind,
+                        "error": error,
+                    }),
+                    key: format!("job_failed:{}", d.kind),
+                })
+                .await;
+            }
+        });
+    }
     // The site crate's (App::job).
     crate::app::register_jobs(
         &mut handlers,
@@ -113,6 +160,32 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         #[cfg(feature = "mail")]
         mailer,
     })
+}
+
+/// An [`engine_auth::Auth`] for raising alerts and notices outside the
+/// server (the job worker, `engine` commands): it emails through `mailer`
+/// (queued, like the server's), or logs without mail.
+#[cfg(feature = "auth")]
+pub(crate) fn alerts_auth(
+    cfg: &SiteConfig,
+    db: &Db,
+    public_url: &str,
+    #[cfg(feature = "mail")] mailer: Option<&engine_mail::Mailer>,
+) -> Result<engine_auth::Auth> {
+    #[allow(unused_mut)]
+    let mut notifier: std::sync::Arc<dyn engine_auth::AccountNotifier> =
+        std::sync::Arc::new(engine_auth::LogNotifier);
+    #[cfg(feature = "mail")]
+    if let Some(m) = mailer {
+        notifier = std::sync::Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
+    }
+    Ok(engine_auth::Auth::new(
+        db.clone(),
+        engine_auth::AuthConfig::from_site(cfg.auth.as_ref())?,
+        &cfg.site.name,
+        public_url,
+        notifier,
+    ))
 }
 
 /// Queue the CDN purge of a publish batch that changed `changed` (or
@@ -191,6 +264,14 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
             let p = parts(&site.site, &cfg, &c.db, &public_url)?;
             let mut wo = engine_jobs::WorkerOptions::from_config(&p.config)?;
             wo.schedules.extend(engine_schedules());
+            // Each kind's compartment: its share of these workers and of
+            // the pool, its breaker (DECISIONS.md, "Compartments: the core").
+            let reg = crate::compartments::registry(&c.db, &site.site, c.rt.handle(), true);
+            reg.set_workers(wo.concurrency);
+            for k in p.handlers.kinds() {
+                reg.enable(engine_core::compartments::Compartment::for_job(&k));
+            }
+            wo.compartments = Some(reg);
             println!(
                 "Job workers: {} at a time, kinds: {} (Ctrl+C to stop)",
                 wo.concurrency,

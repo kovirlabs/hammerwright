@@ -4,6 +4,7 @@
 //!
 //! Skipped unless ENGINE_TEST_DATABASE_URL is set (see engine_db::testing).
 
+use engine_content::store::Actor;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -234,12 +235,18 @@ async fn an_edit_rewrites_only_the_affected_pages() {
             .set("name", name)
             .status(Status::Published)
     };
-    let ada = s.create("author", &published("Ada"), None).await.unwrap();
-    let bo = s.create("author", &published("Bo"), None).await.unwrap();
+    let ada = s
+        .create("author", &published("Ada"), &Actor::system("test"))
+        .await
+        .unwrap();
+    let bo = s
+        .create("author", &published("Bo"), &Actor::system("test"))
+        .await
+        .unwrap();
     s.create(
         "settings",
         &Changes::default().set("tagline", "First tagline"),
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -258,7 +265,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
                     .set("author", author)
                     .set("topics", topics)
                     .status(Status::Published),
-                None,
+                &Actor::system("test"),
             )
             .await
             .unwrap();
@@ -324,7 +331,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
         beta.id,
         beta.version,
         &Changes::default().set("body", "A **new** body for Beta."),
-        Some("test"),
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -399,7 +406,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
         bo.id,
         bo.version,
         &Changes::default().set("name", "Bo Diddley"),
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -417,7 +424,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
         settings.id,
         settings.version,
         &Changes::default().set("tagline", "Second tagline"),
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -458,7 +465,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
             slug: Some("gamma-ray".into()),
             ..Default::default()
         },
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -483,7 +490,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
         alpha.id,
         alpha.version,
         &Changes::default().status(Status::Draft),
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -499,7 +506,7 @@ async fn an_edit_rewrites_only_the_affected_pages() {
             .set("title", "Delta")
             .set("author", ada.id)
             .status(Status::Published),
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -572,7 +579,7 @@ async fn missed_notifications_are_caught_up_from_the_change_log() {
             &Changes::default()
                 .set("title", "One")
                 .status(Status::Published),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -587,7 +594,7 @@ async fn missed_notifications_are_caught_up_from_the_change_log() {
         a.id,
         a.version,
         &Changes::default().set("title", "One, edited"),
-        None,
+        &Actor::system("test"),
     )
     .await
     .unwrap();
@@ -703,7 +710,7 @@ async fn preloaded_build_matches_the_per_page_queries() {
             .await
             .unwrap(),
     );
-    engine_content::seed::seed_dir(&cms.store, &site, Some("test"))
+    engine_content::seed::seed_dir(&cms.store, &site, &Actor::system("test"))
         .await
         .unwrap();
     let mut outs = Vec::new();

@@ -79,6 +79,32 @@ pub enum ConfigError {
     },
 }
 
+/// Refuse a setting of `section` whose name looks like a secret (`token`,
+/// `secret`, `password`...), by its name only: the value is never shown
+/// (a parse error would print the line, value and all). `allowed` are the
+/// names that only *name* an environment variable (`token_env`); `hint`
+/// says where the secret goes instead.
+pub fn refuse_secret_settings(
+    section: &str,
+    t: &toml::Table,
+    allowed: &[&str],
+    hint: &str,
+) -> Result<(), String> {
+    for k in t.keys() {
+        let secret = !allowed.contains(&k.as_str())
+            && ["token", "secret", "password", "credential", "api_key"]
+                .iter()
+                .any(|s| k.contains(s))
+            || k == "key";
+        if secret {
+            return Err(format!(
+                "{section} `{k}`: secrets never go in site.toml; {hint}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteConfig {
@@ -128,6 +154,32 @@ pub struct SiteConfig {
     /// `[payments]`, parsed by engine-payments (`payments` feature).
     #[serde(default, skip_serializing)]
     pub payments: Option<toml::Table>,
+    /// `[audit]`, parsed by engine-lifecycle (any database feature).
+    #[serde(default, skip_serializing)]
+    pub audit: Option<toml::Table>,
+    /// `[[webhooks]]`: outbound webhooks, parsed by engine-webhooks (`jobs`).
+    #[serde(default, skip_serializing)]
+    pub webhooks: Vec<toml::Table>,
+    /// `[control]`: the control room (its own listener, allow-list,
+    /// sessions, two-person rule), parsed by engine-cli (`admin`).
+    #[serde(default, skip_serializing)]
+    pub control: Option<toml::Table>,
+    /// `[seo]`: social cards and the defaults of link previews
+    /// ([`crate::seo`]).
+    #[serde(default, skip_serializing)]
+    pub seo: crate::seo::SeoConfig,
+    /// `[i18n]`: the site's languages, their URLs, the time zone
+    /// ([`crate::i18n`]).
+    #[serde(default, skip_serializing)]
+    pub i18n: crate::i18n::I18nConfig,
+    /// `[defense]`: closed-world routing, the reflex list and the
+    /// fake-crawler check ([`crate::defense`]).
+    #[serde(default, skip_serializing)]
+    pub defense: crate::defense::Config,
+    /// `[security]`: the security contact in `/.well-known/security.txt`
+    /// ([`crate::securitytxt`]).
+    #[serde(default, skip_serializing)]
+    pub security: crate::securitytxt::Config,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -209,6 +261,71 @@ pub struct RouteConfig {
     /// path is page 1, then `page/2/`, `page/3/`... Templates get `listing`.
     #[serde(default)]
     pub list: Option<ListConfig>,
+    /// An Atom or RSS feed of a content type or a named query, at a file
+    /// path such as `/articles/feed.xml`. Published like a page, so it is
+    /// rewritten whenever what it lists changes. Templates get `feed`.
+    #[serde(default)]
+    pub feed: Option<FeedConfig>,
+    /// The route's path in other languages (`pl = "/o-nas/"`), on a
+    /// multilingual site; each under its language's prefix. A language
+    /// not named uses `path`.
+    #[serde(default)]
+    pub paths: BTreeMap<String, String>,
+}
+
+/// `[routes.feed]`: a feed of the newest items of a type or the rows of a
+/// named query.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FeedConfig {
+    /// Content type to list (`content` feature).
+    #[serde(default, rename = "type")]
+    pub content_type: Option<String>,
+    /// A named query of the site's app crate (its rows need `title` and
+    /// `url`; `updated_at`, `published_at`, `summary` and `content` are
+    /// used when present).
+    #[serde(default)]
+    pub query: Option<String>,
+    /// `atom` (the default) or `rss`.
+    #[serde(default)]
+    pub format: FeedFormat,
+    /// Entries in the feed.
+    #[serde(default = "default_feed_limit")]
+    pub limit: usize,
+    /// Only items with this term (as for lists).
+    #[serde(default)]
+    pub term: Option<String>,
+    /// The field shown as an entry's summary (default `summary`, else
+    /// `description`).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The field shown as an entry's full content (default `content`, else
+    /// `body`).
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// A feed's format.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedFormat {
+    #[default]
+    Atom,
+    Rss,
+}
+
+impl FeedFormat {
+    /// The built-in template of this format.
+    pub fn template(self) -> &'static str {
+        match self {
+            FeedFormat::Atom => "feeds/atom.xml",
+            FeedFormat::Rss => "feeds/rss.xml",
+        }
+    }
+}
+
+fn default_feed_limit() -> usize {
+    20
 }
 
 /// `[routes.list]`: a paginated list of published items.
@@ -250,6 +367,9 @@ pub fn reserved_paths() -> Vec<&'static str> {
     }
     if features::has_feature("oidc") {
         v.push("/account/oidc/");
+    }
+    if features::has_feature("organisations") {
+        v.extend(["/account/organisations/", "/account/invitation/"]);
     }
     if features::has_feature("admin") {
         v.push("/admin/");
@@ -345,6 +465,23 @@ impl SiteConfig {
         mode.unwrap_or(self.render.default)
     }
 
+    /// The mode of a `[[routes]]` entry: its own, else `[render] default`;
+    /// a feed without a mode of its own is a published file even when the
+    /// default is `request` (`publish`, or `build` without that feature).
+    pub fn route_mode(&self, rc: &RouteConfig) -> RenderMode {
+        match rc.mode {
+            Some(m) => m,
+            None if rc.feed.is_some() && self.render.default == RenderMode::Request => {
+                if features::has_feature("publish") {
+                    RenderMode::Publish
+                } else {
+                    RenderMode::Build
+                }
+            }
+            None => self.render.default,
+        }
+    }
+
     /// Check the config against this build. Returns warnings on success.
     pub fn validate(&self) -> Result<Vec<String>, ConfigError> {
         let mut warnings = Vec::new();
@@ -376,7 +513,7 @@ impl SiteConfig {
             if !seen.insert(crate::routes::normalize_path(&route.path)) {
                 return Err(ConfigError::Invalid(format!("{what} is declared twice")));
             }
-            let mode = self.effective_mode(route.mode);
+            let mode = self.route_mode(route);
             features::ensure_mode(&what, mode)?;
             if let Some(req) = &route.requires {
                 features::ensure_feature(&what, req)?;
@@ -407,6 +544,48 @@ impl SiteConfig {
                 crate::routes::check_route_path(route.path.trim_end_matches('*'))
                     .map_err(|e| ConfigError::Invalid(format!("{what}: {e}")))?;
                 continue;
+            }
+            if let Some(feed) = &route.feed {
+                if route.is_dynamic() {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: `feed` cannot be combined with `type`, `taxonomy` or `list`"
+                    )));
+                }
+                if mode == RenderMode::Request {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: a feed is a published file: use `mode = \"publish\"` or \
+                         `\"build\"`"
+                    )));
+                }
+                if normal.ends_with('/')
+                    || ![".xml", ".atom", ".rss"]
+                        .iter()
+                        .any(|e| normal.ends_with(e))
+                {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: a feed's path is a file ending in .xml, .atom or .rss, like \
+                         `/articles/feed.xml`"
+                    )));
+                }
+                match (&feed.content_type, &feed.query) {
+                    (Some(_), None) => features::ensure_feature(&what, "content")?,
+                    (None, Some(_)) => {}
+                    _ => {
+                        return Err(ConfigError::Invalid(format!(
+                            "{what}: a feed lists a content `type` or a named `query`, one of them"
+                        )));
+                    }
+                }
+                if !(1..=500).contains(&feed.limit) {
+                    return Err(ConfigError::Invalid(format!(
+                        "{what}: `feed.limit` must be between 1 and 500"
+                    )));
+                }
+                if self.site.base_url.is_empty() {
+                    warnings.push(format!(
+                        "{what}: feeds need absolute links; set [site] base_url"
+                    ));
+                }
             }
             if let Some(list) = &route.list {
                 features::ensure_feature(&what, "content")?;
@@ -460,6 +639,31 @@ impl SiteConfig {
         }
 
         crate::ui::UiProviders::from_config(&self.ui)?;
+        self.seo.validate().map_err(ConfigError::Invalid)?;
+        if let Some(p) = self.security.problems().into_iter().next() {
+            return Err(ConfigError::Invalid(p));
+        }
+        if self.security.contact.is_empty() && self.site.base_url.starts_with("https://") {
+            warnings.push(
+                "[security] contact is not set: security.txt names only the engine's own \
+                 reporting address; add the address where people reach you"
+                    .to_string(),
+            );
+        }
+        // A broken `[i18n]` does not stop the site: it is served in its
+        // `[site] language` alone and the problem is reported.
+        if let Err(e) = crate::i18n::Locales::from_config(&self.site.language, &self.i18n) {
+            warnings.push(format!(
+                "{e}; the site is served in `{}` alone until this is fixed",
+                self.site.language
+            ));
+        }
+        if self.seo.cards && !crate::cards::available() {
+            warnings.push(
+                "[seo] cards: this build draws no social cards (they come with `publish`)"
+                    .to_string(),
+            );
+        }
 
         if self.database.is_some() && !features::has_feature("db") {
             warnings.push(
@@ -567,6 +771,23 @@ fn validate_output(output: &Path) -> Result<(), ConfigError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_feed_never_inherits_the_request_default() {
+        let cfg: SiteConfig = toml::from_str(
+            "[site]\nname = \"x\"\n[render]\ndefault = \"request\"\n\
+             [[routes]]\npath = \"/feed.xml\"\n[routes.feed]\nquery = \"q\"\n\
+             [[routes]]\npath = \"/a/\"\ntemplate = \"a.html\"\n",
+        )
+        .unwrap();
+        let want = if features::has_feature("publish") {
+            RenderMode::Publish
+        } else {
+            RenderMode::Build
+        };
+        assert_eq!(cfg.route_mode(&cfg.routes[0]), want);
+        assert_eq!(cfg.route_mode(&cfg.routes[1]), RenderMode::Request);
+    }
     use super::*;
 
     const SPEC_EXAMPLE: &str = r#"

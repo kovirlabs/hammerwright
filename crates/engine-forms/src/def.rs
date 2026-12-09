@@ -115,6 +115,13 @@ pub struct Field {
     /// Longest text (characters). Default 200, textarea 5000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    /// Text fields: a regular expression the whole value must match (the
+    /// rule content types and app models use).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<engine_lifecycle::Pattern>,
+    /// The message when `pattern` does not match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_message: Option<String>,
     /// Number range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
@@ -271,9 +278,37 @@ pub struct FormDef {
     pub notify: Option<Notify>,
     #[serde(default)]
     pub spam: Spam,
+    /// Which posts wait in the moderation queue before they have any
+    /// effect ([`Moderation`]).
+    #[serde(default, skip_serializing_if = "Moderation::is_default")]
+    pub moderation: Moderation,
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+}
+
+/// `moderation = "..."` on a form: which posts are held in the queue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Moderation {
+    /// A signed-in account's first [`FIRST_POSTS`] published posts (on any
+    /// form) are held; anonymous posts and trusted accounts are not.
+    #[default]
+    FirstPosts,
+    /// Every post is held (comments, reviews and the like, shown to other
+    /// visitors).
+    All,
+    /// Nothing is held (the site's own sign-ups, say).
+    None,
+}
+
+/// How many published posts make an account trusted.
+pub const FIRST_POSTS: i64 = 3;
+
+impl Moderation {
+    fn is_default(&self) -> bool {
+        *self == Moderation::FirstPosts
+    }
 }
 
 fn d_submit() -> String {
@@ -397,6 +432,17 @@ impl FormDef {
             }
             if f.max_len() > 100_000 {
                 bail!("field `{}`: max_length is at most 100000", f.name);
+            }
+            if f.pattern.is_some()
+                && matches!(
+                    f.kind,
+                    Kind::Checkbox | Kind::File | Kind::Select | Kind::Radio | Kind::Number
+                )
+            {
+                bail!("field `{}`: pattern only applies to text fields", f.name);
+            }
+            if f.pattern_message.is_some() && f.pattern.is_none() {
+                bail!("field `{}`: pattern_message needs pattern", f.name);
             }
             if f.kind == Kind::File {
                 if !cfg!(feature = "media") {

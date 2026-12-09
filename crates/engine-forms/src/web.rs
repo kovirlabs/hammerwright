@@ -68,12 +68,12 @@ struct Ctx {
     forms: Forms,
     hooks: Arc<dyn Hooks>,
     csrf: AnonCsrf,
-    behind_proxy: bool,
 }
 
-/// The routes. `csrf` and `behind_proxy` follow `[auth]` (cookie_secure,
-/// behind_proxy) when accounts exist.
-pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf, behind_proxy: bool) -> Router {
+/// The routes. `csrf` follows `[auth] cookie_secure` when accounts exist;
+/// the client's address comes from the front door's trust rule
+/// ([`engine_core::web::ClientAddr`]).
+pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf) -> Router {
     #[cfg(feature = "media")]
     let limit = match forms.media() {
         Some(m) => engine_media::upload::body_limit(m.config().max_bytes(), MAX_FILES),
@@ -81,17 +81,13 @@ pub fn router(forms: Forms, hooks: Arc<dyn Hooks>, csrf: AnonCsrf, behind_proxy:
     };
     #[cfg(not(feature = "media"))]
     let limit = 2 * 1024 * 1024;
+    forms.set_hooks(hooks.clone());
     Router::new()
         .route(
             "/_engine/forms/{name}/",
             post(submit).layer(axum::extract::DefaultBodyLimit::max(limit)),
         )
-        .with_state(Ctx {
-            forms,
-            hooks,
-            csrf,
-            behind_proxy,
-        })
+        .with_state(Ctx { forms, hooks, csrf })
 }
 
 fn html(status: StatusCode, body: String) -> Response {
@@ -334,7 +330,7 @@ async fn submit(
     let page = safe_path(form.get("_page"))
         .map(|p| p.split('?').next().unwrap_or("/").to_string())
         .unwrap_or_else(|| "/".into());
-    let ip = client.ip(ctx.behind_proxy);
+    let ip = client.net();
     let key = ip.clone().unwrap_or_else(|| "unknown".into());
     let stamp_in = form.get("_t").unwrap_or("").to_string();
     let raw = validate::raw_values(&def, &form);
@@ -393,7 +389,7 @@ async fn submit(
                 .await;
         }
         eprintln!("forms: `{name}` post from {key} refused (honeypot)");
-        return success_redirect(&def, &page);
+        return success_redirect(&def, &page, ctx.csrf.secure);
     }
     // Spam guard 2: the time trap.
     let fresh_stamp = ctx.forms.stamp(&name);
@@ -575,10 +571,41 @@ async fn submit(
     if let Some(spool) = ctx.forms.spool()
         && (!spool.is_empty() || db_down)
     {
-        return to_spool(&ctx.forms, spool, spooled(), &def, &page, &key).await;
+        return to_spool(
+            &ctx.forms,
+            spool,
+            spooled(),
+            &def,
+            &page,
+            &key,
+            ctx.csrf.secure,
+        )
+        .await;
     }
     let Some(store) = store else {
         return unavailable(30);
+    };
+    // A post that waits in the moderation queue is stored now and has its
+    // effects when a moderator publishes it (only stored posts can wait).
+    let held = if def.store {
+        match crate::hold_reason(
+            store.db(),
+            def.moderation,
+            visitor.as_ref().map(|v| v.user_id),
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                return failed(
+                    &e,
+                    &format!("forms: moderating `{name}`"),
+                    "The form could not be saved.",
+                );
+            }
+        }
+    } else {
+        None
     };
     let id = if def.store {
         match FormStore::insert_keyed(
@@ -590,6 +617,7 @@ async fn submit(
             visitor.as_ref().map(|v| v.user_id),
             ip.as_deref(),
             &client.user_agent,
+            held,
         )
         .await
         {
@@ -599,11 +627,20 @@ async fn submit(
                 let _ = store
                     .record_event(&name, "accepted", &key, Some("duplicate"))
                     .await;
-                return success_redirect(&def, &page);
+                return success_redirect(&def, &page, ctx.csrf.secure);
             }
             Err(e) if engine_db::health::is_unavailable_any(&e) && ctx.forms.spool().is_some() => {
                 let spool = ctx.forms.spool().expect("checked");
-                return to_spool(&ctx.forms, spool, spooled(), &def, &page, &key).await;
+                return to_spool(
+                    &ctx.forms,
+                    spool,
+                    spooled(),
+                    &def,
+                    &page,
+                    &key,
+                    ctx.csrf.secure,
+                )
+                .await;
             }
             Err(e) => {
                 return failed(
@@ -624,15 +661,17 @@ async fn submit(
         user_id: visitor.as_ref().map(|v| v.user_id),
         ip,
         created_at: now_utc(),
+        status: if held.is_some() { "held" } else { "published" }.into(),
     };
-    if let Err(e) = ctx
-        .hooks
-        .submitted(&def, &sub, visitor.as_ref(), None)
-        .await
+    if held.is_none()
+        && let Err(e) = ctx
+            .hooks
+            .submitted(&def, &sub, visitor.as_ref(), None)
+            .await
     {
         eprintln!("forms: after `{name}` submission {}: {e:#}", sub.id);
     }
-    success_redirect(&def, &page)
+    success_redirect(&def, &page, ctx.csrf.secure)
 }
 
 /// A failure: `503` if its cause is that the database is unavailable (by
@@ -671,6 +710,7 @@ async fn to_spool(
     def: &FormDef,
     page: &str,
     client: &str,
+    secure: bool,
 ) -> Response {
     let form = post.form.clone();
     if !forms
@@ -695,7 +735,7 @@ async fn to_spool(
                 spool.len()
             );
             spool.kick();
-            success_redirect(def, page)
+            success_redirect(def, page, secure)
         }
         Ok(Err(e @ (SpoolError::Full { .. } | SpoolError::ClientFull { .. }))) => {
             eprintln!(
@@ -807,6 +847,10 @@ async fn replay_one(
         // Replayed before (a crash after the commit): nothing to do.
         return Ok(());
     }
+    let held = match &def {
+        Some(d) if post.store => crate::hold_reason(&mut tx, d.moderation, post.user_id).await?,
+        _ => None,
+    };
     let id = if post.store {
         match FormStore::insert_keyed(
             &mut tx,
@@ -817,6 +861,7 @@ async fn replay_one(
             post.user_id,
             post.ip.as_deref(),
             &post.user_agent,
+            held,
         )
         .await?
         {
@@ -864,10 +909,13 @@ async fn replay_one(
                     user_id: post.user_id,
                     ip: post.ip.clone(),
                     created_at: post.created_at.clone(),
+                    status: if held.is_some() { "held" } else { "published" }.into(),
                 };
-                if let Err(err) = hooks
-                    .submitted(def, &sub, visitor.as_ref(), Some(&mut tx))
-                    .await
+                // Held: its effects wait for a moderator.
+                if held.is_none()
+                    && let Err(err) = hooks
+                        .submitted(def, &sub, visitor.as_ref(), Some(&mut tx))
+                        .await
                 {
                     if engine_db::health::is_unavailable_any(&err) {
                         return Err(err);
@@ -922,9 +970,25 @@ pub async fn replay_forever(forms: Forms, hooks: Arc<dyn Hooks>) {
     }
 }
 
-fn success_redirect(def: &FormDef, page: &str) -> Response {
+/// After a post: back to the form's page, which shows the success message
+/// (`?sent=<name>`), or to the form's `redirect`, carrying the message as
+/// a flash message (engine_core::flash) for a page rendered per request
+/// to show.
+fn success_redirect(def: &FormDef, page: &str, secure: bool) -> Response {
     match &def.redirect {
-        Some(r) => see_other(r),
+        Some(r) => {
+            let mut resp = see_other(r);
+            if !def.success.trim().is_empty() {
+                resp.headers_mut().append(
+                    header::SET_COOKIE,
+                    engine_core::flash::set_cookie(
+                        &engine_core::flash::Flash::success(def.success.trim()),
+                        secure,
+                    ),
+                );
+            }
+            resp
+        }
         None => see_other(&format!("{page}?sent={}", def.name)),
     }
 }

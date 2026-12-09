@@ -98,6 +98,53 @@ the request that caused it), then queued as a `mail.send` job; a worker
 hands it to the SMTP server. After delivery the job keeps no copy of the
 text, so reset links do not linger in the database.
 
+## Received mail
+
+Mail your provider receives for the site's domain comes in through its
+inbound webhook, `POST /_engine/mail/inbound/`, and is handed to a job:
+
+```toml
+[mail.inbound]
+max_bytes = 10485760            # the largest message accepted
+
+[[mail.inbound.routes]]
+address = "support@example.org"
+job = "support.ticket"          # a job kind your site registers
+
+[[mail.inbound.routes]]
+address = "reply+*@example.org" # one `*` matches anything
+job = "comments.reply"
+```
+
+The message is stored and the job gets `{"inbound_id": ..}`; read it with
+`engine_mail::inbound::get` (subject, sender, `text()`, and
+`attachments()`). Attachments get the same content check as uploads: only
+images and PDFs, judged by their bytes, reach a handler. Mail that no
+route matches is not kept.
+
+## Bounces, complaints and the suppression list
+
+`POST /_engine/mail/events/` takes the provider's delivery reports. A
+permanent bounce or a spam complaint puts the address on the site's
+suppression list, and nothing is sent to it again until it is removed:
+
+```sh
+engine mail suppressed                 # the list
+engine mail unsuppress someone@example.net
+```
+
+Both webhooks need `ENGINE_MAIL_WEBHOOK_SECRET` (16+ characters) and the
+header `Hammerwright-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of
+"<t>.<body>">`, the same scheme as the shop's payment webhooks. A
+provider with its own format needs a small adapter in front.
+
+## The DNS records
+
+`engine doctor` looks up the sending domain's SPF, DKIM and DMARC records
+(the domain of `[mail] from`) and prints exactly which TXT record to add
+or fix. Set `dkim_selector = "..."` under `[mail]` to the selector your
+mail provider signs with, so its key is checked too.
+
 ## A local mail sink
 
 `deploy/compose.mailpit.yml` runs Mailpit, which accepts every message and

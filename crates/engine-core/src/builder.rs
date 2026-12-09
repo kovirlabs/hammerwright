@@ -233,6 +233,8 @@ pub struct DynamicPage {
     pub tags: Vec<CacheTag>,
     /// What templates see as `listing` (one page of a paginated list).
     pub listing: Option<Value>,
+    /// The page's language and versions, on a multilingual site.
+    pub locale: Option<crate::i18n::PageLocale>,
 }
 
 /// Load and validate a site's `site.toml`.
@@ -281,6 +283,8 @@ pub struct Renderer {
     /// [`Self::static_routes`], made once: they depend only on what this
     /// renderer loaded (a change of templates or content loads a new one).
     static_routes: std::sync::OnceLock<Vec<Route>>,
+    /// The site's languages and catalogues.
+    i18n: Arc<crate::i18n::I18n>,
 }
 
 impl Renderer {
@@ -301,7 +305,8 @@ impl Renderer {
                 r.path
             );
         }
-        let content = Arc::new(Content::load(site_dir, drafts)?);
+        let i18n = Arc::new(crate::i18n::I18n::for_site(&cfg, Some(site_dir)));
+        let content = Arc::new(Content::load_in(site_dir, drafts, Some(&i18n.locales))?);
         let ui = UiProviders::from_config(&cfg.ui)?;
         let tdir = site_dir.join("templates");
         let site_templates = tdir.is_dir().then_some(tdir);
@@ -341,12 +346,14 @@ impl Renderer {
                     .map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e))
             },
         );
+        crate::i18n::register(&mut env, crate::i18n::Source::Site(i18n.clone()));
+        crate::seo::register(&mut env, &cfg, &i18n.locales);
         #[cfg(feature = "request")]
         crate::appui::register(&mut env);
         if let Some(ext) = &ext {
             ext.extend_env(&mut env);
         }
-        let globals = Globals::new(&cfg, &ui, &static_assets);
+        let globals = Globals::new(&cfg, &ui, &static_assets, &i18n.locales);
         Ok(Renderer {
             catalogue,
             cfg,
@@ -361,7 +368,13 @@ impl Renderer {
             fragments,
             static_assets,
             static_routes: std::sync::OnceLock::new(),
+            i18n,
         })
+    }
+
+    /// The site's languages and catalogues.
+    pub fn i18n(&self) -> &Arc<crate::i18n::I18n> {
+        &self.i18n
     }
 
     /// Start a whole-site render: extensions may bulk-load their data until
@@ -441,9 +454,12 @@ impl Renderer {
     fn build_static_routes(&self) -> Result<Vec<Route>> {
         let site_templates = self.site_templates.clone();
         let dirs = self.template_dirs.clone();
-        routes::build_routes(&self.cfg, &self.content, &|name| {
-            templates::resolve_in(site_templates.as_deref(), &dirs, name).is_some()
-        })
+        routes::build_routes_in(
+            &self.cfg,
+            &self.content,
+            &|name| templates::resolve_in(site_templates.as_deref(), &dirs, name).is_some(),
+            Some(&self.i18n.locales),
+        )
     }
 
     /// Every route, with pattern routes expanded by the extension.
@@ -482,6 +498,7 @@ impl Renderer {
             title: rc.title.clone(),
             description: rc.description.clone(),
             listing: None,
+            locale: page.locale,
         })
     }
 
@@ -498,22 +515,43 @@ impl Renderer {
         let Some(ext) = &self.ext else {
             return Ok(None);
         };
+        // On a multilingual site a pattern is matched against the path
+        // without its language's prefix, and the language goes to the
+        // extension as the `locale` parameter.
+        let locales = &self.i18n.locales;
+        let (locale, rest) = if locales.is_multilingual() {
+            match locales.split(&path) {
+                (Some(l), rest) => (Some(l), rest),
+                (None, _) => return Ok(None),
+            }
+        } else {
+            (None, path.as_str())
+        };
         for (i, rc) in self.cfg.routes.iter().enumerate() {
             if !rc.is_dynamic() {
                 continue;
             }
-            let pattern = routes::normalize_path(&rc.path);
-            let params = if rc.list.is_some() {
-                match routes::match_list_page(&pattern, &path) {
+            let pattern = match locale {
+                Some(l) => locales
+                    .split(&routes::localised_path(rc, locales, l))
+                    .1
+                    .to_string(),
+                None => routes::normalize_path(&rc.path),
+            };
+            let mut params = if rc.list.is_some() {
+                match routes::match_list_page(&pattern, rest) {
                     Some(n) => BTreeMap::from([("page".to_string(), n.to_string())]),
                     None => continue,
                 }
             } else {
-                match routes::match_pattern(&pattern, &path) {
+                match routes::match_pattern(&pattern, rest) {
                     Some(p) => p,
                     None => continue,
                 }
             };
+            if let Some(l) = locale {
+                params.insert("locale".into(), l.tag.to_string());
+            }
             if let Some(page) = ext.resolve(&self.cfg, i, &params)? {
                 let route = self.dynamic_route(i, page)?;
                 // A page only lives at its canonical path (e.g. an `{id}`
@@ -543,6 +581,7 @@ impl Renderer {
                 title: rc.title.clone(),
                 description: rc.description.clone(),
                 listing: None,
+                locale: None,
             }));
         }
         Ok(None)
@@ -560,6 +599,17 @@ impl Renderer {
                 .iter()
                 .find(|r| routes::normalize_path(&r.path) == route.path),
         }
+    }
+
+    /// Render one route to be written (a build, a publish): the HTML, its
+    /// cache tags and the social cards it asked for ([`crate::cards`]).
+    pub fn render_for_publish(
+        &self,
+        route: &Route,
+    ) -> Result<(String, Vec<CacheTag>, Vec<crate::cards::Request>)> {
+        let (r, cards) = crate::cards::collect(|| self.render(route));
+        let (html, tags) = r?;
+        Ok((html, tags, cards))
     }
 
     /// Render one route. Returns the HTML and the cache tags it recorded.
@@ -669,7 +719,7 @@ pub fn build_site_with(
     }
     std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
 
-    let result = (|| -> Result<(Vec<RenderedRoute>, usize)> {
+    let result = (|| -> Result<(Vec<RenderedRoute>, usize, Vec<String>)> {
         let p = phase("static files");
         let static_files = copy_static(&site_dir.join("static"), &staging, &output)?;
         for (path, body) in renderer.ui_assets() {
@@ -687,7 +737,7 @@ pub fn build_site_with(
             .iter()
             .filter(|r| r.mode != RenderMode::Request)
             .collect();
-        let rendered = time("render and write pages", || {
+        let (rendered, failed) = time("render and write pages", || {
             render_parallel(&renderer, &todo, &staging, &output, build_jobs(opts))
         })?;
 
@@ -701,13 +751,44 @@ pub fn build_site_with(
             not_found.as_bytes(),
         )?;
 
-        if !cfg.site.base_url.is_empty() {
+        // Every language under a prefix: `/` is a language chooser. The
+        // engine answers `/` itself with a redirect to the visitor's
+        // language; a plain web server serves this page, which sends the
+        // browser to the default language and names the others.
+        let locales = &renderer.i18n().locales;
+        if locales.is_multilingual()
+            && !locales.default().prefix.is_empty()
+            && !rendered.iter().any(|r| r.path == "/")
+        {
             write_published(
                 &staging,
                 &output,
-                Path::new("sitemap.xml"),
-                sitemap(&cfg.site.base_url, &rendered).as_bytes(),
+                Path::new("index.html"),
+                language_chooser(&cfg, locales).as_bytes(),
             )?;
+        }
+        // security.txt for every site, unless the site ships its own.
+        if !staging.join(crate::securitytxt::PATH).exists() {
+            let txt = crate::securitytxt::render(
+                &cfg.security,
+                &cfg.site.base_url,
+                jiff::Timestamp::now(),
+            );
+            write_published(
+                &staging,
+                &output,
+                Path::new(crate::securitytxt::PATH),
+                txt.as_bytes(),
+            )?;
+        }
+        if !cfg.site.base_url.is_empty() {
+            for (rel, xml) in sitemaps(
+                &cfg.site.base_url,
+                &renderer.i18n().locales,
+                rendered.iter().map(|r| r.path.as_str()),
+            ) {
+                write_published(&staging, &output, Path::new(&rel), xml.as_bytes())?;
+            }
         }
 
         let manifest = serde_json::to_vec_pretty(&Manifest {
@@ -715,11 +796,11 @@ pub fn build_site_with(
             routes: &rendered,
         })?;
         std::fs::write(staging.join(MANIFEST), manifest)?;
-        Ok((rendered, static_files))
+        Ok((rendered, static_files, failed))
     })();
 
     time("release preload", || drop(bulk));
-    let (rendered, static_files) = match result {
+    let (rendered, static_files, failed) = match result {
         Ok(v) => v,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -727,6 +808,17 @@ pub fn build_site_with(
         }
     };
     time("swap into place", || swap_into_place(&staging, &output))?;
+    // Pages that failed kept their last good copy and the rest went out
+    // (DECISIONS.md, "Compartments: the core"); the build still fails, so
+    // a deploy or CI sees it.
+    if !failed.is_empty() {
+        anyhow::bail!(
+            "{} page(s) failed to render; the other pages were written and each failed page \
+             keeps its last good copy, if it had one:\n  {}",
+            failed.len(),
+            failed.join("\n  ")
+        );
+    }
 
     Ok(BuildReport {
         output,
@@ -738,14 +830,19 @@ pub fn build_site_with(
 }
 
 /// Render `routes` into `staging` on `jobs` threads and return them in
-/// route order (the manifest and sitemap stay deterministic).
+/// route order (the manifest and sitemap stay deterministic), with the
+/// pages that failed.
 ///
 /// Workers take the next route from a shared counter, so slow pages do not
 /// hold up a fixed share. Each render is independent: templates are shared
 /// read-only, cache tags are collected per thread, and data-backed template
 /// functions block on the runtime handle they hold (never on the worker's
-/// own runtime: these are plain threads). The first failure stops the
-/// others from taking more work.
+/// own runtime: these are plain threads).
+///
+/// A page whose template fails (an error or a panic) ends alone: its last
+/// good copy in `previous` is kept, with the tags it had, and the others
+/// carry on (DECISIONS.md, "Compartments: the core"). Failing to write a
+/// file is not a page's fault and stops the build.
 ///
 /// On hosts that boot with `isolcpus`, the kernel never moves threads
 /// between isolated CPUs, so every worker would share the CPU the process
@@ -757,19 +854,16 @@ fn render_parallel(
     staging: &Path,
     previous: &Path,
     jobs: usize,
-) -> Result<Vec<RenderedRoute>> {
+) -> Result<(Vec<RenderedRoute>, Vec<String>)> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     // `[cache.cdn]`: each page's surrogate keys beside it, for the front
     // door (crate::cdn).
     let cdn = &renderer.config().cache.cdn;
     let shared_cc = cdn.enabled.then(|| cdn.shared_cache_control());
-    let render_one = |route: &Route| -> Result<RenderedRoute> {
-        let (html, tags) = renderer
-            .render(route)
-            .with_context(|| format!("rendering {}", route.path))?;
-        write_published(staging, previous, &route.output, html.as_bytes())?;
-        let tags: Vec<String> = tags.into_iter().map(|t| t.to_string()).collect();
+    let old_tags = std::sync::OnceLock::new();
+    let write_one = |route: &Route, html: &[u8], tags: Vec<String>| -> Result<RenderedRoute> {
+        write_published(staging, previous, &route.output, html)?;
         if let Some(cc) = &shared_cc {
             let keys = crate::cdn::KeyHeaders::new(&cdn.page_keys(&tags), cc.clone());
             crate::cdn::write_marker(staging, &route.output, &keys)
@@ -781,53 +875,144 @@ fn render_parallel(
             template: route.template.clone(),
             mode: route.mode,
             tags,
-            sha256: sha256_hex(html.as_bytes()),
+            sha256: sha256_hex(html),
         })
     };
-    let jobs = jobs.min(routes.len()).max(1);
-    if jobs == 1 {
-        return routes.iter().map(|r| render_one(r)).collect();
-    }
-    let pin = std::env::var(PIN_ENV).is_ok_and(|v| v.trim() == "1");
-    let cpus = if pin {
-        affinity::allowed_cpus()
-    } else {
-        Vec::new()
+    // The page, and why it failed if it did (its last good copy kept when
+    // there is one).
+    let render_one = |route: &Route| -> Result<PageResult> {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            renderer.render_for_publish(route)
+        }));
+        let failure = match rendered {
+            Ok(Ok((html, tags, cards))) => {
+                let tags: Vec<String> = tags.into_iter().map(|t| t.to_string()).collect();
+                let page = write_one(route, html.as_bytes(), tags)?;
+                for card in &cards {
+                    build_card(staging, previous, card);
+                }
+                return Ok((Some(page), None));
+            }
+            Ok(Err(e)) => format!("{}: {e:#}", route.path),
+            Err(p) => format!(
+                "{}: the render panicked: {}",
+                route.path,
+                crate::compartments::panic_message(&*p)
+            ),
+        };
+        let old = previous.join(&route.output);
+        let Ok(body) = std::fs::read(&old) else {
+            return Ok((None, Some(format!("{failure} (no earlier copy)"))));
+        };
+        let tags = old_tags
+            .get_or_init(|| previous_tags(previous))
+            .get(&route.path)
+            .cloned()
+            .unwrap_or_default();
+        let kept = write_one(route, &body, tags)?;
+        // Its card too, if it had one.
+        if let Some((_, rel)) = crate::cards::location(&route.path) {
+            let _ = copy_previous(staging, previous, &rel);
+        }
+        Ok((
+            Some(kept),
+            Some(format!("{failure} (its last good copy is kept)")),
+        ))
     };
-    let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
-    let mut results: Vec<(usize, Result<RenderedRoute>)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..jobs)
-            .map(|w| {
-                let (next, failed, render_one, cpus) = (&next, &failed, &render_one, &cpus);
-                std::thread::Builder::new()
-                    .name(format!("engine-build-{w}"))
-                    .spawn_scoped(scope, move || {
-                        if let Some(cpu) = cpus.get(w % cpus.len().max(1)) {
-                            affinity::pin_current_thread(*cpu);
-                        }
-                        let mut out = Vec::new();
-                        while !failed.load(Ordering::Relaxed) {
-                            let i = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(route) = routes.get(i) else { break };
-                            let r = render_one(route);
-                            if r.is_err() {
-                                failed.store(true, Ordering::Relaxed);
+    let jobs = jobs.min(routes.len()).max(1);
+    let results: Vec<(usize, Result<PageResult>)> = if jobs == 1 {
+        let mut out = Vec::new();
+        for (i, r) in routes.iter().enumerate() {
+            let x = render_one(r);
+            let stop = x.is_err();
+            out.push((i, x));
+            if stop {
+                break;
+            }
+        }
+        out
+    } else {
+        let pin = std::env::var(PIN_ENV).is_ok_and(|v| v.trim() == "1");
+        let cpus = if pin {
+            affinity::allowed_cpus()
+        } else {
+            Vec::new()
+        };
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let mut results: Vec<(usize, Result<PageResult>)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..jobs)
+                .map(|w| {
+                    let (next, failed, render_one, cpus) = (&next, &failed, &render_one, &cpus);
+                    std::thread::Builder::new()
+                        .name(format!("engine-build-{w}"))
+                        .spawn_scoped(scope, move || {
+                            if let Some(cpu) = cpus.get(w % cpus.len().max(1)) {
+                                affinity::pin_current_thread(*cpu);
                             }
-                            out.push((i, r));
-                        }
-                        out
-                    })
-                    .expect("spawning a build thread")
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|h| h.join().expect("a build thread panicked"))
-            .collect()
-    });
-    results.sort_by_key(|(i, _)| *i);
-    results.into_iter().map(|(_, r)| r).collect()
+                            let mut out = Vec::new();
+                            // Only a write error stops the others.
+                            while !failed.load(Ordering::Relaxed) {
+                                let i = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(route) = routes.get(i) else { break };
+                                let r = render_one(route);
+                                if r.is_err() {
+                                    failed.store(true, Ordering::Relaxed);
+                                }
+                                out.push((i, r));
+                            }
+                            out
+                        })
+                        .expect("spawning a build thread")
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|h| h.join().expect("a build thread panicked"))
+                .collect()
+        });
+        results.sort_by_key(|(i, _)| *i);
+        results
+    };
+    let mut done = Vec::with_capacity(results.len());
+    let mut failed = Vec::new();
+    for (_, r) in results {
+        let (page, why) = r?;
+        done.extend(page);
+        failed.extend(why);
+    }
+    Ok((done, failed))
+}
+
+/// One page of a build: what was written (if anything) and why it failed
+/// (if it did).
+type PageResult = (Option<RenderedRoute>, Option<String>);
+
+/// The cache tags each page had in the previous build's manifest.
+fn previous_tags(output: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    let Ok(text) = std::fs::read(output.join(MANIFEST)) else {
+        return Default::default();
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) else {
+        return Default::default();
+    };
+    v["routes"]
+        .as_array()
+        .map(|routes| {
+            routes
+                .iter()
+                .filter_map(|r| {
+                    let path = r["path"].as_str()?.to_string();
+                    let tags = r["tags"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect();
+                    Some((path, tags))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// CPU pinning for build threads (see [`render_parallel`]).
@@ -871,10 +1056,16 @@ struct Globals {
     site: Value,
     ui: Value,
     engine: Value,
+    locales: Arc<crate::i18n::Locales>,
 }
 
 impl Globals {
-    fn new(cfg: &SiteConfig, ui: &UiProviders, assets: &crate::assets::StaticAssets) -> Self {
+    fn new(
+        cfg: &SiteConfig,
+        ui: &UiProviders,
+        assets: &crate::assets::StaticAssets,
+        locales: &crate::i18n::Locales,
+    ) -> Self {
         // A provider given as a site path (`/css/site.css`) of a `static/`
         // file gets the file's hashed URL, like `asset()`.
         let href = |p: &crate::ui::Provider| -> Option<String> {
@@ -892,7 +1083,18 @@ impl Globals {
                 base_url => cfg.site.base_url,
                 description => cfg.site.description,
                 author => cfg.site.author,
-                language => cfg.site.language,
+                language => locales.default().tag.as_ref(),
+                dir => locales.default().dir(),
+                locales => locales
+                    .list()
+                    .iter()
+                    .map(|l| context! {
+                        tag => l.tag.as_ref(),
+                        name => l.name,
+                        dir => l.dir(),
+                        url => locales.path(l, "/"),
+                    })
+                    .collect::<Vec<_>>(),
                 nav => cfg.site.nav,
                 extra => cfg.site.extra,
             },
@@ -905,6 +1107,7 @@ impl Globals {
                 version => env!("CARGO_PKG_VERSION"),
                 preset => crate::features::PRESET,
             },
+            locales: Arc::new(locales.clone()),
         }
     }
 }
@@ -925,9 +1128,10 @@ fn render_route(
     let (result, tags) = tags::collect(|| -> Result<String> {
         // Every page reads site settings and navigation.
         tags::record(CacheTag::singleton("site"));
+        let route_locale = route.locale.as_ref().map(|p| p.tag.as_ref());
         let home_crumb = || {
             content
-                .section_index("")
+                .section_index_in("", route_locale)
                 .map(|h| vec![context! { title => h.title, url => h.url }])
                 .unwrap_or_default()
         };
@@ -1001,9 +1205,10 @@ fn render_route(
                     .filter(|s| !s.is_empty())
                     .unwrap_or("page"),
             ));
-            let all = content.section_pages(&l.section);
+            let locale = route.locale.as_ref().map(|p| p.tag.as_ref());
+            let all = content.section_pages_in(&l.section, locale);
             let base = content
-                .section_index(&l.section)
+                .section_index_in(&l.section, locale)
                 .map(|s| s.url.clone())
                 .unwrap_or_else(|| "/".into());
             let items: Vec<Value> = if l.per_page == 0 {
@@ -1038,6 +1243,10 @@ fn render_route(
             RouteSource::Dynamic { listing, .. } => listing.clone(),
             _ => None,
         });
+        let feed = match &route.source {
+            RouteSource::Explicit(i) => cfg.routes.get(*i).and_then(|r| r.feed.as_ref()),
+            _ => None,
+        };
         let ctx = context! {
             site => g.site.clone(),
             ui => g.ui.clone(),
@@ -1045,11 +1254,43 @@ fn render_route(
             page => page,
             breadcrumbs => breadcrumbs,
             listing => listing,
+            feed => feed.map(Value::from_serialize),
             route => context! {
                 path => route.path,
                 mode => route.mode.as_str(),
                 template => route.template,
             },
+        };
+        // A multilingual site's page: its language, direction and versions.
+        let ctx = match &route.locale {
+            Some(pl) => {
+                let locales = g.locales.as_ref();
+                let l = locales.get(&pl.tag);
+                let translations: Vec<Value> = pl
+                    .versions
+                    .iter()
+                    .filter_map(|(tag, path)| {
+                        let x = locales.get(tag)?;
+                        Some(context! {
+                            locale => tag.as_ref(),
+                            name => x.name,
+                            dir => x.dir(),
+                            url => path,
+                            current => *tag == pl.tag,
+                        })
+                    })
+                    .collect();
+                merge(
+                    ctx,
+                    context! {
+                        locale => pl.tag.as_ref(),
+                        lang => pl.tag.as_ref(),
+                        dir => l.map_or("ltr", |l| l.dir()),
+                        translations => translations,
+                    },
+                )
+            }
+            None => ctx,
         };
         let ctx = match extra {
             Some(extra) => merge(ctx, extra.clone()),
@@ -1077,18 +1318,164 @@ fn merge(base: Value, extra: Value) -> Value {
     Value::from(m)
 }
 
-fn sitemap(base_url: &str, routes: &[RenderedRoute]) -> String {
+/// Copy the file `rel` of the previous output into `staging` (a hard link
+/// when it can). `false` when there was none.
+fn copy_previous(staging: &Path, previous: &Path, rel: &Path) -> bool {
+    let old = previous.join(rel);
+    if !old.is_file() {
+        return false;
+    }
+    let new = staging.join(rel);
+    if let Some(dir) = new.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
+        return false;
+    }
+    std::fs::hard_link(&old, &new).is_ok() || std::fs::copy(&old, &new).is_ok()
+}
+
+/// A page's social card in a build: the previous build's copy when it
+/// shows the same (its hash), else drawn now. A card that fails keeps its
+/// last good copy and is reported; it never fails the build (the
+/// `sharing` compartment's rule).
+fn build_card(staging: &Path, previous: &Path, card: &crate::cards::Request) {
+    let old = previous.join(&card.rel);
+    let same = std::fs::File::open(&old).ok().and_then(|mut f| {
+        use std::io::Read;
+        let mut head = vec![0u8; crate::cards::HEAD_BYTES];
+        let n = f.read(&mut head).ok()?;
+        crate::cards::hash_in(&head[..n])
+    });
+    if same.as_deref() == Some(card.hash.as_str()) && copy_previous(staging, previous, &card.rel) {
+        return;
+    }
+    let drawn =
+        crate::compartments::isolated(None, crate::compartments::Compartment::Sharing, || {
+            crate::cards::draw(card)
+        })
+        .and_then(|png| write_new(staging, &card.rel, &png));
+    if let Err(e) = drawn {
+        let kept = copy_previous(staging, previous, &card.rel);
+        eprintln!(
+            "warning: social card {}: {e:#}{}",
+            card.rel.display(),
+            if kept {
+                " (its last good copy is kept)"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
+/// `/` of a site whose every language has a prefix (see the build).
+pub fn language_chooser(cfg: &SiteConfig, locales: &crate::i18n::Locales) -> String {
+    let esc = |s: &str| {
+        let mut o = String::new();
+        crate::templates::escape_html(s, &mut o).expect("writing to a string");
+        o
+    };
+    let home = |l: &crate::i18n::Locale| match &l.domain {
+        Some(d) => format!("{d}/"),
+        None => locales.path(l, "/"),
+    };
+    let d = locales.default();
+    let mut links = String::new();
+    let mut alts = String::new();
+    for l in locales.list() {
+        links.push_str(&format!(
+            "<li><a href=\"{}\" hreflang=\"{}\" lang=\"{}\">{}</a></li>\n",
+            esc(&home(l)),
+            l.tag,
+            l.tag,
+            esc(&l.name)
+        ));
+        alts.push_str(&format!(
+            "<link rel=\"alternate\" hreflang=\"{}\" href=\"{}\">\n",
+            l.tag,
+            esc(&locales.public_url(&cfg.site.base_url, &locales.path(l, "/")))
+        ));
+    }
+    format!(
+        "<!doctype html>\n<html lang=\"{tag}\" dir=\"{dir}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta http-equiv=\"refresh\" content=\"0; url={to}\">\n<title>{name}</title>\n{alts}</head>\n\
+         <body>\n<main>\n<h1>{name}</h1>\n<ul>\n{links}</ul>\n</main>\n</body>\n</html>\n",
+        tag = d.tag,
+        dir = d.dir(),
+        to = esc(&home(d)),
+        name = esc(&cfg.site.name),
+    )
+}
+
+/// The sitemap files of a site whose pages are at `paths`: `sitemap.xml`
+/// alone on a site with one language; on a multilingual site
+/// `sitemap.xml` is an index of one `sitemap-<language>.xml` per language,
+/// each listing that language's pages at their public addresses (on the
+/// language's own domain when it has one).
+pub fn sitemaps<'a>(
+    base_url: &str,
+    locales: &crate::i18n::Locales,
+    paths: impl Iterator<Item = &'a str>,
+) -> Vec<(String, String)> {
+    if !locales.is_multilingual() {
+        return vec![("sitemap.xml".into(), sitemap_xml(base_url, paths))];
+    }
+    let mut by_lang: BTreeMap<String, Vec<String>> = locales
+        .list()
+        .iter()
+        .map(|l| (l.tag.to_string(), Vec::new()))
+        .collect();
+    for p in paths {
+        if let (Some(l), _) = locales.split(p) {
+            by_lang
+                .entry(l.tag.to_string())
+                .or_default()
+                .push(locales.public_url(base_url, p));
+        }
+    }
+    let mut out = Vec::new();
+    let mut index = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+    );
+    for (tag, urls) in by_lang {
+        let rel = format!("sitemap-{}.xml", tag.to_ascii_lowercase());
+        index.push_str(&format!(
+            "  <sitemap><loc>{}/{rel}</loc></sitemap>\n",
+            base_url.trim_end_matches('/')
+        ));
+        out.push((rel, sitemap_xml("", urls.iter().map(String::as_str))));
+    }
+    index.push_str("</sitemapindex>\n");
+    out.push(("sitemap.xml".into(), index));
+    out
+}
+
+/// `sitemap.xml` for the pages at `paths` (only page paths, ending in
+/// `/`, are listed; feeds and files are not pages), sorted, so the same
+/// pages always give the same bytes. Written by `engine build` and again
+/// by the publisher whenever a page appears or goes.
+pub fn sitemap_xml<'a>(base_url: &str, paths: impl Iterator<Item = &'a str>) -> String {
+    // Absolute addresses (a language's own domain) are kept as they are.
+    let mut list: Vec<&str> = paths.filter(|p| p.ends_with('/')).collect();
+    list.sort_unstable();
+    list.dedup();
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    for r in routes.iter().filter(|r| r.path.ends_with('/')) {
+    for p in list {
         // Paths are restricted to URL-safe characters by routes::check_route_path
         // and content::slug_segment, so no XML escaping is needed beyond `&`.
+        let base = if p.starts_with('/') {
+            base_url.trim_end_matches('/')
+        } else {
+            ""
+        };
         s.push_str(&format!(
-            "  <url><loc>{}{}</loc></url>\n",
-            base_url,
-            r.path.replace('&', "&amp;")
+            "  <url><loc>{base}{}</loc></url>\n",
+            p.replace('&', "&amp;")
         ));
     }
     s.push_str("</urlset>\n");
@@ -1365,7 +1752,7 @@ mod tests {
         let out = d.path().join("public");
         assert_eq!(report.output, out);
         let home = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(home.contains("<html lang=\"en\">"), "{home}");
+        assert!(home.contains("<html lang=\"en\" dir=\"ltr\">"), "{home}");
         let tagbrush = crate::ui::TAGBRUSH_CSS.path;
         assert!(home.contains(tagbrush), "{home}");
         assert!(home.contains(crate::ui::TAGACTION_JS.path));
@@ -1441,6 +1828,103 @@ mod tests {
     }
 
     #[test]
+    fn a_multilingual_site_builds_each_language_with_hreflang_and_sitemaps() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "site.toml",
+            "[site]\nname = 'Site'\nbase_url = 'https://example.com'\n\
+             [i18n]\nlocales = ['en', 'pl', 'ar']\ntime_zone = 'Europe/Warsaw'\n\
+             [i18n.domains]\nar = 'https://example.ae'\n\
+             [[routes]]\npath = '/contact/'\ntemplate = 'contact.html'\n\
+             [routes.paths]\npl = '/kontakt/'\n",
+        );
+        write(d.path(), "content/_index.md", "# Home\n");
+        write(d.path(), "content/_index.pl.md", "# Strona główna\n");
+        write(
+            d.path(),
+            "content/about.md",
+            "+++\ntitle='About'\n+++\nAbout us.\n",
+        );
+        write(
+            d.path(),
+            "content/about.pl.md",
+            "+++\ntitle='O nas'\nslug='o-nas'\n+++\nO nas.\n",
+        );
+        write(
+            d.path(),
+            "templates/contact.html",
+            "{% extends \"base.html\" %}{% block main %}<p>{{ t('contact-title') }}|\
+             {{ t('items', count=3) }}|{{ '2026-11-30T23:30:00Z' | format_date(style='long') }}|\
+             {{ 1234.5 | format_currency('EUR') }}</p>{% endblock %}",
+        );
+        write(
+            d.path(),
+            "locales/en.ftl",
+            "contact-title = Contact\nitems = { $count ->\n    [one] { $count } item\n   *[other] { $count } items\n}\n",
+        );
+        write(
+            d.path(),
+            "locales/pl.ftl",
+            "contact-title = Kontakt\nitems = { $count ->\n    [one] { $count } rzecz\n    [few] { $count } rzeczy\n   *[many] { $count } rzeczy\n}\n",
+        );
+        build_site(d.path(), &BuildOptions::default()).unwrap();
+        let out = d.path().join("public");
+        let read = |p: &str| std::fs::read_to_string(out.join(p)).unwrap();
+        let about_pl = read("pl/o-nas/index.html");
+        assert!(
+            about_pl.contains("<html lang=\"pl\" dir=\"ltr\">"),
+            "{about_pl}"
+        );
+        assert!(about_pl.contains(
+            "<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/about/\">"
+        ));
+        assert!(about_pl.contains(
+            "<link rel=\"alternate\" hreflang=\"x-default\" href=\"https://example.com/about/\">"
+        ));
+        // A page with no Arabic version names none.
+        assert!(!about_pl.contains("hreflang=\"ar\""), "{about_pl}");
+        assert!(!out.join("ar/about/index.html").exists());
+        let contact_pl = read("pl/kontakt/index.html");
+        assert!(
+            contact_pl.contains("Kontakt|3 rzeczy|1 grudnia 2026|1234,50\u{a0}€"),
+            "{contact_pl}"
+        );
+        let contact_en = read("contact/index.html");
+        assert!(
+            contact_en.contains("Contact|3 items|December 1, 2026|€1,234.50"),
+            "{contact_en}"
+        );
+        let contact_ar = read("ar/contact/index.html");
+        assert!(
+            contact_ar.contains("<html lang=\"ar\" dir=\"rtl\">"),
+            "{contact_ar}"
+        );
+        // Arabic has no site catalogue: English text, Arabic numbers.
+        assert!(contact_ar.contains("Contact|٣ items"), "{contact_ar}");
+        assert!(
+            contact_ar.contains("<link rel=\"canonical\" href=\"https://example.ae/contact/\">")
+        );
+        assert!(contact_ar.contains("hreflang=\"pl\" href=\"https://example.com/pl/kontakt/\""));
+        let index = read("sitemap.xml");
+        assert!(
+            index.contains("<loc>https://example.com/sitemap-pl.xml</loc>"),
+            "{index}"
+        );
+        let ar = read("sitemap-ar.xml");
+        assert!(
+            ar.contains("<loc>https://example.ae/contact/</loc>"),
+            "{ar}"
+        );
+        let pl = read("sitemap-pl.xml");
+        assert!(
+            pl.contains("<loc>https://example.com/pl/o-nas/</loc>"),
+            "{pl}"
+        );
+        assert!(!pl.contains("/about/"), "{pl}");
+    }
+
+    #[test]
     fn failed_build_keeps_previous_output() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), "site.toml", "[site]\nname='x'\n");
@@ -1457,6 +1941,40 @@ mod tests {
         );
         assert!(err.contains("missing.html"), "{err}");
         assert!(d.path().join("public/a/index.html").is_file());
+    }
+
+    #[test]
+    fn a_page_that_fails_keeps_its_last_good_copy_and_the_rest_carries_on() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "site.toml", "[site]\nname='x'\n");
+        write(d.path(), "content/a.md", "First A");
+        write(
+            d.path(),
+            "content/b.md",
+            "+++\ntemplate='b.html'\n+++\nFirst B",
+        );
+        write(d.path(), "templates/b.html", "<p>B: {{ page.content }}</p>");
+        build_site(d.path(), &BuildOptions::default()).unwrap();
+        let b = d.path().join("public/b/index.html");
+        assert!(std::fs::read_to_string(&b).unwrap().contains("First B"));
+        // b's template now fails at render time; a changed.
+        write(
+            d.path(),
+            "templates/b.html",
+            "<p>{{ no_such_function() }}</p>",
+        );
+        write(d.path(), "content/a.md", "Second A");
+        let err = format!(
+            "{:#}",
+            build_site(d.path(), &BuildOptions::default()).unwrap_err()
+        );
+        assert!(err.contains("1 page(s) failed"), "{err}");
+        assert!(err.contains("last good copy is kept"), "{err}");
+        let a = std::fs::read_to_string(d.path().join("public/a/index.html")).unwrap();
+        assert!(a.contains("Second A"), "the other pages went out: {a}");
+        assert!(std::fs::read_to_string(&b).unwrap().contains("First B"));
+        let manifest = std::fs::read_to_string(d.path().join("public").join(MANIFEST)).unwrap();
+        assert!(manifest.contains("\"/b/\""), "{manifest}");
     }
 
     #[test]

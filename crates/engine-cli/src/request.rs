@@ -21,10 +21,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use engine_core::builder::Renderer;
+use engine_core::compartments::{self, Compartment, Outcome, Registry};
 use engine_core::config::RenderMode;
 use engine_core::fragments::{self, RenderStats};
 use engine_core::routes::normalize_path;
@@ -48,8 +50,9 @@ pub struct RequestMode {
     /// The site's database: a page's queries share one connection
     /// ([`engine_db::Db::pinned`]).
     pub db: engine_db::Db,
-    /// Renders running at once: as many as the database pool has
-    /// connections (each render holds one), so requests beyond that wait
+    /// Renders running at once: as many as the pages' share of the
+    /// database pool (each render holds a connection), so requests beyond
+    /// that wait
     /// here, without a thread or memory of their own, instead of each
     /// taking a blocking thread to wait for a connection.
     pub renders: Arc<tokio::sync::Semaphore>,
@@ -58,7 +61,15 @@ pub struct RequestMode {
     pub published: std::path::PathBuf,
     #[cfg(feature = "auth")]
     pub auth: Option<engine_auth::Auth>,
+    /// The server's compartments: renders run in `pages` (DECISIONS.md,
+    /// "Compartments: the core").
+    pub compartments: Arc<Registry>,
 }
+
+/// Why a render failed, kept on its `500` for the compartment's breaker
+/// (an extension: never sent).
+#[derive(Clone, Debug)]
+struct FailureNote(String);
 
 /// One rendered page.
 pub struct Rendered {
@@ -72,6 +83,8 @@ pub struct Rendered {
     /// Surrogate keys and the shared caches' lifetime (`[cache.cdn]`), for
     /// pages with an ETag only.
     pub keys: Option<engine_core::cdn::KeyHeaders>,
+    /// Clears the flash message this page showed.
+    pub clear_flash: Option<HeaderValue>,
 }
 
 /// The CDN headers of a shared page that recorded `tags`, when
@@ -98,10 +111,18 @@ fn maybe_request_route(r: &Renderer, path: &str) -> bool {
         return true;
     }
     let normal = normalize_path(path);
+    // A multilingual site's request routes are at each language's prefix
+    // (or translated path); a site with one language compares as before.
+    let locales = &r.i18n().locales;
+    let multi = locales.is_multilingual();
     cfg.routes.iter().any(|rc| {
-        cfg.effective_mode(rc.mode) == RenderMode::Request
+        cfg.route_mode(rc) == RenderMode::Request
             && match rc.wildcard_prefix() {
                 Some(prefix) => path.starts_with(prefix),
+                None if multi => locales
+                    .list()
+                    .iter()
+                    .any(|l| engine_core::routes::localised_path(rc, locales, l) == normal),
                 None => normalize_path(&rc.path) == normal,
             }
     }) || r
@@ -176,9 +197,74 @@ impl RequestMode {
                 if session.is_none() && req.query.is_none() && !maybe_request_route(&r, &req.path) {
                     return None;
                 }
-                me.serve(r, req, session).await
+                me.in_compartment(r, req, session).await
             })
         })
+    }
+
+    /// [`RequestMode::serve`] in the `pages` compartment: refused while it
+    /// is degraded, off or shed (the published copy, if the page has one,
+    /// else "temporarily unavailable"), ended at its deadline, its outcome
+    /// counted.
+    async fn in_compartment(
+        &self,
+        r: Arc<Renderer>,
+        req: PageRequest,
+        session: Option<Session>,
+    ) -> Option<Response> {
+        const C: Compartment = Compartment::Pages;
+        let reg = self.compartments.clone();
+        let ticket = match reg.admit(C) {
+            Ok(t) => t,
+            Err(refused) => {
+                return unavailable_answer(&self.published, &req.path)
+                    .map(|_| compartments::refused_response(&refused, false));
+            }
+        };
+        let path = req.path.clone();
+        let deadline = reg.deadline(C);
+        let ran = tokio::time::timeout(
+            deadline,
+            compartments::within(C, reg.clone(), self.serve(r, req, session)),
+        )
+        .await;
+        let Ok(resp) = ran else {
+            ticket.finish(Outcome::Failure(format!(
+                "timed out after {:.1} s",
+                deadline.as_secs_f64()
+            )));
+            return unavailable_answer(&self.published, &path)
+                .map(|_| compartments::unavailable_response(C, Duration::from_secs(5), false));
+        };
+        #[allow(unused_mut)]
+        let mut resp = resp;
+        #[cfg(all(feature = "fault-injection", debug_assertions))]
+        if matches!(
+            reg.fault(C),
+            Some(compartments::Fault::DbError) | Some(compartments::Fault::ExhaustPool)
+        ) && resp.as_ref().is_some_and(|r| !r.status().is_server_error())
+        {
+            // A page that made no query: the fault reaches it at its
+            // boundary, as the error it would have hit.
+            resp = Some(failed(
+                &path,
+                None,
+                anyhow::anyhow!("an injected database fault"),
+            ));
+        }
+        let outcome = match &resp {
+            None => Outcome::Neutral,
+            Some(r) if r.status() == StatusCode::SERVICE_UNAVAILABLE => Outcome::Neutral,
+            Some(r) if r.status().is_server_error() => Outcome::Failure(
+                r.extensions()
+                    .get::<FailureNote>()
+                    .map(|n| n.0.clone())
+                    .unwrap_or_else(|| format!("answered {}", r.status().as_u16())),
+            ),
+            Some(_) => Outcome::Success,
+        };
+        ticket.finish(outcome);
+        resp
     }
 
     /// Resolve and render one request. `None`: not a page (serve files).
@@ -199,7 +285,10 @@ impl RequestMode {
                 bool,
             ),
         }
-        let personal = session.is_some();
+        // A flash message after a form action (engine_core::flash): shown
+        // once, and the page that shows it is the visitor's own.
+        let flash = engine_core::flash::read(&req.headers);
+        let personal = session.is_some() || flash.is_some();
         // A signed-out visitor revalidating a page whose ETag is known and
         // whose data has not changed since: 304, no render, no database.
         let key = match &req.query {
@@ -221,17 +310,34 @@ impl RequestMode {
             &csrf,
             &req.path,
             req.query.as_deref(),
-            Value::UNDEFINED,
+            flash_value(flash.as_ref()),
         );
         let signed_in = session.is_some();
         let has_query = req.query.is_some();
         let path = req.path.clone();
         let db = self.db.clone();
         let rr = r.clone();
+        let waited = std::time::Instant::now();
         let Ok(_permit) = self.renders.acquire().await else {
-            return Some(failed(&req.path, anyhow::anyhow!("shutting down")));
+            return Some(failed(
+                &req.path,
+                xrid(&req.headers),
+                anyhow::anyhow!("shutting down"),
+            ));
         };
+        note_wait(waited);
+        #[cfg(all(feature = "fault-injection", debug_assertions))]
+        let fault = (
+            self.compartments.fault(Compartment::Pages),
+            self.compartments.deadline(Compartment::Pages) * 2,
+        );
         let outcome = tokio::task::spawn_blocking(engine_core::dev::carry(move || {
+            #[cfg(all(feature = "fault-injection", debug_assertions))]
+            match fault {
+                (Some(compartments::Fault::Panic), _) => panic!("injected panic in pages"),
+                (Some(compartments::Fault::Timeout), wait) => std::thread::sleep(wait),
+                _ => {}
+            }
             db.pinned(|| {
                 let route = match r.resolve_path(&path) {
                     Ok(Some(route)) => route,
@@ -239,7 +345,9 @@ impl RequestMode {
                     Err(e) => return Outcome::Page(Err(e), false),
                 };
                 let rc = r.route_config(&route);
-                let always_static = rc.is_some_and(|c| c.always_static);
+                // A feed is the same file for everyone: never rendered per
+                // request (that would also answer it as HTML).
+                let always_static = rc.is_some_and(|c| c.always_static || c.feed.is_some());
                 let needs_user = rc.is_some_and(|c| c.requires_auth());
                 let per_request = route.mode == RenderMode::Request
                     || (!always_static && (signed_in || has_query));
@@ -287,18 +395,36 @@ impl RequestMode {
                         personal,
                         etag,
                         keys,
+                        clear_flash: flash
+                            .as_ref()
+                            .map(|(_, secure)| engine_core::flash::clear_cookie(*secure)),
                     },
                     needs_user,
                 ))
             }
+            // A compartment inside the page (search) refused: the page is
+            // "temporarily unavailable" for it (its published copy, if any).
+            Ok(Outcome::Page(Err(e), _)) if compartments::unavailable_in(e.as_ref()).is_some() => {
+                let u = compartments::unavailable_in(e.as_ref()).expect("just found");
+                unavailable_answer(&self.published, &req.path).map(|_| {
+                    compartments::unavailable_response(u.compartment, u.retry_after, false)
+                })
+            }
             // By the error's chain: the health flag alone is not enough,
             // the database can be back by the time the render has failed.
             Ok(Outcome::Page(Err(e), _)) if unavailable_cause(&e, self.db.health().is_down()) => {
-                eprintln!("request render {}: {e:#}", req.path);
+                engine_core::log::request_error(
+                    xrid(&req.headers),
+                    &format!("request render {}: {e:#}", req.path),
+                );
                 self.unavailable(&req.path)
             }
-            Ok(Outcome::Page(Err(e), _)) => Some(failed(&req.path, e)),
-            Err(e) => Some(failed(&req.path, anyhow::anyhow!("{e}"))),
+            Ok(Outcome::Page(Err(e), _)) => Some(failed(&req.path, xrid(&req.headers), e)),
+            Err(e) => Some(failed(
+                &req.path,
+                xrid(&req.headers),
+                anyhow::anyhow!("{e}"),
+            )),
         }
     }
 
@@ -367,9 +493,13 @@ impl RequestMode {
     ) -> anyhow::Result<Rendered> {
         let (csrf, new_cookie) = self.visitor_csrf(session.as_ref(), headers);
         let personal = session.is_some();
+        let flash = engine_core::flash::read(headers);
+        let extra = merge(flash_value(flash.as_ref()), extra);
         let ctx = Self::context(session.as_ref(), &csrf, path, query, extra);
         let db = self.db.clone();
+        let waited = std::time::Instant::now();
         let _permit = self.renders.acquire().await?;
+        note_wait(waited);
         let result = tokio::task::spawn_blocking(engine_core::dev::carry(move || {
             db.pinned(|| fragments::track(|| r.render_with(&route, &ctx)))
         }))
@@ -384,6 +514,9 @@ impl RequestMode {
             personal,
             etag: None,
             keys: None,
+            clear_flash: flash
+                .as_ref()
+                .map(|(_, secure)| engine_core::flash::clear_cookie(*secure)),
         })
     }
 
@@ -445,8 +578,24 @@ fn shared_etag(personal: bool, csrf: &str, html: &str) -> Option<Arc<str>> {
     if personal || (!csrf.is_empty() && html.contains(csrf)) {
         return None;
     }
-    let h = engine_core::builder::sha256_hex(html.as_bytes());
-    Some(format!("\"r{}\"", &h[..32]).into())
+    Some(format!("\"r{}\"", etag_hash(html.as_bytes())).into())
+}
+
+/// 128 bits of BLAKE2b of `body`, in lower-case hex (32 characters). The
+/// page is hashed on every request rendered for a signed-out visitor, so
+/// the hash's cost is paid per byte of every such page: BLAKE2b is a
+/// cryptographic hash like the SHA-256 it replaces, at about a third of
+/// its instructions on CPUs without SHA extensions (DECISIONS.md,
+/// "Contrib set and SEO", the speed note).
+fn etag_hash(body: &[u8]) -> String {
+    use blake2::Digest as _;
+    use std::fmt::Write as _;
+    let d = blake2::Blake2b::<blake2::digest::consts::U16>::digest(body);
+    let mut s = String::with_capacity(32);
+    for b in d {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 /// `304 Not Modified` for a page whose ETag the browser already has.
@@ -513,7 +662,18 @@ pub fn page_response(status: StatusCode, p: Rendered, needs_user: bool) -> Respo
     if let Some(c) = p.set_cookie {
         h.append(header::SET_COOKIE, c);
     }
+    if let Some(c) = p.clear_flash {
+        h.append(header::SET_COOKIE, c);
+    }
     resp
+}
+
+/// `flash` for a page's context (nothing when there is none).
+fn flash_value(f: Option<&(engine_core::flash::Flash, bool)>) -> Value {
+    match f {
+        Some((f, _)) => context! { flash => Value::from_serialize(f) },
+        None => Value::UNDEFINED,
+    }
 }
 
 /// Whether a failed render failed because the database is unavailable:
@@ -539,14 +699,29 @@ fn unavailable_answer(published: &std::path::Path, path: &str) -> Option<Respons
     ))
 }
 
-fn failed(path: &str, e: anyhow::Error) -> Response {
-    eprintln!("request render {path}: {e:#}");
+/// Record how long a render waited for its slot, for the shedding monitor
+/// (the compartment it runs in: pages, or forms re-rendering a page).
+fn note_wait(since: std::time::Instant) {
+    if let Some(s) = compartments::current() {
+        s.registry.note_wait(since.elapsed());
+    }
+}
+
+/// The request's `x-request-id` header, for its log lines.
+fn xrid(h: &axum::http::HeaderMap) -> Option<&str> {
+    h.get("x-request-id").and_then(|v| v.to_str().ok())
+}
+
+fn failed(path: &str, rid: Option<&str>, e: anyhow::Error) -> Response {
+    engine_core::log::request_error(rid, &format!("request render {path}: {e:#}"));
+    let note = FailureNote(format!("{e:#}"));
     let mut r = (
         StatusCode::INTERNAL_SERVER_ERROR,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
         "This page could not be rendered.\n",
     )
         .into_response();
+    r.extensions_mut().insert(note);
     // For `engine dev`'s error page only (never sent; nothing kept under
     // `engine serve`).
     engine_core::dev::attach_error(&mut r, e);

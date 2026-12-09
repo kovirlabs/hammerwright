@@ -1,0 +1,12 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-device-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-device-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-device-text", site=site_name) }}</p>
+<p><strong>{{ t("mail-device-what", device=device, place=place) }}</strong><br>{{ t("mail-device-when", at=at) }}<br>{{ t("mail-device-how", method=t("mail-method-" ~ method)) }}</p>
+<p>{{ t("mail-device-if-you") }}</p>
+<p>{{ t("mail-not-me-intro", days=days) }}</p>
+<p><a href="{{ not_me_link }}" style="display:inline-block;padding:12px 18px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">{{ t("mail-not-me-button") }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-copy-link", link=not_me_link) }}</p>
+{% endblock %}

@@ -23,6 +23,11 @@ pub struct User {
     /// Whether the owner proved the address (registrations); accounts made
     /// by administrators or the CLI count as verified.
     pub email_verified: bool,
+    /// Registered passkeys.
+    pub passkeys: i64,
+    /// Unused recovery codes of a set the owner confirmed by typing one
+    /// back (the backup of DECISIONS.md D008).
+    pub backup_codes: i64,
     /// Role names (always empty without the `roles` feature).
     pub roles: Vec<String>,
 }
@@ -65,11 +70,21 @@ pub struct Session {
     pub csrf: String,
     pub stage: Stage,
     pub access: Access,
+    /// When the account last proved a credential in this session (sign-in
+    /// or a re-check), and which one (`passkey:<id>`, `code`; `None` for
+    /// the sign-in itself).
+    pub checked_at: Timestamp,
+    pub checked_with: Option<String>,
 }
 
 impl Session {
     pub fn is_full(&self) -> bool {
         self.stage == Stage::Full
+    }
+
+    /// Whether a credential was proved in the last `minutes`.
+    pub fn checked_within(&self, minutes: i64) -> bool {
+        self.checked_at > Timestamp::now().minus_minutes(minutes)
     }
 }
 
@@ -96,6 +111,12 @@ pub struct UserChanges {
     pub roles: Option<Vec<String>>,
 }
 
+/// A new password found on the breached-password list.
+pub const BREACHED: &str =
+    "appears in a list of passwords exposed in data breaches; choose another";
+/// Passwords are off, or the account is privileged.
+pub const PASSWORDS_REFUSED: &str = "cannot be used: this account signs in without a password";
+
 pub(crate) const FAILURE: &str = "login_failure";
 const RESET: &str = "reset_request";
 pub(crate) const REGISTER: &str = "register";
@@ -114,6 +135,8 @@ struct UserRow {
     created_at: Timestamp,
     last_login_at: Option<Timestamp>,
     email_verified_at: Option<Timestamp>,
+    passkeys: i64,
+    backup_codes: i64,
 }
 
 impl UserRow {
@@ -128,6 +151,8 @@ impl UserRow {
             created_at: self.created_at.iso(),
             last_login_at: self.last_login_at.map(|t| t.iso()),
             email_verified: self.email_verified_at.is_some(),
+            passkeys: self.passkeys,
+            backup_codes: self.backup_codes,
             roles,
         }
     }
@@ -240,7 +265,7 @@ impl Auth {
         }
         check_name(&name, &mut errs);
         if let Some(p) = password
-            && let Some(m) = password::check_policy(p, &email)
+            && let Some(m) = self.password_problem(p, &email).await?
         {
             errs.push(("password".into(), m));
         }
@@ -292,28 +317,52 @@ impl Auth {
         &self,
         email: &str,
         name: &str,
-        password: &str,
+        password: Option<&str>,
         ip: Option<&str>,
     ) -> Result<User, AuthError> {
         if self.config().registration != crate::Registration::Open {
             return Err(AuthError::invalid("email", "registration is closed"));
         }
-        if let Some(ip) = ip {
-            let key = format!("ip:{ip}");
-            if self.recent(REGISTER, &key, 60).await? >= self.config().max_registrations_per_address
-            {
-                return Err(AuthError::Limited);
-            }
-            self.record(REGISTER, &[key]).await?;
+        // Counted per target address too: sign-ups aimed at one address
+        // from many networks still add up.
+        let limits = (
+            crate::signin::REGISTER_PER_ACCOUNT,
+            self.config().max_registrations_per_address,
+        );
+        if !self.admit(REGISTER, Some(email), ip, 60, limits).await? {
+            return Err(AuthError::Limited);
         }
         let roles = self.config().default_roles.clone();
+        // `None`: a passkey sign-up (D012, always offered first): the
+        // account gets no password and adds its passkey through a setup
+        // link, which the welcome message carries when the address must be
+        // confirmed (opening it confirms the address). A password only
+        // while the policy is on.
+        if let Some(p) = password {
+            if !self.passwords_on().await? {
+                return Err(AuthError::invalid(
+                    "password",
+                    "cannot be used on this site",
+                ));
+            }
+            if p.is_empty() {
+                return Err(AuthError::invalid("password", "is required"));
+            }
+        }
         let verify = self.config().verify_email;
         let user = self
-            .create_account(email, name, Some(password), &roles, !verify)
+            .create_account(email, name, password, &roles, !verify)
             .await?;
         let data = if verify {
-            let link = self.verification_link(user.id).await?;
-            serde_json::json!({ "verify_link": link, "valid_hours": VERIFY_HOURS })
+            let (link, hours) = if password.is_some() {
+                (self.verification_link(user.id).await?, VERIFY_HOURS)
+            } else {
+                (
+                    self.setup_link(user.id).await?,
+                    crate::passkeys::SETUP_MINUTES / 60,
+                )
+            };
+            serde_json::json!({ "verify_link": link, "valid_hours": hours })
         } else {
             serde_json::json!({})
         };
@@ -327,6 +376,40 @@ impl Auth {
             eprintln!("auth: could not send the welcome message: {e:#}");
         }
         Ok(user)
+    }
+
+    /// An account's language and time zone (`None`: the site's).
+    pub async fn preferences(
+        &self,
+        user_id: i64,
+    ) -> Result<(Option<String>, Option<String>), AuthError> {
+        #[derive(sqlx::FromRow)]
+        struct Prefs {
+            locale: Option<String>,
+            time_zone: Option<String>,
+        }
+        let p: Option<Prefs> = sql::PREFERENCES
+            .bind(user_id)
+            .fetch_optional(self.db())
+            .await?;
+        Ok(p.map_or((None, None), |p| (p.locale, p.time_zone)))
+    }
+
+    /// Keep an account's language and time zone (checked by the caller:
+    /// a language tag, an IANA zone; empty clears).
+    pub async fn set_preferences(
+        &self,
+        user_id: i64,
+        locale: Option<&str>,
+        time_zone: Option<&str>,
+    ) -> Result<(), AuthError> {
+        sql::SET_PREFERENCES
+            .bind(user_id)
+            .bind(locale.filter(|s| !s.is_empty()))
+            .bind(time_zone.filter(|s| !s.is_empty()))
+            .execute(self.db())
+            .await?;
+        Ok(())
     }
 
     /// Change an account the caller read at `expected_version`. Refuses to
@@ -419,6 +502,27 @@ impl Auth {
         self.user(id).await?.ok_or(AuthError::NotFound)
     }
 
+    /// Why `password` is refused as a new password for `email`, if it is:
+    /// the length rules, then the breached-password list (read on this
+    /// machine; nothing leaves it).
+    pub async fn password_problem(
+        &self,
+        password: &str,
+        email: &str,
+    ) -> anyhow::Result<Option<String>> {
+        if let Some(m) = password::check_policy(password, email) {
+            return Ok(Some(m));
+        }
+        let Some(list) = self.config().breached.clone() else {
+            return Ok(None);
+        };
+        let p = password.to_string();
+        let found = tokio::task::spawn_blocking(move || list.contains(&p))
+            .await?
+            .context("reading the breached-password list")?;
+        Ok(found.then(|| BREACHED.to_string()))
+    }
+
     /// Set a new password (policy checked) and sign the account out
     /// everywhere except `keep_session`.
     pub async fn set_password(
@@ -428,7 +532,10 @@ impl Auth {
         keep_session: Option<&Session>,
     ) -> Result<(), AuthError> {
         let user = self.user(id).await?.ok_or(AuthError::NotFound)?;
-        if let Some(m) = password::check_policy(new_password, &user.email) {
+        if !self.may_use_password(&user).await? {
+            return Err(AuthError::invalid("password", PASSWORDS_REFUSED));
+        }
+        if let Some(m) = self.password_problem(new_password, &user.email).await? {
             return Err(AuthError::invalid("password", m));
         }
         let p = new_password.to_string();
@@ -522,35 +629,42 @@ impl Auth {
         Ok(())
     }
 
-    /// Whether sign-in for `email` from `ip` is currently refused.
+    /// Whether password-like sign-in (password, recovery code) for
+    /// `email` from `ip` is refused now: the account or the network is on
+    /// hold, or goes over its limit now (which puts it on hold, see
+    /// [`crate::signin`]). A held account can still step up: passkey,
+    /// provider or emailed code.
     pub async fn login_limited(&self, email: &str, ip: Option<&str>) -> anyhow::Result<bool> {
+        use crate::signin::{account_key, net_key, reason};
         let cfg = self.config();
+        let account = account_key(email);
+        // Holds for too many requests (codes, resets) only drop requests:
+        // otherwise anyone could stop an owner's password by asking.
         if self
-            .recent(
-                FAILURE,
-                &format!("email:{}", normalize_email(email)),
-                WINDOW_MINUTES,
-            )
+            .account_hold(email)
             .await?
-            >= cfg.max_failures_per_account
+            .is_some_and(|r| r != reason::ACCOUNT_REQUESTS)
         {
             return Ok(true);
         }
+        if self.recent(FAILURE, &account, WINDOW_MINUTES).await? >= cfg.max_failures_per_account {
+            self.hold(&account, reason::ACCOUNT_FAILURES).await?;
+            return Ok(true);
+        }
         if let Some(ip) = ip
-            && self
-                .recent(FAILURE, &format!("ip:{ip}"), WINDOW_MINUTES)
-                .await?
+            && self.recent(FAILURE, &net_key(ip), WINDOW_MINUTES).await?
                 >= cfg.max_failures_per_address
         {
+            self.hold(&net_key(ip), reason::NETWORK_FAILURES).await?;
             return Ok(true);
         }
         Ok(false)
     }
 
     pub(crate) async fn record_failure(&self, email: &str, ip: Option<&str>) -> anyhow::Result<()> {
-        let mut keys = vec![format!("email:{}", normalize_email(email))];
+        let mut keys = vec![crate::signin::account_key(email)];
         if let Some(ip) = ip {
-            keys.push(format!("ip:{ip}"));
+            keys.push(crate::signin::net_key(ip));
         }
         self.record(FAILURE, &keys).await
     }
@@ -567,6 +681,10 @@ impl Auth {
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
         let email = normalize_email(email);
+        // Off for everyone: nothing to check, nothing counted.
+        if !self.passwords_on().await? {
+            return Ok(LoginResult::Invalid);
+        }
         if self.login_limited(&email, ip).await? {
             return Ok(LoginResult::Limited);
         }
@@ -588,6 +706,12 @@ impl Auth {
                     .execute(self.db())
                     .await?;
                 let user = self.user(id).await?.context("user vanished")?;
+                // Privileged accounts never sign in with a password; the
+                // answer is the same as a wrong one (and counted like it).
+                if crate::policy::privileged(&self.access(&user).await?) {
+                    self.record_failure(&email, ip).await?;
+                    return Ok(LoginResult::Invalid);
+                }
                 if !user.email_verified && self.config().verify_email {
                     return Ok(LoginResult::Unverified(user));
                 }
@@ -608,7 +732,18 @@ impl Auth {
         code: &str,
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
-        let user = &session.user;
+        self.verify_totp(&session.user, code, ip).await
+    }
+
+    /// Check a TOTP code of `user` (sign-in's second step, and the
+    /// control room's re-check before a dangerous lever). Wrong codes count
+    /// as failed sign-ins; each code is accepted once.
+    pub async fn verify_totp(
+        &self,
+        user: &User,
+        code: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
         if self.login_limited(&user.email, ip).await? {
             return Ok(LoginResult::Limited);
         }
@@ -669,6 +804,16 @@ impl Auth {
         secret_b32: &str,
         code: &str,
     ) -> anyhow::Result<bool> {
+        // TOTP follows the password policy and is never for privileged
+        // accounts (D012); the pages hide the form, this is the backstop.
+        let Some(user) = self.user(user_id).await? else {
+            return Ok(false);
+        };
+        if !self.may_use_totp(&user).await? {
+            anyhow::bail!(
+                "two-factor codes are off on this site (they follow the password policy)"
+            );
+        }
         let Some(key) = &self.config().site_key else {
             anyhow::bail!(
                 "two-factor sign-in needs a site key to encrypt its secrets: set {} (32+ random \
@@ -786,14 +931,15 @@ impl Auth {
         }
         let hash = secret::hash_token(token);
         let now = Timestamp::now();
-        let row: Option<(i64, String, String, bool)> = sql::SESSION
+        type Row = (i64, String, String, bool, Timestamp, Option<String>);
+        let row: Option<Row> = sql::SESSION
             .bind(hash.clone())
             .bind(now)
             .bind(now.minus_minutes(i64::from(self.config().idle_minutes)))
             .bind(now.minus_minutes(1))
             .fetch_optional(self.db())
             .await?;
-        let Some((user_id, csrf_token, stage, stale)) = row else {
+        let Some((user_id, csrf_token, stage, stale, checked_at, checked_with)) = row else {
             return Ok(None);
         };
         if stale {
@@ -817,6 +963,8 @@ impl Auth {
                 Stage::Totp
             },
             access,
+            checked_at,
+            checked_with,
         }))
     }
 
@@ -835,6 +983,12 @@ impl Auth {
             .execute(self.db())
             .await?;
         Ok(())
+    }
+
+    /// Sign every account out everywhere (the control room's "revoke
+    /// all" lever). Returns how many sessions ended.
+    pub async fn end_every_session(&self) -> anyhow::Result<u64> {
+        Ok(sql::DELETE_ALL_SESSIONS.q().execute(self.db()).await?)
     }
 
     // ----- password reset ----------------------------------------------------
@@ -863,23 +1017,17 @@ impl Auth {
     /// address per hour).
     pub async fn request_reset(&self, email: &str, ip: Option<&str>) -> anyhow::Result<()> {
         let email = normalize_email(email);
-        let key = format!("email:{email}");
-        if self.recent(RESET, &key, 60).await? >= 3 {
+        if !self.admit(RESET, Some(&email), ip, 60, (3, 10)).await? {
             return Ok(());
         }
-        if let Some(ip) = ip
-            && self.recent(RESET, &format!("ip:{ip}"), 60).await? >= 10
-        {
-            return Ok(());
-        }
-        let mut keys = vec![key];
-        if let Some(ip) = ip {
-            keys.push(format!("ip:{ip}"));
-        }
-        self.record(RESET, &keys).await?;
         let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
             return Ok(());
         };
+        // No mail for accounts that may not use a password (the page
+        // answers the same either way).
+        if !self.may_use_password(&user).await? {
+            return Ok(());
+        }
         let link = self.reset_link(user.id).await?;
         let msg = crate::notify::Message {
             to: user.email.clone(),
@@ -916,7 +1064,10 @@ impl Auth {
             .reset_user(token)
             .await?
             .ok_or_else(|| AuthError::invalid("token", "is invalid, used or expired"))?;
-        if let Some(m) = password::check_policy(new_password, &user.email) {
+        if !self.may_use_password(&user).await? {
+            return Err(AuthError::invalid("password", PASSWORDS_REFUSED));
+        }
+        if let Some(m) = self.password_problem(new_password, &user.email).await? {
             return Err(AuthError::invalid("password", m));
         }
         // Claim the token first, so it works once even under races.

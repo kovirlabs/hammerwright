@@ -1,0 +1,29 @@
+{% extends "engine/base.html" %}
+{% block main %}
+{% macro role_label(r) %}{% if r in ["owner", "admin", "member"] %}{{ t("org-role-" ~ r) }}{% else %}{{ r }}{% endif %}{% endmacro %}
+<h1>{{ t("organisations") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+{% if orgs %}
+<ul>
+{% for m in orgs %}<li><a href="/account/organisations/{{ m.organisation.id }}/">{{ m.organisation.name }}</a> <small>{{ role_label(m.role) }}</small></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("org-none") }}</p>
+{% endif %}
+{% if may_create %}
+<section aria-labelledby="new-heading">
+<h2 id="new-heading">{{ t("org-create") }}</h2>
+<form id="org-create" method="post" action="/account/organisations/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="name">{{ t("org-name") }}</label>
+<input id="name" name="name" maxlength="100" required value="{{ name }}"{% if errors.name %} aria-invalid="true" aria-describedby="name-error"{% endif %}>
+{% if errors.name %}<small id="name-error" role="alert"><strong>{{ t("org-name") }} {{ errors.name }}.</strong></small>{% endif %}
+</p>
+<p><button type="submit">{{ t("org-create-button") }}</button></p>
+</form>
+</section>
+{% endif %}
+<p><a href="/account/profile/">{{ t("your-profile") }}</a></p>
+{% endblock %}

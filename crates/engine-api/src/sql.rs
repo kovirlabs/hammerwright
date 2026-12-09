@@ -18,6 +18,7 @@ engine_db::statements! {
             revoked_at
         FROM engine_api_tokens WHERE id = $1";
     REVOKE = "UPDATE engine_api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL";
+    REVOKE_ALL = "UPDATE engine_api_tokens SET revoked_at = $1 WHERE revoked_at IS NULL";
     TOUCH = "UPDATE engine_api_tokens SET last_used_at = $2
         WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < $3)";
 }

@@ -12,11 +12,18 @@ repository.workspace = true
 # administrator.
 roles = []
 # Single sign-on with OpenID Connect providers (see `oidc`).
-oidc = ["dep:reqwest", "dep:ring", "engine-core/oidc"]
+# Organisations and teams: memberships, invitations, the owner hand-over
+# (see `orgs`). Needs roles: without them every account is an administrator.
+organisations = ["roles", "engine-core/organisations"]
+oidc = ["dep:reqwest", "engine-core/oidc"]
+# The software passkey (`webauthn::softkey`) for tests of other crates.
+softkey = []
 
 [dependencies]
 engine-core = { workspace = true, features = ["auth"] }
 engine-db.workspace = true
+# The site key lives with the database layer (credentials use it too).
+engine-lifecycle.workspace = true
 anyhow.workspace = true
 argon2 = "0.5"
 axum = { workspace = true, features = ["form", "query"] }
@@ -26,7 +33,8 @@ hmac = "0.12"
 include_dir.workspace = true
 minijinja.workspace = true
 reqwest = { workspace = true, optional = true }
-ring = { version = "0.17", optional = true }
+# Passkey signatures (WebAuthn) and OIDC token checks.
+ring = "0.17"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -39,4 +47,7 @@ tokio.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+# Its own software passkey, for the integration tests.
+engine-auth = { path = ".", features = ["softkey"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tempfile.workspace = true

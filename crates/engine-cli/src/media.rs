@@ -37,8 +37,18 @@ pub fn store(site: &std::path::Path, db: &engine_db::Db) -> Result<MediaStore> {
     let (cfg, _) = builder::load_config(site)?;
     let mc = MediaConfig::from_site(cfg.media.as_ref())?;
     let dir = mc.dir_for(site);
+    let uc = mc.user_content_url.is_some();
     #[allow(unused_mut)]
     let mut store = MediaStore::new(db.clone(), mc, dir);
+    // Links to the user-content origin are signed with a key from the
+    // site key, under a label of their own.
+    if uc {
+        let key = crate::ops::site_key(site)?.with_context(|| {
+            "[media] user_content_url signs its links with the site key: set \
+             ENGINE_SECRET_KEY or [auth] secret_key_file"
+        })?;
+        store = store.with_user_content_key(key.derive(b"hammerwright user content v1"));
+    }
     // With a bucket target, public files go to its `media/` too.
     #[cfg(feature = "s3")]
     if let Some(s3) = crate::s3::open(site, &cfg)? {

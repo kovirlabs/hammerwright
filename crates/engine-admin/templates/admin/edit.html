@@ -10,10 +10,10 @@
 <p>
 {% if not ro %}<input type="hidden" name="{{ f.name }}" value="false">{% endif %}
 <input id="{{ f.id }}" type="checkbox"{% if not ro %} name="{{ f.name }}" value="true"{% else %} disabled{% endif %}{% if f.checked %} checked{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
-<label for="{{ f.id }}">{{ f.label }}{% if ro %} <small>(read only)</small>{% endif %}</label>
+<label for="{{ f.id }}">{{ f.label }}{% if ro %} <small>{{ t("admin-read-only") }}</small>{% endif %}</label>
 {% else %}
 <p>
-<label for="{{ f.id }}">{{ f.label }}{% if f.required and not ro %} <small>(required)</small>{% endif %}{% if ro %} <small>(read only)</small>{% endif %}</label>
+<label for="{{ f.id }}">{{ f.label }}{% if f.required and not ro %} <small>{{ t("form-required") }}</small>{% endif %}{% if ro %} <small>{{ t("admin-read-only") }}</small>{% endif %}</label>
 {% if ro %}
 {% if f.multiline or f.kind == "blocks" %}
 <textarea id="{{ f.id }}" readonly rows="{% if f.kind == 'markdown' or f.kind == 'blocks' %}8{% else %}3{% endif %}"{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>{{ f.value }}</textarea>
@@ -24,13 +24,13 @@
 {% endif %}
 {% elif f.kind == "select" or f.kind == "token" or f.kind == "relation" or (f.kind == "media" and f.options) %}
 <select id="{{ f.id }}" name="{{ f.name }}"{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
-<option value="">{% if f.required %}Choose…{% else %}(none){% endif %}</option>
+<option value="">{% if f.required %}{{ t("form-choose") }}{% else %}{{ t("admin-none") }}{% endif %}</option>
 {% for o in f.options %}
 <option value="{{ o[0] }}"{% if o[0] == f.value %} selected{% endif %}>{{ o[1] }}</option>
 {% endfor %}
 </select>
 {% elif f.multiline %}
-<textarea id="{{ f.id }}" name="{{ f.name }}" rows="{% if f.kind == 'markdown' %}12{% else %}3{% endif %}"{% if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>{{ f.value }}</textarea>
+<textarea id="{{ f.id }}" name="{{ f.name }}" rows="{% if f.kind == 'markdown' %}12{% else %}3{% endif %}"{% if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.min_length %} minlength="{{ f.min_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>{{ f.value }}</textarea>
 {% else %}
 <input id="{{ f.id }}" name="{{ f.name }}" value="{{ f.value }}"
 {%- if f.kind == "integer" %} type="number"{% if f.min is not none %} min="{{ f.min }}"{% endif %}{% if f.max is not none %} max="{{ f.max }}"{% endif %}
@@ -38,11 +38,11 @@
 {%- elif f.kind == "date" %} type="date"
 {%- elif f.kind == "url" %} type="text" inputmode="url"
 {%- else %} type="text"{% endif %}
-{%- if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
+{%- if f.max_length %} maxlength="{{ f.max_length }}"{% endif %}{% if f.min_length %} minlength="{{ f.min_length }}"{% endif %}{% if f.required %} required{% endif %}{% if f.error %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
 {% endif %}
 {% endif %}
-{% if f.help %}<small id="{{ f.id }}-help">{{ f.help }}{% if f.kind == "terms" and not ro %} Separate terms with commas.{% endif %}</small>{% elif f.kind == "terms" and not ro %}<small>Separate terms with commas.</small>{% endif %}
-{% if f.kind == "markdown" and not ro %}<small>Markdown. HTML is cleaned when the page is published.</small>{% endif %}
+{% if f.help %}<small id="{{ f.id }}-help">{{ f.help }}{% if f.kind == "terms" and not ro %} {{ t("admin-separate-terms-with-commas") }}{% endif %}</small>{% elif f.kind == "terms" and not ro %}<small>{{ t("admin-separate-terms-with-commas") }}</small>{% endif %}
+{% if f.kind == "markdown" and not ro %}<small>{{ t("admin-markdown-html-is-cleaned-when-the") }}</small>{% endif %}
 {% if f.error %}<small id="{{ f.id }}-error" role="alert"><strong>{{ f.label }} {{ f.error }}.</strong></small>{% endif %}
 </p>
 {% endmacro %}
@@ -60,20 +60,20 @@
 {% if b.id %}<input type="hidden" name="{{ f.name }}.{{ b.index }}.id" value="{{ b.id }}">{% endif %}
 {% for bf in b.fields %}{{ input(bf) }}{% endfor %}
 <p>
-{% if b.index > 0 %}<button type="submit" name="_action" value="up:{{ f.name }}:{{ b.index }}">Move up</button>{% endif %}
-{% if not b.last %}<button type="submit" name="_action" value="down:{{ f.name }}:{{ b.index }}">Move down</button>{% endif %}
-<button type="submit" name="_action" value="remove:{{ f.name }}:{{ b.index }}">Remove</button>
+{% if b.index > 0 %}<button type="submit" name="_action" value="up:{{ f.name }}:{{ b.index }}">{{ t("admin-move-up") }}</button>{% endif %}
+{% if not b.last %}<button type="submit" name="_action" value="down:{{ f.name }}:{{ b.index }}">{{ t("admin-move-down") }}</button>{% endif %}
+<button type="submit" name="_action" value="remove:{{ f.name }}:{{ b.index }}">{{ t("remove") }}</button>
 </p>
 </fieldset>
 {% else %}
-<p>No blocks yet.</p>
+<p>{{ t("admin-no-blocks-yet") }}</p>
 {% endfor %}
 <p>
-<label for="{{ f.id }}-add">Add a block</label>
+<label for="{{ f.id }}-add">{{ t("admin-add-a-block") }}</label>
 <select id="{{ f.id }}-add" name="{{ f.name }}._add">
 {% for bt in f.block_types %}<option value="{{ bt[0] }}">{{ bt[1] }}</option>{% endfor %}
 </select>
-<button type="submit" name="_action" value="add:{{ f.name }}">Add block</button>
+<button type="submit" name="_action" value="add:{{ f.name }}">{{ t("admin-add-block") }}</button>
 </p>
 </fieldset>
 {% else %}
@@ -85,51 +85,74 @@
 <h1>{{ title }}</h1>
 {% if item %}
 <p>
-{% if item.url %}<a href="{{ item.url }}">View on the site</a> · {% endif %}
-{% if visual_editor %}<a href="/admin/editor/{{ ty.name }}/{{ item.id }}/" hx-boost="false">Open in the visual editor</a> · {% endif %}
-<a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">History</a>
-{% if can_delete %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">Delete</a>{% endif %}
-· <small>Version {{ item.version }}, {{ item.status }}, updated <time datetime="{{ item.updated_at }}">{{ item.updated_at | date }}</time></small>
+{% if item.url %}<a href="{{ item.url }}">{{ t("admin-view-on-the-site") }}</a> · {% endif %}
+{% if visual_editor %}<a href="/admin/editor/{{ ty.name }}/{{ item.id }}/" hx-boost="false">{{ t("admin-open-in-the-visual-editor") }}</a> · {% endif %}
+<a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">{{ t("admin-history") }}</a>{% if nav.audit %} · <a href="/admin/audit/?object_type={{ ty.name }}&amp;object_id={{ item.id }}">{{ t("admin-audit-log") }}</a>{% endif %}
+{% if can_delete %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">{{ t("admin-delete") }}</a>{% endif %}
+{% if nav.users and nav.roles %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/permissions/">{{ t("admin-who-may-work-on-it") }}</a>{% endif %}
+· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} <time datetime="{{ item.updated_at }}">{{ item.updated_at | date }}</time></small>
 </p>
+{% endif %}
+{% if translations %}
+{#- Translations: each its own item, in one group (DECISIONS.md,
+    "Internationalisation"). -#}
+<section aria-labelledby="translations-heading">
+<h2 id="translations-heading">{{ t("admin-translations") }}</h2>
+<ul>
+{% for l in translations.list %}
+<li lang="{{ l.tag }}"><span>{{ l.name }}</span>{% if l.source %} <small>({{ t("admin-translation-source") }})</small>{% endif %}:
+{% if l.current %}<strong>{{ t("admin-translation-this") }}</strong>, {{ t("status-" ~ l.status) }}{% if l.out_of_date %} <mark>{{ t("admin-translation-out-of-date") }}</mark>{% endif %}
+{% elif l.id %}<a href="{{ l.url }}">{{ t("admin-edit") }}</a>, {{ t("status-" ~ l.status) }}
+{% elif translations.can_create %}<form method="post" action="{{ translations.create_url }}" class="inline">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="locale" value="{{ l.tag }}">
+<button type="submit" class="outline">{{ t("admin-translation-create", language=l.name) }}</button>
+</form>
+{% else %}{{ t("admin-translation-missing") }}{% endif %}
+</li>
+{% endfor %}
+</ul>
+<p><a href="{{ translations.compare_url }}">{{ t("admin-translations-side-by-side") }}</a></p>
+</section>
 {% endif %}
 {% if workflow %}
 <section aria-labelledby="workflow-heading">
-<h2 id="workflow-heading">Review</h2>
+<h2 id="workflow-heading">{{ t("admin-review") }}</h2>
 {% if workflow.state == "review" %}
-<p><strong>Waiting for review</strong>{% if workflow.by %}, sent by {{ workflow.by }}{% endif %} <time datetime="{{ workflow.at }}">{{ workflow.at | date }}</time>.</p>
+<p><strong>{{ t("admin-waiting-for-review") }}</strong>{% if workflow.by %}{{ t("admin-sent-by-who", who=workflow.by) }}{% endif %} <time datetime="{{ workflow.at }}">{{ workflow.at | date }}</time>.</p>
 {% if workflow.note %}<blockquote><p>{{ workflow.note }}</p></blockquote>{% endif %}
 {% elif workflow.state == "published" %}
-<p>Published.</p>
+<p>{{ t("admin-published") }}</p>
 {% else %}
-<p>Draft: not on the site{% if workflow.can_submit %}. When it is ready, send it for review; someone who may publish it will look at it{% endif %}.</p>
+<p>{% if workflow.can_submit %}{{ t("admin-draft-send") }}{% else %}{{ t("admin-draft-not-on-site") }}{% endif %}</p>
 {% endif %}
-<p><a href="{{ workflow.preview_url }}">Preview{% if workflow.state != "published" %} the draft{% endif %} in the site's layout</a></p>
+<p><a href="{{ workflow.preview_url }}">{% if workflow.state != "published" %}{{ t("admin-preview-draft") }}{% else %}{{ t("admin-preview") }}{% endif %}</a></p>
 {% if workflow.can_submit %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<p><label for="wf-note">Note for the reviewer (optional)</label>
+<p><label for="wf-note">{{ t("admin-note-for-the-reviewer-optional") }}</label>
 <textarea id="wf-note" name="note" rows="2" maxlength="2000"></textarea></p>
-<p><button type="submit" name="action" value="submit">Send for review</button></p>
+<p><button type="submit" name="action" value="submit">{{ t("admin-send-for-review") }}</button></p>
 </form>
 {% endif %}
 {% if workflow.can_review %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ item.version }}">
-<p><label for="wf-decision-note">Note for the author (optional)</label>
+<p><label for="wf-decision-note">{{ t("admin-note-for-the-author-optional") }}</label>
 <textarea id="wf-decision-note" name="note" rows="2" maxlength="2000"></textarea></p>
-<p><button type="submit" name="action" value="approve">Approve and publish</button> <button type="submit" name="action" value="reject">Send back for changes</button></p>
+<p><button type="submit" name="action" value="approve">{{ t("admin-approve-and-publish") }}</button> <button type="submit" name="action" value="reject">{{ t("admin-send-back-for-changes") }}</button></p>
 </form>
 {% endif %}
 {% if workflow.can_withdraw %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<p><button type="submit" name="action" value="withdraw">Withdraw the review request</button></p>
+<p><button type="submit" name="action" value="withdraw">{{ t("admin-withdraw-the-review-request") }}</button></p>
 </form>
 {% endif %}
 {% if workflow.history %}
 <details>
-<summary>Review history</summary>
+<summary>{{ t("admin-review-history") }}</summary>
 <ul>
 {% for h in workflow.history %}<li><time datetime="{{ h.at }}">{{ h.at | date }}</time>: {{ h.action }} by {{ h.by or "someone" }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
 {% endfor %}
@@ -140,57 +163,65 @@
 {% endif %}
 {% if conflict %}
 <section role="alert" aria-labelledby="conflict-heading">
-<h2 id="conflict-heading">Your changes were not saved</h2>
-<p>{% if conflict.by %}{{ conflict.by }}{% else %}Someone{% endif %} saved this {{ ty.label | lower }}{% if conflict.at %} at <time datetime="{{ conflict.at }}">{{ conflict.at | date }}</time>{% endif %} while you were editing it. You started from version {{ conflict.expected }}; it is now version {{ conflict.current }}. Nothing was overwritten, and your changes are still in the form below.</p>
+<h2 id="conflict-heading">{{ t("admin-your-changes-were-not-saved") }}</h2>
+<p>{{ t("admin-conflict", who=conflict.by or t("admin-someone"), type=ty.label | lower) }}{% if conflict.at %} (<time datetime="{{ conflict.at }}">{{ conflict.at | date }}</time>){% endif %} {{ t("admin-conflict-versions", expected=conflict.expected, current=conflict.current) }}</p>
 {% if conflict.rows %}
 <table tabindex="0">
-<caption>Fields where your version and the current version differ</caption>
-<thead><tr><th scope="col">Field</th><th scope="col">Your version</th><th scope="col">Current version</th></tr></thead>
+<caption>{{ t("admin-fields-where-your-version-and-the") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-field") }}</th><th scope="col">{{ t("admin-your-version") }}</th><th scope="col">{{ t("admin-current-version") }}</th></tr></thead>
 <tbody>
 {% for r in conflict.rows %}
-<tr><th scope="row">{{ r.label }}{% if r.both %} <small>(changed by both of you)</small>{% endif %}</th><td><pre tabindex="0">{{ r.yours }}</pre></td><td><pre tabindex="0">{{ r.theirs }}</pre></td></tr>
+<tr><th scope="row">{{ r.label }}{% if r.both %} <small>{{ t("admin-changed-by-both-of-you") }}</small>{% endif %}</th><td><pre tabindex="0">{{ r.yours }}</pre></td><td><pre tabindex="0">{{ r.theirs }}</pre></td></tr>
 {% endfor %}
 </tbody>
 </table>
 {% else %}
-<p>Your version and the current version have the same field values{% if conflict.status_changed %}, but the status differs{% endif %}.</p>
+<p>{% if conflict.status_changed %}{{ t("admin-conflict-same-status") }}{% else %}{{ t("admin-conflict-same") }}{% endif %}</p>
 {% endif %}
-<p>To keep the current version, <a href="{{ action_url }}">discard your changes and reload it</a>. To replace it with yours, review the form and choose <strong>Save my version</strong>.</p>
+<p>{{ t("admin-to-keep-the-current-version") }} <a href="{{ action_url }}">{{ t("admin-discard-your-changes-and-reload-it") }}</a>{{ t("admin-to-replace-it-with-yours-review-the") }} <strong>{{ t("admin-save-my-version") }}</strong>.</p>
 </section>
 {% endif %}
-{% if errors and not conflict %}<p role="alert"><strong>Not saved: please correct the fields marked below.</strong></p>{% endif %}
+{% if errors and not conflict %}<p role="alert"><strong>{% if errors._ %}{{ t("admin-not-saved-because", why=errors._) }}{% else %}{{ t("admin-not-saved-fields") }}{% endif %}</strong>{% if errors.status %} <strong>{{ t("status") }} {{ errors.status }}.</strong>{% endif %}</p>{% endif %}
 {% if editable %}
 <form method="post" action="{{ action_url }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 {% if version %}<input type="hidden" name="_version" value="{{ version }}">{% endif %}
-<p><button type="submit" name="_action" value="save">{% if conflict %}Save my version{% else %}Save{% endif %}</button></p>
+<p><button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% else %}{{ t("admin-save") }}{% endif %}</button></p>
+{% if item and item.locale %}<div lang="{{ item.locale }}" dir="{{ item.locale_dir }}">{% endif %}
 {% for f in fields %}{{ field(f) }}{% endfor %}
+{% if item and item.locale %}</div>{% endif %}
 <fieldset>
-<legend>Publishing</legend>
+<legend>{{ t("admin-publishing") }}</legend>
+{% if translations and translations.up_to_date %}
+<p>
+<input id="f-up-to-date" name="_up_to_date" type="checkbox" value="{{ translations.up_to_date }}"{% if translations.is_up_to_date %} checked{% endif %}>
+<label for="f-up-to-date">{{ t("admin-translation-mark-up-to-date", version=translations.up_to_date) }}</label>
+</p>
+{% endif %}
 {% if can_publish %}
 <p>
-<label for="f-status">Status</label>
+<label for="f-status">{{ t("status") }}</label>
 <select id="f-status" name="_status">
-<option value="draft"{% if form_status == "draft" %} selected{% endif %}>Draft (not on the site)</option>
-<option value="published"{% if form_status == "published" %} selected{% endif %}>Published</option>
+<option value="draft"{% if form_status == "draft" %} selected{% endif %}>{{ t("admin-draft-not-on-the-site") }}</option>
+<option value="published"{% if form_status == "published" %} selected{% endif %}>{{ t("mail-decision-published") }}</option>
 </select>
 </p>
 {% else %}
-<p>Status: {{ form_status }} <small>(your roles cannot publish or unpublish)</small></p>
+<p>{{ t("status") }}: {{ t("status-" ~ form_status) }} <small>{{ t("admin-your-roles-cannot-publish-or") }}</small></p>
 {% endif %}
 {% if not ty.singleton %}
 <p>
-<label for="f-slug">Slug</label>
+<label for="f-slug">{{ t("admin-slug") }}</label>
 <input id="f-slug" name="_slug" type="text" value="{{ slug }}" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" aria-describedby="f-slug-help{% if errors.slug %} f-slug-error{% endif %}">
-<small id="f-slug-help">Part of the page address. {% if item %}Changing it moves the page.{% else %}Leave empty to make one from the title.{% endif %}</small>
-{% if errors.slug %}<small id="f-slug-error" role="alert"><strong>Slug {{ errors.slug }}.</strong></small>{% endif %}
+<small id="f-slug-help">{{ t("admin-slug-help") }} {% if item %}{{ t("admin-slug-moves") }}{% else %}{{ t("admin-slug-empty") }}{% endif %}</small>
+{% if errors.slug %}<small id="f-slug-error" role="alert"><strong>{{ t("admin-slug") }} {{ errors.slug }}.</strong></small>{% endif %}
 </p>
 {% endif %}
 </fieldset>
-<p><button type="submit" name="_action" value="save">{% if conflict %}Save my version{% else %}Save{% endif %}</button></p>
+<p><button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% else %}{{ t("admin-save") }}{% endif %}</button></p>
 </form>
 {% else %}
-<p>Your roles let you read this {{ ty.label | lower }} but not change it.</p>
+<p>{{ t("admin-read-only-type", type=ty.label | lower) }}</p>
 {% for f in fields %}{{ input(f) }}{% endfor %}
 {% endif %}
 {% endblock %}

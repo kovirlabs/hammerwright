@@ -7,11 +7,20 @@ use anyhow::Result;
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
 
 pub fn run(site: &Path) -> Result<()> {
-    let (loaded, cdn) = if site.join("site.toml").is_file() {
+    #[allow(unused_variables)]
+    let (loaded, cdn, hooks, i18n, mail) = if site.join("site.toml").is_file() {
         let (cfg, _) = engine_core::builder::load_config(site)?;
-        (Some(cfg.site.name), Some(cfg.cache.cdn))
+        let mail = cfg.mail.clone();
+        let i18n = engine_core::i18n::I18n::for_site(&cfg, Some(site));
+        (
+            Some(cfg.site.name),
+            Some(cfg.cache.cdn),
+            Some(cfg.webhooks),
+            Some(i18n),
+            mail,
+        )
     } else {
-        (None, None)
+        (None, None, None, None, None)
     };
     let (cfg, sections) = limits::overrides();
     let (cpus, memory) = engine_core::resources::describe();
@@ -26,13 +35,104 @@ pub fn run(site: &Path) -> Result<()> {
             &sections
         )
     );
+    if let Some(hooks) = hooks.as_ref().filter(|h| !h.is_empty()) {
+        print!("{}", webhooks_report(hooks));
+    }
     if let Some(cdn) = &cdn {
         print!("{}", cdn_report(cdn));
     }
     if loaded.is_some() {
         print!("{}", database(site));
+        print!("{}", compartments(site));
+    }
+    // The sending domain's SPF, DKIM and DMARC records.
+    #[cfg(feature = "mail")]
+    if mail.is_some() {
+        print!("{}", crate::mail::doctor_report(mail.as_ref()));
+    }
+    if let Some(i) = &i18n {
+        print!("{}", i18n_report(i));
     }
     Ok(())
+}
+
+/// The site's languages and their catalogues: how each language's URLs
+/// are made, problems found reading the catalogues (each message that
+/// does not parse, with its file and line), and the messages each
+/// language lacks (shown in the default language instead).
+pub(crate) fn i18n_report(i: &engine_core::i18n::I18n) -> String {
+    use engine_core::i18n::{data, plural};
+    let l = &i.locales;
+    let mut out = String::from("\nLanguages (DECISIONS.md, \"Internationalisation\")\n");
+    let (zone, _) = l.time_zone();
+    out.push_str(&format!(
+        "  default {}, time zone {zone}{}\n",
+        l.default().tag,
+        if l.is_multilingual() {
+            ""
+        } else {
+            " (one language: no prefixes, no hreflang)"
+        }
+    ));
+    // Every language the site has, and the engine's own languages its
+    // pages may be shown in.
+    let mut tags: Vec<String> = l.list().iter().map(|x| x.tag.to_string()).collect();
+    for t in i.available() {
+        if !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    for tag in &tags {
+        let site_lang = l.get(tag);
+        let at = match site_lang {
+            Some(x) => match (&x.domain, x.prefix.as_str()) {
+                (Some(d), _) => format!("at {d}/"),
+                (None, "") => "at /".to_string(),
+                (None, p) => format!("at {p}/"),
+            },
+            None => "the engine's pages only".to_string(),
+        };
+        let mut notes = Vec::new();
+        if data::find(tag).is_none() {
+            notes.push("no date and number data: English formats");
+        }
+        if plural::known(tag).is_none() {
+            notes.push("no plural rules: English's");
+        }
+        if engine_core::i18n::MACHINE_DRAFTED.contains(&tag.as_str()) {
+            notes.push("the engine's catalogue is a machine-drafted first pass: needs review");
+        }
+        let missing = if *tag == *l.default().tag {
+            Vec::new()
+        } else {
+            i.missing(tag)
+        };
+        out.push_str(&format!(
+            "  {tag:<8} {at}; {} message(s) missing{}{}\n",
+            missing.len(),
+            if notes.is_empty() { "" } else { "; " },
+            notes.join("; ")
+        ));
+        for m in missing.iter().take(12) {
+            out.push_str(&format!("             missing: {m}\n"));
+        }
+        if missing.len() > 12 {
+            out.push_str(&format!(
+                "             ... and {} more (shown in {})\n",
+                missing.len() - 12,
+                l.default().tag
+            ));
+        }
+    }
+    let problems = i.problems();
+    if problems.is_empty() {
+        out.push_str("  catalogues: no problems\n");
+    } else {
+        for p in problems {
+            out.push_str(&format!("  problem: {p}\n"));
+        }
+    }
+    out
 }
 
 /// A webhook URL for printing: scheme, host and path only. Some webhooks
@@ -47,6 +147,42 @@ fn redact_url(url: &str) -> String {
     } else {
         base.to_string()
     }
+}
+
+/// `[[webhooks]]`: where events go (URLs without their query string) and
+/// whether each signing secret is set (never its value).
+fn webhooks_report(tables: &[toml::Table]) -> String {
+    let mut out = String::from("\nOutbound webhooks ([[webhooks]])\n");
+    for (i, t) in tables.iter().enumerate() {
+        let get = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let name = Some(get("name"))
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        let name = name.unwrap_or_else(|| format!("#{}", i + 1));
+        let secret = match get("secret_env") {
+            "" => "no secret_env (misconfigured)".to_string(),
+            v if std::env::var_os(v).is_some_and(|x| !x.is_empty()) => {
+                format!("secret from {v} (set)")
+            }
+            v => format!("secret from {v} (NOT SET: deliveries will fail)"),
+        };
+        let events: Vec<&str> = t
+            .get("events")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|e| e.as_str()).collect())
+            .unwrap_or_else(|| vec!["*"]);
+        out.push_str(&format!(
+            "  {name:<16} POST {} for {} ({secret}){}\n",
+            redact_url(get("url")),
+            events.join(", "),
+            if cfg!(feature = "jobs") {
+                ""
+            } else {
+                " (NOT IN THIS BUILD: it needs the `jobs` feature)"
+            }
+        ));
+    }
+    out
 }
 
 /// `[cache.cdn]`: what shared caches are told, and how they are purged.
@@ -132,20 +268,26 @@ fn database(site: &Path) -> String {
                 .build();
             let r = rt.map_err(anyhow::Error::from).and_then(|rt| {
                 rt.block_on(async {
-                    tokio::time::timeout(
+                    let db = tokio::time::timeout(
                         std::time::Duration::from_secs(5),
                         engine_db::Db::connect(&cfg),
                     )
                     .await
-                    .map_err(|_| anyhow::anyhow!("no answer within 5 s"))?
+                    .map_err(|_| anyhow::anyhow!("no answer within 5 s"))??;
+                    let ms = started.elapsed().as_millis();
+                    let rights = engine_db::roles::inspect(&db).await;
+                    db.close().await;
+                    anyhow::Ok((ms, rights))
                 })
             });
             match r {
-                Ok(_) => out.push_str(&format!(
-                    "  {}  reachable (connected in {} ms)\n",
-                    cfg.redacted_url(),
-                    started.elapsed().as_millis()
-                )),
+                Ok((ms, rights)) => {
+                    out.push_str(&format!(
+                        "  {}  reachable (connected in {ms} ms)\n",
+                        cfg.redacted_url(),
+                    ));
+                    out.push_str(&roles_report(&rights, owner_url_set(site)));
+                }
                 Err(e) => out.push_str(&format!(
                     "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
                      rendered per request answer 503 and form posts wait in the spool\n",
@@ -190,6 +332,61 @@ fn database(site: &Path) -> String {
             q.display()
         ));
     }
+    out
+}
+
+/// Whether migrations have a login of their own.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn owner_url_set(site: &Path) -> bool {
+    std::env::var(engine_db::config::OWNER_URL_ENV).is_ok_and(|v| !v.trim().is_empty())
+        || engine_core::builder::load_config(site)
+            .ok()
+            .and_then(|(c, _)| c.database)
+            .is_some_and(|d| d.contains_key("owner_url"))
+}
+
+/// The two logins (DECISIONS.md, "Two database logins"): what the request
+/// role may do, and whether migrations run as an owner of their own.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn roles_report(rights: &anyhow::Result<engine_db::roles::Rights>, owner_set: bool) -> String {
+    let mut out = String::new();
+    match rights {
+        Err(e) => out.push_str(&format!("  roles       could not read them: {e:#}\n")),
+        Ok(r) => {
+            let problems = r.problems();
+            if problems.is_empty() {
+                out.push_str(&format!(
+                    "  request role {}: rows only (no CREATE, DROP, ALTER; not a superuser)\n",
+                    r.role
+                ));
+            } else {
+                out.push_str(&format!("  request role {}: MORE THAN ROWS\n", r.role));
+                for p in problems {
+                    out.push_str(&format!("    - {p}\n"));
+                }
+            }
+        }
+    }
+    out.push_str(if owner_set {
+        "  owner role  migrations use ENGINE_DATABASE_OWNER_URL (or [database] owner_url)\n"
+    } else {
+        "  owner role  not set: migrations use the request login (one login for both; \
+         `engine migrate roles --name <site>` prints the SQL for two)\n"
+    });
     out
 }
 
@@ -274,6 +471,36 @@ fn database(_site: &Path) -> String {
     String::new()
 }
 
+/// Each compartment's priority, shares and deadline, and the states the
+/// running server last recorded (`.engine/compartments.json`).
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn compartments(site: &Path) -> String {
+    let pool = match crate::db::db_config(site) {
+        Ok(Some(c)) => c.max_connections,
+        _ => limits::current().db_connections,
+    };
+    crate::compartments::doctor_report(site, pool)
+}
+
+#[cfg(not(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+)))]
+fn compartments(_site: &Path) -> String {
+    String::new()
+}
+
 fn report(
     cpus: &str,
     memory: &str,
@@ -316,6 +543,29 @@ mod tests {
     use engine_core::resources::Resources;
 
     #[test]
+    fn outbound_webhooks_hide_the_query_and_the_secret() {
+        let t: toml::Table = toml::from_str(
+            "[[webhooks]]\nname = 'crm'\nurl = 'https://hooks.example/in?key=s3cr3t'\n\
+             events = ['content.*']\nsecret_env = 'HAMMERWRIGHT_UNSET_TEST_VAR'",
+        )
+        .unwrap();
+        let list: Vec<toml::Table> = t["webhooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_table().unwrap().clone())
+            .collect();
+        let text = webhooks_report(&list);
+        assert!(text.contains("crm"), "{text}");
+        assert!(
+            text.contains("https://hooks.example/in?… (query hidden)"),
+            "{text}"
+        );
+        assert!(!text.contains("s3cr3t"), "{text}");
+        assert!(text.contains("NOT SET"), "{text}");
+    }
+
+    #[test]
     fn webhook_url_query_is_hidden() {
         assert_eq!(
             redact_url("https://cdn.example/purge"),
@@ -347,6 +597,33 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("NOT SET"), "{text}");
+    }
+
+    #[cfg(feature = "content")]
+    #[test]
+    fn roles_report_names_every_extra_right() {
+        let mut r = engine_db::roles::Rights {
+            role: "blog_app".into(),
+            superuser: false,
+            create_role: false,
+            create_db: false,
+            bypass_rls: false,
+            create_in_schema: false,
+            owned_tables: 0,
+            public_connect: false,
+        };
+        let text = roles_report(&Ok(r.clone()), true);
+        assert!(text.contains("blog_app: rows only"), "{text}");
+        assert!(text.contains("ENGINE_DATABASE_OWNER_URL"), "{text}");
+        r.superuser = true;
+        r.owned_tables = 12;
+        r.public_connect = true;
+        let text = roles_report(&Ok(r), false);
+        assert!(text.contains("MORE THAN ROWS"), "{text}");
+        assert!(text.contains("superuser"), "{text}");
+        assert!(text.contains("owns 12 table(s)"), "{text}");
+        assert!(text.contains("FROM PUBLIC"), "{text}");
+        assert!(text.contains("engine migrate roles"), "{text}");
     }
 
     #[test]

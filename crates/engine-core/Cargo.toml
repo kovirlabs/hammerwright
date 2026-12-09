@@ -17,7 +17,11 @@ default = ["static"]
 static = []
 db-postgres = []
 content = []
-publish = ["content", "targets"]
+publish = ["content", "targets", "cards"]
+# Not a marker: social-card images drawn at publish (`cards`): a bundled
+# font (DejaVu Sans Bold, gzip) rasterised by fontdue, written as PNG.
+# Switched on by `publish`.
+cards = ["dep:fontdue", "dep:png"]
 # `request` render mode: pages rendered per request, fragments cached in
 # memory (moka). Brings the HTTP helpers form posts need (`web`) and the App
 # UI components. `auth` and `forms` switch it on.
@@ -34,6 +38,7 @@ search = ["content"]
 api = ["auth"]
 # Single sign-on through OpenID Connect providers.
 oidc = ["auth"]
+organisations = ["roles"]
 # Publishing to an S3-compatible bucket with CDN invalidation (engine-s3).
 # Works without `publish` too: a static site uploaded by `engine build`.
 s3 = ["targets"]
@@ -50,6 +55,10 @@ realtime = ["db-postgres"]
 # rights (see DECISIONS.md). `app`: cms plus forms, jobs, mail and `api`.
 cms = ["static", "db-postgres", "content", "publish", "auth", "roles", "admin", "workflow", "media", "search", "s3", "visual-editor"]
 app = ["cms", "forms", "jobs", "mail", "api", "realtime"]
+# The fault-injection suite's hooks (`compartments::Registry::inject`):
+# compiled in only with this feature and only in debug builds, so no
+# release binary can reach them.
+fault-injection = []
 
 [dependencies]
 anyhow.workspace = true
@@ -57,6 +66,8 @@ base64 = { version = "0.22", optional = true }
 getrandom = { version = "0.2", optional = true }
 moka = { version = "0.12", default-features = false, features = ["sync"], optional = true }
 sha2.workspace = true
+# The control room's "under attack" passes (already in the tree: engine-auth).
+hmac = "0.12"
 # Pre-compressed copies of published text files (`precompress`): written
 # with Google's Brotli and libdeflate (C, faster than the Rust ports on small
 # files, DECISIONS.md); read back (bucket targets) with the Rust decoders.
@@ -65,7 +76,16 @@ brotlic = "0.8.4"
 flate2 = "1.1"
 libdeflater = "1.26"
 subtle = { version = "2", optional = true }
+# Social cards (`cards`): a small pure-Rust glyph rasteriser and the PNG
+# encoder already in the tree (image's).
+fontdue = { version = "0.9", optional = true }
+png = { version = "0.18", optional = true }
 axum.workspace = true
+# Time zones for showing times (i18n): IANA names, read from the system's
+# zoneinfo when it has one, else from the copy of the time zone database
+# built into the binary (containers often have none). No locale data: the
+# engine's own CLDR tables are in `i18n::data`.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 include_dir.workspace = true
 minijinja.workspace = true
 percent-encoding.workspace = true

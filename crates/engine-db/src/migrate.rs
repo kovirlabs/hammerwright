@@ -23,28 +23,415 @@
 //! time, and keeps one ordered history across both.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-use crate::Db;
+use crate::{Db, Tx};
 
+/// What a migration changes: the schema (tables, indexes), or the data in
+/// it (a backfill, a rename of values). Both run in the same ordered
+/// history; data migrations may be batched and may be written in Rust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Schema,
+    Data,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Schema => "schema",
+            Kind::Data => "data",
+        }
+    }
+}
+
+/// A future returned by a Rust migration step.
+pub type BoxFuture<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A data migration written in Rust (`App::data_migration`): gets the
+/// migration's transaction through [`DataContext`].
+pub type DataFn = Arc<dyn Fn(DataContext) -> BoxFuture<Result<()>> + Send + Sync>;
+
+/// One direction of a migration.
+#[derive(Clone)]
+pub enum Step {
+    Sql(String),
+    Rust(DataFn),
+}
+
+impl std::fmt::Debug for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Step::Sql(s) => f.debug_tuple("Sql").field(s).finish(),
+            Step::Rust(_) => f.write_str("Rust(..)"),
+        }
+    }
+}
+
+/// A batched SQL data migration (`-- migrate:batch table=... key=...
+/// size=...`): its one statement runs once per batch of `size` rows of
+/// `table` in `key` order, with `$1` the batch's lowest key (exclusive)
+/// and `$2` its highest (inclusive), each batch in a transaction of its
+/// own with the progress recorded, so a large table is never one long
+/// transaction and an interrupted run resumes where it stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    pub table: String,
+    pub key: String,
+    pub size: i64,
+}
+
+#[derive(Clone)]
 pub struct Migration {
     /// `<source>/<NNNN_name>`, e.g. `content/0001_base`, `site/0002_types`.
     pub id: String,
+    /// The forward SQL (empty for a Rust migration).
     pub sql: String,
+    /// SHA-256 of the forward step: the SQL without its `-- migrate:down`
+    /// part (so a down step can be added to an applied migration), or the
+    /// id of a Rust one (code cannot be hashed).
     pub checksum: String,
+    pub kind: Kind,
+    /// The forward step of a Rust migration.
+    pub rust: Option<DataFn>,
+    /// How to undo it (`engine migrate rollback`), if it can be undone.
+    pub down: Option<Step>,
+    pub batch: Option<Batch>,
 }
 
+impl std::fmt::Debug for Migration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Migration")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("checksum", &self.checksum)
+            .field("rust", &self.rust.is_some())
+            .field("down", &self.down)
+            .field("batch", &self.batch)
+            .finish()
+    }
+}
+
+impl PartialEq for Migration {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.checksum == other.checksum
+    }
+}
+
+impl Eq for Migration {}
+
+/// The line that starts a migration file's down step.
+pub const DOWN_MARKER: &str = "-- migrate:down";
+
 impl Migration {
+    /// A SQL migration. The text may carry, each on a line of its own:
+    /// `-- migrate:data` (a data migration), `-- migrate:batch table=<t>
+    /// key=<column> size=<n>` (a batched data migration, see [`Batch`]),
+    /// and `-- migrate:down`, after which comes the SQL that undoes it.
+    /// Malformed markers are kept as comments; [`Migration::parse`]
+    /// reports them.
     pub fn new(id: impl Into<String>, sql: impl Into<String>) -> Self {
-        let sql = sql.into();
-        let checksum = format!("{:x}", Sha256::digest(sql.as_bytes()));
+        let id = id.into();
+        let text = sql.into();
+        Self::parse(id.clone(), &text).unwrap_or_else(|_| Migration {
+            checksum: format!("{:x}", Sha256::digest(text.as_bytes())),
+            id,
+            sql: text,
+            kind: Kind::Schema,
+            rust: None,
+            down: None,
+            batch: None,
+        })
+    }
+
+    /// Like [`Migration::new`], with an error for a malformed marker.
+    pub fn parse(id: String, text: &str) -> Result<Self> {
+        let (up, down) = split_down(text);
+        let mut kind = Kind::Schema;
+        let mut batch = None;
+        for line in up.lines() {
+            let l = line.trim();
+            if l == "-- migrate:data" {
+                kind = Kind::Data;
+            } else if let Some(rest) = l.strip_prefix("-- migrate:batch") {
+                kind = Kind::Data;
+                batch = Some(parse_batch(rest).with_context(|| format!("migration {id}"))?);
+            } else if l.starts_with("-- migrate:") {
+                bail!(
+                    "migration {id}: unknown marker `{l}` (expected -- migrate:data, -- migrate:batch or -- migrate:down)"
+                );
+            }
+        }
+        Ok(Migration {
+            checksum: format!("{:x}", Sha256::digest(up.as_bytes())),
+            sql: up.to_string(),
+            id,
+            kind,
+            rust: None,
+            down: down
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| Step::Sql(d.to_string())),
+            batch,
+        })
+    }
+
+    /// A data migration in Rust, run once in a transaction of its own.
+    pub fn rust(id: impl Into<String>, up: DataFn) -> Self {
+        let id = id.into();
         Migration {
-            id: id.into(),
-            sql,
-            checksum,
+            checksum: format!("{:x}", Sha256::digest(format!("rust:{id}").as_bytes())),
+            id,
+            sql: String::new(),
+            kind: Kind::Data,
+            rust: Some(up),
+            down: None,
+            batch: None,
+        }
+    }
+
+    /// With a down step (for [`Migration::rust`]).
+    pub fn with_down(mut self, down: Step) -> Self {
+        self.down = Some(down);
+        self
+    }
+
+    /// The name without its source: `0003_backfill` for `app/0003_backfill`.
+    pub fn name(&self) -> &str {
+        self.id.rsplit('/').next().unwrap_or(&self.id)
+    }
+}
+
+/// The text before and after the `-- migrate:down` line.
+fn split_down(text: &str) -> (&str, Option<&str>) {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim() == DOWN_MARKER {
+            return (&text[..at], Some(&text[at + line.len()..]));
+        }
+        at += line.len();
+    }
+    (text, None)
+}
+
+/// A plain lowercase identifier (table and column names in markers).
+fn ident(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && (b[0].is_ascii_lowercase() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+fn parse_batch(rest: &str) -> Result<Batch> {
+    let (mut table, mut key, mut size) = (None, None, 1000i64);
+    for part in rest.split_whitespace() {
+        match part.split_once('=') {
+            Some(("table", v)) if ident(v) => table = Some(v.to_string()),
+            Some(("key", v)) if ident(v) => key = Some(v.to_string()),
+            Some(("size", v)) => {
+                size = v
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=1_000_000).contains(n))
+                    .context("-- migrate:batch size is a number from 1 to 1000000")?
+            }
+            _ => bail!(
+                "-- migrate:batch takes table=<table> key=<integer column> size=<rows>, got `{part}`"
+            ),
+        }
+    }
+    Ok(Batch {
+        table: table.context("-- migrate:batch needs table=<table>")?,
+        key: key.unwrap_or_else(|| "id".into()),
+        size,
+    })
+}
+
+/// What a Rust data migration gets: its transaction ([`DataContext::tx`]),
+/// the database for reads outside it, and batches ([`DataContext::batches`]).
+pub struct DataContext {
+    db: Db,
+    id: String,
+    tx: Arc<tokio::sync::Mutex<Option<Tx>>>,
+    quiet: bool,
+}
+
+impl DataContext {
+    /// The database (the pool), for work outside the migration's
+    /// transaction.
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// The migration's id (`app/0003_backfill`).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The migration's transaction: committed with the migration's record
+    /// when the function returns `Ok`, rolled back otherwise.
+    /// `query(..).execute(&mut *cx.tx().await)`.
+    pub async fn tx(&self) -> tokio::sync::MappedMutexGuard<'_, Tx> {
+        tokio::sync::MutexGuard::map(self.tx.lock().await, |t| {
+            t.as_mut().expect("the migration's transaction is open")
+        })
+    }
+
+    /// Run `f` over `table` in batches of `size` rows in `key` order (an
+    /// integer column, usually `id`), each batch in a transaction of its
+    /// own (`b.tx()`) committed with the progress, so a large table is
+    /// never one long transaction and an interrupted run resumes after the
+    /// last finished batch. Prints progress. Returns the rows covered.
+    pub async fn batches<F, Fut>(&self, table: &str, key: &str, size: i64, f: F) -> Result<u64>
+    where
+        F: Fn(BatchContext) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let b = Batch {
+            table: table.to_string(),
+            key: key.to_string(),
+            size,
+        };
+        if !ident(table) || !ident(key) || !(1..=1_000_000).contains(&size) {
+            bail!("batches: table and key are plain lowercase names, size 1 to 1000000");
+        }
+        // The migration's own transaction holds the runner's lock while
+        // it runs, so its batches need not (and could not) take it again.
+        run_batches(&self.db, &self.id, &b, self.quiet, false, |from, to, tx| {
+            f(BatchContext {
+                from,
+                to,
+                tx: tx.clone(),
+            })
+        })
+        .await
+    }
+}
+
+/// One batch of [`DataContext::batches`]: rows with `from < key <= to`.
+pub struct BatchContext {
+    pub from: i64,
+    pub to: i64,
+    tx: Arc<tokio::sync::Mutex<Option<Tx>>>,
+}
+
+impl BatchContext {
+    /// This batch's transaction.
+    pub async fn tx(&self) -> tokio::sync::MappedMutexGuard<'_, Tx> {
+        tokio::sync::MutexGuard::map(self.tx.lock().await, |t| {
+            t.as_mut().expect("the batch's transaction is open")
+        })
+    }
+}
+
+/// The batch loop shared by SQL and Rust data migrations.
+async fn run_batches<F, Fut>(
+    db: &Db,
+    id: &str,
+    b: &Batch,
+    quiet: bool,
+    lock: bool,
+    f: F,
+) -> Result<u64>
+where
+    F: Fn(i64, i64, &Arc<tokio::sync::Mutex<Option<Tx>>>) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    // Rough total for the progress line (the planner's estimate: a count
+    // of a large table would be a scan of its own).
+    let total: Option<i64> =
+        crate::query("SELECT reltuples::bigint FROM pg_class WHERE oid = to_regclass($1)")
+            .bind(b.table.as_str())
+            .scalar_opt::<Option<i64>>(db)
+            .await?
+            .flatten()
+            .filter(|n| *n > 0);
+    let upper_sql = format!(
+        "SELECT {k} FROM {t} WHERE {k} > $1 ORDER BY {k} OFFSET $2 LIMIT 1",
+        k = b.key,
+        t = b.table
+    );
+    let last_sql = format!(
+        "SELECT max({k}) FROM {t} WHERE {k} > $1",
+        k = b.key,
+        t = b.table
+    );
+    let count_sql = format!(
+        "SELECT count(*) FROM {t} WHERE {k} > $1 AND {k} <= $2",
+        k = b.key,
+        t = b.table
+    );
+    let mut done_rows: u64 = 0;
+    let mut shown = std::time::Instant::now();
+    loop {
+        let mut tx = db.begin().await?;
+        if lock {
+            sql::LOCK.bind(LOCK_KEY).execute(&mut tx).await?;
+        }
+        if sql::CHECKSUM
+            .bind(id)
+            .scalar_opt::<String>(&mut tx)
+            .await?
+            .is_some()
+        {
+            // Another process finished it meanwhile.
+            return Ok(done_rows);
+        }
+        let (cursor, rows): (i64, i64) = sql::PROGRESS
+            .bind(id)
+            .fetch_optional(&mut tx)
+            .await?
+            .unwrap_or((i64::MIN, 0));
+        done_rows = rows as u64;
+        let upper: Option<i64> = match crate::query(upper_sql.as_str())
+            .bind(cursor)
+            .bind(b.size - 1)
+            .scalar_opt::<i64>(&mut tx)
+            .await?
+        {
+            Some(u) => Some(u),
+            None => {
+                crate::query(last_sql.as_str())
+                    .bind(cursor)
+                    .scalar::<Option<i64>>(&mut tx)
+                    .await?
+            }
+        };
+        let Some(upper) = upper else {
+            return Ok(done_rows);
+        };
+        let n: i64 = crate::query(count_sql.as_str())
+            .bind(cursor)
+            .bind(upper)
+            .scalar(&mut tx)
+            .await?;
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        f(cursor, upper, &slot)
+            .await
+            .with_context(|| format!("migration {id}, rows {cursor} < {} <= {upper}", b.key))?;
+        let mut tx = slot
+            .lock()
+            .await
+            .take()
+            .context("a batch kept its transaction")?;
+        sql::SAVE_PROGRESS
+            .bind(id)
+            .bind(upper)
+            .bind(rows + n)
+            .execute(&mut tx)
+            .await?;
+        tx.commit().await?;
+        done_rows = (rows + n) as u64;
+        if !quiet && shown.elapsed() >= std::time::Duration::from_secs(1) {
+            shown = std::time::Instant::now();
+            match total {
+                Some(t) => eprintln!("{id}: {done_rows} of about {t} rows"),
+                None => eprintln!("{id}: {done_rows} rows"),
+            }
         }
     }
 }
@@ -102,10 +489,10 @@ pub fn site_migrations(site: &Path) -> Result<Vec<Migration>> {
             );
         }
         let sql = std::fs::read_to_string(dir.join(&name))?;
-        out.push(Migration::new(
-            format!("site/{}", name.trim_end_matches(".sql")),
-            sql,
-        ));
+        out.push(
+            Migration::parse(format!("site/{}", name.trim_end_matches(".sql")), &sql)
+                .with_context(|| format!("in {}", dir.join(&name).display()))?,
+        );
     }
     Ok(out)
 }
@@ -115,27 +502,41 @@ pub fn site_migrations(site: &Path) -> Result<Vec<Migration>> {
 pub struct Status {
     pub id: String,
     pub applied: bool,
+    pub kind: Kind,
+    /// It has a down step (`engine migrate rollback` can undo it).
+    pub reversible: bool,
+    pub batched: bool,
+    /// Rows done by a batched migration that has not finished.
+    pub progress: Option<i64>,
 }
 
 /// Which of `migrations` are applied. Errors if an applied one changed.
 pub async fn status(db: &Db, migrations: &[Migration]) -> Result<Vec<Status>> {
     let applied = applied(db).await?;
+    let progress = progress(db).await?;
     migrations
         .iter()
-        .map(|m| match applied.iter().find(|(id, _)| id == &m.id) {
-            Some((_, sum)) if sum != &m.checksum => bail!(
-                "migration {} was changed after it was applied; restore it and add a new \
-                 migration instead",
-                m.id
-            ),
-            Some(_) => Ok(Status {
+        .map(|m| {
+            let applied = match applied.iter().find(|(id, _)| id == &m.id) {
+                Some((_, sum)) if sum != &m.checksum => bail!(
+                    "migration {} was changed after it was applied; restore it and add a new \
+                     migration instead",
+                    m.id
+                ),
+                Some(_) => true,
+                None => false,
+            };
+            Ok(Status {
                 id: m.id.clone(),
-                applied: true,
-            }),
-            None => Ok(Status {
-                id: m.id.clone(),
-                applied: false,
-            }),
+                applied,
+                kind: m.kind,
+                reversible: m.down.is_some(),
+                batched: m.batch.is_some(),
+                progress: progress
+                    .iter()
+                    .find(|(id, _)| id == &m.id)
+                    .map(|(_, rows)| *rows),
+            })
         })
         .collect()
 }
@@ -155,9 +556,15 @@ pub async fn pending(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
 /// Each migration runs in its own transaction, which first takes a lock
 /// (`pg_advisory_xact_lock`) and checks again that the migration is still
 /// pending, so two `engine migrate` processes never apply one twice or
-/// interleave.
+/// interleave. A batched data migration commits each batch with its
+/// progress (under the same lock), then records itself.
 pub async fn apply(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
-    crate::sql::raw(db, BOOTSTRAP).await?;
+    apply_with(db, migrations, false).await
+}
+
+/// [`apply`], printing no progress when `quiet`.
+pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Result<Vec<String>> {
+    bootstrap(db).await?;
     let done = applied(db).await?;
     let mut ran = Vec::new();
     for m in migrations {
@@ -171,6 +578,25 @@ pub async fn apply(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
             }
             continue;
         }
+        if let Some(b) = &m.batch {
+            let up = m.sql.clone();
+            run_batches(db, &m.id, b, quiet, true, |from, to, slot| {
+                let (up, slot) = (up.clone(), slot.clone());
+                async move {
+                    let mut g = slot.lock().await;
+                    let tx = g.as_mut().context("batch transaction")?;
+                    crate::query(up.as_str())
+                        .bind(from)
+                        .bind(to)
+                        .execute(&mut *tx)
+                        .await
+                        .context("running the batch's statement (one statement with $1 and $2)")?;
+                    Ok(())
+                }
+            })
+            .await
+            .with_context(|| format!("applying migration {}", m.id))?;
+        }
         let mut tx = db.begin().await?;
         sql::LOCK.bind(LOCK_KEY).execute(&mut tx).await?;
         let already: Option<String> = sql::CHECKSUM.bind(&m.id).scalar_opt(&mut tx).await?;
@@ -180,27 +606,183 @@ pub async fn apply(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
             }
             continue;
         }
-        crate::sql::raw(&mut tx, &m.sql)
+        if let Some(f) = &m.rust {
+            let slot = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+            f(DataContext {
+                db: db.clone(),
+                id: m.id.clone(),
+                tx: slot.clone(),
+                quiet,
+            })
             .await
             .with_context(|| format!("applying migration {}", m.id))?;
+            tx = slot
+                .lock()
+                .await
+                .take()
+                .context("the migration kept its transaction")?;
+        } else if m.batch.is_none() {
+            crate::sql::raw(&mut tx, &m.sql)
+                .await
+                .with_context(|| format!("applying migration {}", m.id))?;
+        }
+        let down_sql = match &m.down {
+            Some(Step::Sql(s)) => Some(s.as_str()),
+            _ => None,
+        };
         sql::RECORD
             .bind(&m.id)
             .bind(&m.checksum)
+            .bind(m.kind.as_str())
+            .bind(down_sql)
             .execute(&mut tx)
             .await?;
+        sql::CLEAR_PROGRESS.bind(&m.id).execute(&mut tx).await?;
         tx.commit().await?;
         ran.push(m.id.clone());
     }
     Ok(ran)
 }
 
+/// Undo applied migrations, newest first: the last one (`to: None`), or
+/// every one applied after `to` (an id, `site/0003_x`, or a name,
+/// `0003_x`). Each runs its down step and removes its record in one
+/// transaction. Refuses, before changing anything, when one of them has no
+/// down step (the engine's own never do) or `to` is not applied. Returns
+/// the ids undone.
+pub async fn rollback(db: &Db, migrations: &[Migration], to: Option<&str>) -> Result<Vec<String>> {
+    rollback_with(db, migrations, to, false).await
+}
+
+/// [`rollback`], printing nothing when `quiet`.
+pub async fn rollback_with(
+    db: &Db,
+    migrations: &[Migration],
+    to: Option<&str>,
+    quiet: bool,
+) -> Result<Vec<String>> {
+    bootstrap(db).await?;
+    // Applied, newest first (each was applied in a transaction of its
+    // own, stamped with `clock_timestamp()`).
+    let order: Vec<(String, Option<String>)> = sql::APPLIED_NEWEST.q().fetch_all(db).await?;
+    if order.is_empty() {
+        bail!("no migration is applied");
+    }
+    let targets: Vec<(String, Option<String>)> = match to {
+        None => order.into_iter().take(1).collect(),
+        Some(name) => {
+            let matches = |id: &str| id == name || id.rsplit('/').next() == Some(name);
+            let Some(at) = order.iter().position(|(id, _)| matches(id)) else {
+                bail!("`{name}` is not an applied migration (see `engine migrate --status`)");
+            };
+            order.into_iter().take(at).collect()
+        }
+    };
+    if targets.is_empty() {
+        if !quiet {
+            eprintln!(
+                "nothing to roll back: `{}` is the last applied migration",
+                to.unwrap_or("")
+            );
+        }
+        return Ok(Vec::new());
+    }
+    let mut steps = Vec::new();
+    let mut refused = Vec::new();
+    for (id, recorded) in &targets {
+        let known = migrations.iter().find(|m| &m.id == id);
+        match (known.and_then(|m| m.down.clone()), recorded) {
+            (Some(step), _) => steps.push((id.clone(), step)),
+            (None, Some(sql)) if known.is_none() => {
+                steps.push((id.clone(), Step::Sql(sql.clone())))
+            }
+            _ => refused.push(id.clone()),
+        }
+    }
+    if !refused.is_empty() {
+        let engine: Vec<&String> = refused
+            .iter()
+            .filter(|id| !id.starts_with("site/") && !id.starts_with("app/"))
+            .collect();
+        bail!(
+            "cannot roll back {}: no down step{}. Nothing was changed. Write the reverse as a \
+             new migration, or restore a backup",
+            refused.join(", "),
+            if engine.is_empty() {
+                " (add a `-- migrate:down` part to the file, or a down function in the app)"
+            } else {
+                " (the engine's own migrations are never rolled back)"
+            }
+        );
+    }
+    let mut undone = Vec::new();
+    for (id, step) in steps {
+        let mut tx = db.begin().await?;
+        sql::LOCK.bind(LOCK_KEY).execute(&mut tx).await?;
+        if sql::CHECKSUM
+            .bind(&id)
+            .scalar_opt::<String>(&mut tx)
+            .await?
+            .is_none()
+        {
+            continue;
+        }
+        match step {
+            Step::Sql(s) => crate::sql::raw(&mut tx, &s)
+                .await
+                .with_context(|| format!("rolling back migration {id}"))?,
+            Step::Rust(f) => {
+                let slot = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+                f(DataContext {
+                    db: db.clone(),
+                    id: id.clone(),
+                    tx: slot.clone(),
+                    quiet,
+                })
+                .await
+                .with_context(|| format!("rolling back migration {id}"))?;
+                tx = slot
+                    .lock()
+                    .await
+                    .take()
+                    .context("the migration kept its transaction")?;
+            }
+        }
+        sql::UNRECORD.bind(&id).execute(&mut tx).await?;
+        sql::CLEAR_PROGRESS.bind(&id).execute(&mut tx).await?;
+        tx.commit().await?;
+        undone.push(id);
+    }
+    Ok(undone)
+}
+
 /// Arbitrary constant key for `pg_advisory_xact_lock`.
 const LOCK_KEY: i64 = 0x5752_4f55_4748_5401;
+
+/// The history table (and its columns added in 0.9), under the lock so two
+/// first runs cannot both create it.
+async fn bootstrap(db: &Db) -> Result<()> {
+    let mut tx = db.begin().await?;
+    sql::LOCK.bind(LOCK_KEY).execute(&mut tx).await?;
+    crate::sql::raw(&mut tx, BOOTSTRAP).await?;
+    tx.commit().await?;
+    Ok(())
+}
 
 const BOOTSTRAP: &str = "CREATE TABLE IF NOT EXISTS engine_migrations (
     id text PRIMARY KEY,
     checksum text NOT NULL,
-    applied_at timestamptz NOT NULL DEFAULT now()
+    applied_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    kind text NOT NULL DEFAULT 'schema',
+    down text
+);
+ALTER TABLE engine_migrations ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'schema';
+ALTER TABLE engine_migrations ADD COLUMN IF NOT EXISTS down text;
+CREATE TABLE IF NOT EXISTS engine_migration_progress (
+    id text PRIMARY KEY,
+    cursor bigint NOT NULL,
+    rows bigint NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now()
 )";
 
 async fn applied(db: &Db) -> Result<Vec<(String, String)>> {
@@ -211,14 +793,31 @@ async fn applied(db: &Db) -> Result<Vec<(String, String)>> {
     Ok(sql::APPLIED.q().fetch_all(db).await?)
 }
 
+async fn progress(db: &Db) -> Result<Vec<(String, i64)>> {
+    let exists: bool = sql::PROGRESS_EXISTS.q().scalar(db).await?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    Ok(sql::ALL_PROGRESS.q().fetch_all(db).await?)
+}
+
 /// The runner's statements.
 pub mod sql {
     crate::statements! {
         TABLE_EXISTS = "SELECT to_regclass('engine_migrations') IS NOT NULL";
+        PROGRESS_EXISTS = "SELECT to_regclass('engine_migration_progress') IS NOT NULL";
         APPLIED = "SELECT id, checksum FROM engine_migrations ORDER BY id";
+        APPLIED_NEWEST = "SELECT id, down FROM engine_migrations ORDER BY applied_at DESC, id DESC";
         CHECKSUM = "SELECT checksum FROM engine_migrations WHERE id = $1";
-        RECORD = "INSERT INTO engine_migrations (id, checksum) VALUES ($1, $2)";
+        RECORD = "INSERT INTO engine_migrations (id, checksum, kind, down, applied_at)
+            VALUES ($1, $2, $3, $4, clock_timestamp())";
+        UNRECORD = "DELETE FROM engine_migrations WHERE id = $1";
         LOCK = "SELECT pg_advisory_xact_lock($1)";
+        PROGRESS = "SELECT cursor, rows FROM engine_migration_progress WHERE id = $1";
+        ALL_PROGRESS = "SELECT id, rows FROM engine_migration_progress ORDER BY id";
+        SAVE_PROGRESS = "INSERT INTO engine_migration_progress (id, cursor, rows) VALUES ($1, $2, $3)
+            ON CONFLICT (id) DO UPDATE SET cursor = $2, rows = $3, updated_at = now()";
+        CLEAR_PROGRESS = "DELETE FROM engine_migration_progress WHERE id = $1";
     }
 }
 
@@ -254,5 +853,49 @@ mod tests {
         std::fs::remove_file(dir.join("0002_c.sql")).unwrap();
         std::fs::write(dir.join("bad.sql"), "x").unwrap();
         assert!(site_migrations(d.path()).is_err());
+    }
+
+    #[test]
+    fn markers_split_kind_batch_and_down() {
+        let plain = Migration::new("site/0001_a", "CREATE TABLE a (x int);\n");
+        assert_eq!(plain.kind, Kind::Schema);
+        assert!(plain.down.is_none() && plain.batch.is_none());
+        // A down part does not change the checksum of the forward step, so
+        // it can be added to a migration that is already applied.
+        let with_down = Migration::new(
+            "site/0001_a",
+            "CREATE TABLE a (x int);\n-- migrate:down\nDROP TABLE a;\n",
+        );
+        assert_eq!(with_down.checksum, plain.checksum);
+        assert_eq!(with_down.sql, "CREATE TABLE a (x int);\n");
+        assert!(matches!(&with_down.down, Some(Step::Sql(s)) if s.trim() == "DROP TABLE a;"));
+        let data = Migration::new("site/0002_b", "-- migrate:data\nUPDATE a SET x = 1;");
+        assert_eq!(data.kind, Kind::Data);
+        let batched = Migration::parse(
+            "site/0003_c".into(),
+            "-- migrate:batch table=a key=x size=50\nUPDATE a SET x = x WHERE x > $1 AND x <= $2",
+        )
+        .unwrap();
+        assert_eq!(batched.kind, Kind::Data);
+        assert_eq!(
+            batched.batch,
+            Some(Batch {
+                table: "a".into(),
+                key: "x".into(),
+                size: 50
+            })
+        );
+        for bad in [
+            "-- migrate:batch table=A",
+            "-- migrate:batch size=0 table=a",
+            "-- migrate:batch",
+            "-- migrate:dta",
+        ] {
+            assert!(
+                Migration::parse("site/0004_d".into(), bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(batched.name(), "0003_c");
     }
 }

@@ -1,10 +1,10 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Accounts</h1>
-<p><a href="/admin/users/new/">New account</a></p>
+<h1>{{ t("admin-accounts") }}</h1>
+<p><a href="/admin/users/new/">{{ t("admin-new-account") }}</a></p>
 <table tabindex="0">
 <caption>{{ users | length }} account{% if users | length != 1 %}s{% endif %}</caption>
-<thead><tr><th scope="col">Email</th><th scope="col">Name</th>{% if roles_feature %}<th scope="col">Roles</th>{% endif %}<th scope="col">Active</th><th scope="col">Two-factor</th><th scope="col">Last sign-in</th></tr></thead>
+<thead><tr><th scope="col">{{ t("admin-email") }}</th><th scope="col">{{ t("name") }}</th>{% if roles_feature %}<th scope="col">{{ t("admin-roles") }}</th>{% endif %}<th scope="col">{{ t("admin-active") }}</th><th scope="col">{{ t("admin-two-factor") }}</th><th scope="col">{{ t("admin-last-sign-in") }}</th></tr></thead>
 <tbody>
 {% for u in users %}
 <tr>

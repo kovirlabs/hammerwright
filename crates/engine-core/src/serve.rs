@@ -130,9 +130,12 @@ pub fn content_type(path: &Path) -> &'static str {
 }
 
 /// Called with the URL path of a request that found no file. Returns
-/// whether it wrote the file (the server then serves it from disk).
-pub type MissHandler =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+/// whether it wrote the file (the server then serves it from disk), or an
+/// answer of its own (`Err`: "temporarily unavailable" while the
+/// publisher's compartment is degraded).
+pub type MissHandler = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<bool, Response>> + Send>> + Send + Sync,
+>;
 
 /// A GET or HEAD request as the per-request render hook sees it.
 #[derive(Debug, Clone)]
@@ -178,15 +181,32 @@ pub struct ServeConfig {
     /// `[cache.cdn] enabled`: published pages get the surrogate keys and
     /// shared-cache lifetime their markers hold ([`crate::cdn`]).
     pub cdn_markers: bool,
+    /// The control room's levers on every request ([`crate::control`]):
+    /// modes, blocks, the rate limit and the "under attack" check.
+    pub gate: Option<Arc<crate::control::Gate>>,
+    /// Closed-world routing and the fake-crawler check
+    /// ([`crate::defense`]): misses are classified, probes feed the
+    /// reflex list, crawler claims are checked.
+    pub defense: Option<Arc<crate::defense::Defense>>,
+    /// The separate admin origin's black-hole door ([`crate::door`]):
+    /// sorts every request by host before anything else.
+    pub door: Option<Arc<crate::door::Door>>,
+    /// The user-content origin ([`crate::usercontent`]): outside even the
+    /// door, its host reaches only visitors' files.
+    #[cfg(feature = "media")]
+    pub user_content: Option<Arc<crate::usercontent::UserContent>>,
 }
 
 struct AppState {
     root: PathBuf,
     etags: EtagCache,
+    /// The redirects written into the output folder ([`crate::redirects`]).
+    redirects: Arc<crate::redirects::Table>,
     live_reload: Option<watch::Receiver<u64>>,
     on_miss: Option<MissHandler>,
     on_request: Option<RequestHandler>,
     cdn_markers: bool,
+    defense: Option<Arc<crate::defense::Defense>>,
 }
 
 /// The live-reload client: long-polls `/_engine/reload` and reloads the page
@@ -198,15 +218,38 @@ catch(e){await new Promise(r=>setTimeout(r,1000))}}</script>";
 
 pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
     let root = cfg.root.canonicalize()?;
+    let gate = cfg.gate.clone();
+    let redirects = Arc::new(crate::redirects::Table::new(&root));
+    if let Some(g) = &gate {
+        // Published files alone, for the files-only mode: no feature, no
+        // render on a miss, no request page.
+        g.set_files(
+            Router::new()
+                .fallback(handle)
+                .with_state(Arc::new(AppState {
+                    root: root.clone(),
+                    etags: EtagCache::new(),
+                    redirects: redirects.clone(),
+                    live_reload: None,
+                    on_miss: None,
+                    on_request: None,
+                    cdn_markers: cfg.cdn_markers,
+                    defense: cfg.defense.clone(),
+                })),
+        );
+    }
     let state = Arc::new(AppState {
         root,
         etags: EtagCache::new(),
+        redirects,
         live_reload: cfg.live_reload,
         on_miss: cfg.on_miss,
         on_request: cfg.on_request,
         cdn_markers: cfg.cdn_markers,
+        defense: cfg.defense.clone(),
     });
     let files = Router::new().fallback(handle).with_state(state);
+    let refuse = files.clone();
     let app = match cfg.app {
         Some(app) => app.fallback_service(files),
         None => files,
@@ -215,13 +258,47 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
         Some(outer) => outer(app),
         None => app,
     };
+    let app = app.layer(axum::middleware::from_fn(cache_safety));
+    // The client's address (for every rate limit behind this layer) and
+    // crawler claims, inside the gate: a request the gate refuses (a
+    // block, the rate limit) is not looked up.
+    let app = match cfg.defense {
+        Some(d) => app.layer(axum::middleware::from_fn_with_state(
+            d,
+            crate::defense::client_layer,
+        )),
+        None => app,
+    };
+    let app = match gate {
+        Some(g) => app.layer(axum::middleware::from_fn_with_state(
+            g,
+            crate::control::layer,
+        )),
+        None => app,
+    };
     // Every request counts, so the allocator is tidied only when idle.
-    Ok(app
-        .layer(axum::middleware::from_fn(cache_safety))
-        .layer(axum::middleware::map_request(|req: Request| async move {
-            crate::memory::note_request();
-            req
-        })))
+    let app = app.layer(axum::middleware::map_request(|req: Request| async move {
+        crate::memory::note_request();
+        req
+    }));
+    // The door is outermost: a request it swallows meets nothing else, so
+    // the black hole reads the same whatever the name.
+    let app = match cfg.door {
+        Some(d) => app.layer(axum::middleware::from_fn_with_state(
+            (d, refuse),
+            crate::door::layer,
+        )),
+        None => app,
+    };
+    #[cfg(feature = "media")]
+    let app = match cfg.user_content {
+        Some(uc) => app.layer(axum::middleware::from_fn_with_state(
+            uc,
+            crate::usercontent::layer,
+        )),
+        None => app,
+    };
+    Ok(app)
 }
 
 /// `Cache-Control: private, no-store` for every response that is personal
@@ -685,6 +762,12 @@ fn take_fd3() -> anyhow::Result<Option<std::net::TcpListener>> {
 
 async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
+        // A probe by any method marks the client (`POST /xmlrpc.php`).
+        if let Some(d) = &st.defense
+            && d.impossible(req.uri().path()).is_some()
+        {
+            d.miss(&req);
+        }
         return (
             StatusCode::METHOD_NOT_ALLOWED,
             [(header::ALLOW, "GET, HEAD")],
@@ -713,11 +796,30 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
     }
 
     let mut resolved = resolve(&st.root, &path);
+    // A path with no file: the redirects first (memory only, no
+    // database), then a page rendered on the miss.
+    if resolved == Resolved::NotFound
+        && let Some(found) = st.redirects.lookup(&path)
+    {
+        return redirect_response(&st, req.headers(), &found, req.uri().query()).await;
+    }
+    // A probe for software the site doesn't run: refused before any
+    // render on the miss, and the client marked (the closed world).
+    if resolved == Resolved::NotFound
+        && let Some(d) = &st.defense
+        && d.impossible(&path).is_some()
+    {
+        d.miss(&req);
+        return not_found(&st, req.headers()).await;
+    }
     if resolved == Resolved::NotFound
         && let Some(on_miss) = &st.on_miss
-        && on_miss(path.clone()).await
     {
-        resolved = resolve(&st.root, &path);
+        match on_miss(path.clone()).await {
+            Ok(true) => resolved = resolve(&st.root, &path),
+            Ok(false) => {}
+            Err(answer) => return answer,
+        }
     }
     match resolved {
         Resolved::File(f) if crate::precompress::is_sidecar(&f) => {
@@ -735,9 +837,65 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
                 Err(_) => StatusCode::BAD_REQUEST.into_response(),
             }
         }
-        Resolved::NotFound => not_found(&st, req.headers()).await,
+        Resolved::NotFound => {
+            if let Some(d) = &st.defense {
+                d.miss(&req);
+            }
+            not_found(&st, req.headers()).await
+        }
+        // A hidden path that is a probe (`/.env`, `/.git/config`) marks the
+        // client and gets the same 404 as any other miss: a refusal that
+        // reads differently would tell the scanner what is there.
+        Resolved::Forbidden
+            if st
+                .defense
+                .as_ref()
+                .is_some_and(|d| d.impossible(&path).is_some()) =>
+        {
+            if let Some(d) = &st.defense {
+                d.miss(&req);
+            }
+            not_found(&st, req.headers()).await
+        }
         Resolved::Forbidden => (StatusCode::FORBIDDEN, "Forbidden\n").into_response(),
     }
+}
+
+/// A redirect of the redirects manager: `301`/`302` with `Location` (the
+/// request's query kept when the target has none), or `410 Gone` with the
+/// site's 404 page. A permanent one may be kept by browsers for an hour,
+/// so an editor's correction reaches them the same day.
+async fn redirect_response(
+    st: &AppState,
+    headers: &HeaderMap,
+    found: &crate::redirects::Found,
+    query: Option<&str>,
+) -> Response {
+    if found.status == 410 {
+        let page = st.root.join("404.html");
+        return if page.is_file() {
+            file_response(st, headers, &page, StatusCode::GONE).await
+        } else {
+            (StatusCode::GONE, "Gone\n").into_response()
+        };
+    }
+    let to = crate::redirects::location(&found.to, query);
+    let Ok(location) = HeaderValue::from_str(&to) else {
+        return not_found(st, headers).await;
+    };
+    let (status, cache) = if found.status == 301 {
+        (StatusCode::MOVED_PERMANENTLY, "public, max-age=3600")
+    } else {
+        (StatusCode::FOUND, "no-cache")
+    };
+    (
+        status,
+        [
+            (header::LOCATION, location),
+            (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+        ],
+    )
+        .into_response()
 }
 
 async fn not_found(st: &AppState, headers: &HeaderMap) -> Response {
@@ -1266,11 +1424,11 @@ mod tests {
             let root = write_root.clone();
             Box::pin(async move {
                 if path != "/late/" {
-                    return false;
+                    return Ok(false);
                 }
                 std::fs::create_dir_all(root.join("late")).unwrap();
                 std::fs::write(root.join("late/index.html"), "rendered late").unwrap();
-                true
+                Ok(true)
             })
         });
         let app = router(ServeConfig {
@@ -1288,6 +1446,81 @@ mod tests {
         assert!(late.starts_with("HTTP/1.1 200"), "{late}");
         assert!(late.ends_with("rendered late"), "{late}");
         assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_gets_the_plain_404_and_marks_the_client_without_a_render() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tower::ServiceExt as _;
+        let (d, root) = fixture();
+        let reflex = d.path().join("reflex");
+        std::fs::create_dir_all(&reflex).unwrap();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let r = renders.clone();
+        let on_miss: MissHandler = Arc::new(move |_path: String| {
+            r.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(false) })
+        });
+        let defense = crate::defense::Defense::new(
+            &crate::defense::Config {
+                verify_crawlers: false,
+                ..Default::default()
+            },
+            &root,
+            Some(reflex.clone()),
+        );
+        let app = router(ServeConfig {
+            root,
+            on_miss: Some(on_miss),
+            defense: Some(defense.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let get = |path: &str, method: Method| {
+            let mut req = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(
+                "198.51.100.20:5000"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap(),
+            ));
+            app.clone().oneshot(req)
+        };
+        let typo = get("/docs/nope/", Method::GET).await.unwrap();
+        assert_eq!(typo.status(), StatusCode::NOT_FOUND);
+        assert_eq!(renders.load(Ordering::Relaxed), 1);
+        assert!(!reflex.join("198.51.100.20").exists());
+        let probe = get("/wp-login.php", Method::GET).await.unwrap();
+        assert_eq!(probe.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(probe.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        // The site's own 404 page, as for any other miss.
+        assert_eq!(&body[..], b"<p>missing</p>");
+        assert_eq!(renders.load(Ordering::Relaxed), 1, "no render for a probe");
+        assert!(reflex.join("198.51.100.20").is_file());
+        let post = get("/xmlrpc.php", Method::POST).await.unwrap();
+        assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+        // Published files are still served to a marked client.
+        let home = get("/", Method::GET).await.unwrap();
+        assert_eq!(home.status(), StatusCode::OK);
+        // Hidden paths that are probes look like any other miss (not the
+        // 403 of a hidden file) and count as probes; other hidden paths
+        // are still refused as before.
+        for p in ["/.env", "/.git/config"] {
+            let r = get(p, Method::GET).await.unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{p}");
+            let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            assert_eq!(&body[..], b"<p>missing</p>", "{p}");
+        }
+        assert_eq!(renders.load(Ordering::Relaxed), 1, "no render for a probe");
+        let hidden = get("/.engine-manifest.json", Method::GET).await.unwrap();
+        assert_eq!(hidden.status(), StatusCode::FORBIDDEN);
+        let c = defense.counts();
+        assert_eq!((c.typos, c.probes, c.bans), (1, 4, 1));
     }
 
     #[tokio::test(flavor = "multi_thread")]

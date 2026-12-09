@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/engine-core",
     "crates/engine-db",
+    "crates/engine-lifecycle",
     "crates/engine-content",
     "crates/engine-publish",
     "crates/engine-auth",
@@ -17,6 +18,7 @@ members = [
     "crates/engine-payments",
     "crates/engine-realtime",
     "crates/engine-cdn",
+    "crates/engine-webhooks",
     "crates/engine-cli",
     # The App crate example: a site as its own Rust crate. A member so
     # `--workspace` checks, lints and tests it; not a default member, so a
@@ -28,29 +30,31 @@ members = [
 default-members = ["crates/engine-core", "crates/engine-cli"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.0.9-alpha"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-or-later"
 rust-version = "1.94"
 repository = "https://github.com/kovirlabs/hammerwright"
 
 [workspace.dependencies]
-engine-core = { path = "crates/engine-core", version = "0.7.0", default-features = false }
-engine-db = { path = "crates/engine-db", version = "0.7.0", default-features = false }
-engine-content = { path = "crates/engine-content", version = "0.7.0", default-features = false }
-engine-publish = { path = "crates/engine-publish", version = "0.7.0", default-features = false }
-engine-auth = { path = "crates/engine-auth", version = "0.7.0", default-features = false }
-engine-admin = { path = "crates/engine-admin", version = "0.7.0", default-features = false }
-engine-jobs = { path = "crates/engine-jobs", version = "0.7.0", default-features = false }
-engine-mail = { path = "crates/engine-mail", version = "0.7.0", default-features = false }
-engine-forms = { path = "crates/engine-forms", version = "0.7.0", default-features = false }
-engine-media = { path = "crates/engine-media", version = "0.7.0", default-features = false }
-engine-search = { path = "crates/engine-search", version = "0.7.0", default-features = false }
-engine-api = { path = "crates/engine-api", version = "0.7.0", default-features = false }
-engine-s3 = { path = "crates/engine-s3", version = "0.7.0", default-features = false }
-engine-payments = { path = "crates/engine-payments", version = "0.7.0", default-features = false }
-engine-realtime = { path = "crates/engine-realtime", version = "0.7.0", default-features = false }
-engine-cdn = { path = "crates/engine-cdn", version = "0.7.0", default-features = false }
+engine-core = { path = "crates/engine-core", version = "0.0.9-alpha", default-features = false }
+engine-db = { path = "crates/engine-db", version = "0.0.9-alpha", default-features = false }
+engine-lifecycle = { path = "crates/engine-lifecycle", version = "0.0.9-alpha", default-features = false }
+engine-content = { path = "crates/engine-content", version = "0.0.9-alpha", default-features = false }
+engine-publish = { path = "crates/engine-publish", version = "0.0.9-alpha", default-features = false }
+engine-auth = { path = "crates/engine-auth", version = "0.0.9-alpha", default-features = false }
+engine-admin = { path = "crates/engine-admin", version = "0.0.9-alpha", default-features = false }
+engine-jobs = { path = "crates/engine-jobs", version = "0.0.9-alpha", default-features = false }
+engine-mail = { path = "crates/engine-mail", version = "0.0.9-alpha", default-features = false }
+engine-forms = { path = "crates/engine-forms", version = "0.0.9-alpha", default-features = false }
+engine-media = { path = "crates/engine-media", version = "0.0.9-alpha", default-features = false }
+engine-search = { path = "crates/engine-search", version = "0.0.9-alpha", default-features = false }
+engine-api = { path = "crates/engine-api", version = "0.0.9-alpha", default-features = false }
+engine-s3 = { path = "crates/engine-s3", version = "0.0.9-alpha", default-features = false }
+engine-payments = { path = "crates/engine-payments", version = "0.0.9-alpha", default-features = false }
+engine-realtime = { path = "crates/engine-realtime", version = "0.0.9-alpha", default-features = false }
+engine-cdn = { path = "crates/engine-cdn", version = "0.0.9-alpha", default-features = false }
+engine-webhooks = { path = "crates/engine-webhooks", version = "0.0.9-alpha", default-features = false }
 ammonia = "4"
 sha2 = "0.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "derive", "json"] }
@@ -109,4 +113,11 @@ opt-level = 3
 [profile.dev.package.pxfm]
 opt-level = 3
 [profile.dev.package.engine-media]
+opt-level = 3
+# Password hashing (Argon2id, 19 MiB, two passes) likewise: unoptimised, one
+# sign-in took seconds, longer than the sign-in compartment's deadline on a
+# busy machine (DECISIONS.md, "Compartments: the core").
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
 opt-level = 3

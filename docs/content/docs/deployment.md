@@ -164,6 +164,60 @@ and form rate limits see the client's address, and `ENGINE_PUBLIC_URL` (or
 an SMTP server, password-reset links are written to the engine's log; treat
 the log as secret.
 
+## A separate admin origin
+
+The admin can live on a name of its own, with its own cookies, and the
+public origin then refuses every `/admin` path with the site's ordinary
+404. This is the recommended set-up, and the default in the Ingotyard
+hosting templates; leaving `admin_url` unset keeps the admin on the public
+origin.
+
+```toml
+[auth]
+admin_url = "https://k7q2-desk.example.org"   # a non-obvious name
+door = true                                    # the default
+```
+
+The admin's host must be the public host or a name under it (passkeys are
+bound to the public host and work on both). Cookies are host-only
+(`__Host-`), so a session on one origin never reaches the other.
+
+**The black-hole door.** With `door = true` (it needs the site key,
+`ENGINE_SECRET_KEY`), the admin origin answers only devices that hold a
+door cookie. Anything else (no cookie, a forged or revoked one) gets the
+same answer as a host name the engine does not serve: `421`, no body, the
+same headers, through the same code path, with no database work. A wrong
+cookie or enrolment link puts the client on the closed world's reflex list
+(probe class `door`). A passkey is still needed behind the door. Devices
+are enrolled by a one-time link:
+
+* the first administrator's setup link (`engine user create`,
+  `engine user setup-link`) enrols the browser that opens it;
+* `engine door enrol --site .` prints a break-glass link in the host shell;
+* `engine door list` and `engine door revoke <id>` manage devices (other
+  engine processes see a revocation within a minute).
+
+For the door to be indistinguishable from nothing, the front door must send
+the admin's name, and every other name under the wildcard, to the engine
+with nothing in between: no file serving, and a wildcard certificate
+(DNS-01) with wildcard DNS so Certificate Transparency and DNS don't list
+the admin's name.
+
+```text
+example.org {
+	import hammerwright_site
+}
+*.example.org {
+	tls {
+		dns <provider> {env.DNS_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:4400
+}
+```
+
+Never rotate the admin's name to hide it: moving the door is not a defence
+the engine relies on.
+
 ## An app behind Caddy
 
 An `app` site is the same picture: Caddy serves the files `engine build` and
@@ -327,9 +381,53 @@ server. See [publishing to a bucket](/docs/buckets/#dynamic-routes-behind-the-cd
 
 A `cms` site made with `engine new` has its own `compose.yml` (PostgreSQL
 in Docker, on `127.0.0.1`). On a host with several sites, run one
-PostgreSQL server for all of them, a database per site, and give each site
+PostgreSQL server for all of them, a database per site with
+[two logins](/docs/databases/#two-logins-owner-and-request-role), and give each site
 its `ENGINE_DATABASE_URL`; back up with `pg_dump` plus the media folder. See
 [databases](/docs/databases/).
+
+## Many sites on one host
+
+One install of the engine serves many client sites: one engine process
+per site (`hammerwright-site@<site>.service`, from `deploy/systemd/`), one
+PostgreSQL server with a database per site. Each site is kept apart from
+the others at every layer:
+
+| What | How it is kept apart |
+| --- | --- |
+| Process and memory | an engine per site: its own page cache, rate limits, flags, credentials and compartments; a crash or a stuck feature stays in that site |
+| Unix user | `hammerwright-<site>` (`useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog`), owning `/srv/hammerwright/<site>`; other users' processes are hidden (`ProtectProc=invisible`), so one site can't read another's environment |
+| Files | the unit shows the site only its own folder (`TemporaryFileSystem=/srv/hammerwright:ro` plus `BindPaths=/srv/hammerwright/%i`); the control socket and form spool are in that folder |
+| Database | a database per site with two logins, `<site>_owner` for migrations and `<site>_app` for requests (rows only); `CONNECT` is revoked from `PUBLIC`, so no site's login can open another site's database (see [databases](/docs/databases/#two-logins-owner-and-request-role)) |
+| Secrets | `/etc/hammerwright/sites/<site>.env`, root's, mode 0600, read by systemd before it switches user and hidden from every engine (`InaccessiblePaths`); a different `ENGINE_SECRET_KEY` per site, which seals that site's [credentials](/docs/operations/#credentials) and TOTP secrets in its own database |
+| Media and pages in a bucket | a bucket (or `prefix`) and an access key per site, in that site's credentials |
+| CDN | a `key_prefix` per site when sites share a zone |
+
+Two checks keep this honest (D012): `engine-cli`'s `containment` test runs
+two sites side by side and shows that every credential one issues (session
+and admin-door cookies, API tokens, setup and emailed sign-in links and
+codes, passkeys, upload links, payment-webhook signatures) is refused by the
+other, and `scripts/check-containment.sh` (root; host CI) shows one site's
+user can't read the other's secrets, folder, media, control socket,
+process environment or database. The `engine control` commands answer
+"permission denied" for another site's socket.
+
+Set up a site:
+
+```sh
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog
+install -d -o hammerwright-blog -g hammerwright-blog -m 0750 /srv/hammerwright/blog
+engine migrate roles --name blog | sudo -u postgres psql -v ON_ERROR_STOP=1
+# set the two passwords, then:
+install -m 0600 /dev/null /etc/hammerwright/sites/blog.env        # ENGINE_DATABASE_URL (blog_app), ENGINE_SECRET_KEY, ...
+install -m 0600 /dev/null /etc/hammerwright/sites/blog.owner.env  # ENGINE_DATABASE_OWNER_URL (blog_owner)
+systemctl start hammerwright-migrate@blog.service
+systemctl enable --now hammerwright-site@blog.socket
+```
+
+At every upgrade, run `hammerwright-migrate@<site>.service` before the
+sites start again. Give each site's socket its own port (a drop-in for
+`hammerwright-site@<site>.socket`) and Caddy a block per site name.
 
 ## Start on demand
 

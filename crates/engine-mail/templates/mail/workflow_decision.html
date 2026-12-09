@@ -1,12 +1,12 @@
 {% extends "mail/base.html" %}
 {% block content %}
-<h1 style="font-size:20px">{% if approved %}Published{% else %}Changes requested{% endif %}</h1>
-<p>Hello{% if to_name %} {{ to_name }}{% endif %},</p>
+<h1 style="font-size:20px">{% if approved %}{{ t("mail-decision-published") }}{% else %}{{ t("mail-decision-changes") }}{% endif %}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
 {% if approved %}
-<p>{{ decided_by }} approved and published the {{ type_label | lower }} <strong>{{ item_title }}</strong>.</p>
+<p>{{ t("mail-decision-approved-text", who=decided_by, kind=type_label | lower, title=('<strong>' ~ (item_title | e) ~ '</strong>') | safe) }}</p>
 {% else %}
-<p>{{ decided_by }} sent the {{ type_label | lower }} <strong>{{ item_title }}</strong> back for changes.</p>
+<p>{{ t("mail-decision-back-text", who=decided_by, kind=type_label | lower, title=('<strong>' ~ (item_title | e) ~ '</strong>') | safe) }}</p>
 {% endif %}
 {% if note %}<blockquote style="margin:0;padding-left:12px;border-left:3px solid #d6d3d1">{{ note }}</blockquote>{% endif %}
-<p><a href="{{ edit_url }}">Open it in the admin</a></p>
+<p><a href="{{ edit_url }}">{{ t("mail-open-in-admin") }}</a></p>
 {% endblock %}

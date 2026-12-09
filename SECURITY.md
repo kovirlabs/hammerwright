@@ -21,9 +21,13 @@ security fixes.
 **Please do not report security problems in public issues, pull requests,
 chat rooms or the Fediverse.**
 
-Send a private report by email to:
+Report it privately through GitHub's private vulnerability reporting:
 
-    <SECURITY CONTACT ADDRESS — OWNER TO FILL IN>
+    https://github.com/kovirlabs/hammerwright/security/advisories/new
+
+(or the **Report a vulnerability** button on the repository's **Security**
+tab). Only the maintainers see the report, and the fix can be prepared in
+a private fork attached to it.
 
 Include as much as you can:
 
@@ -35,8 +39,9 @@ Include as much as you can:
 - steps to reproduce, ideally a minimal site folder or a request sequence;
 - whether you would like to be credited, and under which name.
 
-If you prefer encrypted email, ask for a key in a first message without
-details.
+If you cannot use GitHub, open a public issue that says only that you have
+a security report and need another way to send it, with no details; a
+maintainer will answer with one.
 
 ## What happens next
 
@@ -53,6 +58,32 @@ details.
 Hammerwright is a small project led by one maintainer (see
 [GOVERNANCE.md](GOVERNANCE.md)); these are targets, not a paid service
 level.
+
+## Safe harbour
+
+We will not take legal action against, or ask a host or law enforcement to
+act against, anyone who researches and reports a vulnerability in good
+faith under this policy. Good faith means that you:
+
+- test only against your own installation, a site you are allowed to test,
+  or a local build; never against sites run by other people without their
+  permission;
+- do not read, change or keep other people's data beyond the least needed
+  to show the problem, and delete what you saw once it is reported;
+- do not degrade a service (no denial of service, spam or social
+  engineering of people);
+- give us a reasonable time to fix the problem before you publish it, as
+  described above.
+
+If you followed this policy and someone else makes a complaint about your
+research, we will say publicly that your work was authorised by this
+policy. If in doubt whether something is allowed, ask first through the
+private reporting form.
+
+This policy covers the Hammerwright project. Each site built with
+Hammerwright is run by its own operator: its `/.well-known/security.txt`
+names that operator's contact and policy, and testing a live site needs the
+operator's permission.
 
 ## Scope
 

@@ -84,6 +84,62 @@ async fn serve(
     resp
 }
 
+/// `GET /_engine/uc/<id>/<file>?e=..&s=..` on the user-content origin:
+/// a visitor's (private) file, cleared from quarantine, by a link the
+/// admin signed for it. Always a download.
+async fn user_content(
+    State(store): State<MediaStore>,
+    Path((id, file)): Path<(i64, String)>,
+    uri: axum::http::Uri,
+) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
+    let Some((_, key)) = store.user_content() else {
+        return not_found();
+    };
+    let now = engine_db::Timestamp::now().unix();
+    if !engine_core::usercontent::verify(key, id, uri.query().unwrap_or(""), now) {
+        return not_found();
+    }
+    let m = match store.get(id).await {
+        Ok(Some(m)) if m.private && m.quarantine.is_none() && m.file_name() == file => m,
+        _ => return not_found(),
+    };
+    let Some(kind) = m.kind() else {
+        return not_found();
+    };
+    let Ok(bytes) = store.read(&m).await else {
+        return not_found();
+    };
+    let mut resp = bytes.into_response();
+    let h = resp.headers_mut();
+    for (k, v) in safe_headers(kind) {
+        h.insert(k, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{}\"", m.file_name())) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    resp
+}
+
+/// What the user-content origin serves ([`engine_core::usercontent`]).
+pub fn user_content_router(store: MediaStore) -> Router {
+    Router::new()
+        .route("/_engine/uc/{id}/{file}", get(user_content))
+        .with_state(store)
+}
+
 /// The public `/media/` route.
 pub fn router(store: MediaStore) -> Router {
     Router::new()

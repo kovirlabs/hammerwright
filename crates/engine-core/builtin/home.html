@@ -5,7 +5,7 @@
 {% block main %}
 {{ page.content }}
 {% if page.extra.list_section %}
-<h2>Latest</h2>
+<h2>{{ t("home-latest") }}</h2>
 {{ component("page_list", pages=section_pages(page.extra.list_section, limit=page.extra.list_limit or 3), level=3) }}
 {% endif %}
 {% endblock %}

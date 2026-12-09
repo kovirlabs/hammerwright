@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 engine-core = { workspace = true, features = ["content"] }
 engine-db.workspace = true
+engine-lifecycle.workspace = true
 ammonia.workspace = true
 include_dir.workspace = true
 anyhow.workspace = true

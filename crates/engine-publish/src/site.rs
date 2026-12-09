@@ -78,6 +78,11 @@ impl CmsSite {
         time("tag index", || {
             self.rt.block_on(index_build(&index, &report, cursor))
         })?;
+        // The build replaced the output folder: its redirect file too. A
+        // failure is reported; the build and its pages stand.
+        if let Err(e) = self.write_redirects(&report.output) {
+            eprintln!("warning: writing {}: {e:#}", engine_core::redirects::FILE);
+        }
         Ok(report)
     }
 
@@ -110,12 +115,25 @@ impl CmsSite {
     /// A publisher writing to `target`. Blocks; call off the runtime.
     pub fn publisher_with(&self, target: Box<dyn PublishTarget>) -> Result<Publisher> {
         let renderer = Renderer::load(&self.dir, false, Some(self.extension()))?;
-        Ok(Publisher::new(
+        let p = Publisher::new(
             renderer,
             self.content.clone(),
             self.index(),
             target,
             self.rt.clone(),
-        ))
+        );
+        p.set_local_output(builder::output_dir(
+            &self.dir,
+            &self.cfg,
+            &BuildOptions::default(),
+        ));
+        Ok(p)
+    }
+
+    /// Write the redirect file into the output folder `output` (after a
+    /// build, which replaces the folder). Blocks; call off the runtime.
+    pub fn write_redirects(&self, output: &Path) -> Result<bool> {
+        let r = engine_content::redirects::Redirects::new(self.db.clone());
+        self.rt.block_on(r.write_file(output))
     }
 }

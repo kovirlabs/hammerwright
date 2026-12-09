@@ -1,20 +1,20 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Jobs</h1>
-{% if notice == "job-retried" %}<p role="status"><strong>Queued again with a fresh set of attempts.</strong></p>{% endif %}
-{% if notice == "job-deleted" %}<p role="status"><strong>Job deleted.</strong></p>{% endif %}
-<p>Background work: email, and the engine's own housekeeping. Jobs that fail are tried again with growing waits; after their last attempt they are <em>dead</em> and wait here for you.</p>
-<nav aria-label="Status">
+<h1>{{ t("admin-jobs") }}</h1>
+{% if notice == "job-retried" %}<p role="status"><strong>{{ t("admin-queued-again-with-a-fresh-set-of") }}</strong></p>{% endif %}
+{% if notice == "job-deleted" %}<p role="status"><strong>{{ t("admin-job-deleted") }}</strong></p>{% endif %}
+<p>{{ t("admin-background-work-email-and-the-engine") }} <em>{{ t("admin-dead") }}</em> {{ t("admin-and-wait-here-for-you") }}</p>
+<nav aria-label="{{ t('status') }}">
 <ul>
-{% for t in tabs %}
-<li><a href="/admin/jobs/?status={{ t.status }}"{% if status == t.status %} aria-current="page"{% endif %}>{{ t.status | capitalize }} ({{ t.n }})</a></li>
+{% for ty in tabs %}
+<li><a href="/admin/jobs/?status={{ ty.status }}"{% if status == ty.status %} aria-current="page"{% endif %}>{{ ty.status | capitalize }} ({{ ty.n }})</a></li>
 {% endfor %}
-<li><a href="/admin/jobs/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>All</a></li>
+<li><a href="/admin/jobs/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
 </ul>
 </nav>
 <table tabindex="0">
 <caption>{{ pager.total }} {% if status != "all" %}{{ status }} {% endif %}job{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Last error</th><th scope="col">Actions</th></tr></thead>
+<thead><tr><th scope="col">{{ t("admin-job") }}</th><th scope="col">{{ t("admin-kind") }}</th><th scope="col">{{ t("status") }}</th><th scope="col">{{ t("admin-attempts") }}</th><th scope="col">{{ t("admin-last-error") }}</th><th scope="col">{{ t("admin-actions") }}</th></tr></thead>
 <tbody>
 {% for j in jobs %}
 <tr>
@@ -38,10 +38,10 @@
 </tbody>
 </table>
 {% if pager.pages > 1 %}
-<nav aria-label="Pages">
+<nav aria-label="{{ t('admin-pages') }}">
 <ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}

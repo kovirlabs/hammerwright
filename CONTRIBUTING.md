@@ -72,6 +72,8 @@ scripts/check-memory.sh         # idle memory of the cms preset under its budget
 scripts/check-speed.sh          # requests a second above their floors (Docker)
 scripts/check-app-acceptance.sh # v0.8 acceptance: a generated app tested and served on PostgreSQL (Docker)
 cargo deny check && cargo audit # licences, advisories, sources
+python3 scripts/check-manifest.py # hammerwright.manifest.toml matches Cargo.toml and the editor
+scripts/check-dco.sh origin/main HEAD # every commit signed off (DCO)
 ```
 
 Doctests run from the temporary folder: where `/tmp` is mounted `noexec`
@@ -204,13 +206,30 @@ plain, concise British English, like the existing pages; no emojis.
 
 ## Licensing of contributions
 
-Hammerwright is dual-licensed under MIT or Apache-2.0. Unless you say otherwise,
-any contribution you submit for inclusion is licensed under the same terms,
-MIT OR Apache-2.0, without additional terms or conditions (inbound =
-outbound, as in section 5 of the Apache licence). There is no contributor
-licence agreement and no sign-off (DCO) requirement; by opening a pull
-request you confirm that you have the right to submit the work under these
-terms.
+The engine is licensed under `AGPL-3.0-or-later` with the extension
+exception in `LICENSE-EXCEPTION.md` (a draft, pending legal review); the
+editor's sources, the themes and the examples are MIT OR Apache-2.0 (see
+`hammerwright.manifest.toml`). A contribution is licensed under the licence
+of the part it changes (inbound = outbound), without additional terms or
+conditions, and you agree that the engine's extension exception applies to
+it.
+
+There is no contributor licence agreement. Every commit in a pull request
+from a fork must carry a sign-off under the
+[Developer Certificate of Origin 1.1](https://developercertificate.org/):
+a last line
+
+    Signed-off-by: Your Name <you@example.org>
+
+matching the commit's author, which `git commit -s` adds. By signing off you
+certify that you wrote the change or otherwise have the right to submit it
+under the project's licence. The `dco` job in CI checks this; to fix a
+missing sign-off, run `git rebase --signoff main` and force-push your branch.
+
+Branches of this repository itself (the maintainer's and the automated
+factory's) are not checked. The factory never adds a `Signed-off-by` line, in
+anyone's name: a sign-off is a person's certification. For factory work the
+maintainer's review and merge is that certification.
 
 ## Conduct
 

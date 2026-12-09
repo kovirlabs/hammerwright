@@ -54,6 +54,9 @@ pub struct TestDb {
     pub db: Db,
     admin_url: String,
     name: String,
+    /// The request role [`TestDb::request_role`] made, dropped with the
+    /// database.
+    app_role: Option<String>,
     _permit: SemaphorePermit<'static>,
 }
 
@@ -108,8 +111,40 @@ impl TestDb {
             db,
             admin_url,
             name,
+            app_role: None,
             _permit: permit,
         })
+    }
+
+    /// A pool connected as a request role of this database, like a site's
+    /// `<site>_app` (`crate::roles`): rows only, `NOSUPERUSER
+    /// NOBYPASSRLS`, so row-level security filters it (the test URL's login
+    /// usually is a superuser, which it never filters). Grants cover the
+    /// tables there now and those `self.db` makes later.
+    pub async fn request_role(&mut self) -> Result<Db> {
+        let role = format!("{}_app", self.name);
+        let password = format!("pw-{}", self.name);
+        let admin = Db::connect(&small(self.admin_url.clone(), 1)).await?;
+        exec(
+            &admin,
+            &format!(
+                "CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB \
+                 NOCREATEROLE NOBYPASSRLS"
+            ),
+        )
+        .await?;
+        admin.close().await;
+        self.app_role = Some(role.clone());
+        for st in crate::roles::grant_statements(&role)? {
+            exec(&self.db, &st).await?;
+        }
+        let (scheme, rest) = self
+            .url
+            .split_once("://")
+            .unwrap_or(("postgres", &self.url));
+        let host = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
+        let url = format!("{scheme}://{role}:{password}@{host}");
+        Db::connect(&small(url, POOL_SIZE)).await
     }
 
     /// Drop the database.
@@ -121,6 +156,9 @@ impl TestDb {
                 &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
             )
             .await;
+            if let Some(r) = &self.app_role {
+                let _ = exec(&admin, &format!("DROP ROLE IF EXISTS {r}")).await;
+            }
             admin.close().await;
         }
     }
@@ -136,6 +174,7 @@ impl TestDb {
             db,
             admin_url,
             name,
+            app_role,
             _permit,
             ..
         } = self;
@@ -152,6 +191,9 @@ impl TestDb {
                     &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
                 )
                 .await;
+                if let Some(r) = app_role {
+                    let _ = exec(&admin, &format!("DROP ROLE IF EXISTS {r}")).await;
+                }
                 admin.close().await;
                 Some(())
             })
@@ -242,6 +284,160 @@ mod tests {
             crate::migrate::pending(&t.db, &[bad]).await.unwrap(),
             ["site/0003_bad"]
         );
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn data_migrations_batches_and_rollback() {
+        use crate::migrate::{self, Migration, Step};
+        let Some(t) = TestDb::create("data_migrations_batches_and_rollback").await else {
+            return;
+        };
+        let schema = Migration::new(
+            "site/0001_things",
+            "CREATE TABLE things (id bigint PRIMARY KEY, n int NOT NULL DEFAULT 0);
+             INSERT INTO things (id) SELECT g FROM generate_series(1, 250) g;
+             -- migrate:down
+             DROP TABLE things;",
+        );
+        let batched = Migration::new(
+            "site/0002_count",
+            "-- migrate:batch table=things key=id size=100
+             UPDATE things SET n = n + 1 WHERE id > $1 AND id <= $2
+             -- migrate:down
+             UPDATE things SET n = n - 1;",
+        );
+        let rust = Migration::rust(
+            "app/0003_double",
+            std::sync::Arc::new(|cx: migrate::DataContext| {
+                Box::pin(async move {
+                    // Batches inside a Rust migration (which holds the
+                    // runner's lock in its own transaction).
+                    let rows = cx
+                        .batches("things", "id", 60, |b| async move {
+                            crate::query("UPDATE things SET n = n * 2 WHERE id > $1 AND id <= $2")
+                                .bind(b.from)
+                                .bind(b.to)
+                                .execute(&mut *b.tx().await)
+                                .await?;
+                            Ok(())
+                        })
+                        .await?;
+                    assert_eq!(rows, 250);
+                    Ok(())
+                })
+            }),
+        );
+        let engine = Migration::new("content/0009_x", "CREATE TABLE x (y int)");
+        let all = vec![
+            engine.clone(),
+            schema.clone(),
+            batched.clone(),
+            rust.clone(),
+        ];
+        let ran = migrate::apply_with(&t.db, &all, true).await.unwrap();
+        assert_eq!(ran.len(), 4);
+        let sum: i64 = crate::query("SELECT sum(n)::bigint FROM things")
+            .scalar(&t.db)
+            .await
+            .unwrap();
+        assert_eq!(sum, 500, "each row once by the batches, then doubled");
+        let st = migrate::status(&t.db, &all).await.unwrap();
+        assert!(st.iter().all(|s| s.applied && s.progress.is_none()));
+        assert_eq!(st[2].kind, migrate::Kind::Data);
+        assert!(st[2].batched && st[2].reversible);
+        assert!(!st[3].reversible);
+        // The Rust one has no down step: refused, nothing changed.
+        let err = migrate::rollback_with(&t.db, &all, None, true)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("app/0003_double"), "{err}");
+        assert!(migrate::pending(&t.db, &all).await.unwrap().is_empty());
+        // With a down step, rollback undoes it and it is pending again.
+        let rust = rust.with_down(Step::Rust(std::sync::Arc::new(
+            |cx: migrate::DataContext| {
+                Box::pin(async move {
+                    crate::query("UPDATE things SET n = n / 2")
+                        .execute(&mut *cx.tx().await)
+                        .await?;
+                    Ok(())
+                })
+            },
+        )));
+        let all = vec![engine.clone(), schema.clone(), batched.clone(), rust];
+        let undone = migrate::rollback_with(&t.db, &all, Some("0001_things"), true)
+            .await
+            .unwrap();
+        assert_eq!(undone, ["app/0003_double", "site/0002_count"]);
+        let sum: i64 = crate::query("SELECT sum(n)::bigint FROM things")
+            .scalar(&t.db)
+            .await
+            .unwrap();
+        assert_eq!(sum, 0);
+        assert_eq!(
+            migrate::pending(&t.db, &all).await.unwrap(),
+            ["site/0002_count", "app/0003_double"]
+        );
+        // The engine's own never roll back.
+        let engine2 = Migration::new("content/0010_y", "CREATE TABLE y (z int)");
+        migrate::apply_with(&t.db, std::slice::from_ref(&engine2), true)
+            .await
+            .unwrap();
+        let err = migrate::rollback_with(&t.db, &all, None, true)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("never rolled back"), "{err}");
+        let err = migrate::rollback_with(&t.db, &all, Some("0042_nope"), true)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("not an applied migration"),
+            "{err}"
+        );
+        // Applied again: the batches start from the beginning.
+        migrate::apply_with(&t.db, &all, true).await.unwrap();
+        let sum: i64 = crate::query("SELECT sum(n)::bigint FROM things")
+            .scalar(&t.db)
+            .await
+            .unwrap();
+        assert_eq!(sum, 500);
+        t.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_batched_migration_resumes() {
+        use crate::migrate::{self, Migration};
+        let Some(t) = TestDb::create("an_interrupted_batched_migration_resumes").await else {
+            return;
+        };
+        let schema = Migration::new(
+            "site/0001_rows",
+            "CREATE TABLE rows_t (id bigint PRIMARY KEY, n int NOT NULL DEFAULT 0);
+             INSERT INTO rows_t (id) SELECT g FROM generate_series(1, 30) g;",
+        );
+        // Fails on the batch that reaches id 25: the batches before it stay.
+        let failing = Migration::new(
+            "site/0002_bump",
+            "-- migrate:batch table=rows_t key=id size=10
+             UPDATE rows_t SET n = n + 1 / (CASE WHEN $2 >= 25 AND
+                 (SELECT count(*) FROM pg_tables WHERE tablename = 'allow') = 0
+                 THEN 0 ELSE 1 END) WHERE id > $1 AND id <= $2",
+        );
+        let all = vec![schema, failing];
+        assert!(migrate::apply_with(&t.db, &all, true).await.is_err());
+        let st = migrate::status(&t.db, &all).await.unwrap();
+        assert_eq!(st[1].progress, Some(20));
+        assert!(!st[1].applied);
+        crate::query("CREATE TABLE allow (x int)")
+            .execute(&t.db)
+            .await
+            .unwrap();
+        migrate::apply_with(&t.db, &all, true).await.unwrap();
+        let ns: Vec<i32> = crate::query("SELECT n FROM rows_t ORDER BY id")
+            .scalars(&t.db)
+            .await
+            .unwrap();
+        assert!(ns.iter().all(|n| *n == 1), "every row exactly once: {ns:?}");
         t.cleanup().await;
     }
 }

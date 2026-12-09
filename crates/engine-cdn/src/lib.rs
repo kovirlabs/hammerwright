@@ -201,11 +201,7 @@ impl WebhookPurger {
                 _ => missing_token = Some(var.clone()),
             }
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(w.timeout_seconds))
-            .user_agent(concat!("hammerwright/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = outbound_client(Duration::from_secs(w.timeout_seconds))?;
         Ok(WebhookPurger {
             client,
             url,
@@ -218,10 +214,17 @@ impl WebhookPurger {
     }
 }
 
-/// HTTPS anywhere, plain HTTP only to this machine; no user info.
 fn check_url(url: &reqwest::Url) -> Result<()> {
+    check_outbound_url(url, "[cache.cdn.webhook]")
+}
+
+/// Where the engine may send a secret (a token, a signature): HTTPS
+/// anywhere, plain HTTP only to this machine, no user info in the URL.
+/// `section` names the setting in the error. Shared with the outbound
+/// webhooks (`engine-webhooks`).
+pub fn check_outbound_url(url: &reqwest::Url, section: &str) -> Result<()> {
     if !url.username().is_empty() || url.password().is_some() {
-        bail!("[cache.cdn.webhook] url must not contain a user name or password");
+        bail!("{section} url must not contain a user name or password");
     }
     let host = url.host_str().unwrap_or("");
     let loopback = host.eq_ignore_ascii_case("localhost")
@@ -234,9 +237,25 @@ fn check_url(url: &reqwest::Url) -> Result<()> {
         "https" if !host.is_empty() => Ok(()),
         "http" if loopback => Ok(()),
         _ => {
-            bail!("[cache.cdn.webhook] url must use https:// (plain http:// only to this machine)")
+            bail!("{section} url must use https:// (plain http:// only to this machine)")
         }
     }
+}
+
+/// The HTTP client for requests that carry a secret: redirects are never
+/// followed (a redirect would take the secret elsewhere), a timeout.
+pub fn outbound_client(timeout: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .user_agent(concat!("hammerwright/", env!("CARGO_PKG_VERSION")))
+        .build()?)
+}
+
+/// The text of a failed request without its URL: some endpoints carry a
+/// secret in the query string, and this text reaches job logs and pages.
+pub fn request_error(e: reqwest::Error) -> String {
+    e.without_url().to_string()
 }
 
 impl CdnPurger for WebhookPurger {
@@ -272,7 +291,7 @@ impl CdnPurger for WebhookPurger {
             let resp = req.send().await.map_err(|e| {
                 // Without the URL: some webhooks carry their secret in the
                 // query string, and this error reaches the job log.
-                anyhow::anyhow!("webhook request failed: {}", e.without_url())
+                anyhow::anyhow!("webhook request failed: {}", request_error(e))
             })?;
             let status = resp.status();
             if !status.is_success() {

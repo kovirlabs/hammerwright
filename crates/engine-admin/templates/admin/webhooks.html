@@ -1,0 +1,34 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-webhook-deliveries") }}</h1>
+<p>{{ t("admin-events-sent-to-the-endpoints-in") }} <code>{{ t("admin-webhooks-2") }}</code>{{ t("admin-newest-first-a-delivery-that-fails") }} <em>{{ t("admin-failed") }}</em>{{ t("admin-each-request-is-signed") }}<code>{{ t("admin-hammerwright-signature") }}</code>{{ t("admin-deliveries-are-kept-for-30-days") }}</p>
+<nav aria-label="{{ t('status') }}">
+<ul>
+<li><a href="/admin/webhooks/"{% if not status %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
+{% for st in statuses %}
+<li><a href="/admin/webhooks/?status={{ st }}"{% if status == st %} aria-current="page"{% endif %}>{{ st | capitalize }}</a></li>
+{% endfor %}
+</ul>
+</nav>
+{% if endpoint %}<p>{{ t("admin-endpoint") }} <code>{{ endpoint }}</code> {{ t("admin-only") }} <a href="/admin/webhooks/">{{ t("admin-all-endpoints") }}</a></p>{% endif %}
+<h2 id="deliveries">{{ pager.total }} deliver{% if pager.total == 1 %}y{% else %}ies{% endif %}, page {{ pager.page }} of {{ pager.pages }}</h2>
+<ol class="deliveries" aria-labelledby="deliveries">
+{% for d in rows %}
+<li>
+<p><strong>{{ d.status }}</strong>: <code>{{ d.event }}</code> {{ t("admin-to-2") }} <a href="/admin/webhooks/?endpoint={{ d.endpoint | urlencode }}">{{ d.endpoint }}</a>, delivery #{{ d.id }}</p>
+<p><small>{{ t("admin-queued") }} <time datetime="{{ d.created_at }}">{{ d.created_at | date }}</time>; {{ d.attempts }} attempt{% if d.attempts != 1 %}s{% endif %}{% if d.last_status %}, last answer {{ d.last_status }}{% endif %}{% if d.delivered_at %}; delivered <time datetime="{{ d.delivered_at }}">{{ d.delivered_at | date }}</time>{% endif %}.</small></p>
+{% if d.last_error %}<p><small>Last error: {{ d.last_error }}</small></p>{% endif %}
+</li>
+{% else %}
+<li>No deliveries{% if status %} {{ status }}{% endif %}.</li>
+{% endfor %}
+</ol>
+{% if pager.pages > 1 %}
+<nav aria-label="{{ t('admin-pages') }}">
+<ul>
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
+</ul>
+</nav>
+{% endif %}
+{% endblock %}

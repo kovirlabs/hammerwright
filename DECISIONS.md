@@ -1145,7 +1145,10 @@ below is one of them.
   is the only copyleft one: file-level, used by `cssparser`/`dtoa-short`
   (through ammonia's sanitiser), shipped unmodified with source on
   crates.io, which is compatible with distributing binaries under MIT OR
-  Apache-2.0. GPL, LGPL-only and AGPL are not allowed.
+  Apache-2.0. GPL, LGPL-only and AGPL are not allowed. **Superseded in
+  part** (2026-12-07, "Licence and version: AGPL-3.0-or-later with an
+  extension exception"): our own engine crates are AGPL-3.0-or-later by
+  per-crate exceptions; third-party dependencies keep this list.
 - **Bans:** duplicate versions warn (all current duplicates are upstream:
   base64, getrandom, hashbrown, miniz_oxide, syn, winnow, and the RustCrypto
   0.10/0.11 split that sqlx 0.9 brings: sha2, hmac, digest); wildcards are
@@ -1239,7 +1242,9 @@ below is one of them.
 - **CONTRIBUTING.md:** labels `crate: <name>` per crate plus `good first issue` and
   `help wanted`; the project rules (feature discipline, statement
   catalogue, security baseline, components, DECISIONS log, dependencies).
-- **No DCO, no CLA:** contributions are inbound = outbound under MIT OR
+- **No DCO, no CLA** (**superseded** 2026-12-07 by "Licence and version:
+  AGPL-3.0-or-later with an extension exception": DCO sign-off on fork pull
+  requests, still no CLA): contributions are inbound = outbound under MIT OR
   Apache-2.0 (the Rust project's convention and Apache-2.0 section 5).
   **Rejected:** DCO sign-off (friction for small fixes, little gain for a
   permissive project with one owner); a CLA (would allow relicensing and
@@ -2536,6 +2541,57 @@ below is one of them.
   host's PostgreSQL needs `max_connections` above 100 for 20 sites.
 - **Guard:** `scripts/check-memory.sh` fails above 28,672 KiB (the
   measurement plus 18 %), run by the `memory-budget` job in host.yml.
+  (Superseded below: the gate is now anonymous memory, D024.)
+- **g1c over the budget (2026-12-06, medic).** host.yml read 28,180 KiB
+  (anon 5,148) at 901c333, 28,472 (anon 5,148) at b634245 and 28,816
+  (anon 5,280) at c95977a. The file-backed part moves by about 300 KiB
+  between runs with the same anonymous memory; the real growth was the
+  anonymous +132 KiB. Cause: g1c took the English catalogue from 901 to
+  909 messages, past the 896 that fit a 1,024-bucket table (7/8 load), so
+  its map doubled to 2,048 buckets of 88 bytes (+88 KiB), plus the new
+  messages. Fix, no behaviour change: the parsed catalogue is compact.
+  A plain-text message holds its text once (`Seg::Text` is an `Arc<str>`,
+  and `Entry::simple()` hands that out instead of a second copy). The rare
+  select expression's parts sit behind pointers, so `Seg` is 40 bytes, not
+  72. Attributes are a boxed slice and the line a `u32`, so `Entry` is 48
+  bytes, not 72. A unit test holds those sizes. Parsing en.ftl now
+  allocates 285 KiB, not 409 KiB (counted with an allocator in a
+  throwaway test). On the factory host, three alternating runs each of the
+  c95977a binary and the fixed one gave anon 5,696 / 5,604 / 5,536 KiB
+  against 5,608 / 5,444 / 5,356 KiB (about −140 KiB). RSS was 30,180 /
+  28,992 / 30,120 KiB against 29,716 / 29,900 / 28,732 KiB. On this host
+  the file-backed pages run about 2.5 MB above the host.yml runner: 901c333
+  also read 31,132 and 31,092 KiB here, and c95977a 30,988 and 31,296 KiB.
+  So check-memory.sh can't pass on the factory host at any of these
+  commits. The budget was not raised; the next steps are the owner's call.
+- **Gate on anonymous memory (2026-12-06, D024 / Q28).** At 4b0899e the
+  host.yml runner (run 47670310063) still read RSS 29,248 KiB, anon 5,128
+  KiB, against 28,672: the compact catalogues cut anonymous memory, but the
+  file-backed part of total RSS (the binary's pages mapped from disk,
+  shared between engine processes) moves by hundreds of KiB between runs
+  and sits about 2.5 MB higher on the factory host, so a total-RSS gate
+  measured the host and kernel, not the engine. The owner chose to gate
+  the part the engine controls. `scripts/check-memory.sh` now fails only
+  when idle RssAnon (from `/proc/<pid>/status`, same cms preset, warm-up
+  and settle) exceeds `HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB`, default
+  **6,144 KiB**; host.yml passes the repository variable of the same name
+  when set. Total RSS is still measured and printed against the old 28,672
+  KiB figure (`HAMMERWRIGHT_MEMORY_BUDGET_KIB`), with a WARNING line when
+  over it, never a failure. The step stays in host.yml and is not
+  skippable (D014). Measured at 4b0899e, release build: host.yml runner
+  anon 5,128 / RSS 29,248 KiB; factory host anon 5,392 / 5,568 / 5,572 /
+  5,432 / 5,436 KiB with RSS 30,816–31,224 KiB. 6,144 KiB leaves about
+  10 % over the factory host's highest reading and 20 % over the runner;
+  raise it only with a reason recorded here.
+- **Measured idle figures (v0.0.9a acceptance, 2026-12-09).** The whole
+  v0.9 stack with the licence merged (`v0.9-acceptance`, release build, cms
+  preset on PostgreSQL, idle after warm-up), three runs on the factory host:
+  anon 5,440 / 5,460 / 5,444 KiB, RSS 31,068 / 30,668 / 30,984 KiB. Anon
+  sits about 700 KiB (11 %) under the 6,144 KiB gate, flat against 4b0899e
+  (5,392–5,572) although payments, subscriptions, organisations, inbound
+  mail and notifications landed since. The host.yml runner last read RSS
+  28,412 KiB (run 47849277275, D037); RSS warnings against the 28,672 KiB
+  advisory figure are expected there and here, and are not failures.
 
 ### Roadmap after v1.0: enterprise gaps as v1.1 to v1.6 (owner, 2026-11-27)
 - **Decided by the owner:** v1.0 ships first with no new features beyond
@@ -4915,6 +4971,882 @@ store)".
   the change: file 7,351, render 1,220, search 2,545 a second (the
   recorded means: 7,160, 1,220, 2,530).
 
+## v0.9 "agency" (2026-11-29)
+
+### Model lifecycle (2026-11-29)
+Roadmap v0.9: "Model lifecycle: validations, hooks/signals, data
+migrations, rollback, outbound webhooks, audit log."
+- **One path, inside the store.** The hook point the App crate API
+  deferred is in `engine_content::Store` (every content save: admin, API,
+  console, `engine content`, seeds, fixtures, factories) and in the new
+  `engine_lifecycle::model::Models` (the site crate's own tables). Both run
+  the same steps: field rules, a transaction that locks and reads the row,
+  before hooks, record checks (cross-field, `unique`, validators), the
+  write with its revision, audit row and sinks, commit, after hooks. A new
+  crate, `engine-lifecycle`, holds what both share (rules, actors, events,
+  hooks, the audit log, models) and depends only on `engine-db`, so a
+  `jobs`-only app has models and the audit log without `content`.
+- **Registrations reach every store through the pool.** Stores are made in
+  a dozen places (the admin, the API, `ContentApp`, fixtures, the test
+  client, the payments wiring); passing hooks to each would be easy to
+  miss in one. `engine_db::Db` gained a write-once slot (`Db::attach`, a
+  `OnceLock<Arc<dyn Any>>` shared by clones): `engine-cli` attaches the
+  site's `Lifecycle` (the App's validators, hooks and models plus the
+  site's sinks) wherever it makes a pool for a site (`db::connect`,
+  `connect_when_reachable`, `FixtureDb`). Per pool, not per process, so
+  test apps of different sites in one process each get theirs. Reading it
+  is one atomic load and a type check per save; a type with no hook for an
+  action does no other work (no clone of the change, no `Change` built).
+- **Order of checks.** Field rules run first (cheap, no connection), then
+  before hooks (so they see valid values and may normalise them; a value a
+  hook sets is validated again with its field's rule), then the record as
+  a whole. Rails validates before `before_save` and Django cleans before
+  `pre_save`; here record-level checks come after hooks because hooks may
+  fill fields those checks compare.
+- **Actions.** A content update that changes status is a `publish` or
+  `unpublish`, not an `update`, one action per save: a webhook filter or
+  an audit search for publishes then sees exactly those, and a hook names
+  every action it wants (`Action::SAVES`). Restore is an update with a
+  note in the audit log, not an action of its own.
+- **Before hooks own the transaction while they run.** A hook gets the
+  `Change` by value (values, the row before, the `Tx`) and returns it, so
+  hooks are plain `async move` closures with no borrowed lifetimes, can
+  run queries in the save's transaction, and an error drops the
+  transaction (rollback). After hooks run after the commit in the saving
+  process and cannot undo it; anything that must happen goes through
+  `after_job` (queued in the save's transaction) or a job queued by the
+  hook.
+- **Validation rules are one evaluator.** `engine_lifecycle::rules`
+  (`check_length`, `check_pattern`, `check_one_of`, `check_range`,
+  `Check`) serves type files, models and form fields, so a rule means the
+  same and reads the same everywhere. Patterns use the `regex` crate (new
+  dependency; lazy DFA, the fast matcher), compiled once when a definition
+  is read, anchored to the whole value, with a 1 MB compile limit. The
+  admin gets `minlength` as a browser hint but not `pattern`: JavaScript's
+  regex dialect differs, and a browser refusing what the server accepts
+  (or the reverse) is worse than one round trip.
+- **`unique` is checked and enforced.** The save checks it in its
+  transaction (a friendly field error) and `engine types sync` writes a
+  unique index (snapshot column `unique`), whose violation by a
+  concurrent save is turned into the same field error. Models check it the
+  same way and should have their own index (documented).
+- **App models are JSON over a table.** No derive and no code generation:
+  `Model::new(name, table)` with per-column `Rules`; values are a JSON
+  object, written with `jsonb_populate_record` and read back with
+  `to_jsonb`, so PostgreSQL converts every column type and the engine needs
+  no decoder (the same choice as named queries). Unknown keys are field
+  errors (`jsonb_populate_record` would ignore them silently): the
+  table's columns are read once per process. Keys are `bigint`. Model
+  names share the namespace of content types and are checked against them
+  at start.
+- **Data migrations share the schema history.** A separate history would
+  need its own ordering rules against schema changes; one numbered list
+  (`-- migrate:data`, `-- migrate:batch`, `App::data_migration`) keeps a
+  backfill exactly between the migration that adds a column and the one
+  that drops the old. Batched migrations commit each batch with a cursor in
+  `engine_migration_progress` under the runner's advisory lock (two
+  `migrate` processes cannot run one batch twice) and resume after a
+  crash; batches are found by key order (`OFFSET size-1 LIMIT 1`), so
+  sparse ids give full batches. Rust migrations are checksummed by name.
+  `engine_migrations` gained `kind` and `down` (added in place by the
+  runner, `IF NOT EXISTS`) and `applied_at` now uses `clock_timestamp()`.
+- **Rollback is all or nothing.** Every migration to undo is checked for a
+  down step before anything runs; one without (the engine's own never have
+  one) refuses the whole command. The down step is the part after `--
+  migrate:down` (outside the checksum, so it can be added later) and is
+  also recorded at apply time, so a migration whose file is gone can still
+  be undone. Each undo is one transaction with the removal of its record.
+  `types sync` does not write down steps yet (dropping a table is a
+  decision, not a default).
+- **Webhooks: an outbox in the save's transaction.** The sink writes a
+  delivery row (the exact body) and queues one `engine.webhook` job per
+  endpoint in the save's transaction: no committed change loses its
+  delivery, no rolled-back one sends anything, and saving never touches
+  the network. Each attempt signs the stored body with a fresh timestamp
+  (`t=..,v1=HMAC-SHA256("<t>.<body>")`, Stripe's scheme; the module moved
+  from `engine-payments` to `engine-webhooks` so inbound and outbound use
+  one implementation); a receiver refuses timestamps more than 300 s off
+  (the replay window) and drops duplicates by the delivery or event id.
+  The CDN purge webhook's checks are reused, now public in `engine-cdn`
+  (`check_outbound_url`, `outbound_client` without redirects,
+  `request_error` without the URL) and `engine_core::config::
+  refuse_secret_settings` (secrets refused by name, value never echoed).
+  An endpoint without its secret variable fails its attempts with that
+  reason instead of sending unsigned. Webhooks need `jobs`, like CDN purge;
+  no new spec feature.
+- **Audit log.** One row per save in the save's transaction (no change
+  without its record), `actor_kind` + `actor` + `request_id`, the action,
+  `source`/`object_type`/`object_id`, and `changes` as `{"field": {"from",
+  "to"}}` of the changed fields only (content: fields as save input, slug
+  and status; models: the row's columns). Secrets (declared `sensitive`,
+  or named `password`, `*_token`...) record that they changed, never the
+  value; long values are cut at 2,000 characters (revisions keep the
+  item). Append-only by a trigger that refuses `UPDATE`, `DELETE` and
+  `TRUNCATE` unless the transaction set `engine.audit_prune` (only the
+  retention prune does): it stops mistakes and application code, not a
+  database superuser (documented). Request ids are the client's
+  `X-Request-Id` when it is 1–64 safe characters, else random, made where
+  the actor is (admin and API handlers): no per-request middleware for
+  pages that never save. Retention runs in the hourly `engine.cleanup` job
+  (or `engine audit prune` without `jobs`).
+- **Cost.** A save without hooks pays: one atomic load, a locking read
+  before an update (the audit's "from" and the version check, one
+  statement), the audit insert, and for each matching webhook endpoint a
+  delivery insert and a job insert. `scripts/check-speed.sh` measures
+  serving, which no save is on.
+- **Not done here:** `types sync` writing down steps; auditing account,
+  role, form and media changes (they do not go through the content store;
+  `audit::write` is public for them); webhooks for form submissions;
+  showing a field's error for blocks inside a blocks field.
+
+### Compartments: the core (2026-11-30)
+Roadmap v0.9, "Compartments (graceful degradation)": isolation, bulkheads,
+circuit breakers, starting degraded, priorities and shedding, visible
+state and the fault-injection suite. The control room (its panel, reserved
+capacity, door, break-glass, levers and two-person rule) is the next task;
+this one builds what it sits on. Module `engine_core::compartments`; the
+wiring is `engine-cli/src/compartments.rs` and `server.rs`.
+- **The compartment list.** health; sign-in (`/account/`); pages
+  (per-request renders); publish (the publisher and render-on-miss);
+  forms; payments (cart, checkout, provider webhooks, `payments.*` jobs);
+  search (`search()`, a compartment inside a page); realtime
+  (`/_engine/live`); api; app (the site crate's handlers); editing
+  (`/admin/`); jobs; mail (`mail.*` jobs); webhooks (`engine.webhook`).
+  Published files, `/media/` files and `/_engine/ui/` assets are in no
+  compartment: they never pass through a guard, so the file path is
+  unchanged (the guard is a layer on the feature routers only; the files
+  fallback is added after it). Only compiled features have compartments.
+- **Priorities** are fixed: 1 published files and the control room
+  (`Priority::Top`, reserved now, nothing else uses it), 2 health, 3
+  sign-in, 4 pages and the features visitors use on them (publish, forms,
+  payments, search, realtime, api, app), 5 editing, 6 background jobs.
+- **Shares are fractions of the machine-sized limits**, like the other
+  limits: no compartment may hold more than its fraction of the database
+  pool (pages and app three quarters, health an eighth, the rest a quarter;
+  rounded up, at least one), of the requests in flight (the same
+  fractions of one request per 256 KiB of memory, 256 to 65,536: a
+  waiting request is a task, not a thread, and a share of the threads
+  (16 on one CPU) would refuse half of the speed guard's 32 connections)
+  and, for jobs, of `[jobs] workers`. Shares
+  overlap (they add up to more than the whole): a fixed partition would
+  leave connections idle on a quiet feature while a busy one waits. The
+  point is that one stuck feature cannot take what the others need. The
+  pool share is a semaphore per compartment on each `Db`, taken in
+  engine-db's checkout (`fail_fast`) when the work runs in a compartment
+  (a task-local, carried to blocking renders by `dev::carry`) and held with
+  the connection (`share::Checked`, and in `Tx`); work outside any
+  compartment (start-up, the publisher's batches, commands, the audit
+  write of a state change) takes no permit. Waiting longer than 2 s for a
+  share fails with `PoolTimedOut` and counts as the compartment's failure.
+  "Memory caps" are those bounds: in-flight requests times each route's
+  body limit, plus the caches' existing limits; per-allocation accounting
+  was not added (no allocator hook that stays cheap).
+- **Deadlines:** 5 s health, 10 s search and live streams (until the
+  response starts), 15 s sign-in, 120 s editing (uploads), 30 s the rest;
+  jobs keep `[jobs] timeout_seconds` (a job past it is now aborted: it
+  used to run on, detached, after its attempt was recorded as failed). A
+  request past its deadline, or one
+  that panics (caught with `catch_unwind` around the handler's future),
+  gets the "temporarily unavailable" answer and counts as a failure.
+- **Breaker thresholds:** open when the last two 10 s windows hold at
+  least 5 failures that are at least half of the calls; then refused at
+  once (`503`, `Retry-After`, the styled page or JSON) for 5 s, then one
+  trial request or job (a compare-and-swap; the others are still refused);
+  success closes it, failure doubles the wait up to 60 s. A trial whose
+  client went away is neither. Failures are panics, deadlines, `5xx` other
+  than `503` and exhausted shares; a `503` from the database's outage
+  handling is the database's (engine-db's health already covers it) and
+  does not count; a `4xx` is the feature working (a wrong request) and
+  counts as a success, so a trial answered `400` closes the breaker. Admission is one atomic load on the
+  fast path; successes are one atomic add (the mutex is taken only on a
+  failure or a state change).
+- **Nested compartments.** `search()` runs inside a page:
+  `compartments::nested` admits it with search's breaker, runs its queries
+  on search's share and counts its outcome for search only; a failure or a
+  refusal reaches the page as `compartments::Unavailable` in the error
+  chain, and the page answers "temporarily unavailable" for search (its
+  published copy if it has one) without counting against pages.
+- **Start degraded.** A feature that cannot start is `off` with its reason
+  and a `Starter` the supervisor retries (5 s, doubling to 60 s). Done for:
+  the shop (provider key or fake provider not allowed; its routes are
+  mounted at once on a `Late` slot under `/_engine/shop/` and
+  `/_engine/payments/` and filled when it starts), the API (settings it
+  cannot use: off until the next start), and a feature whose *own*
+  migrations are pending (forms, payments, search, api, webhooks: up once
+  `engine migrate` has run). The engine's core tables and the site's own
+  still stop the start, as before: nothing works without them. OIDC
+  provider set-up errors still stop the start (deferred).
+- **Shedding signals.** CoDel's idea: the *shortest* wait for a database
+  connection or a render slot over each 500 ms (a standing queue: even
+  the luckiest request waited) of 250 ms or more raises the level by one,
+  up to 4 (background, editing, pages, sign-in); a starved runtime (the
+  monitor's 100 ms tick 250 ms late three times running) raises it to 1
+  only, since a busy machine is not the engine's queue; 2 s without either
+  lowers it by one. In-flight counts were not used: a closed-loop load
+  such as the speed guard's 32 connections keeps a deep but draining
+  queue, which is not overload. `Registry::set_shed_floor` is the manual
+  lever. Shed pages with a published copy get the copy.
+- **Visible.** The health endpoint lists each compartment's state, its
+  reason, shares, work in flight and the shedding readings, and
+  `features` (`degraded` when one is not up), for a local caller or one
+  with the health token only; `?format=text` is a plain-text form, under
+  the same rule. Anyone else (a load balancer is one) gets `status`
+  alone, as before this task: the state of each feature would tell an
+  attacker which features exist and which are struggling (owner,
+  2026-11-30, after `tests/outage.rs` caught the first version, which
+  listed the states for anyone). `status` still follows the database
+  alone: a site with one feature off is working, and a load balancer must
+  not pull it. Each state change goes to the audit log (`engine` /
+  `compartment`, actions `degrade`, `recover`, `switch_off`, the reason in
+  the note; `audit::record_engine`, written off the request path) and to
+  `.engine/compartments.json`, which `engine doctor` reads beside each
+  compartment's shares on this machine.
+- **Builds and publishes.** A page whose template fails (an error or a
+  panic) keeps its last good copy with its old tags and the rest is
+  written; `engine build` swaps the new output in and still exits with an
+  error listing the failed pages, so CI and deploys notice. A write error
+  still stops the build. The publisher already kept old files; it now
+  catches panics too, and its errors are reported on `publish` without
+  counting against its breaker (one bad template is not a broken
+  publisher).
+- **Fault injection** (`fault-injection` Cargo feature, and only in debug
+  builds: `cfg(all(feature, debug_assertions))`, so a release binary never
+  has it, whatever its features). Faults enter where the real ones would:
+  a panic inside the handler, the job or the render; database errors and an
+  exhausted share in engine-db's checkout; a timeout as a hang past the
+  deadline; a misconfiguration as a failed start check. Work that makes no
+  query (a live stream, an SMTP send, a static handler) gets the database
+  faults at its boundary as the error it would have hit.
+  `tests/compartments.rs` breaks 12 compartments with 5 faults each in one
+  test-client app on PostgreSQL and checks published pages, health, every
+  other feature, the `503`, the recovery and the audit rows;
+  `tests/compartments_start.rs` starts the shop without its provider;
+  `engine-db/tests/shares.rs` holds a compartment's share with stuck
+  queries and checks another still gets connections at once. Search and
+  forms are not exercised while `pages` is broken (their own pages are
+  request pages). Webhooks is not in the matrix: it would need an outbound
+  endpoint, and it runs on the same job path as jobs and mail.
+- **Deferred:** the control room itself; reserved connections and threads
+  for it (`Priority::Top` is reserved, nothing is held back yet); OIDC
+  starting degraded; a starter for the API (its settings are re-read at
+  the next start); per-allocation memory caps; active probes for a
+  degraded compartment with no traffic (it is tried with the next request
+  or job after the wait; health shows when); webhooks in the fault matrix.
+
+### The control room (2026-11-30)
+Roadmap v0.9, "The control room: the capsule": the operators' panel,
+reserved capacity, its own door, break-glass, the levers, manual over
+automatic and the two-person rule, on top of the compartments core.
+Modules `engine_core::control` (the gate) and `engine-cli/src/control/`
+(the room, levers, socket, panel, commands); templates and two small
+assets in engine-admin.
+- **It comes with `admin`.** Operator sign-in needs accounts and the
+  panel uses the admin's UI; `engine control` and break-glass talk to a
+  server that has it. A build without the admin has no control room.
+- **Reserved capacity, concretely.** A thread of its own with a
+  current-thread runtime (the control listener, the control socket, the
+  once-a-second sampler, the replay of the host's audit log): a flood
+  that keeps the site's runtime busy is scheduled against it by the
+  kernel, not ahead of it. A database pool of its own
+  (`Db::reserved`, `[control] reserved_connections`, 2, held open with
+  `min_connections`, made inside that runtime) for sign-in, re-checks,
+  the audit log and job counts. Its routes are outside every compartment
+  (`Priority::Top`: no breaker, share or shedding level refuses them)
+  and render the engine UI's templates directly, with no render slot.
+  "Memory headroom" is bounded, preallocated state (a 300-sample ring,
+  at most 64 sessions, 4,096 blocks, 16 × 4,096 rate-limit buckets),
+  not a held-back allocation: there is no allocator hook that would let
+  a reservation be handed to one part of the process.
+- **The panel reads memory only.** Compartments, the gate, samples, the
+  last job counts (read every 5 s while the database answers) and
+  sessions are in memory, so it renders with the database down. Live
+  updates: each second the sampler delivers a message for
+  `s:engine-control` to the local hub only (`Hub::deliver`, no NOTIFY:
+  readings are per process and must not cost a database round trip);
+  the panel's stream (`/admin/control/live`, signed-in operators, not the
+  public endpoint) wakes a 60-line module that fetches
+  `/admin/control/readings.json` and swaps text, meters, lights and
+  graph lines in place, never the forms. The JSON is the same flat map
+  the template renders from, so both always agree. Without `realtime`, or
+  with that compartment off, the page is read on reload.
+- **The gate on every public request.** Modes (read-only, files-only),
+  blocks, the per-address rate limit and the "under attack" check are a
+  layer outside everything in `serve::router`. At rest it costs one
+  relaxed atomic load plus the request counters the graphs need (two
+  clock reads, three relaxed adds); measured by the speed guard below.
+  Files-only sends the request to a second files router built with no
+  request handler and no render-on-miss. The control room's paths,
+  `/_engine/ui/` and health are exempt from modes, rate limit and check
+  (an operator can always undo a lever); blocks apply to everything on
+  the public listener, and the block preview warns when the operator's
+  own address is inside.
+- **The "under attack" check is a cookie check, not proof of work.** A
+  plain HTML page (503, `Retry-After: 1`, `no-store`) sets a pass,
+  `HMAC-SHA256(key, address | expiry)` truncated to 128 bits, valid an
+  hour, and continues by `<meta http-equiv=refresh>` or a link. No
+  script: it works with assistive technology and with scripts off.
+  Floods that keep no cookies (wrk, most bots) never pass; a client that
+  keeps cookies does, by design. A proof-of-work challenge is already on
+  the roadmap with account security, where it protects sign-up and
+  sign-in. The key derives from the host credential and rotates with it.
+- **Its own door.** `[control] listen` adds a listener on the control
+  thread, answering only `allow` (default: this machine). Sessions are
+  in memory (a restart signs operators out; they are short anyway: 30
+  minutes, 10 idle), a `__Host-` cookie with `SameSite=Strict`. Sign-in
+  is a passkey only, administrators only (owner's ruling on #23, D008,
+  D012; replaced the password and TOTP sign-in 2026-12-04): the door
+  hands out its own challenge (`purpose` `control` in
+  `engine_passkey_challenges`, from `POST /admin/control/passkey/`),
+  which the site's sign-in does not take and the door does not take the
+  site's. No password field, no TOTP step; `require_2fa` is kept only so
+  older `site.toml` files load (a user-verified passkey is two factors).
+  Every lever that cuts service shows its preview, then asks for a fresh
+  passkey assertion (`ControlRoom::recheck`): a new `confirm` challenge
+  bound to the operator's account each time, answered in `confirm`, and
+  only that account's passkeys count. Break-glass operators keep the
+  printed confirmation code. Passkeys are checked against the site's
+  origin (scheme, host, port), so for now a browser signs in at the
+  site's own address; the separate `listen` door needs an origin of its
+  own under the site's host name (open question for the owner).
+  The host acceptance check signs with a software passkey from
+  `engine control softkey` (debug builds with `fault-injection` only).
+  Restoring levers (bring back, resume,
+  unblock, normal mode, check or limit off, no shedding, the hold) need
+  no re-check: undoing must never be harder than breaking.
+  `Cache-Control: no-store` and no CDN header on every answer.
+- **Break-glass: a socket, and links signed on the host.** The host
+  credential is `.engine/control.key` (32 random bytes, 0600 in the 0700
+  `.engine/` with its `.gitignore`; refused when others can read it).
+  `engine control` uses a Unix socket rather than a file the server
+  watches: an answer comes back at once (applied, refused and why), the
+  kernel names the caller (`SO_PEERCRED`, checked against the key file's
+  owner), and nothing polls. Three checks: the socket file's mode, the
+  caller's uid, the credential in the request. A path too long for a
+  socket name uses `$XDG_RUNTIME_DIR`. With no server running, levers
+  with state are saved for its next start. `engine admin break-glass`
+  signs a token on the host (`HMAC(key, nonce | expiry)`, at most 15
+  minutes), so the server needs nothing but the key to check it; each
+  nonce is taken once (memory plus `.engine/break-glass-used`, so a
+  restart cannot replay one). The link opens a page whose button signs
+  in (a POST: a link previewer cannot use it up). Dangerous levers then
+  ask for an eight-digit code derived from the nonce and printed beside
+  the link, never in it.
+- **Logged and alerted.** Every lever, sign-in, approval and
+  break-glass issue and use is in the audit log (`source` `control`, the
+  new `actor_kind` `operator`), written on the reserved pool. While the
+  database is down (or the write fails within 3 s) the entry is
+  appended to `.engine/control-audit.jsonl` (0600) and replayed with its
+  original time (`INSERT_AUDIT_AT`) once the database answers; the file
+  is renamed before replay so new entries never mix in. The engine has
+  no alerting yet, so an alert is an `error: ALERT: control room:` line
+  in the server's log plus counts in the health endpoint's detail
+  (`control.break_glass`, `audit_waiting_on_host`); mail and
+  notifications join when the notifications feature lands.
+- **The levers.** Switch off and bring back (`Registry::bring_back`:
+  switched on, breaker closed, or a start tried now); modes; the shed
+  floor; pause and resume of jobs (the jobs, mail and webhooks
+  compartments switched off: jobs wait), publishing (a flag in the
+  publisher: changes wait in the change log with the cursor kept) and
+  editing; the rate limit; blocks; the check; the hold; revoke-all
+  (`engine_sessions` emptied, every API token revoked, every other
+  control session ended); rotate secrets (the engine's own: the host
+  credential and the pass key; `ENGINE_SECRET_KEY` and database
+  credentials come from the environment and are the host's to rotate);
+  purge the CDN through the site's `CdnPurger` directly (works with the
+  database down; tests use the recording purger).
+- **Deferred, with reasons.** Roll back: the engine keeps no previous
+  release or previous publish (`engine build` replaces the output, the
+  publisher rewrites in place); content keeps revisions. Releases come
+  with Ingotyard and backups with v1.1. Country blocks: they need a
+  GeoIP database, and no MMDB reader is in the tree; adding one without
+  a database to test against would ship untested code, so countries are
+  left for v1.7's edge work. Mail or webhook alerts: no notification
+  system yet.
+- **Manual over automatic.** The compartments' trial now closes a
+  breaker with a compare-and-swap (`TRIAL` to `UP`), so an operator's
+  switch-off made while a trial was out is no longer undone by it (it
+  could be before). The hold (`Registry::set_hold`) stops trials and
+  restarts until an operator brings a compartment back or releases it;
+  self-healing (v1.1) and the scaler (v1.7) will read the same flag. The
+  levers' state is kept in `.engine/control.json` and put back at start,
+  with a line saying so.
+- **Two people.** `[control] two_person = true` makes revoke-all wait
+  for a second operator: a different account (not the same name or user
+  id, never a break-glass session), with its own re-check, within an
+  hour. Restore and failover join when they exist.
+- **Who the client is (security review, same day).** One rule,
+  `engine_core::control::Trust::client`, serves blocks, the rate limit,
+  the pass, the audit log and the control listener's allow-list:
+  - the peer, unless the peer is a trusted proxy (`[control]
+    trusted_proxies`; default this machine when `[auth] behind_proxy` is
+    on, since Caddy on the same host is the shipped front door, else
+    nobody);
+  - then every `X-Forwarded-For` line joined in order (`get_all`), and
+    the entry `proxy_hops` from the right; only those rightmost entries
+    are parsed, so what the client wrote to their left can neither be
+    taken nor force a fallback;
+  - if they are malformed, the peer. The allow-list refuses a request
+    whose client resolves to a trusted proxy itself (a client it cannot
+    name is never "local").
+
+  The first version read only the first header line, took its last
+  entry, and trusted it from any peer when `behind_proxy` was set: a
+  client could send its own line, or a second one, and a forged
+  `127.0.0.1` could have satisfied the allow-list. Sign-in's own rate
+  limit (`engine_core::web::Client::ip`) still uses the older
+  last-entry rule; moving it to `Trust` is left to account security.
+- **The rate limit cannot be reset by spraying addresses.** A full shard
+  (4,096 addresses) used to be cleared, so an attacker spraying
+  addresses (cheap with IPv6) could wipe real flooders' buckets. Now:
+  - one entry of a 16-entry sample, the least recently seen, is
+    forgotten (an approximate LRU; a flooder, seen constantly, goes
+    last);
+  - a new address arriving at a full shard starts with an empty bucket,
+    never a full one;
+  - IPv6 clients are keyed by their `/64` (`[control] ipv6_prefix`).
+
+  A test sprays twice the table's size while a limited flooder keeps
+  asking: it stays limited.
+- **Acceptance** (`scripts/check-control-room.sh`, a `host` job). The
+  cms example on the app preset, debug with `fault-injection`, the
+  engine pinned to one CPU, on a PostgreSQL container of its own. The
+  flood is wrk at 512 connections on pages rendered per request; it
+  goes through a small TCP relay that connects from 127.0.0.3, because
+  wrk cannot choose a source address and Docker's bridge cannot reach
+  this host through its firewall. Search and the API are broken with
+  injected panics.
+  - Last run under that flood, with a per-request page taking 2.5 s
+    against 19 ms unloaded: sign-in on the control listener 0.73 s,
+    files-only 0.33 s, block 0.14 s (7,083 requests turned away in the
+    next 1.5 s), both compartments back 0.03 s; 1.25 s for the four
+    steps (5 s budget for sign-in and each lever).
+  - An earlier run took 1.40, 0.83, 3.00 and 3.43 s on a busier
+    machine: one audit write hit its 3 s timeout and was kept on the
+    host, then replayed. Slow levers and audit writes are now logged.
+  - With the database container stopped: the password sign-in is
+    refused with a pointer to break-glass; the break-glass sign-in and
+    the panel took 0.01 s; the link works once; a lever confirmed with
+    the code is kept on the host; `engine control status` answers. With
+    the database back, the five host entries were in the audit log
+    within 2 s.
+  - Observed, not changed: under this flood the shedding level stayed
+    0. The engine is CPU-bound on one core, so no request waits for a
+    connection or a render slot, and the starved-runtime signal never
+    held for three ticks running. Whether CPU saturation should raise
+    shedding is a question for the proving ground's tuning.
+- **Fault injection over the socket.** `engine control fault <c> <fault
+  | clear>` exists only in debug builds with `fault-injection`, like the
+  hooks it reaches; the acceptance script uses it on a running server.
+
+### Contrib set and SEO (2026-11-30)
+Roadmap v0.9: "Contrib set: RSS/Atom feeds, redirects manager, flash
+messages, admin list filters, bulk actions and inline editing, CSV
+import/export, object-level permissions", and "SEO and sharing". Modules
+`engine_core::{seo, cards, redirects, flash}`, `engine_content::{redirects,
+csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
+`engine-cli/src/contrib.rs`.
+- **Feeds are routes.** A `[[routes]]` entry with `[routes.feed]` (a type
+  or a named query, Atom or RSS) renders a built-in template
+  (`feeds/atom.xml`, `feeds/rss.xml`, overridable) through
+  `feed_entries(feed)`, which calls `list_items` or `query`. So a feed
+  records the cache tags of what it lists and the publisher rewrites it
+  with the pages that list the same items: "kept in step" is the tag
+  index, not a second mechanism. A feed is a file path (`.xml`, `.atom`,
+  `.rss`) in `publish` or `build` mode, never `request`.
+- **The sitemap follows the set of pages.** `engine build` wrote it
+  before; now the publisher writes it again when a batch deletes a page
+  or records one the tag index did not hold (one `count` over the
+  batch's paths), from the tag index plus the `build` routes: one query,
+  no render.
+- **Social cards: fontdue, a bundled font and the png crate.** The ask
+  was "SVG to PNG with a pure-Rust rasteriser if cheap". resvg is pure
+  Rust but not cheap here: some thirty crates (usvg, fontdb, rustybuzz,
+  tiny-skia...) and it still needs fonts, which containers lack. A card
+  is a background, rectangles and wrapped text, so the card template is
+  a small TOML file (`cards/default.toml`, every string a template
+  expression) drawn by the engine: DejaVu Sans Bold (Latin, Greek,
+  Cyrillic; Bitstream Vera licence, shipped with its notice) stored
+  gzip-compressed (354 KB) and inflated once, glyphs by `fontdue` (one
+  crate plus ttf-parser), PNG by `png` (already in the tree through
+  `image`), fast compression. Behind engine-core's `cards` feature,
+  which `publish` brings: the static preset has no font in its binary.
+  - **Drawn once per change.** The PNG carries a hash of its spec (a
+    `tEXt` chunk in its first bytes). The publisher reads the first 128
+    bytes of the published card (disk) and skips an unchanged one; a
+    bucket target cannot read back, so each publisher process remembers
+    the hashes it drew. A build hard-links the previous build's card when
+    the hash matches. Names are stable (`/_engine/cards/<page path>.png`),
+    not content-hashed, so a card that fails to draw keeps its last good
+    copy and the page still points at it.
+  - **Recorded like tags.** `social_card(page)` records the card in a
+    thread-local collector while a page is rendered for writing
+    (`Renderer::render_for_publish`); a request render records nothing.
+- **JSON-LD is declared in the type file** (`[jsonld] type`, properties
+  mapped to fields; relations give the related item's title, media its
+  address, terms their names, Markdown its text). The content extension
+  replaces core's `jsonld(page)` and falls back to it (the home page's
+  `WebSite`). The JSON is escaped (`<`, `>`, `&` as `<`...) so no
+  value can end the `<script>`.
+- **Canonical, Open Graph, hreflang in one partial**, `seo.html`,
+  included by the built-in layout (every example and theme extends it). A
+  `canonical` value on a page or item overrides the address.
+  `alternates(page)` is the `hreflang` seam: `engine_core::seo::
+  alternates` returns nothing until internationalisation (the next task)
+  fills it; the partial already prints what it returns.
+- **A `sharing` compartment.** Feeds, the sitemap, cards and the
+  redirect file are work a publish does beside its pages; putting them
+  in `publish` would let a broken feed count against rendering pages.
+  `compartments::isolated` runs such background work admitted by the
+  compartment's breaker with its outcome counted, a panic caught, the
+  fault hooks applied; refused, the caller keeps what it had. A degraded
+  `sharing` leaves those files as they were while every page is still
+  written. `tests/sharing.rs` breaks it with each fault (in
+  `scripts/check-compartments.sh`): pages publish, the feed, sitemap and
+  card keep their last good copies, health says why, and the next
+  publish after the fault brings them up to date. Background priority;
+  the default pool share.
+- **Redirects: the database for editing, a published file for serving.**
+  Every change to `engine_redirects` adds an `engine_changes` row of the
+  pseudo type `_redirects` (a statement trigger), so the publisher of
+  whichever process serves the site writes `.engine-redirects` into the
+  local output folder (a dotfile: the front door never serves it); the
+  admin also writes it at once. The file server keeps the table in
+  memory, looks at the file at most once a second (one `stat`) and reads
+  it only when its size or time changed; a file that cannot be read
+  keeps the old table, a line that fails the checks is skipped.
+  - **Only on a miss, before render-on-miss.** A request that finds its
+    file never looks at redirects, so the published-file path is
+    unchanged (the speed guard below). A miss checks the table before
+    asking the publisher to render, so an old address costs no database
+    query. A page wins: publishing an item at an address removes a
+    redirect from it.
+  - **Caddy unchanged.** The shipped front door already sends misses to
+    `engine serve`. A Caddy-only map (with the engine stopped) was
+    considered: Caddy's file matcher cannot carry a target URL without a
+    plugin, and a generated Caddyfile snippet would need a reload per
+    change. With start on demand, an old address wakes the engine.
+  - **Open-redirect safety.** Targets are a path of this site (one
+    leading `/`) or an `http(s)` URL with a host and no user name; no
+    `javascript:`, `data:`, `//host`, backslash, quote, space or control
+    character, at most 2,000 bytes; sources are paths of this site, never
+    the engine's own. Nothing in a request chooses a target (only the
+    request's query string is carried over, when the target has none).
+    The reader applies the same checks, so a hand-edited file cannot add
+    an unsafe one.
+  - **Loops** are refused with the chain they would make, and so are
+    chains over five hops; saves take a transaction-scoped advisory lock
+    so two saves cannot each make half a loop.
+  - **Slug changes** add a 301 in the save's own transaction (a lifecycle
+    sink, so every way of saving does it) and repoint redirects that led
+    to the old address. 301s may be kept by browsers for an hour
+    (`max-age=3600`), so a correction reaches them the same day.
+- **Flash messages: a cookie, not the URL.** The admin's
+  `?notice=` codes stay for the pages that use them; new and converted
+  actions set `__Host-hammerwright_flash` (`HttpOnly`, `SameSite=Lax`,
+  one minute). The admin reads it through a task-local set by a small
+  layer, and clears it in the response of the page that printed it.
+  Pages rendered per request read it too (and are then personal, never
+  cached). It is not signed: only this origin can set a `__Host-` cookie,
+  and it is printed escaped. The admin's live region (`role="status"`)
+  is always in the page, so htmx's out-of-band swap is announced; no
+  focus is moved.
+- **Bulk actions audit per item.** The owner's choice: each item is
+  saved through the store on its own (its validation, hooks, audit row and
+  webhook event), the batch id is on the `Actor` (so it reaches the audit
+  row's new `batch` column and every event's `actor.batch`), and one
+  failure never stops the rest. A single "bulk" audit row was rejected:
+  it would hide which items changed from the item's own history. At most
+  500 items; delete asks once more.
+- **CSV without a dependency.** A small RFC 4180 reader and writer
+  (`engine_content::csv`): UTF-8 with a byte order mark (spreadsheets read
+  accents), `\r\n`, quoting. Cells that start with `= + - @`, tab or CR are
+  written with a `'` (OWASP's CSV injection advice); import removes that
+  prefix, so an export round-trips. Limits come from the machine (1/128 of
+  memory, 1 to 64 MiB; a row per 128 bytes, at most a million;
+  `[limits] csv_import_mb`), checked while the upload is read. The
+  preview and dry run run the save's field rules (`Store::
+  validate_changes`, model `check_values`) and rights per row; checks
+  that need the row in the database (`unique`, cross-field checks, hooks)
+  run on the real import and are reported per row there.
+- **Object grants only add.** `engine_object_grants` (roles feature): a
+  role or an account, an item, four rights (any implies view; creating
+  stays a type right). Additive because a grant that could take away
+  would need every type check to read grants; adding means a type the
+  roles open needs no grant lookup at all.
+  - **Cheap:** the session's `Access` carries a per-type summary (one
+    grouped query when the session is read, none for administrators);
+    lists of a type the roles do not open are filtered in SQL
+    (`ListQuery::granted`, a semi-join on indexed grants); one item's page
+    or a bulk action reads exactly those items' grants in one query and
+    uses `Access::for_item`.
+  - **Everywhere:** admin handlers narrow the session per item; the API
+    narrows the caller per item and filters lists; CSV export filters,
+    import checks each row; `engine console --as EMAIL` checks each
+    content command and refuses raw SQL and named queries, which would
+    bypass both. Without `--as` the console stays the owner at a shell.
+- **Security review, same day: nothing the user may not see leaks.**
+  - *Bulk actions* checked only at the action; the delete confirmation
+    listed the title and status of every selected id. Now every item's
+    grants are read first and an item the user may not see, or may not
+    do the action on, is never named on any screen (confirmation or
+    result): it is "not permitted (or no such item)" by number, and the
+    two cases are not told apart.
+  - *CSV* widened the columns to every field when only object grants
+    opened the type. Now the columns are the fields the user may see on
+    some exported item, with each item's rights the type's rights
+    narrowed by its grants (`Access::for_item`, which never opens a field
+    the type's grant hides), and a cell the user may not see on its item
+    is empty. An import row is checked field by field against its own
+    item's rights and refused with the fields it may not change.
+  - *Filters* on a hidden field (`f.<field>`), a title search when the
+    title is hidden, and sorting by a hidden field would let anyone read
+    it by trying values. The admin drops such filters and searches; the
+    API refuses them (`400`), and so does the console's `--as` (and its
+    export, unless every field is readable).
+- **Accessibility check of posted pages.** Bulk results, the delete
+  confirmation and import reports answer posts, so the crawler never
+  reaches them; `axe-check.mjs --posts` posts with the page's CSRF token
+  and checks the answer (and TagCheck its saved HTML). The posts the a11y
+  run makes change nothing (already published items, dry runs).
+- **Speed note (same day): pages rendered per request lost a third.**
+  `scripts/check-speed.sh` on the benchmark machine went from 1193 render
+  / 2495 search req/s (`9534570`) to 793 / 1918 after this set, above the
+  floors, so nothing failed. Measured, not guessed (statements per
+  request with the test client; instructions per request with `perf
+  stat` on the engine, old and new binaries side by side; an empty
+  `seo.html` brought the new engine to the old one's count exactly):
+  - *Two statements twice.* `jsonld(page)` in the `<head>` read the
+    article's author (`get_item`) and cover (`media`), which the template
+    then read again: 6 statements where the page needs 4. Both functions
+    now keep what they found in the render's temporaries (minijinja's
+    `State::set_temp`), so a render asks once and still records its cache
+    tag on every call; nothing outlives the render.
+  - *A social card resolved on every request.* `social_card(page)` parsed
+    the card's TOML, rendered its seven strings as templates and hashed
+    the spec, then dropped the result: outside a publish nothing is
+    collected. It now returns the address before that work unless
+    `cards::collecting()`. `feeds()` and the home page's `WebSite` are
+    built once at start, and `jsonld` no longer clones the type.
+  - *Bytes.* The page grew by about 1.1 KB (Open Graph, feeds, JSON-LD),
+    and every byte of a page rendered for a signed-out visitor is hashed
+    for its ETag: SHA-256 without SHA instructions (the benchmark's Xeon
+    4214 has none) was about 33 instructions a byte, a sixth of the
+    search page's work before this set. The request ETag is now 128 bits
+    of BLAKE2b (`request::etag_hash`; already in the tree through argon2),
+    still a cryptographic hash, at about a third of the cost. The ETag's
+    shape (`"r` + 32 hex) is unchanged, so browsers revalidate once.
+    Published files keep SHA-256 ETags (hashed once per file, cached).
+  - Instructions per request (user), `9534570` / with the first two
+    fixes / with BLAKE2b too: render 775k / 929k / 785k, search 473k /
+    551k / 457k. `tests/request_queries.rs`
+    pins the statements: 4 for the article rendered per request, 1 for
+    search. `scripts/check-speed.sh` on the same machine, before the fix
+    800 / 1855 (file 6567); after, two runs back to back: file 7360 /
+    7499, render 1075 / 1188, search 2352 / 2321 req/s. Idle memory
+    (`scripts/check-memory.sh`) 26,456 KiB, from 28,572.
+- **ttf-parser unmaintained (2026-11-30, owner).** RUSTSEC-2026-0192
+  (informational, no vulnerability, no fixed release) reaches the cards
+  through fontdue. Ignored in `.cargo/audit.toml` and `deny.toml` because
+  the only font ever parsed is the DejaVu file built into the binary: no
+  setting, card template, content or upload can name another font. The
+  follow-up, before v1.0, is to move the card rasteriser to a maintained
+  font stack (`skrifa`/fontations).
+- **Not done here:** CSV of app models from the command line (the admin
+  has it); a card for pages that are only rendered per request; feeds of
+  Markdown sections (types and named queries only); redirects as bucket
+  object metadata (with the `s3` target the engine answers them from
+  its local output); a dry run that also runs hooks and `unique` (that
+  needs a rolled-back transaction per row, which the store does not
+  offer yet).
+
+### Internationalisation (2026-11-30)
+Roadmap v0.9: "Internationalisation: translations, locale-aware dates and
+numbers, time zones, translated content and URLs". Modules
+`engine_core::i18n` (catalogues, locale data, formats, languages and their
+URLs, template functions), `engine-cli/src/i18n.rs` (the engine pages'
+language, the switcher, `/`), `engine-admin/src/translations.rs`; the
+store, the content extension, search and the publisher learnt languages.
+- **Catalogues: Fluent syntax, read by the engine.** Fluent rather than
+  gettext: plurals are CLDR categories selected inside the message (a
+  translator writes Polish's four forms without a formula in a header),
+  messages have ids rather than English text as keys (a changed English
+  sentence does not orphan its translations), and translation tools
+  (Pontoon, Weblate) read it. The `fluent-bundle` crate was not taken:
+  nine crates, bundles that are not `Sync` without a second memoizer, and
+  an argument map built per call. `i18n::fluent` parses the subset the
+  engine needs (messages, terms, attributes, variables, references,
+  select expressions on plural categories, numbers and keys, `NUMBER()`)
+  into patterns once; a message without placeables is handed out as the
+  shared string it was parsed into (one hash lookup, a reference count);
+  the rest format into one `String`. An entry that does not parse is
+  reported with its line and left out, never the file; a `}` or variant
+  in column 0 continues an open placeable, as Fluent allows. Isolation
+  marks around placeables are not written: messages are escaped HTML
+  text, and `<bdi>` is the template's tool.
+- **Lookup order:** the locale, its language, the site's default
+  language, English; then the id itself. Fallbacks are flat (each
+  language's own messages, loaded once, in a list), so English ↔ default
+  can never recurse. A language's catalogue is parsed the first time it
+  is used: a site in one language reads only that one. A site's file
+  overrides the engine's message of the same id. `engine doctor` lists,
+  per language, the messages it lacks against the default language and
+  English, and every problem found reading the files.
+- **Engine text.** English is complete (about 710 messages: site
+  templates, account pages, the admin, the control room, the shop, mail,
+  the "temporarily unavailable" page). Most template text was converted
+  by a script that gave each text node and label an id made from its
+  words; sentences built around values were written by hand where a
+  translation needs the whole sentence (counts with plurals, "Signed in
+  as", the conflict screen). The first version shipped Polish for the
+  visitors' pages, account pages, mail, errors and the admin's main
+  screens (dashboard, lists, editing, deleting, notices); see the owner's
+  decision below for the shipped set. Arabic is a small sample
+  (navigation, sign-in, the dashboard) that proves right to left. Rust code passes message ids (titles,
+  notices, errors) and the engine's templates print `t(x)`, which gives
+  any text that is not an id back unchanged, so no handler changed type.
+  About 120 admin sentences that mix text and values in one line (job
+  and delivery counts, import help, the control room's detail lines) are
+  still English in the templates: not in the catalogue yet.
+- **Locale data: a small CLDR table, no ICU.** ICU4X's compiled data and
+  chrono's `unstable-locales` (all of glibc's locales) each cost
+  megabytes for what pages use: month and weekday names, four date
+  patterns, two time patterns, separators, currency placement, native
+  digits. `i18n::data` holds those for English (US, UK), German, French,
+  Spanish, Italian, Dutch, Portuguese, Polish, Arabic and Hebrew
+  (Unicode License v3, in `crates/engine-core/locales/CLDR-LICENSE.txt`); other
+  languages use English formats and doctor says so. Plural rules for
+  about thirty languages are written out from CLDR's rules. Cost, with
+  `jiff` and the catalogues: the `cms` release binary went from
+  32,523,672 to 34,043,928 bytes (+1.45 MiB, both built the same day):
+  the time zone database built in is 230 KB, the three catalogues 55 KB
+  of text, the tables about 10 KB, and the rest is code (jiff's zone
+  rules and parsing, the i18n module). Memory: see the speed note.
+- **Time zones: `jiff`.** IANA names, read from the system's zoneinfo,
+  else from the copy of the database built into the binary
+  (`tzdb-bundle-always`: containers often have no zoneinfo; nothing is
+  downloaded). Stored times stay UTC; a time is moved into a zone only to
+  be shown. A calendar date (`2026-11-30`) is never moved. The zone is a
+  filter's `tz=`, the page's `time_zone`, the visitor's cookie or
+  account (engine pages), else `[i18n] time_zone`.
+- **The engine's pages' language: a task-local set by a layer on the
+  feature routers.** The layer reads the explicit-choice cookie (and the
+  zone cookie) and runs the handler in that scope; `t()` and the `date`
+  filter of the engine's templates read it. The published-file router
+  and request pages are not under it, so the file path is unchanged. The
+  account's choice is copied into the cookies at sign-in and when saved
+  in the profile, so no request reads the account for its language.
+- **`Accept-Language` only at `/`, and only when every language has a
+  prefix.** `/` then answers `302` to the explicit choice, else the best
+  match, else the default (`Vary: Accept-Language, Cookie`, `private`).
+  A plain web server serves the built `index.html` instead (a refresh to
+  the default language and links to the others). When the default
+  language is at the root, `/` is its home page and nothing reads the
+  header. Published pages never vary on it.
+- **Translated content: each translation is its own item (the owner's
+  decision), in a translation group.** A type file says `translatable =
+  true`; `engine types sync` adds `locale`, `translation_group` and
+  `source_version` and makes slugs unique per language (existing rows
+  become the default language's, each its own group); undoing that is a
+  hand-written migration. A new group's id is the new item's id, taken
+  with `nextval` before the insert. Validations, hooks, the audit log and
+  webhooks run per translation; `Event` gained `locale` and `group`, the
+  audit table the same two columns (`lifecycle/0003_locale`), and the
+  webhook body names them under `object`. Object grants were already per
+  item.
+- **An item's translations come with its row.** The item's select list
+  gains a correlated subquery (`json_agg` of the group's other rows), as
+  the terms column did, so an item page on a multilingual site runs the
+  same statements as before (`tests/request_queries.rs` asserts 4 for the
+  Polish article and 1 for the Polish search, as with one language). The
+  page records its translations' item tags, so a translation published,
+  renamed or withdrawn rewrites the pages that name it; a new
+  translation's own change finds its siblings' pages.
+- **Out of date.** A translation keeps the source's version it was last
+  checked against (`source_version`; the source is the default
+  language's item). The admin flags a translation whose source moved on,
+  and "up to date" on save records the source's current version. A
+  field-by-field comparison of the source's revisions was not built.
+- **URLs.** A language's prefix (or domain) is applied around the
+  existing routes rather than inside them: plain routes are made once per
+  language (`[routes.paths]` translates a path), Markdown files carry
+  their language in the name (`about.pl.md`), pattern routes match the
+  path without its prefix and get the language as a parameter, so the
+  route table and the single-language path stay as they were. A
+  translatable item has one page; other items one per language. A domain
+  language is still published under its prefix and its public addresses
+  drop it: one output folder, one tag index keyed by path.
+- **Sitemaps and feeds per language.** `sitemap.xml` becomes an index of
+  `sitemap-<tag>.xml` (each language's public addresses); feeds are plain
+  routes, so each language has its own, listing its items. Slug-change
+  redirects pair each language's old address with the same language's
+  new one.
+- **Search per language.** Each document carries its language and is
+  stemmed with that language's PostgreSQL configuration where one is
+  installed (checked once against `pg_ts_config`), `simple` otherwise
+  (Polish has none in PostgreSQL). A search in a language finds its
+  documents and those of types that are not translatable. The
+  single-language statements are unchanged; a multilingual search runs
+  its own (`PAGE_LOCALE`), still one statement.
+- **A broken catalogue or locale never stops serving.** A bad `[i18n]`
+  is a warning: the site is served in `[site] language` alone. A
+  catalogue that does not parse loses only its broken entries; a lookup
+  that panics is caught and answered in the default language, counted
+  and reported. The fault suite (`scripts/check-compartments.sh`) breaks
+  a catalogue and makes lookups panic, per site, and checks pages keep
+  rendering in the default language and recover when cleared. i18n is not
+  a compartment of its own: it has no routes, jobs or pool share to shed;
+  its failures degrade to the default language instead.
+- **Speed and memory.** `scripts/check-speed.sh` twice after the last
+  change (no CI job on this machine's runner at the time): file 7348 /
+  7182, render 1166 / 1098, search 2294 / 2321 req/s (at `78fd977`: about
+  7400, 1075 to 1188, 2320 to 2350). A first pair, before two fixes, had
+  search at 2243 / 2242, about 4% under: `t()` and `alternates()` looked
+  for the page's `locale` and `translations` in the render's context on
+  every call, and a lookup that finds nothing walks every scope of the
+  render. On a site with one language they no longer look (nor do
+  `search()` and `get_item`), and the default language's catalogue is
+  read without a lock. Request pages run the same statements with one
+  language and with two (4 and 1). Idle memory (`scripts/check-memory.sh`):
+  28,232 and 27,912 KiB against the 28,672 budget (a first run straight
+  after a release build, on a busy machine, read 30,300); measured the
+  same way the same day, the base binary used 28,284 and 28,560 KiB and
+  the new one 28,204 and 27,976 KiB: about 0.5 MB more anonymous memory
+  (the English catalogue, parsed at the first engine page) and slightly
+  fewer file-backed pages. The budget was not raised; its headroom is now
+  about 0.5 MB.
+- **The shipped languages (owner, 2026-12-01).** The engine's admin
+  catalogues are English and Arabic plus Spanish, French, Portuguese and
+  Simplified Chinese, the same scope as the first Polish catalogue. Every
+  catalogue but English is marked, in a header comment and in the docs
+  ("Languages"), as a machine-drafted first pass that needs review by a
+  fluent speaker (`i18n::MACHINE_DRAFTED` lists them). Polish is no longer
+  shipped: it stays as a test fixture (`i18n/fixtures/pl.ftl`) because
+  its four plural categories exercise the plural rules, which the
+  shipped catalogues do not. `zh-Hans` falls back to `zh`, then English
+  (the lookup's language step), and takes no plural forms: CLDR gives
+  Chinese only `other`, and its catalogue selects only on exact numbers
+  (a test refuses `one`/`few`/`many` in it). Chinese dates and numbers
+  were added to the CLDR table. The a11y check covers the admin in each
+  of the five languages.
+- **Scope narrowed (owner, 2026-12-01, later the same day).** The owner
+  then dropped the Spanish, French, Portuguese and Chinese catalogues from
+  the plan: English and the Arabic sample are what the engine is meant to
+  ship, with Polish as the plural-rules fixture. The four catalogues were
+  already committed and stay, marked machine-drafted, until the owner
+  decides whether to keep them; no more work goes into them. What stays
+  regardless is the machinery (negotiation, the fallback chain, right to
+  left, plural rules, per-language formats), a test that every English
+  message is in each shipped catalogue or listed in
+  `locales/untranslated.txt` (so CI reports a gap instead of hiding it;
+  `HAMMERWRIGHT_BLESS=1` rewrites the list), and the docs page "Adding a
+  language" for contributed catalogues.
+- **Not done here:** translating taxonomy terms; per-language 404 pages
+  (the 404 is the default language's); a per-language `og:locale`;
+  `xhtml:link` alternates inside the sitemaps; validation messages
+  produced in Rust (`is required`...) are English; the remaining admin
+  sentences above; feed entry addresses on a language's own domain; XLIFF
+  export and import (the v1.x translation workflow builds on this).
+
 ### v1.0 proving ground (owner, 2026-11-29)
 
 The owner asked for most of the v1.0 phase to be testing, benchmarks and fine tuning against real sites rather than synthetic pages: a static site, a CMS site, a site built with the page editor and a web app with username and password logins, all in Docker, with simulated traffic from several instances. Choices made with the owner:
@@ -4971,3 +5903,1222 @@ The owner: the admin sign-in and admin panel "are like the space capsule". They 
 ### Names and vocabulary: forged in a flight-grade craft (owner, 2026-11-29)
 
 The owner considered a space-themed name and decided to keep Hammerwright, with the space idea in the vocabulary instead. Hammerwright is "the place the web is forged, but it's done in a spaceship Ingotyard". The product is durable, and it is forged with and within a highly resilient and predictable craft. The spec's "Names and vocabulary" section sets the rule: forge words for making, flight words for running and safety, used only where the analogy is exact, each with its plain meaning first. Reasons for not renaming: crowded space names (Rocket, Apollo, Gemini, Artemis, Astro's "Houston"); a third rename after the repo and crates.io changes; and the reputation comes from behaviour, not the name.
+
+### Agency operations: credentials, flags, health, logs (v0.9, 2026-12-02)
+- **Credentials:** a table per site database, `engine_credentials`, one row
+  per name, each value sealed with the site key (the TOTP key:
+  `ENGINE_SECRET_KEY` or `[auth] secret_key_file`) and bound to its name
+  as associated data. `SiteKey` moved from engine-auth to engine-lifecycle
+  (re-exported) so sites without accounts can keep credentials; the key
+  derivation is unchanged, so stored TOTP secrets still open. Decrypted
+  once at start into memory (`Context::credentials`); a value prints as
+  `***`. A start with credentials it cannot open fails (like TOTP without
+  a key). `engine credentials edit` uses `$EDITOR` on a 0600 file in a 0700
+  folder (`$XDG_RUNTIME_DIR` first), removed afterwards.
+- **Rejected:** an encrypted file in the site folder (Rails style): one
+  install hosts many sites from their databases, and containers often have
+  a read-only site folder; a second key just for credentials (one more
+  secret to rotate, with no gain: the associated data separates the uses).
+- **Feature flags:** `engine_flags` (name, on/off). Read through an
+  in-memory map behind a `RwLock` (no query per request); loaded at start,
+  reloaded every 15 s by a background task (skipped while the database
+  sleeps or is down). A change in the control room updates that process's
+  map at once. Each change and its audit entry (`flag.on`, `flag.off`,
+  `flag.delete`, object type `flag`) are one transaction.
+- **Rejected for flags:** `LISTEN` for instant reloads (a third held
+  connection per process, and it would keep a sleeping database awake, for
+  switches that change a few times a day); per-request reads (a query per
+  request); percentage rollouts and per-user targeting (later, if asked:
+  a flag is a site's switch for now).
+- **Health:** the per-compartment endpoint already existed (v0.8); its
+  reasons now pass through `log::scrub`, which hides URL passwords.
+- **Structured logs:** `engine_core::log`, one event shape (time, level,
+  message, request id, site, compartment), written as text or, with
+  `ENGINE_LOG_FORMAT=json`, as one JSON object per line. One code path:
+  the format is only how the same event is printed. The request id is the
+  `X-Request-Id` header when sane, else made up when a line is written, so
+  a request that logs nothing pays nothing. Errors go to every
+  `ErrorReporter` installed (`engine_cli::log::add_reporter`); the engine
+  ships no outside sink. Request render failures use it now; the other
+  `eprintln!` lines move over as their code is touched.
+- **Rejected:** the `tracing` stack (spans, subscribers and a dependency
+  tree for what one small module does; spans can come later if profiling
+  needs them).
+
+### Two database logins (v0.9, 2026-12-02)
+Roadmap (e), planning answer R26a: requests run as a role with rows only.
+- **Owner and request role.** `<site>_owner` owns the database, its
+  `public` schema and every table; only `engine migrate` (and its
+  rollback) connect as it, through `ENGINE_DATABASE_OWNER_URL` or
+  `[database] owner_url` (`DbConfig::owner_from_site`). `<site>_app`
+  (`ENGINE_DATABASE_URL`) is what `engine serve`, jobs and every other
+  command use: `SELECT`, `INSERT`, `UPDATE`, `DELETE` and the sequences
+  (`USAGE`, `SELECT`, `UPDATE`), nothing else, and `NOSUPERUSER
+  NOCREATEDB NOCREATEROLE NOBYPASSRLS`. An SQL injection can't change the
+  schema, make roles or run `COPY ... TO PROGRAM`.
+- **Grants follow the tables.** `engine migrate`, after applying, runs
+  `engine_db::roles::grant` as the owner: grants on every table and
+  sequence now, plus default privileges for those the owner makes later.
+  An existing one-login site becomes the owner; it only needs a new
+  request role. The request role is the URL's user name; with one login
+  (development) nothing is granted and `engine doctor` says so.
+- **Setup is printed, not run:** `engine migrate roles --name <site>`
+  prints the superuser's SQL (roles, the database, `REVOKE ALL ON
+  DATABASE ... FROM PUBLIC`, the schema's owner). The engine never holds a
+  superuser login, and the hosting admin sees what runs.
+- **Kept honest by tests:** `engine-db/tests/roles.rs` shows on a real
+  server that the request role reads and writes rows and fails at
+  `CREATE` (table, index, schema, function, role, database), `DROP`,
+  `ALTER`, `TRUNCATE` and `COPY ... TO PROGRAM`, that its `GRANT` grants
+  nothing, and that two sites' logins can't open each other's database.
+  The query catalogue test checks every runtime statement is rows-only
+  (or transaction control, `SET`); the migration runner's bootstrap DDL
+  runs only in `apply` and `rollback`, as the owner.
+- **Rejected:** keeping the owner URL in the server's environment and
+  migrating at start (an RCE or a leaked environment gets schema rights;
+  start-up already only checks for pending migrations); a role per
+  compartment now (the planning answer's Q37 order: one request role
+  first, compartments' roles later, when their tables are split by
+  schema); row-level security now (it filters by organisation, which
+  arrives in (f); `NOBYPASSRLS` keeps the request role ready for it).
+
+### Many sites on one host (v0.9, 2026-12-02)
+- **What existed:** one engine process per site (systemd template units,
+  `host.toml` per-site settings, socket activation, a sleeping PostgreSQL
+  per site), each with its own database, folder and environment file.
+  Flags, credentials, caches, rate limits and compartments live in that
+  process, so they were already per site.
+- **Gaps closed:** every site ran as the same Unix user, so a site's
+  process could read another's folder and its `/proc/<pid>/environ` (the
+  database URL and site key), and PostgreSQL's default `CONNECT` for
+  `PUBLIC` let any site's login open any other site's database. Now:
+  a user per site (`hammerwright-%i`), `TemporaryFileSystem` +
+  `BindPaths` showing only the site's own folder, `InaccessiblePaths` on
+  `/etc/hammerwright/sites`, `ProtectProc=invisible`, `CONNECT` revoked
+  from `PUBLIC`, and the owner login only in `hammerwright-migrate@`
+  (its own environment file). A test reads the units and checks each.
+- **Rejected:** one process serving many sites by host name (one site's
+  crash, leak or stuck feature would reach the others; the compartments
+  isolate features within a site, not tenants); `DynamicUser=` (a new uid
+  at each start, which can't own a persistent site folder outside
+  `StateDirectory`); `ProcSubset=pid` (hides `/proc/meminfo`, which the
+  engine reads to size its limits).
+
+### OpenAPI from the route table (v0.9, 2026-12-02)
+- `engine_api::openapi::ENDPOINTS` lists each method and path with its
+  summary and answers; `web::router` builds the routes from it (an
+  exhaustive match from each `Op` to its handler) and `openapi::document`
+  builds the OpenAPI 3.1 document, served at `GET /api/v1/openapi.json`
+  (no token, cached in memory once, `Cache-Control: public`). A test
+  routes every documented method and path to its op through the same
+  builder, and checks every other method answers 405.
+- **Generic over types:** `{ty}` is a path parameter, so the document is
+  the same for every caller and names none of the site's types.
+- **Rejected:** `utoipa` or `aide` (macros on every handler and a
+  dependency tree for seven endpoints); per-type schemas in the public
+  document (they would show a site's content model to anyone; a token-only
+  per-type document can come later if asked).
+
+### Closed-world routing and the fake-crawler check (v0.9, 2026-12-02)
+
+The first items of the owner's cross-domain build order (security notes
+6.12): cheapest and most protective first. Code: `engine_core::defense`.
+
+- **Misses are sorted, not guessed at.** The engine knows its real URLs
+  (published files, its reserved paths, rendered routes), so a request
+  that finds none of them is a typo (under one of the output folder's
+  top-level names or a reserved path), a stray, or impossible: a probe
+  for software the site doesn't run (WordPress's own names, database
+  tools, version-control folders, secrets files, `.php`/`.asp`/`.jsp`/CGI
+  scripts). WordPress matches only WordPress's names (`wp-admin`,
+  `wp-*.php`, `xmlrpc.php`), not every `wp-` slug, so a post called
+  `wp-vs-static` is never a probe. Encoded bytes are not decoded: an
+  encoded probe is at worst a stray, never a false ban. A site that does
+  serve one class says so in `[defense] allow`.
+- **An impossible path skips the render on a miss** and gets the site's
+  ordinary 404 page (uniform refusals, 6.10). The check sits only on the
+  miss path, so a request that finds its file or route pays nothing.
+  Hidden paths too: `/.env` and `/.git/config` resolve as hidden files
+  (a 403 for anything else), but a probe among them gets the same 404
+  and the same mark. Caddy hands every dot-path to the engine rather
+  than answering an empty 404 of its own, so these probes are seen and
+  the refusal reads the same (2026-12-03 fix; a marked client's
+  dot-paths are still refused by Caddy alone).
+- **The reflex list is a folder of marker files, not a generated
+  include that Caddy reloads.** One file per banned address in
+  `.engine/reflex/`; Caddy's `file` matcher (`try_files /{client_ip}`)
+  checks it on misses only, the same way it already reads the
+  `.engine-keys` markers. A ban takes effect at once and ends when the
+  engine deletes the file: no reload per ban, no config churn during a
+  scan, and nginx can use it with `-f`. The Caddy snippet itself is
+  static, in `deploy/hammerwright-site.caddy`. Rejected: a generated
+  `remote_ip` include plus `caddy reload` (one reload per new scanner;
+  needs a path unit or the admin API).
+- **Bans are short and cover one class of path.** 15 minutes, doubled for
+  a repeat within a day, 4 hours at most, never permanent; IPv6 is
+  counted per prefix (the control room's `ipv6_prefix`) but marked per
+  address, since Caddy can't mask (up to 16 addresses per prefix). The
+  ban covers misses only: published pages, engine routes and forms still
+  answer, because many clients share one address behind carrier-grade
+  NAT. A page the engine would render on its first visit is a miss for a
+  marked address until the ban ends: an accepted cost. The front door's
+  own address and the trusted proxies are never marked (without a trusted
+  proxy, the peer is Caddy, and nobody is banned). `engine serve` empties
+  the list when it starts and stops, so a sleeping site keeps no stale
+  bans. `engine dev` keeps bans in memory only.
+- **Passive only.** The engine observes requests for paths that don't
+  exist and never injects decoy links or pages for suspected clients
+  (stay-out list, 6.12).
+- **Fake crawlers: forward-confirmed reverse DNS, off the request path.**
+  A `User-Agent` claiming Googlebot (and Google's other crawlers),
+  Bingbot, Applebot, YandexBot or Baiduspider is checked against the
+  domains those operators publish: the PTR name must be the domain or
+  under it (a label boundary, so `evilgooglebot.com` fails), and resolve
+  back to the address. Requests read a sharded cache only (pass for a
+  day, failure for an hour); unknown addresses are looked up on a
+  blocking thread after the answer is ready, at most 8 at once, with the
+  system resolver (`getnameinfo`, `getaddrinfo`): no new dependency.
+  Failures are counted, logged and marked on the request
+  (`defense::crawler::Claim`), never refused. Crawlers proved only by
+  address lists (DuckDuckBot) are not claimed yet.
+- **Room for Web Bot Auth:** `crawler::Proof` names how a claim was
+  proved; HTTP message signatures (`Signature-Agent`) become a second
+  proof checked before DNS, without changing the cache or the flag.
+- **Prior art (old, public):** default-deny and self/non-self
+  discrimination (immune-system analogies in intrusion detection, 1990s);
+  fail2ban-style log-driven short bans (2004); the search engines' own
+  published reverse-DNS check for their crawlers (mid-2000s).
+
+### Design: site and user databases, wrapped user keys (owner, 2026-12-02; build in v0.1.3)
+Dated prior art; planning answer Q3: design now, build in v0.1.3
+(identity and compliance). v0.0.9a keeps one database with the two logins
+above (row-level security arrives with organisations).
+- **Two databases, one server.** Per site: `<site>` (content, media,
+  jobs, flags, credentials, audit) and `<site>_users` (accounts,
+  sessions, passkeys, TOTP, OIDC identities, API tokens, order personal
+  data). Separate logins: `<site>_owner`/`<site>_app` and
+  `<site>_users_owner`/`<site>_users_app`, each with `CONNECT` on its own
+  database only, made by the same `engine_db::roles::setup` (it already
+  takes the database and both role names). The engine holds two pools; an
+  injection through a content query reaches a login that can't open the
+  user database. PostgreSQL has no cross-database joins, so content keeps
+  a user's id and public display name; everything else is looked up.
+  Migrations carry a target (`site` or `users`); `engine migrate` runs
+  each set as that database's owner; `engine doctor` reports both logins.
+- **Envelope encryption of private fields.** Each user has a random
+  256-bit data key; private profile fields are sealed with it (AEAD, the
+  user id and field name as associated data). The data key is stored only
+  wrapped, once per unlock method, in `user_key_wraps (user, kind, params,
+  wrapped)`:
+  - **password:** a key from Argon2id of the password with its own salt
+    and context (not the login hash, which must never unwrap anything);
+  - **passkey:** the WebAuthn PRF extension's output for that credential
+    (CTAP2 `hmac-secret`), through HKDF; a passkey without PRF adds no
+    wrap;
+  - **recovery code:** a random code shown once, through Argon2id;
+  - **orders:** the fields the shop owner needs to fulfil an order
+    (shipping name, address, phone) are sealed with an order key wrapped
+    to the shop's public key (X25519), so checkout can seal them and only
+    the shop owner, whose private key is wrapped by their own factors,
+    opens them.
+  The unwrapped key lives only for a session: wrapped again with a secret
+  held in the session cookie alone, so a copy of the database without the
+  cookies opens nothing. Changing a password or adding a passkey rewraps
+  the data key; nothing is re-encrypted.
+- **What stays plain:** the login e-mail and display name (mail is sent
+  when the user is not signed in: password reset, notices); they are
+  protected by the separate database and logins instead.
+- **Consequences:** a password reset by e-mail, with no passkey or
+  recovery code, cannot open the old private fields; the user is told and
+  they start empty. Private fields can't be searched or sorted in SQL.
+- **Prior art (old, public):** multiple key slots wrapping one master key
+  (LUKS, 2004–2005); one session key wrapped for several recipients (PGP,
+  1991; RFC 4880); AES key wrap (RFC 3394, 2002); Argon2 (RFC 9106). We
+  avoid server-side escrow of the user's data key and any key recovery
+  that bypasses the user's own factors.
+- **Rejected:** one server key for every user's fields (the credentials
+  design: right for the site's own secrets, but a server compromise would
+  read every user); client-side-only encryption (server-rendered pages,
+  mail and orders need the server to seal and, within a session, open).
+
+### Organisations and teams (v0.9, 2026-12-04)
+Roadmap (f), chunk 1: accounts in organisations, invitations by email,
+roles per organisation, the owner hand-over, `generate app
+--organisations`; subscriptions get only a hook.
+- **A module of `engine-auth`, a feature of its own.** `orgs` behind
+  `organisations` (like `oidc`): memberships are about accounts, the pages
+  live in the account area and its compartment (sign-in), and a site
+  without the feature compiles none of it. It needs `roles`, because
+  without roles every account is an administrator and invitations make
+  accounts. It is in no preset; `generate app --organisations` adds it
+  with `mail`.
+- **Roles: two of the engine's, the rest the site's.** `owner` (exactly
+  one: the engine's rule, and a partial unique index so the database never
+  holds two) and `admin` manage; `[auth.organisations] roles` (default
+  `member`) are names the site's code checks with `Auth::org_role`. Only
+  the owner makes admins, so an admin can't promote a friend over the
+  owner's head. Organisation roles are separate from site roles and give
+  no admin rights.
+- **Invitations are reset-style links**: a random token, its SHA-256
+  stored, single use, expiring (`invitation_days`), claimed by one `UPDATE
+  ... WHERE email = <the account's>` so the claim and the address check are
+  one atomic step. One open invitation per address and organisation
+  (inviting again replaces it, so an old link dies). A per-organisation
+  hourly limit on the auth event log. Following a link signed out with no
+  account creates the account there, even with registration closed (the
+  invitation is the permission), with `default_roles` and the address
+  verified (the link proves it). `safe_next` now lets sign-in return to the
+  invitation and organisation pages only, so a signed-out invitee comes
+  back after signing in.
+- **The hand-over is offered, then accepted.** The owner offers to a
+  member (`handover_to`, 7 days); the member accepts on the
+  organisation's page, and one transaction locks the row, demotes the old
+  owner to admin and promotes the new one (in that order, for the unique
+  index). An offer lapses when its member leaves; the owner withdraws, the
+  member declines. Rejected: an instant transfer (a mis-click or a stolen
+  session would give the organisation away without the receiver knowing).
+- **Subscriptions: a hook only.** `orgs::Subscriber` (person or
+  organisation) is what `payments` will key plans by, and
+  `Auth::may_manage_subscription` the rule (a person their own, an
+  organisation's only its owner). No tables until plans exist.
+- **IDs stay `bigserial` for now**; D004's cross-cell UUIDv7 records are
+  placed in v0.1.x and will cover organisations with the other records.
+- **Row-level security is chunk 2** (planning answer R26b): the
+  organisation is the key it filters by, and the request role is already
+  `NOBYPASSRLS`.
+
+### Row-level security by organisation (v0.9, 2026-12-04)
+Roadmap (f), chunk 2; planning answer R26b (left blank by the owner, so
+its recommendation): PostgreSQL filters organisation-owned rows by the
+organisation, a second lock behind the engine's checks.
+- **The key is per transaction, sent with `BEGIN`.**
+  `Db::begin_scoped(Scope)` opens a transaction with `BEGIN; SET LOCAL
+  hammerwright.org_id = '<id>'` (and `user_id`, `link_token` when given)
+  as one simple-protocol message, so keying costs no round trip of its own.
+  `SET LOCAL` ends with the transaction: a pooled connection never carries
+  one request's organisation into the next (a test checks it). Values are
+  written as digits and hex only. `Tx::set_org` re-keys a transaction
+  that learnt its organisation (a new organisation's id, a claimed link).
+- **Policies read the key through `engine_org_id()`** (and
+  `engine_user_id()`, `engine_link_token()`): inlinable `STABLE` SQL
+  functions over `current_setting(..., true)`, where unset and ended both
+  read NULL, so no key or another organisation's key matches nothing
+  (never other organisations' rows). Policies are not `FORCE`d: they bind
+  the request role (`NOBYPASSRLS`, which `engine doctor` already checks),
+  while the tables' owner (migrations, foreign-key cascades such as
+  deleting an account) is not filtered. With one login (development) the
+  policies exist but filter nothing.
+- **Which tables:** the engine's `engine_org_members` and
+  `engine_org_invitations` (`org_id = engine_org_id()` for reads and
+  writes; an account also reads its own memberships, for its list of
+  organisations; a link's holder reads and claims its own invitation,
+  before it knows the organisation, and can't delete it), and any site
+  table with an `org_id` that its migration passes to
+  `engine_org_rows('<table>')` (owner-only: `EXECUTE` revoked from
+  `PUBLIC`). `engine_organisations` itself is not filtered: it is the
+  directory the checks read (names for an invitation page, an account's
+  per-account limit), and holds no organisation's data.
+- **Every organisation query of the engine goes through it** (one code
+  path): `org_role`, members, invitations, hand-over and the rest open a
+  keyed transaction; `Auth::in_organisation(org, &user)` gives a site's
+  handlers a keyed transaction and the member's role, read in it. The
+  organisation tests now run as a request role (`TestDb::request_role`), so
+  any query missing its key fails them.
+- **Cost, measured** (`engine-auth/tests/org_rows.rs`, the member-role read,
+  300 times, debug build, the test PostgreSQL in Docker): alone 467 µs, in a
+  plain transaction 1.03 ms, in a keyed one 1.06 ms. The key and policy
+  add about 3 % to a transaction; a single read pays the transaction's
+  `BEGIN` and `COMMIT` round trips. Pages that touch no organisation table
+  are unchanged: the page query counts (`engine-cli/tests/testing.rs`) and
+  the speed check (cms preset; file 7,602, render 1,231, search 2,298
+  requests a second against floors of 4,400, 750 and 1,550, within the
+  run-to-run spread of the recorded means 7,160, 1,220 and 2,530) pass
+  unchanged.
+- **Rejected:** a session `SET` reset when the connection returns to the
+  pool (a missed reset leaks an organisation to the next request); letting
+  a dropped read-only transaction roll back lazily instead of `COMMIT`
+  (saves a round trip only if the queued `ROLLBACK` is always flushed
+  before the connection's next use; not worth the risk); `FORCE ROW LEVEL
+  SECURITY` (the owner must see everything to migrate and cascade); a
+  schema per organisation (thousands of schemas, and migrations per
+  schema); filtering `engine_organisations` by membership (a sub-query in
+  every policy check, for rows that are no organisation's data).
+
+### Passkeys and the first-administrator setup link (v0.9, 2026-12-04)
+
+- **Context:** the owner chose passwordless sign-in (planning questions 14,
+  16 and R16): passkeys and OIDC first, an email link as the fallback,
+  passwords locked down; administrators need two passkeys; the first
+  administrator gets a single-use setup link instead of typing a password.
+  This is part 1 of 3 (passkeys, recovery codes, setup links, the
+  two-passkey rule).
+- **Decision:** WebAuthn on `ring`, in `engine_auth::webauthn` (about 500
+  lines with a minimal CBOR reader and COSE ES256 / EdDSA / RS256), not
+  `webauthn-rs`: webauthn-rs needs OpenSSL, which `deny.toml` bans (rustls
+  and ring are the one crypto stack; the release binaries are static).
+  Attestation is not verified (off by default by policy; any format is
+  accepted and its statement ignored), user verification is required,
+  origins compare exactly, a counter that goes backwards is refused and the
+  counter update is compare-and-set. Challenges are single use (SHA-256
+  stored, five minutes, consumed by `DELETE`); sign-in uses discoverable
+  credentials and a random per-account user handle, never the account
+  number or address. A credential id is unique across accounts.
+  Recovery codes: ten 80-bit codes, SHA-256 stored (they are random, so a
+  slow hash adds nothing), compared without case or dashes, counted by the
+  sign-in limits. Setup links: one hour, single use, printed by `engine user
+  create` (without `--password-stdin`) and `engine user setup-link`; they
+  enrol a passkey, confirm the address, sign in and show recovery codes.
+  `[auth] admin_passkeys` (default 2 then; 1 since D008, below; 0 turns it off): the admin gate sends
+  an administrator with fewer to `/account/passkeys/`, and removing a
+  passkey cannot go below it (nor below one for an account without a
+  password). The user row carries its passkey count (one indexed
+  sub-select), so the gate costs no extra query. The page script
+  (`passkey.mjs`, ~60 lines) only fetches options, runs the browser dialog
+  and fills a hidden field; every form stays a plain POST.
+- **Consequences:** "super-admin" in the owner's text maps to today's
+  administrator rights until the role set (R14) is decided. The e2e harness
+  sets `admin_passkeys = 0` in its site copies, so one software passkey
+  signs an administrator in. The browser checks (`scripts/check-a11y.sh`,
+  its admin crawl, and `scripts/check-editor.sh`) keep the rule on (D014;
+  the `no_admin_passkeys` opt-out is gone) and sign in as a real
+  administrator does (never with a password): `scripts/a11y/passkey.mjs`
+  gives Chromium a virtual authenticator (the DevTools WebAuthn domain),
+  opens the account's setup link once, then opens `/admin/` and, while the
+  gate sends it to `/account/passkeys/`, registers one more passkey on the
+  same authenticator (Chromium holds one discoverable credential per account
+  and site, so the earlier one is set aside for the ceremony). It saves the
+  first credential (with its signature counter) for later runs, which sign
+  in on `/account/login/`; the a11y crawl checks `/account/passkeys/`.
+  Since D008 (below) it also finishes the backup step while the gate sends
+  it to `/account/backup/`: recovery codes shown, the first typed back.
+  Both checks run on the factory host for every job that touches sign-in,
+  admin or editor pages (D015) and in both workflows: ci.yml's a11y job
+  and host.yml's `browser-checks` job (added 2026-12-06, job 089; before
+  it host.yml only installed Playwright for the caching check). First host
+  run with the backup step (job 089, at 38d92b4): both green, the backup
+  step logged for the administrator.
+  The servers' public address is
+  `http://localhost:PORT`, since a relying party cannot be an IP address.
+  The `engine test` kit enrols software passkeys for administrators. A passkey sign-in is a full session (the
+  device checked its owner), also for accounts with TOTP.
+- **Rejected:** webauthn-rs (OpenSSL); verifying attestation by default
+  (needs the FIDO metadata; an optional policy later); storing challenges
+  in a signed cookie (a stolen cookie could be replayed within its life;
+  the table makes each one single use).
+
+### Emailed sign-in, holds and the client address (v0.9, 2026-12-04)
+
+- **Context:** passwordless sign-in, part 2 of 3 (planning questions 14
+  and R16: passkey → OIDC → email link plus 6-digit code), and the owner's
+  cross-domain note (bank fraud checks): count attempts per target
+  account as well as per network, record a reason on every hold, step up
+  rather than refuse.
+- **Decision:** `engine_auth::signin` (migration `auth/0005_signin`).
+  - *Emailed sign-in:* `POST /account/email/` always answers the same
+    (303 to the code page, a fresh browser cookie); only an active account
+    gets mail. Link and code work ten minutes, once, and only in the
+    browser that asked: the cookie's SHA-256 keys the row, the link must
+    arrive with that cookie (elsewhere it says "type the code"; a mail
+    scanner cannot use it up), and the code's hash is SHA-256(browser
+    token, code), so six digits cannot be searched from the table alone.
+    Five wrong codes void it; wrong codes count as failed sign-ins.
+    Following it confirms the address. Two-factor accounts still owe
+    their TOTP code. Administrators (whatever `admin_passkeys` says),
+    other admin-area accounts with a passkey (D009, below) and accounts
+    held for review get a "use your passkey" message instead.
+  - *Throttles:* sign-in failures, emailed sign-ins (3 per account, 10
+    per network per 15 minutes), resets and registrations (also through
+    a provider) are counted per target address (`email:`, known or not)
+    and per network.
+  - *Holds:* going over a limit writes a hold row with a reason code
+    (`account_failures`, `network_failures`, `account_requests`,
+    `network_requests`, `review`) for 15 minutes; a new hold on an account
+    mails its owner (`sign_in_hold`) once. Step up: an account held for
+    failures refuses passwords and recovery codes, but signs in with a
+    passkey, a provider or an emailed code. Request holds only drop
+    requests (otherwise anyone could stop an owner's password by asking
+    for codes). The third hold in a day is `review`: a day long, passkey
+    or provider only.
+  - *Client address:* the defense layer puts the address
+    `Trust::client` resolved (with its rate-limit key, IPv6 masked to the
+    trust rule's prefix) in the request as `ClientAddr`; `Client::ip`/
+    `net` read it, and `X-Forwarded-For` is never read anywhere else.
+    Sign-in, forms and the API limit by the network key; sessions store
+    it too (an IPv6 session shows its /64).
+  - *Page order:* passkey, providers, emailed code, then the password
+    (until part 3 turns passwords off by default).
+- **Consequences:** `[auth] behind_proxy` now trusts `X-Forwarded-For`
+  only from this machine (127.0.0.0/8, ::1), as the control room's rule
+  does; `[api] behind_proxy` no longer has an effect of its own. The
+  reason codes and holds have no admin screen yet.
+- **Rejected:** a signed cookie instead of the table (could be replayed
+  within its life); an emailed link that signs in from any browser (a
+  forwarded or scanned mail would be a session); refusing outright on a
+  hold (locks owners out on an attacker's say); per-target counts only
+  for known accounts (would reveal which exist).
+
+### Passwords off by default, breached-password list (v0.9, 2026-12-04)
+
+- **Context:** passwordless sign-in, part 3 of 3 (planning questions 14
+  and R16): passwords are off; turning them on needs a super-admin, a
+  written disclosure they acknowledge and an audit entry; privileged roles
+  never use passwords. New passwords are checked against a breached list
+  kept on the server.
+- **Decision:**
+  - *Policy:* one row in `engine_auth_policy` (migration
+    `auth/0006_policy`), `passwords` false by default, with the disclosure
+    version, who and when. `engine_auth::policy`: each process caches it
+    for 10 seconds (one primary-key read at most per 10 s for sign-in
+    pages; the CLI's change shows within that time). Turning on needs the
+    acknowledgement; on and off both write an audit row (`source`
+    `control`, object `auth_policy/passwords`) in the same transaction
+    (`audit::write_operator`). Front ends: `/admin/security/`
+    (administrators; the disclosure and a required checkbox) and `engine
+    user passwords on --accept-risk` (host shell, prints the disclosure).
+  - *Privileged:* `policy::privileged` is `Access::is_admin()` until R14
+    adds super-admin and developer. Their password sign-in answers like a
+    wrong password (and counts as a failure); setting or resetting a
+    password is refused; reset mails are not sent.
+  - *Off:* the login page has no password form or "forgot password" link,
+    `/account/reset/` is a 404, registration takes no password (the
+    account signs in by passkey, provider or emailed code), `login()`
+    refuses before any check (nothing counted).
+  - *Breached list:* `[auth] breached_passwords` names a file made by
+    `engine user breached-import` from the Pwned Passwords downloader's
+    sorted `SHA1:COUNT` output: a 16-byte header and sorted 8-byte SHA-1
+    prefixes (8 bytes per password; false matches under one in a billion
+    at a billion entries). Lookup is a binary search with `pread`, no
+    memory map and nothing loaded; import streams and checks the order.
+    Checked on create, register, set and reset. Nothing leaves the server.
+  - *Tests:* the e2e harness signs administrators in with a software
+    passkey (`Browser::sign_in`: a setup link from `engine user
+    setup-link` the first time); tests whose editors use passwords turn
+    them on with `passwords_on`.
+- **Rejected:** a `site.toml` switch (no super-admin, disclosure or audit
+  entry); the k-anonymity range API (sends a hash prefix out); a Bloom
+  filter (smaller, but its false positives refuse good passwords and it
+  must be loaded into memory); honeywords or decoy passwords (patented).
+
+### One passkey plus a confirmed backup (D008); emailed code by role (D009) (v0.9, 2026-12-06)
+
+- **Context:** owner answers to Q10 and Q11 (planning questions): two
+  passkeys are hard to get for a phone-only administrator, and the
+  emailed-code refusal covered editors and contributors who had no other
+  way in.
+- **Decision (D008):** `[auth] admin_passkeys` defaults to 1. An
+  administrator also needs a *confirmed backup*: more passkeys than the
+  rule asks for, or unused codes of a recovery code set they confirmed by
+  typing one code back (checking does not use it). Migration
+  `auth/0008_recovery_backup` adds `pending` and `confirmed_at` to
+  `engine_recovery_codes`; the user row carries the count of confirmed
+  unused codes (`User::backup_codes`, one more indexed sub-select), so the
+  admin gate still costs no extra query. A new set waits (`pending`) beside
+  the old one, which keeps signing in, until one of its codes is typed
+  back; only then does it replace the old set (a first set, or one after
+  every code is used, is live at once but still unconfirmed). A newer set
+  replaces a waiting one. The step is `/account/backup/` (server-rendered,
+  phone-first: add a second passkey or hardware key, or save recovery
+  codes and type one back); setup links and the first passkey added on
+  `/account/passkeys/` lead there, and the admin gate sends an
+  administrator without a backup there (`Denied::BackupRequired`; JSON:
+  `backup_required`), existing administrators included on their next
+  visit. Accounts that are not administrators see it with "Not now".
+  Removing a passkey keeps one more than the rule while the account has no
+  confirmed codes. `admin_passkeys = 0` turns off both the rule and the
+  step (setup links then go to `/account/passkeys/`).
+- **Decision (D009):** `Auth::email_code_refused`: administrators never
+  sign in by emailed code (whatever `admin_passkeys` says); other accounts
+  that can open the admin (editors, contributors) may until they register
+  their first passkey; accounts held for review stay refused. The check
+  runs when the code is asked for and again when the code or link is used
+  (a passkey added or an admin role given in between wins). Without the
+  `roles` feature every account is an administrator, so no emailed code.
+  After a sign-in by emailed code, an account without a passkey first
+  sees `/account/passkey-prompt/` (add one, or "Not now" to
+  where it was going); `safe_next` allows that one account path. The
+  redirect checks in `web.rs` (`begin_session`) and `oidc/web.rs` only
+  choose `/` over `/admin/` for accounts without admin access; they need
+  no change for D009.
+- **Consequences:** the engine-cli harness confirms a recovery code set
+  after enrolling an administrator's software passkey; its site copies keep
+  `admin_passkeys = 0`. `scripts/a11y/passkey.mjs` finishes the backup step
+  in its redirect loop. The emailed sign-in e2e signs in an editor (the
+  first CLI account is an administrator). New English strings
+  (`backup-*`, `notice-backup-done`, `passkey-prompt-*`) and the reworded
+  `passkeys-required` are untranslated. Per-role requirements are revisited
+  with roles (R14, job 080).
+- **Rejected:** deleting the old recovery codes when new ones are made
+  (could leave an administrator with no backup); using up the typed-back
+  code (the owner would hold nine of ten without knowing which); an
+  `admin_passkeys` switch for the emailed-code rule (the owner made it
+  unconditional for administrators); blocking editors after an emailed
+  sign-in until they add a passkey (a prompt, not a block).
+
+### Roles and confirmations (g2a; R13–R15, R17) (v0.9, 2026-12-06)
+
+- **Context:** job 080. R14 (role set), R15 (single-admin confirmation),
+  R17 (publish re-check) and R13 (one email per account) were unanswered;
+  the recommendations were taken as reversible defaults, shaped by Q11 and
+  Q13's answers and D008/D009/D012.
+- **Role set:** migration `roles/0003_role_set` adds
+  `engine_roles.privilege` (`super_admin`, `admin`, `developer`) and seeds
+  `super_admin`, `developer`, `contributor` (create and edit, no publish)
+  and `member` beside `admin` and `editor`. Privileged roles cannot be
+  edited or deleted, and an account holds privileged roles or content
+  roles, never both (Q11: separate accounts). `is_admin` stays and means
+  "administers settings and accounts" (super-admin, admin).
+  `Access::from_roles` takes a `Privilege`; a privileged role clears every
+  content right (`can`, fields, taxonomy, media, object grants) — only
+  `Access::full()` (no `roles` feature) still edits everything
+  (`sees_all_content`). Super-admin: security policy, the control room,
+  administrator roles. Admin: settings, accounts below administrator,
+  developer roles, audit. Developer (`can_develop`): models, redirects,
+  webhooks, jobs. The CLI's first account is now `super_admin`.
+- **Per-role sign-in rules (D008/D009/D012 revisited):** the passkey rule
+  and the emailed-code refusal cover every privileged role, developers
+  included; the confirmed-backup step stays with administrators
+  (`is_admin`); passwords never for privileged roles.
+- **Upgrade:** accounts that held the old all-powerful `admin` get
+  `engine_user_roles.choose = true` (on the role row, so the per-request
+  roles query carries it free). The admin gate sends them to
+  `/admin/role-choice/` (JSON: `role_choice_required`) to pick
+  super-admin, admin, developer or editor after a fresh check; no second
+  person, since their old role already had every right.
+- **Confirmations (R15):** a change that adds or removes a privileged role
+  is never applied directly from the admin: it becomes a row of
+  `engine_role_requests` (one per account, 24 h). When another active
+  account could approve (a super-admin for administrator roles, an
+  administrator or super-admin for developer), it waits for that person
+  (`/admin/role-requests/`); the requester and the account changed never
+  approve. Otherwise the requester confirms with a second credential
+  distinct from the one their session was re-checked with, at least one
+  a passkey (another passkey, or a recovery code after a passkey, used
+  up). A change never leaves the site without an active administrator,
+  nor without a super-admin once it has one. Every applied change is
+  audited (`user_roles`). The CLI (host shell) stays the break-glass path
+  and sets roles directly.
+- **Fresh credential checks (R17):** `engine_sessions.checked_at` /
+  `checked_with` (sign-in sets the time; `/account/recheck/` with a
+  passkey — the `confirm` challenge — or a recovery code sets both).
+  Publishing (create or edit to published, review approval, the visual
+  editor's JSON: `recheck_required`) needs a check within
+  `engine_auth_policy.recheck_minutes` (default 240, 15–720, set on
+  `/admin/security/`, audited). Role and security changes need one within
+  5 minutes (`recheck::CHANGE_MINUTES`). Accounts without a passkey
+  re-check by signing in again.
+- **R13:** emails were already unique per account (`engine_users.email`
+  UNIQUE, lower-case); no change.
+- **Follow-up (medic after job 080):** `engine console --as` checks `\content
+  import TYPE` against the type's create, edit and publish rights and
+  `\content seed` against create and publish on every type (it was
+  `is_admin()`, which no longer edits content). Tests and the browser
+  checks do content work as `editor` accounts and back-end work as
+  `admin` or the first account (`super_admin`); check-a11y.sh signs in
+  both and splits the admin pages between them.
+- **Rejected:** a host-shell confirmation code as the single admin's
+  second credential (R15 rec; needs a CLI round-trip, kept for later);
+  TOTP as a second credential (privileged roles never use TOTP, D012);
+  letting privileged accounts keep content rights (R14: no content).
+
+### Passwords + TOTP as one site policy with a step-up switch; passkey or provider first at sign-up (D012) (v0.9, 2026-12-06)
+
+- **Context:** job g1c rework after g2a, from D012 (issue #24 and the
+  owner's revision: the switch stays at the site's `/admin/security/`, not
+  the control room; the host always wins). Refines "Passwords off by
+  default" above.
+- **Decision:**
+  - *One switch:* the `engine_auth_policy.passwords` row now governs TOTP
+    too. `Auth::may_use_totp` = `may_use_password` (policy on, account not
+    privileged). Off: no TOTP enrolment on `/account/profile/` or
+    `/admin/profile/` (forms hidden, POSTs refused; `enable_totp` refuses
+    as the backstop) and no TOTP step at sign-in (`Auth::first_stage` is
+    async and reads the policy). Stored secrets stay, unused; `totp-off`
+    and `engine user totp-off` still work.
+  - *Switch ceremony:* `/admin/security/` is for `is_admin()` (the site's
+    administrators and super-admins); the publish re-check form stays
+    super-admin only. Turning on is one POST (`policy::TurnOn`,
+    `Auth::turn_passwords_on`): the disclosure acknowledged, the phrase
+    typed (`confirmation_phrase()`: the passkey domain, the site's domain;
+    trimmed, case-insensitive) and `credential`, a passkey assertion
+    answering a new `confirm` challenge bound to the account
+    (`check_credential`). The session's own re-check does not count (the
+    5-minute `change_recheck` no longer guards this form: the assertion
+    is fresher). Phrase and acknowledgement are checked first, so a typo
+    does not spend the challenge. Off: no ceremony. Audit row in the same
+    transaction as before; disclosure version `2026-12-06` (now mentions
+    TOTP, developers and password reuse).
+  - *Host forbid:* `[auth] passwords = "forbid"` in the host file
+    (`engine_core::host::passwords_forbidden`, read in
+    `AuthConfig::from_site` into `host_forbids_passwords`, never from
+    `site.toml`). `passwords_on()` is then false without a query, the
+    switch is shown read-only, and `set_passwords(true)` (admin and
+    `engine user passwords on`) is refused.
+  - *Sign-up:* `register.html` leads with name, email and "Create account
+    with a passkey" (the form's default button), then the providers, then
+    (policy on) the password with its own `method=password` button
+    (`form=` attribute, one set of fields). `Auth::register` takes
+    `Option<&str>`: `None` is a passkey sign-up. It reuses the setup-link
+    flow (`webauthn` registration, `finish_setup` confirms the address):
+    with `verify_email` the welcome mail carries the setup link (1 hour)
+    instead of the verify link; without, the page redirects to it
+    (`Auth::setup_path`).
+  - *Nudge:* every password or emailed-code sign-in of an account without
+    a passkey, and a password sign-up, goes through
+    `/account/passkey-prompt/` first (skippable).
+  - *Privileged:* unchanged and tested per role: super-admin, admin and
+    developer get no password and no TOTP whatever the policy; the
+    control room stays passkey-only. `require_totp_for_admins` is retired:
+    `false` still loads, `true` is a config error; the admin gate's TOTP
+    step and `Denied::TotpRequired` are gone.
+  - *Known limit (documented in the admin guide):* a password reused on
+    two sites can be caught on the second when the first leaks. The
+    breached list and sign-in limits reduce it; sites with passwords off
+    are immune.
+- **Rejected:** a separate TOTP switch (D012: one policy); moving the
+  switch to the control room (replaced by the owner's revision); checking
+  the phrase against `[site] base_url` (the passkey domain is what the
+  ceremony proves anyway, and they match on real sites); a passkey
+  sign-up that registers the passkey before the address is confirmed
+  (anyone could then squat an address).
+
+### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
+
+The admin can be served from its own origin (`[auth] admin_url`), the
+default in the Ingotyard templates (documented in the deployment guide;
+the templates themselves live outside this repository). Same-origin stays
+possible: without `admin_url` nothing changes. Code: `engine_core::door`
+(the check), `engine_auth::door` (records, the enrolment handler),
+`engine door` (the host shell).
+
+- **Every request is sorted by host before anything else**, in the
+  outermost layer: the public origin gets everything but `/admin`, which
+  answers with the published files alone (the site's ordinary 404); the
+  admin origin with proof gets everything (sign-in and the visual editor's
+  same-origin preview need the site there too); every other name, and the
+  admin origin without proof, gets the black hole.
+- **The black hole is one fixed answer**: `421 Misdirected Request`, no
+  body, `content-length: 0`, `cache-control: no-store`. Chosen over the
+  site's 404 because it is what a name the engine does not serve should
+  get, and it carries nothing site-specific. The front door must forward
+  the wildcard to the engine untouched for this to hold at the edge.
+- **The proof is checked with no database work and the same work for
+  every non-public request**: the door cookie is `<record id>.<MAC>` (16
+  bytes each, HMAC-SHA256 truncated) under a key derived from the site key
+  (`SiteKey::derive`, its own label); the live record ids are a set in
+  memory. A missing or malformed cookie is replaced by a dummy so the MAC
+  is always computed, on unknown names too. Rejected: a token looked up in
+  the database (a refusal would cost a query and could be timed), and a
+  stateless cookie with no record (could not be revoked per device).
+- **Revocation** removes the id from memory at once in the process that
+  revoked it; every process reloads the live set each minute. Rejected:
+  `NOTIFY` for now (one more listener for a rare event).
+- **Enrolment links carry their own MAC and expiry** (15 minutes), so the
+  door can let them through without the database; the handler behind the
+  door then uses the link once (`engine_door_links.used_at`), records the
+  device and sets the cookie (`__Host-`, HttpOnly, Secure,
+  SameSite=Strict, 400 days, host-only). Links come from the first
+  administrator's setup link (it enrols, then goes on to the passkey setup
+  page), and `engine door enrol` (break-glass, printed in the host shell
+  only). An enrolled administrator enrolling another device from the
+  admin, with confirmation and an audit entry, is not built yet (next
+  chunk).
+- **Failed proofs feed the reflex list**: a presented but wrong cookie or
+  link on any non-public name strikes as probe class `door` (listable in
+  `[defense] allow`). Absence is never a strike, so a ban never tells a
+  scanner which name was the door.
+- **Passkeys**: the relying party accepts the admin origin as well; its
+  host must be the passkey domain or a name under it (checked at start).
+- **`door = false`** keeps the separate origin without proof (for sites
+  behind their own network door); one code path, the proof check is
+  skipped for the admin name only.
+- Client certificates and a device-key app are later (backlog). Rotating
+  the admin's name is on the stay-out list (moving-target defence).
+
+### Uploads: user-content origin, scans, quarantine and moderation (g3; Q29, Q36) (v0.9, 2026-12-06)
+
+- **User-content origin (Q36).** `[media] user_content_url` names a host of
+  its own for visitors' uploads (form attachments, the private files). The
+  admin's download link for such a file answers `303` to
+  `<user_content_url>/_engine/uc/<id>/<file>?e=..&s=..`: an HMAC-SHA256
+  link for that file alone, live for five minutes, keyed from the site key
+  under the label `hammerwright user content v1`. The outermost layer
+  (outside even the admin door) sorts by host: on the user-content host
+  only `/_engine/uc/` exists (anything else is an empty `404`), and
+  `/_engine/uc/` is an empty `404` on every other host. The host holds no
+  cookies and no session, so a file a browser misreads there can act as
+  nobody. Without the setting, the fallback is the strict headers the
+  admin already sent: `Content-Security-Policy: ... sandbox`,
+  `Content-Disposition: attachment`, `nosniff`. Editors' public `/media/`
+  files stay on the site origin for now (follow-up).
+- **Type by content** was already the rule (`engine_media::sniff`: magic
+  bytes, markup refused, re-encoding); unchanged and still the one path
+  for the admin library, form fields and the CLI.
+- **Malware scan hook.** `engine_media::Scanner` is a trait; the one
+  implementation is a `clamd` client (`INSTREAM`, `tcp://` or `unix:`),
+  configured by `[media] clamav`, off by default, 20 s timeout. It runs on
+  the bytes as sent, after the type check and before decoding. A match
+  refuses the upload (nothing written, for editors and visitors alike). A
+  scanner that cannot decide refuses an editor's upload ("try again") and
+  holds a visitor's in quarantine. Tests use a fake `Scanner` and a fake
+  daemon on a local socket; no real ClamAV in CI.
+- **Quarantine ("isolate until proven clean").** Every visitor upload is
+  stored with `engine_media.quarantine` set (`unscanned` without a
+  scanner, `scan_failed` when it could not decide) unless a scan passed
+  it. A held file is never handed out, not even to the admin (`409`), and
+  is never public (visitor files are private). A moderator releases it
+  from `/admin/moderation/` (`cleared_by`, `cleared_at` kept).
+- **Moderation queue.** `engine_form_submissions.status` is `published`,
+  `held` or `rejected`. A form's `moderation` decides what waits:
+  `first_posts` (default: a signed-in account with fewer than three
+  published posts on any form), `all` (every post: comments, reviews,
+  anything shown to other visitors) or `none`. Anonymous posts to the
+  default forms are not held, so contact forms keep working. A held post
+  is stored but has none of its effects (receipt, notifications, app
+  hooks) until a moderator publishes it, which runs them then; rejecting
+  runs none. Forms that do not store posts cannot hold them. The spool
+  replay makes the same decision. Comments and reviews do not exist as
+  features yet; they are forms with `moderation = "all"` until they do,
+  and a later feature reuses the same status column and queue page.
+- **security.txt (Q29).** The build writes `/.well-known/security.txt` for
+  every site (served by the engine and by any plain server of the output)
+  unless the site ships its own in `static/`. `[security] contact`,
+  `policy`, `languages`; without a contact it names the engine's GitHub
+  private-reporting address with a comment saying so, and `engine check`
+  warns for https sites. `Expires` is midnight UTC of the build day plus
+  180 days (whole days, so same-day builds are byte-identical), so
+  every publish renews it. SECURITY.md points at GitHub private
+  vulnerability reporting (no email address) and has a safe-harbour
+  section.
+
+### Security review of g1–g3 (2026-12-07, v0.9-secfix)
+
+An independent attacker's-eye review of `v0.9-orgs..v0.9-uploads`
+(docs/security-review-v0.9.md lists what was checked and why the rest
+was judged sound). Four fixes, each with a test that failed first:
+
+- **Emailed code tries:** `TRY_EMAIL_CODE` takes a try only while
+  `attempts < CODE_TRIES`; a request with no try left voids the sign-in
+  without comparing the code, so racing guesses cannot outrun the limit.
+- **Bulk publish** goes through the same R17 publish re-check as one item.
+- **Own credentials** (add or remove a passkey, a new recovery code set,
+  on `/account/passkeys/` and `/account/backup/`) need a check within
+  `recheck::CHANGE_MINUTES`, like role and security changes. The first
+  passkey of an account without one is exempt: its sign-in is its only
+  check, and blocking it would undo D009's gentle prompt. Consequence: a
+  slow setup (over five minutes between sign-in and the backup step's
+  codes) is sent to `/account/recheck/`, where the new passkey answers.
+- **Role approvals** carry the roles the approver was shown (hidden
+  `roles` fields); `approve_role_change` refuses when the waiting request
+  no longer matches, since the requester may replace it at any time.
+
+### Mail: inbound, DKIM, suppression (h1, chunk 1 of 2) (v0.9, 2026-12-07)
+Spec "Inbound email" and "Mail deliverability".
+- **One signed webhook shape for every provider.** `POST
+  /_engine/mail/inbound/` (`{"envelope_from", "recipients", "raw":
+  base64}`) and `POST /_engine/mail/events/` (`{"events": [{"type",
+  "address", "permanent", "detail"}]}`), signed like payments'
+  (`Hammerwright-Signature: t=..,v1=HMAC-SHA256("<t>.<body>")`, five
+  minutes' tolerance, `engine_webhooks::signature`) with
+  `ENGINE_MAIL_WEBHOOK_SECRET` (16+ characters; without it the routes are
+  not mounted). A provider's own format is adapted in front of the engine;
+  `engine_mail::testing::FakeProvider` signs the shape for tests. JSON
+  carries the envelope under the signature (a header beside a raw body
+  would be unsigned); base64 costs a third more bytes, accepted for that.
+  The routes sit in the `mail` compartment, and `mail/` migrations are
+  that compartment's (a pending one keeps it off, not the site).
+- **Parsing:** `mail-parser` (Stalwart's, maintained, no default
+  features). Size cap `[mail.inbound] max_bytes` (10 MiB default, 1 KiB to
+  50 MiB): the body limit allows the base64 of it, the decoded message is
+  checked again. A message without a `From` header is refused (422).
+- **Routing:** `[[mail.inbound.routes]] address = "..." job = "..."`, an
+  address or a pattern with one `*`, case-insensitive, first match wins.
+  Per matched recipient one `engine_mail_inbound` row and its job (payload
+  `{inbound_id, recipient, route}`) in one transaction; handlers read the
+  row with `engine_mail::inbound::get`. **Mail no route matches is not
+  stored** (a catch-all domain can't fill the database); the answer lists
+  it as `unrouted`. A retry with the same recipient and `Message-ID` is
+  stored once (partial unique index).
+- **Attachments** get the uploads' content check (`engine_media::sniff`:
+  type from the bytes). Every attachment's check is kept on the row;
+  `InboundMessage::attachments()` hands handlers only accepted ones.
+  ClamAV scanning of inbound attachments is not wired yet (chunk 2).
+- **Suppression list** `engine_mail_suppressions` (address lower-cased,
+  reason `bounce`/`complaint`/`manual`, hits). Permanent bounces and
+  complaints suppress; soft bounces and other events are ignored; a
+  complaint is never downgraded. Checked in the `mail.send` worker just
+  before sending (not at queue time), so a report that arrives while a
+  message waits still stops it; the job ends `done`, its payload scrubbed.
+  One indexed lookup per message. `engine mail suppressed | suppress |
+  unsuppress` until the phone-first admin page (chunk 2).
+- **DKIM signing is not in chunk 1.** lettre's `dkim` feature brings
+  the `rsa` crate, which has an advisory with no fixed release
+  (RUSTSEC-2023-0071, Marvin timing side channel), and with it
+  curve25519-dalek 4.1.3 (RUSTSEC-2026-0620); `cargo deny` fails on both,
+  and ignoring them is the owner's call, not a job's. Chunk 2 signs with
+  `ring` (already in the tree through rustls; constant-time RSA
+  PKCS#1 v1.5 SHA-256) and the engine's own relaxed/relaxed
+  canonicalisation of the messages it builds. `[mail] dkim_selector`
+  exists now for `engine doctor`'s check.
+- **`engine doctor`** checks SPF, DKIM (at `[mail] dkim_selector`) and
+  DMARC for `from`'s domain and prints the exact
+  TXT host and value to add. Lookups go through a `Resolver` trait (faked
+  in tests); the real one is a ~100-line stub client (UDP with EDNS, TCP
+  on truncation) to the first `/etc/resolv.conf` server, not a resolver
+  crate: three questions don't justify the dependency tree.
+- **Rows and roles:** both tables are per site with no organisation, so
+  no row-level security (R26b keys by organisation); the request role's
+  rights come from `engine migrate`'s default grants (R26a). Queries are
+  `engine_mail::sql` statements in the catalogue test.
+- **Not in chunk 1:** DKIM signing and its key command, the SMTP
+  listener behind a switch, the admin page for the suppression list,
+  ClamAV on inbound attachments.
+
+### Notifications, new-device alerts, operator alerts (h2, chunk 2 of 2) (v0.9, 2026-12-08)
+
+- **Context:** job 190 (h2). One notification layer over h1's mail; D008
+  (alerts on credential changes), D012 (the password switch), spec line
+  293 (break-glass is logged and alerted), D010 (the control room
+  subscribes later). Run in the factory clone (D027).
+- **Decision:**
+  - *One layer:* `Auth::notify(user, Notice)` in `engine_auth::notify`.
+    Categories `security` (cannot be turned off by email), `workflow`,
+    `operator`; per-user preferences (`engine_notify_prefs`, no row = both
+    channels on); an email limit per kind per hour (security 5, workflow
+    30, operator 20) and once per hour per `key`. A held-back notice still
+    shows in the in-admin channel (`engine_notices`, `/account/notices/`,
+    which also holds the preferences form). The email channel is the
+    `AccountNotifier`; `MailNotifier` now checks the suppression list
+    before queueing (delivery still checks). Mail carries the account's
+    `locale`. Stored notices drop every `*link` key (bearer secrets).
+    The decision is the pure `notify::channels`, unit-tested.
+  - *New device:* a random `hammerwright_device` cookie (`__Host-` when
+    secure, 400 days, HttpOnly, Lax); the account stores its SHA-256 and
+    a coarse name (`devices::device_name`). Every full sign-in (password,
+    TOTP, emailed code, passkey, recovery code, provider, registration)
+    calls `Auth::note_device`. Unknown browser on an account that knows
+    one: `new_device` mail with time (UTC), the device, the network (IPv4
+    /24, IPv6 /48 from `Trust::client`, never the full address), the
+    method and a "not me" link. An account's first browser is learnt
+    silently (existing accounts after upgrade too). No GeoIP: the network
+    is the approximate place.
+  - *Credential changes:* `add_passkey`, `remove_passkey` and
+    `new_recovery_codes` send `passkey_added`, `passkey_removed`,
+    `recovery_codes_new` with the same link. Registration's first passkey
+    does not.
+  - *Not me:* `engine_not_me` (hash only, 7 days, single use). The GET
+    page only shows a button (mail scanners), `Referrer-Policy:
+    no-referrer`; the POST ends every session, voids pending emailed
+    sign-ins and other links, forgets the known devices, raises an
+    `account_reported` operator alert and mails `not_me_done` (sign in
+    with your passkey, check passkeys and codes). It creates no session
+    and is no credential. No hold is placed (reversible default: a hold
+    for review would lock out editors who sign in by emailed code).
+  - *Operator alerts:* `engine_auth::alerts`, one stream in `engine_alerts`
+    with a stable shape (`Alert`, `v` 1: id, at, kind, severity, subject,
+    detail), `pg_notify('hammerwright_alerts', id)`, and
+    `Auth::alerts_after(cursor)` for the control room. Each alert is sent
+    to active administrators (category `operator`); the same key within
+    an hour is recorded but not sent again. Sources: dead jobs (new
+    `Handlers::on_dead` hook in engine-jobs, wired in `jobs::parts`),
+    `set_passwords(true)` (D012), the door's break-glass enrolment link,
+    "not me". `engine` commands now build their `Auth` with the mailer
+    (`jobs::alerts_auth`), so CLI-raised alerts are queued as mail.
+- **Consequences:** migration `auth/0011_notify`. New English strings
+  (`mail-device-*`, `mail-alert-*`, `not-me-*`, `notices-*`, ...) are
+  untranslated. Tests counting mail now filter by template.
+- **Not yet:** certificate expiry has its kind
+  (`certificate_expiring`) but no source; break-glass of the control room
+  (`engine admin break-glass`) is in the room's audit, not this per-site
+  stream; a lease-expired (reaped) dead job raises no alert.
+
+### Payments: PayPal, donations, admin refunds (i1, chunk 1 of 2) (v0.9, 2026-12-09)
+
+- **Context:** roadmap item 9, spec "Payments and donations". Fake
+  providers and local mocks only; real sandbox keys are a later owner
+  step. D005 (phone-first lists), D020 (publish-style re-check).
+- **Decision:**
+  - *PayPal* (`engine_payments::paypal`) behind the one `Provider`
+    trait: Orders v2 checkout with the engine's prices and a
+    `PayPal-Request-Id`; capture when `CHECKOUT.ORDER.APPROVED` arrives
+    (idempotent; the `PAYMENT.CAPTURE.COMPLETED` that follows pays the
+    order through the shared state machine); refund to the capture.
+  - *Webhook trust the way PayPal does it:* PayPal has no shared secret,
+    so a delivery is accepted only when PayPal's verification call
+    (`/v1/notifications/verify-webhook-signature`) answers `SUCCESS`.
+    Checked first, without calling out: all five transmission headers,
+    the transmission time within the tolerance (replays of old
+    deliveries), the certificate URL on `*.paypal.com` over https. The
+    event id stays the replay guard. PayPal unreachable → **fail closed**:
+    503, nothing stored, PayPal retries. Chosen over self-verifying the
+    certificate chain, which would add an X.509 parser to the tree.
+  - *Keys:* `ENGINE_PAYPAL_CLIENT_ID`, `_CLIENT_SECRET`, `_WEBHOOK_ID`
+    from the environment only, sent only to `api-m.paypal.com` (or the
+    sandbox host with `[payments] paypal_sandbox = true`); no redirects
+    followed. Missing keys start the provider **degraded** (cart and
+    order pages work, checkout says payments are unavailable, webhooks
+    get 503) instead of keeping the payments compartment off. Stripe
+    still refuses to start without its keys (unchanged).
+  - *Trait:* `parse_webhook` is async (PayPal's check calls out);
+    `capture` (default no-op) and `refund` are new. Stripe refunds by
+    `POST /v1/refunds` with an idempotency key.
+  - *Donations* are their own record (`engine_donations`, 0003) beside
+    orders, through the same state machine (`decide`): amount chosen by
+    the giver, optional employer and occupation, the order states
+    including `pending` and `returned`. An event no order claims makes a
+    donation when the provider marks it as one (Stripe `metadata[kind] =
+    donation`, PayPal `custom_id = donation`, or a `don_` reference), in
+    the event's state; `source_event` (unique per provider) and the
+    event table's replay guard de-duplicate on the event id.
+  - *Admin refunds* (`/admin/orders/<id>/refund/`,
+    `/admin/donations/<id>/refund/`): administrators only, the publish
+    re-check (D020), full refunds only, the same idempotency key on a
+    repeat. Every attempt, refused or not, writes an audit entry
+    (`source = payments`). The record moves when the provider's refund
+    webhook arrives. Order and donation lists are cards (D005).
+  - *Fake provider:* PayPal-shaped bodies (`Shape::Paypal`), donation
+    events with no order, and a refund outbox delivered through the same
+    webhook handling.
+- **Not yet:** the public donation form route (the store side,
+  `DonationStore::create_pending`, is built); capture on the buyer's
+  return (only the approval webhook captures); partial refunds.
+
+### Payments: subscriptions and the two-site acceptance (i2, chunk 2 of 2) (v0.9, 2026-12-09)
+
+- **Context:** roadmap item 9, spec "Payments and donations" and
+  "Organisations and teams"; fakes and local mocks only. D005 (phone
+  first), DECISIONS "Row-level security by organisation", "Many sites on
+  one host".
+- **Decision:**
+  - *One trait, two new calls:* `create_subscription` (a hosted checkout)
+    and `manage_subscription(id, Pause | Resume | Cancel)`. Stripe:
+    Checkout `mode=subscription` with recurring `price_data`;
+    `pause_collection` to pause and resume; `DELETE` to cancel. PayPal:
+    Subscriptions v1 against a plan made in PayPal (`paypal_plan`, PayPal
+    has no ad-hoc prices); `suspend`, `activate`, `cancel`.
+  - *Events, not a second path:* subscription events go through the
+    order events' table, replay guard and job; two new kinds (`paused`,
+    `resumed`) and the provider's subscription id on the event. A renewal
+    is `paid` (amount checked, else flagged), a failed one `failed`
+    (`past_due`), the end `cancelled`. Stripe's first invoice
+    (`billing_reason = subscription_create`) only starts it, so it is not
+    counted as a renewal.
+  - *Holder:* a person or an organisation (`engine_subscriptions`,
+    payments/0004). Owner **and admins** manage an organisation's
+    (`Auth::may_manage_subscription`, was owner only; the spec says
+    "owner or admins"); members never.
+  - *Row-level security:* payments/0005 (only with `organisations`) puts
+    the table under `engine_org_rows` plus a policy for a person's own
+    rows (`engine_user_id()`). Every query opens a keyed transaction. The
+    job that applies an event first reads the key through
+    `engine_subscription_key(...)`, a `SECURITY DEFINER` function that
+    returns the key only, never the row, then re-keys its transaction
+    (`Tx::set_user`, new beside `set_org`). Rejected: running the job as
+    the owner (it would bypass every policy).
+  - *Fake shapes:* `[payments] fake_shape = "stripe" | "paypal"` makes the
+    fake send that provider's bodies, so each mapping runs end to end; the
+    two-site acceptance uses one of each.
+  - *Late routers also take their bare prefix* (`/account/payments/`): a
+    catch-all never matched the empty rest.
+- **Not yet:** an admin list of subscriptions; plan changes (upgrade or
+  downgrade); proration; the public donation form route (from i1).
+
+### Cross-site containment: the gate for many sites in one process (j1; D012) (v0.9, 2026-12-09)
+
+- **Context:** roadmap item 11, left open by the D001 rework (job 120):
+  a session on site A gets nothing from site B. DECISIONS "Many sites on
+  one host" (a Unix user, folder, database and process per site),
+  "Two database logins", "Row-level security by organisation", "Separate
+  admin origin and the black-hole door", "Uploads: user-content origin".
+- **Decision:** three checks, one per layer, each pairing every refusal
+  with the same credential working on its own site (a refusal from a
+  broken setup proves nothing):
+  - *Requests* (`engine-cli/tests/containment.rs`, in host.yml's
+    test-postgres): two small-app sites, one `engine serve` each, own
+    database, site key, admin origin with the door, user-content origin and
+    fake webhook secret, the same accounts on both. B refuses A's session
+    cookie, door cookie (on B's admin name and on A's), API token, setup
+    link and its door link, emailed code and link (in a browser that asked
+    B), passkey (a fresh assertion to B's challenge and a replay of one A
+    took; both sites are `localhost`, so only the credential is foreign),
+    user-content link (signed by A for an id and name B has), and a webhook
+    signed with A's secret. Every credential is either a random token
+    looked up in the site's own database or a MAC under a key derived from
+    the site's own key, so nothing is shared to leak.
+  - *Database* (`engine-db/tests/containment.rs`): A's request role can't
+    open B's database, become another role (`SET ROLE`, `SET SESSION
+    AUTHORIZATION`, `GRANT`, `ALTER ROLE ... BYPASSRLS`), reach across
+    (`dblink`, `postgres_fdw`, server files, large objects, `COPY ... FROM
+    PROGRAM`), read B's statements in `pg_stat_activity`, or slip out of
+    row-level security in its own database (`row_security = off` fails
+    the query; disabling, dropping or replacing the policy and `SECURITY
+    DEFINER` functions are refused).
+  - *Unix users* (`scripts/check-containment.sh`, root, host.yml's
+    `containment` job): two system users with the deployment guide's
+    layout under a scratch root; A's user can't read B's environment files
+    (site key, both logins), folder, settings, media, `.engine` state,
+    control socket (status or levers), `/proc/<pid>/environ`, open files or
+    signal B's process, and A's logins can't open B's database. Plain
+    permissions only: the systemd units' walls (TemporaryFileSystem,
+    InaccessiblePaths, ProtectProc) come on top and are checked by
+    `deploy_units.rs`. It never skips (D015): missing tools or a
+    `noexec` scratch folder fail it.
+  - *Fix found on the way:* `engine control` treated a socket it may not
+    open as "no server running" and printed the offline state with exit 0;
+    a permission error now fails with "permission denied".
+- **The gate (D012):** these three checks are the gate any later
+  many-sites-per-process tier must pass unchanged before it ships: the same
+  credentials refused, the same files, socket, process and database out of
+  reach, with sites sharing a process. Rows filtered by a per-transaction
+  key are not enough for that: inside one database, a request role that
+  can run `SET` can set any key (the organisation key is a second lock
+  behind the engine's checks, not a tenant wall), so such a tier needs a
+  database (or at least a login without access to the others' tables) per
+  site, and per-site keys never held by a shared process's other tenants.
+- **Rejected:** checking file access with `test -r` instead of trying
+  (permission bits are not the whole story: ACLs, capabilities);
+  installing real systemd units in CI (no units on hosts, and the unit
+  test already reads them); one test with the database and file halves in
+  Rust (file checks need two real users, so root).
+
+### Licence and version: AGPL-3.0-or-later with an extension exception (owner, 2026-12-07)
+Owner answers Q6, Q8, Q10 and Q11, and R7 to R9 as recommended
+(spec/Planning-Questions_2026-11-30.md). Supersedes the `deny.toml` licence
+rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
+- **Licence:** the engine (every crate under `crates/`, Cargo.toml
+  `[workspace.package] license`) is `AGPL-3.0-or-later` (`LICENSE`, the FSF
+  text). The sole author relicenses; nothing else had to agree.
+  **Rejected:** AGPL-3.0-only (a later version could only be adopted with
+  every contributor's consent); waiting for a lawyer before switching (the
+  exception can only be widened later, never narrowed).
+- **Extension exception** (`LICENSE-EXCEPTION.md`, an AGPL section 7
+  additional permission, marked "draft, pending legal review"): a work that
+  uses the engine only through (a) the documented `App` registration API
+  (a `hammerwright` facade crate later), (b) the WebAssembly plugin
+  interface, (c) themes, templates, components, content and configuration,
+  or (d) HTTP, the API or MCP may be under any terms, also when statically
+  linked with the engine. Copying or changing engine source, or reaching
+  into undocumented items, stays AGPL. Built output is not covered by the
+  AGPL. The file has no SPDX identifier (none exists for it), so the
+  manifest names it in an `exception` field instead of `WITH`.
+- **Permissive parts (R8):** `editor/` (npm package), `themes/`, `examples/`
+  and Ingotyard keep MIT OR Apache-2.0, strictly more permissive than
+  Apache-only and the Rust norm. `examples/custom-app` declares MIT OR
+  Apache-2.0 in its own manifest: it uses the engine only through the App
+  registration API, which the exception covers, and it exists to be copied.
+  `LICENSE-MIT` and `LICENSE-APACHE` stay for these parts.
+- **`deny.toml`:** one `[[licenses.exceptions]]` entry per engine crate
+  allowing `AGPL-3.0-or-later`, so an AGPL third-party crate can never pass
+  by name; the third-party allow list is unchanged (permissive plus MPL-2.0),
+  which keeps the exception's promise that an App crate picks up no other
+  copyleft. `publish = false` crates stay ignored (`[licenses.private]`).
+  **Rejected:** allowing AGPL globally (would admit third-party AGPL).
+- **DCO, no CLA:** every commit of a pull request from a fork needs a
+  `Signed-off-by` for its author's email (`scripts/check-dco.sh`, the `dco`
+  job in ci.yml). Branches of this repository (the owner's and the
+  factory's) are not checked (owner, Q35): keep the `if:` on the `dco` job
+  until the owner says otherwise. The factory never adds a `Signed-off-by`
+  line in the owner's name or anyone's; for factory work the owner's review
+  and merge is the certification. No CLA, so the project cannot relicense
+  contributions away from AGPL.
+- **Version (R9):** the workspace is `0.0.9-alpha` (was 0.7.0; Cargo needs
+  semver). Release tags use the short form `v0.0.9a` (`-alpha` -> `a`,
+  `-beta.N` -> `bN`, `-rc.N` -> `rcN`); `scripts/release.sh` maps the
+  version to the tag and refuses any other tag. Archive names keep the
+  semver form. The editor's package version follows. Release archives now
+  carry `LICENSE` and `LICENSE-EXCEPTION.md` beside the permissive texts.
+- **Manifest:** `hammerwright.manifest.toml` lists engine, edge (stage
+  `planned`), Ingotyard, editor and themes with version, licence and stage,
+  plus the release version, tag and stage. `scripts/check-manifest.py`
+  (stdlib only; the `manifest` job in ci.yml) fails when it disagrees with
+  Cargo.toml, a crate's manifest or `editor/package.json`. Ingotyard's entry
+  cannot be checked from here: it is 0.0.9-alpha like the workspace (owner,
+  Q36), the two versions move together, and Ingotyard's own repository gets
+  the same check against its Cargo.toml.
+- **Lock file:** `serde_json` 1.0.154 -> 1.0.157 (RUSTSEC-2026-0649/0650)
+  and `pin-project-lite` 0.2.18 -> 0.2.19 (yanked), new advisories that had
+  turned `cargo deny check` red independently of this change.
+
+### v0.0.9a acceptance (roadmap item 11, 2026-12-09)
+- **Context:** the v0.9 stack goes to main as one pull request; the
+  acceptance walks its features end to end with nothing skipped (D015).
+- **Decision:** `scripts/check-acceptance-v009a.sh` (host.yml job
+  `acceptance-v009a`) runs one new end-to-end test and the suites that
+  already walk the other features, each test binary on its own, and fails
+  when one runs no test or prints a skip. The new engine-cli test
+  `acceptance_v009a` drives the stock `engine` binary over HTTP on one site
+  with an admin origin behind the door and a user-content origin, with the
+  default passkey rule (one passkey plus a confirmed backup, D008): the
+  first administrator's setup link, passkey and backup step; the admin
+  refused on the public origin (404) and without the door (421); a
+  privileged role change (editor to admin) that waits until a second
+  super-admin approves it (R15); the new-browser notice (h2); a visitor's
+  upload held in quarantine, released by a moderator, then handed out only
+  through a signed link on the user-content origin. Inbound mail to a job
+  handler (engine-mail `inbound`), payments against the fake provider
+  (engine-cli `payments`, `two_sites`) and organisations with row-level
+  security (engine-auth `orgs`, `org_rows`, engine-db `containment`,
+  `roles`, engine-cli `organisations`) run beside it.
+- **Rejected:** one test that also takes payments and inbound mail on the
+  same site: the stock binary has no inbound handler to route to (an App
+  crate registers one), and the shop example already walks checkout and
+  subscriptions on two sites; duplicating them would add minutes, not
+  coverage. A `cargo test` filter run once: a filter that matches nothing
+  passes silently, so each binary is run and counted.
+- **Where it runs:** the script needs the docker test containers
+  (PostgreSQL and Mailpit), so its job is in host.yml beside the other
+  heavy checks. ci.yml's `test-postgres` runs the same tests in the whole
+  suite on a PostgreSQL service without Mailpit, so the walk and the
+  containment test skip there; host.yml's `test-postgres` and
+  `acceptance-v009a` run them in full.
+
+### Developer builds only; one role per account (D039) (v0.9, 2026-12-09)
+
+- **Context:** rework of g2a before the v0.0.9a review gate, from owner
+  decision D039 (issue #65) and the owner's answer to its open point:
+  every pair of roles, content roles included. Narrows "Roles and
+  confirmations (g2a)" above.
+- **Developer scope:** `Access::can_develop` (developer, admin,
+  super-admin) now covers only build work that can be handed to a third
+  party: components, themes, styles, content models (`/admin/models/`),
+  form definitions (`Access::can_edit_forms`) and embeds. The new
+  `Access::can_operate` (admin, super-admin, every account without
+  `roles`) guards the job queue and its retry/delete actions, the webhook
+  log and redirects. Submissions, their CSV export, private form files and
+  moderation stay on `can_manage_forms` (admin or the `forms` grant), which
+  a developer never has. `formsadmin::guard` takes a `Need` (definitions
+  or submissions); a developer saving a form lands on the form list, not
+  its submissions. Site settings, accounts and roles, `/admin/security/`
+  and audit were already `is_admin`. Each route checks on the server; the
+  nav only mirrors it. Components, themes, styles and embeds have no admin
+  page yet (they are site files), so nothing gates them here.
+- **Notify list (v0.9 review gate, 2026-12-09):** a form's `[notify] to`
+  list emails every submission's values, so it is submissions access, not
+  a definition detail. A developer may create and edit forms but a save
+  that sets or changes the list is refused (`formsadmin::notify_refusal`;
+  a new form has none, an edit must keep the stored one). Rejected:
+  hiding the list and silently keeping it (the refusal says why).
+- **One role per account:** `roles::check_role_set` refuses any set of
+  more than one role, whatever the pair, with "each role needs its own
+  account with its own email address and passkeys"
+  (`roles::ONE_ROLE`). Every role write goes through it (create, edit,
+  role requests, approvals, the upgrade choice). Rights a role includes
+  through the hierarchy are not a second role. The account form's roles
+  are radio buttons with "No role". `[auth] default_roles` (the role of
+  accounts made by registration or org invitation) holds at most one role
+  and never a privileged one. Organisation memberships (`orgs`, owner /
+  admin / member of an organisation) are not site roles and are untouched.
+- **Upgrade:** migration `roles/0004_one_role` sets the R14
+  `engine_user_roles.choose` flag on every account holding more than one
+  role. `access_for` gives such an account only its lowest role's rights
+  (super-admin > admin > developer > editor > contributor > roles made in
+  the admin > member) and `Access::role_choices` lists the roles it held;
+  the R14 page `/admin/role-choice/` offers those (the old single `admin`
+  still gets the R14 choices). Choosing needs a fresh check, no second
+  person (the account already held the role), is audited (`user_roles`,
+  "chosen on upgrade") and raises a `role_chosen` alert to the site's
+  administrators (R14 choices too).
+- **Rejected:** refusing only privileged pairs (the owner chose every
+  pair); keeping the highest role until the choice (a handed-over
+  developer account would keep admin rights); a separate "developer forms"
+  page (one forms screen, two guards).
+- **Not here:** the Site maintenance page (v0.1.1).

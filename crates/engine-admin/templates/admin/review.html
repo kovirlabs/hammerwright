@@ -1,14 +1,14 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Waiting for review</h1>
+<h1>{{ t("admin-waiting-for-review") }}</h1>
 {% if items %}
 <table tabindex="0">
-<caption>Drafts sent for review that you may publish, and your own requests</caption>
-<thead><tr><th scope="col">Item</th><th scope="col">Type</th><th scope="col">Sent by</th><th scope="col">Since</th><th scope="col">Note</th></tr></thead>
+<caption>{{ t("admin-drafts-sent-for-review-that-you-may") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-item") }}</th><th scope="col">{{ t("admin-type") }}</th><th scope="col">{{ t("admin-sent-by") }}</th><th scope="col">{{ t("admin-since") }}</th><th scope="col">{{ t("admin-note") }}</th></tr></thead>
 <tbody>
 {% for i in items %}
 <tr>
-<th scope="row"><a href="/admin/content/{{ i.ty }}/{{ i.id }}/">{{ i.title }}</a>{% if i.mine %} <small>(yours)</small>{% endif %}</th>
+<th scope="row"><a href="/admin/content/{{ i.ty }}/{{ i.id }}/">{{ i.title }}</a>{% if i.mine %} <small>{{ t("admin-yours") }}</small>{% endif %}</th>
 <td>{{ i.type_label }}</td>
 <td>{{ i.by or "someone" }}</td>
 <td><time datetime="{{ i.at }}">{{ i.at | date }}</time></td>
@@ -18,6 +18,6 @@
 </tbody>
 </table>
 {% else %}
-<p>Nothing is waiting for you.</p>
+<p>{{ t("admin-nothing-is-waiting-for-you") }}</p>
 {% endif %}
 {% endblock %}

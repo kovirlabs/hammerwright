@@ -144,6 +144,9 @@ fn check_field(f: &Field, raw: Option<&str>) -> Result<Option<Json>, String> {
     {
         return Err(format!("must be at least {min} characters"));
     }
+    if let Some(p) = &f.pattern {
+        engine_lifecycle::rules::check_pattern(&v, p, f.pattern_message.as_deref())?;
+    }
     match f.kind {
         Kind::Email if !valid_email(&v) => Err("is not a valid email address".into()),
         Kind::Email => Ok(Some(Json::String(v.to_lowercase()))),

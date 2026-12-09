@@ -1,0 +1,12 @@
+{% block subject %}{{ t("mail-hold-subject", site=site_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-hold-text", site=site_name, minutes=minutes) }}
+{% if review %}{{ t("mail-hold-review") }}{% else %}{{ t("mail-hold-step-up") }}{% endif %}
+
+{{ link }}
+
+{{ t("mail-hold-reason", reason=reason) }}
+{{ t("mail-hold-not-you") }}
+{% endblock %}

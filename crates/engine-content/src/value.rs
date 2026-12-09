@@ -141,11 +141,18 @@ pub fn validate(reg: &Registry, def: &FieldDef, v: &Json) -> Result<Value, Strin
         v.as_str()
             .ok_or_else(|| format!("must be text, got {}", type_name(v)))
     };
+    // The shared rules (engine_lifecycle::rules): the same checks and
+    // messages as app models and forms.
     let check_len = |s: &str| -> Result<(), String> {
-        match def.max_length {
-            Some(max) if s.chars().count() > max => Err(format!("is longer than {max} characters")),
-            _ => Ok(()),
+        use engine_lifecycle::rules;
+        rules::check_length(s, def.min_length, def.max_length)?;
+        if let Some(p) = &def.pattern {
+            rules::check_pattern(s, p, def.pattern_message.as_deref())?;
         }
+        if !def.one_of.is_empty() {
+            rules::check_one_of(s, &def.one_of)?;
+        }
+        Ok(())
     };
     match def.kind {
         FieldKind::Text | FieldKind::Markdown => {
@@ -217,6 +224,9 @@ pub fn validate(reg: &Registry, def: &FieldDef, v: &Json) -> Result<Value, Strin
                 && n > max
             {
                 return Err(format!("must be at most {max}"));
+            }
+            if !def.one_of.is_empty() {
+                engine_lifecycle::rules::check_one_of(&n.to_string(), &def.one_of)?;
             }
             Ok(Value::Int(n))
         }

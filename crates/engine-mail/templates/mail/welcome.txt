@@ -1,11 +1,11 @@
-{% block subject %}Welcome to {{ site_name }}{% endblock %}
+{% block subject %}{{ t("mail-welcome-subject", site=site_name) }}{% endblock %}
 {% block body %}
-Hello{% if to_name %} {{ to_name }}{% endif %},
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
 
-{% if verify_link %}please confirm this email address to finish creating your account at {{ site_name }}. The link works once and expires in {{ valid_hours }} hours:
+{% if verify_link %}{{ t("mail-welcome-confirm", site=site_name) }} {{ t("mail-link-once-hours", hours=valid_hours) }}:
 
 {{ verify_link }}
-{% else %}your account at {{ site_name }} is ready. Sign in at {{ site_url }}/account/login/ with this email address.
+{% else %}{{ t("mail-welcome-ready", site=site_name, url=site_url ~ "/account/login/") }}
 {% endif %}
-If you did not create it, ignore this message{% if not verify_link %} or reply and we will remove it{% endif %}.
+{% if verify_link %}{{ t("mail-welcome-ignore") }}{% else %}{{ t("mail-welcome-ignore-remove") }}{% endif %}
 {% endblock %}

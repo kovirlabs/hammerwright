@@ -91,6 +91,7 @@ async fn the_small_app_driven_in_process() {
 
     // A password reset: the mail carries the link, which opens the form.
     app.clear_mail();
+    app.passwords_on().await;
     let reset = visitor.get("/account/reset/").await;
     reset
         .form_with("email")

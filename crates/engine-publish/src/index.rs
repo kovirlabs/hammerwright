@@ -39,6 +39,18 @@ impl TagIndex {
         Ok(sql::LOOKUP.bind(tags).scalars(&self.db).await?)
     }
 
+    /// How many of `paths` the index does not hold yet (pages that are
+    /// new: the sitemap changes).
+    pub async fn unknown(&self, paths: &[String]) -> Result<i64> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        Ok(sql::COUNT_UNKNOWN_PATHS
+            .bind(paths.to_vec())
+            .scalar(&self.db)
+            .await?)
+    }
+
     /// Tags recorded for one path.
     pub async fn tags_of(&self, path: &str) -> Result<Vec<String>> {
         Ok(sql::TAGS_OF.bind(path).scalars(&self.db).await?)

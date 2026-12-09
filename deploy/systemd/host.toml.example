@@ -4,6 +4,13 @@
 # The environment variable ENGINE_IDLE_EXIT_SECONDS, set in the service
 # unit, overrides both levels.
 
+[auth]
+# "forbid": no site on this host may turn passwords and two-factor codes on
+# (its /admin/security/ switch is read-only and refused, and `engine user
+# passwords on` fails). "allow" (the default): each site decides; passwords
+# stay off until a site's administrator turns them on (DECISIONS.md D012).
+passwords = "allow"
+
 [defaults]
 # Exit the engine after this many seconds without a request or a running
 # job (0: never; the default). Needs socket activation

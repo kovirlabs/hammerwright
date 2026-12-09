@@ -200,6 +200,7 @@ fn scenario(db: &str, issuer: &str, port: u16) {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("ENGINE_OIDC_DEX_CLIENT_SECRET"), "{err}");
 
+    passwords_on(db, &site);
     let server = serve_on(
         port,
         db,

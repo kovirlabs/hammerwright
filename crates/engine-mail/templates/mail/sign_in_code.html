@@ -1,0 +1,17 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-code-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-code-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+{% if passkey_only %}
+<p>{{ t("mail-code-passkey-only", site=site_name) }}</p>
+<p><a href="{{ link }}">{{ link }}</a></p>
+{% else %}
+<p>{{ t("mail-code-text", site=site_name, minutes=valid_minutes) }}</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:4px">{{ code }}</p>
+<p>{{ t("mail-code-link-intro") }}</p>
+<p><a href="{{ link }}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">{{ t("mail-code-button") }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-copy-link", link=link) }}</p>
+{% endif %}
+<p>{{ t("mail-code-ignore") }}</p>
+{% endblock %}

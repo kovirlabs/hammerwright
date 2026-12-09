@@ -43,12 +43,26 @@ for scripts on other sites.
 | `POST /api/v1/content/<type>/` | create: `{"fields": {...}, "slug": "...", "status": "draft"}` |
 | `PATCH /api/v1/content/<type>/<id or slug>` | change the given fields (plus `slug`, `status`) |
 | `DELETE /api/v1/content/<type>/<id or slug>` | delete |
+| `GET /api/v1/openapi.json` | the [OpenAPI document](#openapi) (no token needed) |
 
 Lists answer `{"data": [...], "page", "per_page", "total", "pages", "next",
 "prev"}` with a `Link` header. An item is `{"type", "id", "slug", "status",
 "version", "created_at", "updated_at", "published_at", "url", "fields"}`;
 fields are what the admin edits (Markdown as written, terms as names,
 relations and media as numbers), minus the ones the account may not read.
+
+## OpenAPI
+
+`GET /api/v1/openapi.json` answers an OpenAPI 3.1 document of the API,
+for client generators and API tools. It needs no token and is the same for
+every site and caller: a content type is the `{ty}` path parameter, so the
+document names none of the site's types (`GET /api/v1/` lists the ones a
+token may read).
+
+The routes and the document are made from one table in the engine
+(`engine_api::openapi::ENDPOINTS`), so they can't disagree; a test sends
+every documented method to every documented path, and every other method
+too (405).
 
 ## Writes are version-checked
 

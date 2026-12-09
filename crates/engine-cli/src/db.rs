@@ -34,6 +34,13 @@ pub fn migrations_for(site: &Path) -> Result<Vec<Migration>> {
     all.extend(engine_api::migrations());
     #[cfg(feature = "payments")]
     all.extend(engine_payments::migrations());
+    // The audit log (content brings it with its own).
+    #[cfg(not(feature = "content"))]
+    all.extend(engine_lifecycle::migrations());
+    #[cfg(feature = "jobs")]
+    all.extend(engine_webhooks::migrations());
+    #[cfg(feature = "mail")]
+    all.extend(engine_mail::migrations());
     // A site crate's own (App::migration), then the site folder's.
     all.extend(crate::app::registry().server.migrations.iter().cloned());
     all.extend(migrate::site_migrations(site)?);
@@ -54,11 +61,27 @@ pub fn db_config(site: &Path) -> Result<Option<DbConfig>> {
 }
 
 pub fn connect(site: &Path) -> Result<Conn> {
+    connect_as(site, false)
+}
+
+/// [`connect`] as the schema's owner (`ENGINE_DATABASE_OWNER_URL`, else the
+/// usual login): for `engine migrate` and its rollback only.
+fn connect_owner(site: &Path) -> Result<Conn> {
+    connect_as(site, true)
+}
+
+fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
     let (cfg, warnings) = builder::load_config(site)?;
     for w in warnings {
         eprintln!("warning: {w}");
     }
-    let dbc = DbConfig::from_site(cfg.database.as_ref())?.with_context(|| {
+    let section = cfg.database.as_ref();
+    let dbc = if owner {
+        DbConfig::owner_from_site(section)?
+    } else {
+        DbConfig::from_site(section)?
+    };
+    let dbc = dbc.with_context(|| {
         format!(
             "this command needs the site's database: set {} or `[database] url` in site.toml",
             engine_db::config::URL_ENV
@@ -68,6 +91,7 @@ pub fn connect(site: &Path) -> Result<Conn> {
     let db = rt
         .block_on(Db::connect(&dbc))
         .map_err(|e| with_start_hint(e, site))?;
+    crate::life::attach(site, &cfg, &db)?;
     Ok(Conn {
         rt,
         db,
@@ -177,17 +201,22 @@ pub fn connect_when_reachable(
                     Err(e) if engine_db::health::is_unavailable_any(&e) => return Ok(None),
                     Err(e) => return Err(e),
                 };
+                crate::life::attach(site, &cfg, &db)?;
                 let all = migrations_for(site)?;
                 let pending = match migrate::pending(&db, &all).await {
                     Ok(p) => p,
                     Err(e) if engine_db::health::is_unavailable_any(&e) => return Ok(None),
                     Err(e) => return Err(e),
                 };
-                if !pending.is_empty() {
+                // A feature at the edge whose own migrations are pending
+                // starts off and the rest starts (`crate::compartments`);
+                // the core's and the site's are still needed.
+                let (core, _) = crate::compartments::split_pending(&pending);
+                if !core.is_empty() {
                     anyhow::bail!(
                         "the database is missing {} migration(s) ({}); run `engine migrate`",
-                        pending.len(),
-                        pending.join(", ")
+                        core.len(),
+                        core.join(", ")
                     );
                 }
                 Ok(Some(db))
@@ -284,7 +313,7 @@ impl Conn {
 
 /// `engine migrate`.
 pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
-    let c = connect(site)?;
+    let c = connect_owner(site)?;
     #[cfg(feature = "content")]
     {
         let reg = engine_content::Registry::load(site)?;
@@ -295,15 +324,38 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
     let all = migrations_for(site)?;
     if status_only {
         for s in c.rt.block_on(migrate::status(&c.db, &all))? {
+            let mut notes = Vec::new();
+            if s.batched {
+                notes.push("batched".to_string());
+            }
+            if s.reversible {
+                notes.push("can roll back".to_string());
+            }
+            if let Some(rows) = s.progress {
+                notes.push(format!("interrupted after {rows} rows: resumes"));
+            }
             println!(
-                "{}  {}",
+                "{:<8} {:<6} {}{}",
                 if s.applied { "applied" } else { "pending" },
-                s.id
+                s.kind.as_str(),
+                s.id,
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("  ({})", notes.join(", "))
+                }
             );
         }
         return Ok(());
     }
     let ran = c.rt.block_on(migrate::apply(&c.db, &all))?;
+    // With a login of its own for migrations, the request role may use
+    // every table, including those just made (DECISIONS.md, "Two database
+    // logins").
+    if let Some(app) = request_role(site)? {
+        c.rt.block_on(engine_db::roles::grant(&c.db, &app))
+            .with_context(|| format!("granting the request role {app} its rows"))?;
+    }
     // Secrets the engine keeps in the database are made here, once, so a
     // build or a server start never has to write (and wait for a sync).
     #[cfg(feature = "forms")]
@@ -315,6 +367,189 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
             println!("applied {id}");
         }
         println!("Applied {} migration(s).", ran.len());
+    }
+    Ok(())
+}
+
+/// `engine migrate rollback`.
+#[derive(clap::Subcommand)]
+pub enum MigrateCmd {
+    /// Undo the last applied migration, or every one applied after `--to`,
+    /// newest first, with their down steps (`-- migrate:down` in a SQL
+    /// file, the down function of an app's data migration). Refuses, and
+    /// changes nothing, when one of them has no down step; the engine's
+    /// own migrations never roll back.
+    Rollback {
+        #[command(flatten)]
+        site: crate::SiteArg,
+        /// Keep this migration (`site/0003_x` or `0003_x`) and the ones
+        /// before it; undo those after it.
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Print the SQL a PostgreSQL superuser runs once to give a site two
+    /// logins: `<name>_owner`, which owns the schema and runs migrations
+    /// (ENGINE_DATABASE_OWNER_URL), and `<name>_app`, which reads and
+    /// writes rows and nothing else (ENGINE_DATABASE_URL). Changes nothing.
+    Roles {
+        /// The site's database name (and the roles' prefix).
+        #[arg(long)]
+        name: String,
+    },
+}
+
+/// The request role's name, when migrations run as another login.
+fn request_role(site: &Path) -> Result<Option<String>> {
+    let (cfg, _) = builder::load_config(site)?;
+    let section = cfg.database.as_ref();
+    let (Some(app), Some(owner)) = (
+        DbConfig::from_site(section)?,
+        DbConfig::owner_from_site(section)?,
+    ) else {
+        return Ok(None);
+    };
+    let (app, owner) = (
+        engine_db::roles::url_user(&app.url),
+        engine_db::roles::url_user(&owner.url),
+    );
+    Ok(app.filter(|a| Some(a) != owner.as_ref()))
+}
+
+/// `engine migrate roles`: the SQL that makes a site's two logins.
+pub fn roles_cmd(name: &str) -> Result<()> {
+    print!("{}", engine_db::roles::setup_script(name)?);
+    Ok(())
+}
+
+pub fn rollback_cmd(site: &Path, to: Option<String>) -> Result<()> {
+    let c = connect_owner(site)?;
+    let all = migrations_for(site)?;
+    let undone =
+        c.rt.block_on(migrate::rollback(&c.db, &all, to.as_deref()))?;
+    for id in &undone {
+        println!("rolled back {id}");
+    }
+    if !undone.is_empty() {
+        println!(
+            "Rolled back {} migration(s); `engine migrate` applies them again.",
+            undone.len()
+        );
+    }
+    Ok(())
+}
+
+/// `engine audit`.
+#[derive(clap::Subcommand)]
+pub enum AuditCmd {
+    /// The newest entries, filtered.
+    List {
+        #[command(flatten)]
+        site: crate::SiteArg,
+        /// A content type or model.
+        #[arg(long = "type")]
+        object_type: Option<String>,
+        /// An item's or row's id (with --type).
+        #[arg(long)]
+        id: Option<String>,
+        /// Part of the actor's name (an email).
+        #[arg(long)]
+        actor: Option<String>,
+        /// create, update, delete, publish, unpublish.
+        #[arg(long)]
+        action: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+        /// Print JSON lines.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove entries older than `[audit] retention_days` (default 365;
+    /// 0 keeps everything).
+    Prune {
+        #[command(flatten)]
+        site: crate::SiteArg,
+    },
+}
+
+pub fn audit_cmd(cmd: AuditCmd) -> Result<()> {
+    match cmd {
+        AuditCmd::List {
+            site,
+            object_type,
+            id,
+            actor,
+            action,
+            limit,
+            json,
+        } => {
+            let c = connect(&site.site)?;
+            c.ensure_migrated()?;
+            let f = engine_lifecycle::audit::Filter {
+                object_type,
+                object_id: id,
+                actor,
+                action,
+                ..Default::default()
+            };
+            let (rows, total) =
+                c.rt.block_on(engine_lifecycle::audit::list(&c.db, &f, limit, 0))?;
+            for e in &rows {
+                if json {
+                    println!("{}", serde_json::to_string(e)?);
+                } else {
+                    let fields: Vec<&String> = e
+                        .changes
+                        .as_object()
+                        .map(|m| m.keys().collect())
+                        .unwrap_or_default();
+                    println!(
+                        "{:>6}  {}  {:<7} {:<9} {}#{}  by {} {}{}",
+                        e.id,
+                        e.at,
+                        e.actor_kind,
+                        e.action,
+                        e.object_type,
+                        e.object_id,
+                        e.actor.as_deref().unwrap_or("-"),
+                        if fields.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " [{}]",
+                                fields
+                                    .iter()
+                                    .map(|s| s.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        },
+                        e.note
+                            .as_deref()
+                            .map(|n| format!(" ({n})"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            if !json {
+                println!("({} of {total} entries)", rows.len());
+            }
+        }
+        AuditCmd::Prune { site } => {
+            let (cfg, _) = builder::load_config(&site.site)?;
+            let audit = crate::life::audit_config(&cfg)?;
+            let c = connect(&site.site)?;
+            c.ensure_migrated()?;
+            let n =
+                c.rt.block_on(engine_lifecycle::audit::prune(&c.db, &audit))?;
+            if audit.retention_days == 0 {
+                println!("[audit] retention_days = 0: entries are kept forever.");
+            } else {
+                println!(
+                    "Removed {n} entries older than {} days.",
+                    audit.retention_days
+                );
+            }
+        }
     }
     Ok(())
 }

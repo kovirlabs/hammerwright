@@ -50,8 +50,8 @@ use minijinja::{Error, ErrorKind, State};
 use serde::Serialize;
 use sha2::Sha256;
 
-pub use def::{FormDef, Source};
-pub use store::{FormStore, SaveError, Submission};
+pub use def::{FIRST_POSTS, FormDef, Moderation, Source};
+pub use store::{FormStore, SaveError, Submission, hold_reason};
 
 /// The `forms` feature's schema.
 pub fn migrations() -> Vec<Migration> {
@@ -63,6 +63,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "forms/0002_form_spool",
             include_str!("../migrations/postgres/0002_form_spool.sql"),
+        ),
+        Migration::new(
+            "forms/0003_moderation",
+            include_str!("../migrations/postgres/0003_moderation.sql"),
         ),
     ]
 }
@@ -117,6 +121,9 @@ struct Inner {
     outage: std::sync::OnceLock<Arc<outage::Limiter>>,
     /// Taking posts before the database was reached ([`Forms::offline`]).
     offline: bool,
+    /// The effects of a post (set by [`web::router`]), run again when a
+    /// moderator publishes a held one.
+    hooks: std::sync::OnceLock<Arc<dyn web::Hooks>>,
     #[cfg(feature = "media")]
     media: Option<engine_media::MediaStore>,
 }
@@ -207,6 +214,7 @@ impl Forms {
                 stamp_key,
                 spool: std::sync::OnceLock::new(),
                 outage: std::sync::OnceLock::new(),
+                hooks: std::sync::OnceLock::new(),
                 offline: false,
                 #[cfg(feature = "media")]
                 media: None,
@@ -237,6 +245,7 @@ impl Forms {
             stamp_key,
             spool: std::sync::OnceLock::new(),
             outage: std::sync::OnceLock::new(),
+            hooks: std::sync::OnceLock::new(),
             offline: true,
             #[cfg(feature = "media")]
             media: None,
@@ -301,6 +310,37 @@ impl Forms {
 
     pub fn store(&self) -> Option<&FormStore> {
         self.inner.store.as_ref()
+    }
+
+    /// Keep the effects of posts for [`Forms::decide_held`] (the full
+    /// engine's forms only; the offline ones replay through these).
+    pub(crate) fn set_hooks(&self, hooks: Arc<dyn web::Hooks>) {
+        if !self.inner.offline {
+            let _ = self.inner.hooks.set(hooks);
+        }
+    }
+
+    /// A moderator decides a held submission. Publishing runs the effects
+    /// it was held back from (receipt, notifications, app hooks); rejecting
+    /// runs none. `false` if it was not held (already decided, or gone).
+    pub async fn decide_held(&self, id: i64, publish: bool, by: Option<i64>) -> Result<bool> {
+        let Some(store) = self.store() else {
+            anyhow::bail!("forms have no database");
+        };
+        let Some(sub) = store.decide(id, publish, by).await? else {
+            return Ok(false);
+        };
+        if publish
+            && let Some(hooks) = self.inner.hooks.get()
+            && let Some(found) = self.get(&sub.form).await?
+            && let Err(e) = hooks.submitted(&found.def, &sub, None, None).await
+        {
+            eprintln!(
+                "forms: after publishing held `{}` submission {}: {e:#}",
+                sub.form, sub.id
+            );
+        }
+        Ok(true)
     }
 
     fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {

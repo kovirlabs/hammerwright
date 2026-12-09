@@ -177,7 +177,7 @@ impl Auth {
     pub(crate) async fn ip_limited(&self, ip: Option<&str>) -> anyhow::Result<bool> {
         let Some(ip) = ip else { return Ok(false) };
         Ok(self
-            .recent(FAILURE, &format!("ip:{ip}"), WINDOW_MINUTES)
+            .recent(FAILURE, &crate::signin::net_key(ip), WINDOW_MINUTES)
             .await?
             >= self.config().max_failures_per_address)
     }
@@ -185,7 +185,7 @@ impl Auth {
     /// Count a failed provider sign-in against the client's address.
     pub(crate) async fn oidc_failure(&self, ip: Option<&str>) -> anyhow::Result<()> {
         match ip {
-            Some(ip) => self.record(FAILURE, &[format!("ip:{ip}")]).await,
+            Some(ip) => self.record(FAILURE, &[crate::signin::net_key(ip)]).await,
             None => Ok(()),
         }
     }
@@ -240,9 +240,8 @@ impl Auth {
                 self.oidc_failure(ip).await?;
                 return Ok(SignInOutcome::Blocked);
             }
-            if self.login_limited(&user.email, ip).await? {
-                return Ok(SignInOutcome::Limited);
-            }
+            // An account on hold still signs in here: the provider is a
+            // step up (see `crate::signin`), like a passkey.
             sql::TOUCH_IDENTITY
                 .bind(&claims.issuer)
                 .bind(&claims.subject)
@@ -275,13 +274,12 @@ impl Auth {
             self.oidc_failure(ip).await?;
             return Ok(SignInOutcome::EmailInUse);
         }
-        if let Some(ip) = ip {
-            let key = format!("ip:{ip}");
-            if self.recent(REGISTER, &key, 60).await? >= self.config().max_registrations_per_address
-            {
-                return Ok(SignInOutcome::Limited);
-            }
-            self.record(REGISTER, &[key]).await?;
+        let limits = (
+            crate::signin::REGISTER_PER_ACCOUNT,
+            self.config().max_registrations_per_address,
+        );
+        if !self.admit(REGISTER, Some(&email), ip, 60, limits).await? {
+            return Ok(SignInOutcome::Limited);
         }
         let roles = self.config().default_roles.clone();
         let name = claims.name.clone().unwrap_or_default();

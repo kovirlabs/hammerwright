@@ -43,6 +43,9 @@ pub struct LimitsConfig {
     /// Bytes waiting for one live-region subscriber, in KiB; a subscriber
     /// that falls further behind is disconnected.
     pub live_buffer_kb: Option<u64>,
+    /// The largest CSV file an import takes, in MiB (its rows: one per
+    /// 128 bytes of it).
+    pub csv_import_mb: Option<u64>,
 }
 
 /// Overrides that live in their own sections, collected by the engine
@@ -123,6 +126,8 @@ pub struct Limits {
     pub form_spool_bytes: u64,
     pub live_subscribers: usize,
     pub live_buffer_bytes: usize,
+    pub csv_import_bytes: u64,
+    pub csv_import_rows: usize,
 }
 
 /// Async workers: one per CPU (a request never waits for a free worker while
@@ -188,6 +193,19 @@ pub fn form_spool_bytes(r: Resources) -> u64 {
     (r.memory / 32).clamp(16 * MIB, 256 * MIB)
 }
 
+/// The largest CSV import: 1/128 of memory, 1 to 64 MiB. An import holds
+/// the file and its parsed rows (about three times its size) and checks
+/// every row before it saves one.
+pub fn csv_import_bytes(r: Resources) -> u64 {
+    (r.memory / 128).clamp(MIB, 64 * MIB)
+}
+
+/// Rows of a CSV import: one per 128 bytes of the largest file, at most a
+/// million (each saved row is a transaction with its audit row).
+pub fn csv_import_rows(bytes: u64) -> usize {
+    ((bytes / 128) as usize).clamp(1000, 1_000_000)
+}
+
 /// Events waiting for one live-region subscriber (a slow client is
 /// disconnected past it): 1/32768 of memory, 16 to 64 KiB. An event is
 /// about 100 bytes, so even the floor holds over a hundred.
@@ -241,8 +259,18 @@ impl Limits {
                 .map_or_else(|| form_spool_bytes(r), |m| m * MIB),
             live_subscribers: 0,
             live_buffer_bytes: 0,
+            csv_import_bytes: cfg
+                .csv_import_mb
+                .map_or_else(|| csv_import_bytes(r), |m| m.max(1) * MIB),
+            csv_import_rows: 0,
         }
         .with_live(r, cfg)
+        .with_csv()
+    }
+
+    fn with_csv(mut self) -> Limits {
+        self.csv_import_rows = csv_import_rows(self.csv_import_bytes);
+        self
     }
 
     fn with_live(mut self, r: Resources, cfg: &LimitsConfig) -> Limits {
@@ -341,6 +369,16 @@ impl Limits {
                 value: format!("{} KiB", self.live_buffer_bytes >> 10),
                 formula: "1/32768 of memory, 16 to 64 KiB; slower clients are dropped",
                 source: src(cfg.live_buffer_kb.is_some(), "[limits] live_buffer_kb"),
+            },
+            Explained {
+                name: "CSV import (largest file; its rows)",
+                value: format!(
+                    "{}, {} rows",
+                    mib(self.csv_import_bytes),
+                    self.csv_import_rows
+                ),
+                formula: "1/128 of memory, 1 to 64 MiB; a row per 128 bytes, at most 1,000,000",
+                source: src(cfg.csv_import_mb.is_some(), "[limits] csv_import_mb"),
             },
         ]
     }

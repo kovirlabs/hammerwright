@@ -437,7 +437,11 @@ async fn start_session(
     } else {
         next
     };
-    with_cookies(see_other(&to), [auth.session_cookie(&token)])
+    let mut cookies = vec![auth.session_cookie(&token)];
+    if stage == Stage::Full {
+        cookies.extend(crate::web::device_cookie(auth, &user, "provider", client, headers).await);
+    }
+    with_cookies(see_other(&to), cookies)
 }
 
 async fn link_done(

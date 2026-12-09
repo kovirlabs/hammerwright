@@ -2,7 +2,7 @@
     Args: section ("docs"). -#}
 {% for p in section_pages(section) %}
 {% if p.url == page.url and (loop.previtem or loop.nextitem) %}
-<nav aria-label="Previous and next">
+<nav aria-label="{{ t('previous-and-next') }}">
 <ul>
 {% if loop.previtem %}<li><a href="{{ loop.previtem.url }}" rel="prev">← {{ loop.previtem.title }}</a></li>{% endif %}
 {% if loop.nextitem %}<li><a href="{{ loop.nextitem.url }}" rel="next">{{ loop.nextitem.title }} →</a></li>{% endif %}

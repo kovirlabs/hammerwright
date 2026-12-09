@@ -164,6 +164,8 @@ pub fn on_thread<R>(log: Arc<RequestLog>, f: impl FnOnce() -> R) -> R {
 /// itself.
 pub fn carry<R>(f: impl FnOnce() -> R) -> impl FnOnce() -> R {
     let log = current();
+    // The compartment too: the work's queries take its pool share.
+    let f = crate::compartments::carry(f);
     move || match log {
         None => f(),
         Some(log) => {

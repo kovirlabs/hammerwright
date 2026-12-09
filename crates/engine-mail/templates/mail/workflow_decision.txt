@@ -1,15 +1,15 @@
-{% block subject %}{% if approved %}Published{% else %}Changes requested{% endif %}: {{ item_title }}{% endblock %}
+{% block subject %}{% if approved %}{{ t("mail-decision-published") }}{% else %}{{ t("mail-decision-changes") }}{% endif %}: {{ item_title }}{% endblock %}
 {% block body %}
-Hello{% if to_name %} {{ to_name }}{% endif %},
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
 
 {% if approved %}
-{{ decided_by }} approved and published the {{ type_label | lower }} "{{ item_title }}".
+{{ t("mail-decision-approved-text", who=decided_by, kind=type_label | lower, title="\"" ~ item_title ~ "\"") }}
 {% else %}
-{{ decided_by }} sent the {{ type_label | lower }} "{{ item_title }}" back for changes.
+{{ t("mail-decision-back-text", who=decided_by, kind=type_label | lower, title="\"" ~ item_title ~ "\"") }}
 {% endif %}
 {% if note %}
 
-Note: {{ note }}
+{{ t("mail-decision-note", note=note) }}
 {% endif %}
 
 {{ edit_url }}

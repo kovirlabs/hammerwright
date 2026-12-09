@@ -72,7 +72,7 @@ if [ ! -f "$TOOLS/node_modules/@axe-core/playwright/package.json" ] ||
     "playwright@$PLAYWRIGHT_VERSION" "@axe-core/playwright@$AXE_PLAYWRIGHT_VERSION" >/dev/null
 fi
 (cd "$TOOLS" && npx --no-install playwright install --only-shell chromium >/dev/null)
-cp scripts/a11y/axe-check.mjs "$TOOLS/axe-check.mjs"
+cp scripts/a11y/axe-check.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 # Only the tools (for scripts/check-editor.sh and check-caching.sh in CI).
 if [ "${HAMMERWRIGHT_A11Y_INSTALL_ONLY:-}" = 1 ]; then
   echo "== Playwright and Chromium are installed in $TOOLS"
@@ -124,6 +124,13 @@ check_site() {
       (cd "$src" && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$site" && tar -xf -)
       ;;
   esac
+  # A comments form held for moderation (in the copy only), so the admin
+  # crawl reaches the moderation queue (/admin/moderation/, g3).
+  if [ "$kind" = db+admin ] && ! ls "$site"/forms/*.toml >/dev/null 2>&1; then
+    mkdir -p "$site/forms"
+    printf '%s\n' 'title = "Comment"' 'moderation = "all"' '' '[[fields]]' 'name = "comment"' \
+      'label = "Your comment"' 'type = "textarea"' 'required = true' > "$site/forms/comment.toml"
+  fi
   case $kind in
     db*)
       check_db "a11y_$name"
@@ -145,6 +152,15 @@ check_site() {
       ;;
     *) unset ENGINE_DATABASE_URL ;;
   esac
+  # The admin crawl signs in with a passkey (Chromium's virtual
+  # authenticator, scripts/a11y/passkey.mjs): passkeys need a host name, not
+  # 127.0.0.1, so the server's public address is localhost on this port.
+  if [ "$kind" = db+admin ]; then
+    ENGINE_PUBLIC_URL="http://localhost:$PORT"
+    export ENGINE_PUBLIC_URL
+  else
+    unset ENGINE_PUBLIC_URL
+  fi
   "$E" build --site "$site" >/dev/null
   out=$site/public
   "$E" check --site "$site" --dir "$out" || fail "$name: TagCheck"
@@ -171,21 +187,102 @@ check_site() {
 
   if [ "$kind" = db+admin ]; then
     echo "== $name admin (signed in)"
-    A11Y_PASSWORD="a11y check password, long enough"
-    export A11Y_PASSWORD
-    printf '%s' "$A11Y_PASSWORD" |
-      "$E" user create --site "$site" --email a11y@example.org --name "A11y Check" --password-stdin >/dev/null
-    printf '/admin/\n/account/login/\n/account/reset/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    # Three accounts, as on a real site (R14, D039): the administrator (the first
+    # account, the super-admin) for the back end, and an editor for the
+    # content, which privileged roles cannot open. No password: `user
+    # create` prints a setup link, which each account's first signed-in run
+    # below opens to add a passkey; it saves the passkey in
+    # $site/a11y.passkey or $site/a11y-editor.passkey for the later runs.
+    setup_link() { sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1; }
+    SETUP=$("$E" user create --site "$site" --email a11y@example.org --name "A11y Check" | setup_link)
+    [ -n "$SETUP" ] || fail "$name: no setup link for the administrator"
+    SETUP="http://localhost:$PORT$SETUP"
+    ESETUP=$("$E" user create --site "$site" --email a11y-editor@example.org --name "A11y Editor" --role editor |
+      setup_link)
+    [ -n "$ESETUP" ] || fail "$name: no setup link for the editor"
+    ESETUP="http://localhost:$PORT$ESETUP"
+    # A developer (D039): builds only; the crawl follows its own nav, which
+    # never shows jobs, webhooks, redirects, submissions or accounts.
+    DSETUP=$("$E" user create --site "$site" --email a11y-dev@example.org --name "A11y Developer" --role developer |
+      setup_link)
+    [ -n "$DSETUP" ] || fail "$name: no setup link for the developer"
+    DSETUP="http://localhost:$PORT$DSETUP"
+    rm -f "$site/a11y.passkey" "$site/a11y-editor.passkey" "$site/a11y-dev.passkey"
+    printf '/admin/\n/admin/models/\n/account/passkeys/\n' > "$site/dev-paths.txt"
+    if ls "$site"/forms/*.toml >/dev/null 2>&1; then printf '/admin/forms/\n/admin/forms/new/\n' >> "$site/dev-paths.txt"; fi
+    printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/backup/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    printf '/admin/\n/account/passkeys/\n' > "$site/editor-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then
-      printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/admin-paths.txt"
+      printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/editor-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
-    node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/admin-paths.txt" \
-      --login a11y@example.org --password-env A11Y_PASSWORD --crawl /admin/ --max 60 \
-      --save "$site/admin-html" || fail "$name: axe (admin)"
+    # The moderation queue (g3), on every site with forms.
+    if ls "$site"/forms/*.toml >/dev/null 2>&1; then echo /admin/moderation/ >> "$site/admin-paths.txt"; fi
+    # The control room: its sign-in pages signed out, then its panel
+    # through a break-glass link (the admin session does not open it).
+    printf '/admin/control/login/\n/admin/control/break-glass/?token=x\n' > "$site/control-paths.txt"
+    node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/control-paths.txt" \
+      --save "$site/admin-html" || fail "$name: axe (control room sign-in)"
+    echo /admin/control/ >> "$site/admin-paths.txt"
+    LINK=$("$E" admin break-glass --site "$site" 2>/dev/null | head -1)
+    # The link names the site's public address: the same path here.
+    LINK="http://localhost:$PORT/admin/control/${LINK#*/admin/control/}"
+    # The contrib set's pages (DECISIONS.md, "Contrib set and SEO"): the
+    # redirects manager, imports, a list filtered from its URL, editing in
+    # place, an item's permissions; and the answers to posts (a bulk
+    # action's result and its delete confirmation, an import's dry run),
+    # which change nothing here.
+    # (Redirects and who may work on an item are the administrator's;
+    # content, its imports and its bulk actions the editor's.)
+    if grep -q '^type = "article"' "$site/site.toml"; then
+      printf '/admin/redirects/\n/admin/redirects/new/\n/admin/redirects/import/\n/admin/content/article/1/permissions/\n' >> "$site/admin-paths.txt"
+      printf '/admin/content/article/import/\n/admin/content/article/?status=published&q=a\n/admin/content/article/1/field/summary/\n' >> "$site/editor-paths.txt"
+      printf '%s\n' \
+        '/admin/redirects/import/ /admin/redirects/import/ multipart:dry_run=1&text=from,to%0A/a/,/b/%0A/c/,javascript:x' \
+        > "$site/admin-posts.txt"
+      printf '%s\n' \
+        '/admin/content/article/bulk/ /admin/content/article/ action=publish&ids=1&ids=2&ids=999999' \
+        '/admin/content/article/bulk/ /admin/content/article/ action=delete&ids=1' \
+        '/admin/content/article/import/ /admin/content/article/import/ multipart:dry_run=1&text=title,body%0AOne,Two%0A,No+title' \
+        > "$site/editor-posts.txt"
+      POSTS="--posts $site/admin-posts.txt"
+      EPOSTS="--posts $site/editor-posts.txt"
+    else
+      POSTS=""
+      EPOSTS=""
+    fi
+    # shellcheck disable=SC2086
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
+      --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" --control-link "$LINK" \
+      --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
+    # shellcheck disable=SC2086
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-paths.txt" \
+      --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --setup-link "$ESETUP" \
+      --crawl /admin/ --max 80 --save "$site/admin-html" $EPOSTS || fail "$name: axe (editor)"
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/dev-paths.txt" \
+      --login a11y-dev@example.org --passkey "$site/a11y-dev.passkey" --setup-link "$DSETUP" \
+      --crawl /admin/ --max 40 --save "$site/admin-html" || fail "$name: axe (developer)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
+    # The admin in each of the engine's other languages (machine-drafted
+    # catalogues), Arabic right to left. The switcher's link sets the
+    # language for the rest of the run.
+    for lang in es fr pt zh-Hans ar; do
+      echo "== $name admin in $lang"
+      printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
+        "/account/profile/?l=$lang" "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
+      printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
+        "/admin/content/article/?l=$lang" "/admin/content/article/1/?l=$lang" \
+        "/admin/content/article/1/revisions/?l=$lang" > "$site/editor-$lang-paths.txt"
+      node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-$lang-paths.txt" \
+        --login a11y@example.org --passkey "$site/a11y.passkey" --expect-lang "$lang" \
+        --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
+      node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-$lang-paths.txt" \
+        --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --expect-lang "$lang" \
+        --save "$site/admin-html-$lang" || fail "$name: axe (editor in $lang)"
+      "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
+    done
   fi
   kill "$SERVER" 2>/dev/null || true
   wait "$SERVER" 2>/dev/null || true

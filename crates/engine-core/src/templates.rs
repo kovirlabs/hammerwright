@@ -339,7 +339,7 @@ pub fn lint_site_templates(dir: &Path) -> Vec<String> {
     out
 }
 
-fn format_date(s: &str, short: bool) -> String {
+pub fn format_date(s: &str, short: bool) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -431,6 +431,9 @@ pub fn environment(
 
     let dir = site_templates.clone();
     env.set_loader(move |name| load(dir.as_deref(), &dirs, name));
+    // `t()` and the formatting filters in English (or the request's
+    // language): a renderer replaces them with its site's catalogues.
+    crate::i18n::register(&mut env, crate::i18n::Source::Request);
 
     env.add_function("component", component);
     let cat = catalogue.clone();
@@ -496,13 +499,23 @@ pub fn environment(
     let c = content.clone();
     env.add_function(
         "section_pages",
-        move |section: String, kwargs: Kwargs| -> Result<Value, Error> {
+        move |state: &minijinja::State, section: String, kwargs: Kwargs| -> Result<Value, Error> {
             let limit: Option<usize> = kwargs.get("limit")?;
             kwargs.assert_all_used()?;
             let section = section.trim_matches('/').to_string();
             let tag_type = section.split('/').next().filter(|s| !s.is_empty());
             tags::record(CacheTag::collection(tag_type.unwrap_or("page")));
-            let mut list = c.section_pages(&section);
+            // A multilingual site lists the pages of the render's language.
+            let mut list = match c.default_locale() {
+                None => c.section_pages(&section),
+                Some(d) => {
+                    let l = state
+                        .lookup("locale")
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| d.to_string());
+                    c.section_pages_in(&section, Some(&l))
+                }
+            };
             if let Some(l) = limit {
                 list.truncate(l);
             }
