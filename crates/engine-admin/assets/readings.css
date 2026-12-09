@@ -1,0 +1,16 @@
+/* The site's readings page (D032), loaded by that page only, on top of
+   TagBrush's own .grid and .card: each card is a size container whose
+   readings switch to two columns from 26rem of its own width (one column
+   at 360px); graph lines and icons, which the kit has no element for.
+   Nothing on hover. */
+.grid>.card{container-type:inline-size;margin:0}
+.card dl{display:grid;grid-template-columns:1fr;gap:.25rem 1rem;margin:0}
+.card dd{margin:0 0 .75rem}
+@container (min-width:26rem){.card dl{grid-template-columns:minmax(8rem,auto) 1fr}.card dd{margin:0}}
+.card meter{display:block;width:100%;height:1rem}
+.card ul{list-style:none;padding:0;margin:0}
+.card li{padding:.4rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent)}
+.card svg[aria-hidden]{width:1.1em;height:1.1em;vertical-align:-.15em;margin-inline-end:.35em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.card figure{margin:0 0 1rem}
+.card figure>svg{display:block;width:100%;height:4rem;border:1px solid color-mix(in srgb,currentColor 20%,transparent)}
+.card polyline{fill:none;stroke:currentColor;stroke-width:1.5;vector-effect:non-scaling-stroke}

@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 874
+[ar] 883
 account-profile
 add-passkey
 add-to-cart
@@ -292,6 +292,15 @@ admin-read-every-type
 admin-read-only
 admin-read-only-2
 admin-read-only-type
+admin-readings
+admin-readings-errors
+admin-readings-hold
+admin-readings-latency
+admin-readings-levers-note
+admin-readings-publishing
+admin-readings-refresh
+admin-readings-requests
+admin-readings-set-by-hand
 admin-received
 admin-recheck
 admin-recheck-hint
@@ -878,7 +887,7 @@ your-name
 your-orders
 your-profile
 
-[es] 614
+[es] 623
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1106,6 +1115,15 @@ admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
 admin-read-every-type
 admin-read-only-2
+admin-readings
+admin-readings-errors
+admin-readings-hold
+admin-readings-latency
+admin-readings-levers-note
+admin-readings-publishing
+admin-readings-refresh
+admin-readings-requests
+admin-readings-set-by-hand
 admin-received
 admin-recheck
 admin-recheck-hint
@@ -1494,7 +1512,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 614
+[fr] 623
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1722,6 +1740,15 @@ admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
 admin-read-every-type
 admin-read-only-2
+admin-readings
+admin-readings-errors
+admin-readings-hold
+admin-readings-latency
+admin-readings-levers-note
+admin-readings-publishing
+admin-readings-refresh
+admin-readings-requests
+admin-readings-set-by-hand
 admin-received
 admin-recheck
 admin-recheck-hint
@@ -2110,7 +2137,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 614
+[pt] 623
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2338,6 +2365,15 @@ admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
 admin-read-every-type
 admin-read-only-2
+admin-readings
+admin-readings-errors
+admin-readings-hold
+admin-readings-latency
+admin-readings-levers-note
+admin-readings-publishing
+admin-readings-refresh
+admin-readings-requests
+admin-readings-set-by-hand
 admin-received
 admin-recheck
 admin-recheck-hint
@@ -2726,7 +2762,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 614
+[zh-Hans] 623
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2954,6 +2990,15 @@ admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
 admin-read-every-type
 admin-read-only-2
+admin-readings
+admin-readings-errors
+admin-readings-hold
+admin-readings-latency
+admin-readings-levers-note
+admin-readings-publishing
+admin-readings-refresh
+admin-readings-requests
+admin-readings-set-by-hand
 admin-received
 admin-recheck
 admin-recheck-hint

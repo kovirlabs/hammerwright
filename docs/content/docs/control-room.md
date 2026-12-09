@@ -81,6 +81,19 @@ every reading as text with a meter or graph beside it, icons always next
 to a text label, and no control that needs hover. Pages are rendered by
 the room on the server and are current when loaded (Refresh reloads).
 
+### Each site's readings, in its own admin
+
+Each site's admin keeps a read-only view of that site's own readings at
+`/admin/readings/` (D032): the gauges, each compartment's state and
+reason, the feature flags and the traffic graphs, rendered by the site
+from the readings it already keeps in memory (no database round trip).
+Super-admins, admins and developers see it (and a "Readings" link in
+the admin's menu); other roles get `404`. It only reads: it has no forms
+and no routes that change anything, and no link to the room's door. A
+line on the page says that the levers are in the control room on the
+host. Phone first like the room: one column at 360 px, cards that lay
+out by their own width, icons beside text labels, nothing on hover.
+
 ## The levers
 
 Each lever is recorded in the audit log, with a preview first and a

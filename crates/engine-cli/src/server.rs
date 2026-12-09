@@ -1138,13 +1138,34 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         }
         #[cfg(feature = "admin")]
         if let Some((store, content)) = admin_parts {
+            // The site's half of the control room: the gate in front of
+            // every public request, the levers and readings behind the
+            // control socket, on the reserved pool. Operators reach it
+            // through the room's capsule (D010), never on this listener.
+            let c = crate::control::ControlRoom::new(crate::control::Parts {
+                site: site.clone(),
+                site_name: cfg.site.name.clone(),
+                public_url: public_url.clone(),
+                cfg: cfg.control.clone(),
+                reg: reg.clone(),
+                db: db.clone(),
+                secure_cookie: auth.config().cookie_secure,
+                behind_proxy: auth.config().behind_proxy,
+                auth_cfg: auth.config().clone(),
+                #[cfg(feature = "publish")]
+                publisher: publisher.clone(),
+                cdn: cfg.cache.cdn.clone(),
+                flags: flags.clone(),
+            })?;
             #[allow(unused_mut)]
             let mut admin = engine_admin::Admin::new(web, store, content.clone())
                 .with_output(output.clone())
                 .with_design(engine_admin::design::Design {
                     components: crate::components::catalogue(&site)?.to_json(),
                     tokens: crate::components::tokens(&site)?,
-                });
+                })
+                // The site's own readings, read-only (D032).
+                .with_readings(c.clone());
             #[cfg(feature = "forms")]
             if let Some(f) = &extras.forms {
                 admin = admin.with_forms(f.clone());
@@ -1179,25 +1200,6 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 Compartment::Editing,
             ));
             say!("Admin at http://{addr}/admin/");
-            // The site's half of the control room: the gate in front of
-            // every public request, the levers and readings behind the
-            // control socket, on the reserved pool. Operators reach it
-            // through the room's capsule (D010), never on this listener.
-            let c = crate::control::ControlRoom::new(crate::control::Parts {
-                site: site.clone(),
-                site_name: cfg.site.name.clone(),
-                public_url: public_url.clone(),
-                cfg: cfg.control.clone(),
-                reg: reg.clone(),
-                db: db.clone(),
-                secure_cookie: auth.config().cookie_secure,
-                behind_proxy: auth.config().behind_proxy,
-                auth_cfg: auth.config().clone(),
-                #[cfg(feature = "publish")]
-                publisher: publisher.clone(),
-                cdn: cfg.cache.cdn.clone(),
-                flags: flags.clone(),
-            })?;
             config.gate = Some(c.gate().clone());
             control = Some(c);
         }

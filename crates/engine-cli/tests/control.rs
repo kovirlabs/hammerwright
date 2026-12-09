@@ -18,9 +18,9 @@ use engine_core::compartments::{Compartment, State};
 use engine_core::control::Mode;
 
 /// The cms example with the two-person rule on.
-fn site() -> PathBuf {
+fn site(name: &str) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
-    let dir = std::env::temp_dir().join(format!("hammerwright-control-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hammerwright-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy(&from, &dir);
     let _ = std::fs::remove_dir_all(dir.join("public"));
@@ -50,7 +50,7 @@ fn copy(from: &Path, to: &Path) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_control_room() {
-    let dir = site();
+    let dir = site("control");
     let Some(app) = TestApp::new(&dir).start().await else {
         let _ = std::fs::remove_dir_all(&dir);
         return;
@@ -325,4 +325,101 @@ fn by(u: &engine_auth::User) -> By {
         },
         request_id: None,
     }
+}
+
+/// D032: each site's admin keeps a read-only view of its own readings.
+/// Super-admins, admins and developers read it; other roles get `404`;
+/// nothing under it changes state; levers stay in the capsule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_readings_page_only_reads() {
+    let dir = site("readings");
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let c = app
+        .control()
+        .expect("the admin brings the readings")
+        .clone();
+
+    for role in ["super_admin", "admin", "developer"] {
+        let u = app.client();
+        u.login_as(&[role]).await;
+        let r = u.get("/admin/readings/").await;
+        r.assert_status(200);
+        let cc = r.header("cache-control").unwrap_or("");
+        assert!(cc.contains("no-store"), "{role}: {cc}");
+        let body = r.text();
+        assert!(
+            body.contains("href=\"/admin/readings/\""),
+            "{role}: nav link"
+        );
+        let main = &body[body.find("<h1>").expect("a heading")..];
+        // Gauges, compartments with their state, flags, graph points.
+        assert!(main.contains("aria-labelledby=\"g-db\""), "{role}: a meter");
+        assert!(main.contains("Compartments") && main.contains("(pages)"));
+        assert!(main.contains("<polyline points="), "{role}: graphs");
+        assert!(main.contains("Feature flags"));
+        // Read-only: no form, no button, no lever, no door.
+        for no in [
+            "<form",
+            "<button",
+            "method=\"post\"",
+            "/admin/control/",
+            "lever",
+        ] {
+            assert!(!main.contains(no), "{role}: {no} on the readings page");
+        }
+        assert!(main.contains("in the control room on the host"));
+    }
+
+    // A content role finds nothing there; a member with no admin access
+    // is turned away by the admin's own gate, as on every admin page.
+    let ed = app.client();
+    ed.login_as(&["editor"]).await;
+    let r = ed.get("/admin/readings/").await;
+    assert_eq!(r.status(), 404);
+    assert!(!r.text().contains("href=\"/admin/readings/\""));
+    let member = app.client();
+    member.login_as(&[]).await;
+    assert_eq!(
+        member.get("/admin/readings/").await.status(),
+        member.get("/admin/audit/").await.status()
+    );
+    assert_ne!(member.get("/admin/readings/").await.status(), 200);
+
+    // No state-changing route exists under the page: every write method,
+    // on the page and below it, finds nothing to call, and the readings
+    // are what they were.
+    let dev = app.client();
+    dev.login_as(&["super_admin"]).await;
+    let before = (c.gate().mode(), c.panel().items.len(), c.panel().flags);
+    for path in [
+        "/admin/readings/",
+        "/admin/readings/lever/",
+        "/admin/readings/mode/",
+        "/admin/readings/flag/",
+        "/admin/readings/approve/",
+        "/admin/readings/break-glass/",
+    ] {
+        for m in ["POST", "PUT", "PATCH", "DELETE"] {
+            let r = match m {
+                "POST" => dev.post(path).form(&[("mode", "files-only")]).await,
+                "PUT" => dev.put(path).await,
+                "PATCH" => dev.patch(path).await,
+                _ => dev.delete(path).await,
+            };
+            let s = r.status().as_u16();
+            assert!(matches!(s, 404 | 405), "{m} {path}: {s}");
+        }
+        if path != "/admin/readings/" {
+            assert_eq!(dev.get(path).await.status(), 404, "GET {path}");
+        }
+    }
+    assert_eq!(
+        before,
+        (c.gate().mode(), c.panel().items.len(), c.panel().flags)
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
 }

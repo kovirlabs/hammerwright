@@ -245,6 +245,9 @@ check_site() {
     ESETUP="http://localhost:$PORT$ESETUP"
     rm -f "$site/a11y.passkey" "$site/a11y-editor.passkey"
     printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/backup/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    # The site's own readings, read-only (D032): the administrator's, at
+    # every width the crawl uses (the phone run is one column).
+    echo /admin/readings/ >> "$site/admin-paths.txt"
     printf '/admin/\n/account/passkeys/\n' > "$site/editor-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then

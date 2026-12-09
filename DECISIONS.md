@@ -6879,6 +6879,53 @@ D010 third capsule chunk (job 170), with D021 and D025. Code:
 - **Touches the privilege boundary (a new sudo rule and a capability):
   flagged for the v0.1.1 review gate.**
 
+### Each site's readings, read-only, in its own admin (D032) (v0.1.1, 2026-12-09)
+Owner decision D032 (issue #26): each site's `/admin` keeps a read-only
+view of that site's own readings; levers (anything that changes state)
+live in the control-room capsule only (D010). Code:
+`engine_core::readings`, `engine_admin::readings`,
+`templates/admin/readings.html`.
+- **One page, `/admin/readings/`, not `/admin/control/`.** The old path
+  stays retired, so nothing that remembers the in-site door finds a
+  page there. Gauges (database, memory, disk, shedding, jobs,
+  publishing), the gate's state (mode, turned away, rate limit, the
+  check, the hold), compartments with state and reason, feature flags
+  and the 300-sample graphs.
+- **The same readings as the room, in process.** `View` and `Item` move
+  from `control::view` to `engine_core::readings` (re-exported, so the
+  socket's `panel` answer is unchanged); a `readings::Page` carries them
+  with the meter maxima, and `readings::Source` (implemented by the
+  site's `ControlRoom`) hands it to the admin. Reading it is memory only:
+  no database round trip, no socket. Rejected: asking the control socket
+  from the admin (a round trip to itself), or a copy of the room's
+  renderer (two code paths for the same readings).
+- **Who.** Super-admin, admin, developer (`Access::is_privileged`), on
+  the admin origin like every admin page; other roles get `404`, and the
+  menu link shows only to those who can open it. A member with no admin
+  access is stopped by the admin's own gate first, as everywhere.
+- **GET only.** No forms, no buttons, no lever previews, approvals or
+  break-glass; one `get` route. `tests/control.rs`
+  (`the_readings_page_only_reads`) sends POST, PUT, PATCH and DELETE to
+  the page and to lever-like paths under it, expects `404`/`405`, and
+  checks the gate's mode, the compartments and the flags are unchanged.
+- **Levers named, not linked.** A plain-text note says the levers are in
+  the control room on the host. No link to the WireGuard door: its
+  address is the host's business, and a link from a site's admin would
+  publish it to every privileged account.
+- **Phone first (D005).** One column at 360 px: cards (`.card`, the
+  kit's) in the kit's `.grid`, each a size container whose readings switch
+  to two columns from 26 rem of its own width; `<meter>` gauges, SVG
+  polylines, inline icons `aria-hidden` beside a text label, nothing on
+  hover. A small stylesheet of its own (`readings-1.css`, loaded by the
+  page only) for what the kit has no element for. Cache: `private,
+  no-store`, as every `/admin/` page. The admin crawl of
+  `check-a11y.sh` opens it with the passkey rule on (D014).
+- **Unchanged from job 160:** `[control] listen`/`origin` still fail the
+  load; no sign-in, sessions, break-glass or live feed on the site.
+- **Strings:** English in `en.ftl` (new `admin-readings-*`, plus the
+  existing `control-*` labels); other languages fall back to English
+  until translated, as the room's labels do.
+
 ### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
 
 The admin can be served from its own origin (`[auth] admin_url`), the

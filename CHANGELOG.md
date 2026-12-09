@@ -9,6 +9,13 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Each site's readings, read-only, in its own admin** (D032; docs:
+  "The control room"). `/admin/readings/` shows the site's gauges,
+  compartments with their state and reason, feature flags and the last
+  five minutes of traffic, from the readings the site keeps in memory.
+  Super-admins, admins and developers only; other roles get `404`. GET
+  only: levers stay in the control-room capsule, and the page says so
+  without linking to its door.
 - **Control room: host scans, live WireGuard, certificate reload**
   (docs: "The control room", "On a host"). The room's "Host scans" page
   (and `engine control-room scan`) reads SMART through `smartctl --json`
