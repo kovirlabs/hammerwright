@@ -3,7 +3,9 @@
 //! touching this test), filled with sample parameters, and each one must
 //! refuse: (a) no session, (b) a signed-in member without admin access,
 //! and (d) a state-changing request (POST/PUT) without the CSRF token, from
-//! an administrator who is otherwise allowed. ((c), the retired
+//! an administrator who is otherwise allowed; and (e) every route that
+//! keeps the site in trust or holds personal data, as a developer (D039).
+//! ((c), the retired
 //! `require_totp_for_admins`, went with D012: administrators never use
 //! TOTP.)
 //!
@@ -195,6 +197,20 @@ fn scenario(db: &str) {
             Some(&format!("{pw}\n")),
         );
     }
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            "dev@example.org",
+            "--role",
+            "developer",
+        ],
+        None,
+    );
 
     // (a), (b), (d) with the default settings.
     {
@@ -206,6 +222,70 @@ fn scenario(db: &str) {
         assert_eq!(r.status, 303, "{}\n{}", r.body, _server.log());
         let mut admin = Browser::new(port);
         assert_eq!(admin.sign_in("admin@example.org").status, 303);
+        let mut dev = Browser::new(port);
+        assert_eq!(dev.sign_in("dev@example.org").status, 303);
+        // (e) A developer builds (models, form definitions) but never
+        // operates the site or reads personal data (D039).
+        for p in ["/admin/models/", "/admin/forms/", "/admin/forms/new/"] {
+            let r = dev.get(p);
+            assert_eq!(r.status, 200, "{p} as a developer: {}", r.body);
+        }
+        let nav = dev.get("/admin/").body;
+        for p in [
+            "/admin/jobs/",
+            "/admin/webhooks/",
+            "/admin/redirects/",
+            "/admin/moderation/",
+            "/admin/users/",
+            "/admin/security/",
+            "/admin/audit/",
+        ] {
+            assert!(
+                !nav.contains(&format!("href=\"{p}\"")),
+                "{p} in a developer's nav"
+            );
+        }
+        let operator_only = |p: &str| {
+            [
+                "/admin/jobs",
+                "/admin/webhooks",
+                "/admin/redirects",
+                "/admin/moderation",
+            ]
+            .iter()
+            .any(|x| p.starts_with(x))
+                || [
+                    "/admin/users",
+                    "/admin/roles",
+                    "/admin/security",
+                    "/admin/audit",
+                ]
+                .iter()
+                .any(|x| p.starts_with(x))
+                || (p.starts_with("/admin/forms/")
+                    && (p.contains("/submissions/") || p.ends_with("/export.csv")))
+        };
+        // With the CSRF token, so the refusal is the role's, not the form's.
+        let token = hidden(&dev.get("/admin/forms/").body, "_csrf");
+        assert!(!token.is_empty());
+        let mut checked = 0;
+        for (m, p) in routes.iter().filter(|(_, p)| operator_only(p)) {
+            let r = send(&mut dev, m, p, Some(&token));
+            assert!(
+                matches!(r.status, 403 | 404 | 405),
+                "{m} {p} as a developer: {}",
+                r.status
+            );
+            checked += 1;
+        }
+        assert!(checked > 10, "developer refusals checked: {checked}");
+        // A form's submissions page (its personal data) is refused too.
+        let r = dev.get("/admin/forms/contact/");
+        assert!(
+            matches!(r.status, 403 | 404),
+            "submissions as a developer: {}",
+            r.status
+        );
         for (m, p) in &routes {
             let r = send(&mut anon, m, p, None);
             assert!(refused(&r), "{m} {p} without a session: {}", r.status);

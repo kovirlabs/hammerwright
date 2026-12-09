@@ -283,6 +283,9 @@ pub struct Access {
     /// The account held the old all-powerful `admin` role before the
     /// role set (R14) and must choose its role on its next admin visit.
     pub role_choice_due: bool,
+    /// The roles it may choose from when `role_choice_due`: the roles it
+    /// held (D039), or the R14 choices for the old `admin`.
+    pub role_choices: Vec<String>,
     grants: Grants,
     /// Names of the roles this came from (for display).
     pub roles: Vec<String>,
@@ -306,6 +309,7 @@ impl Access {
             user_id: None,
             objects: BTreeMap::new(),
             role_choice_due: false,
+            role_choices: Vec::new(),
         }
     }
 
@@ -397,9 +401,21 @@ impl Access {
         self.privilege == Privilege::SuperAdmin
     }
 
-    /// Components, models, redirects, webhooks and jobs.
+    /// Build work that can be handed to a third party (D039):
+    /// components, themes, styles, content models, form definitions and
+    /// embeds. Developer, admin and super-admin. Never the site's
+    /// operations or personal data: jobs, webhooks, redirects, form
+    /// submissions, settings, users, security and audit stay with
+    /// [`Access::can_operate`].
     pub fn can_develop(&self) -> bool {
         self.privilege.is_privileged()
+    }
+
+    /// Keep the site in trust (D039): the job queue, webhooks, redirects,
+    /// site settings. Admin and super-admin (and every account without
+    /// `roles`); never a developer.
+    pub fn can_operate(&self) -> bool {
+        self.admin
     }
 
     /// Every item of every type, no per-item filter.
@@ -483,9 +499,16 @@ impl Access {
         self.admin || self.grants.users
     }
 
-    /// Manage forms and read submissions (which hold personal data).
+    /// Read and moderate submissions (which hold personal data). Never a
+    /// developer (D039).
     pub fn can_manage_forms(&self) -> bool {
         self.admin || self.grants.forms
+    }
+
+    /// Build and change form definitions: whoever reads submissions, and
+    /// developers (D039), who never see the submissions themselves.
+    pub fn can_edit_forms(&self) -> bool {
+        self.can_manage_forms() || self.can_develop()
     }
 
     /// Use the media library: upload, describe and delete files. Anyone who
@@ -602,6 +625,12 @@ mod tests {
         let dev = Access::from_roles([("developer", Privilege::Developer, &none)]);
         assert!(dev.can_use_admin() && dev.can_develop() && !dev.is_admin());
         assert!(!dev.can_manage_users() && !dev.can("article", Action::View));
+        // D039: a developer builds (models, form definitions) but never
+        // operates the site or reads personal data.
+        assert!(dev.can_edit_forms() && !dev.can_manage_forms());
+        assert!(!dev.can_operate() && !dev.is_super_admin());
+        assert!(admin.can_operate() && admin.can_develop() && admin.can_edit_forms());
+        assert!(admin.can_manage_forms());
         let sup = Access::from_roles([("super_admin", Privilege::SuperAdmin, &none)]);
         assert!(sup.is_super_admin() && sup.is_admin());
         // Without `roles`, the one kind of account does everything.

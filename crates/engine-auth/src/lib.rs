@@ -30,7 +30,7 @@
 //! cookie_secure = true        # false only for plain-http development off localhost
 //! secret_key_file = "/run/secrets/hammerwright_key"   # or ENGINE_SECRET_KEY
 //! registration = "closed"     # "open": anyone may create an account (needs `roles`)
-//! default_roles = []          # roles of accounts made by registration
+//! default_roles = []          # the one role of accounts made by registration (D039)
 //! verify_email = true         # registered accounts confirm their address before signing in
 //!
 //! [[auth.oidc]]               # single sign-on providers (`oidc` feature, see [`oidc`])
@@ -118,6 +118,8 @@ pub fn migrations() -> Vec<Migration> {
     ));
     #[cfg(feature = "roles")]
     v.push(m!("roles/0003_role_set", "roles_0003_role_set.sql"));
+    #[cfg(feature = "roles")]
+    v.push(m!("roles/0004_one_role", "roles_0004_one_role.sql"));
     v
 }
 
@@ -287,8 +289,19 @@ impl AuthConfig {
         if !cfg.default_roles.is_empty() && !cfg!(feature = "roles") {
             anyhow::bail!("[auth] default_roles needs the `roles` feature");
         }
-        if cfg.default_roles.iter().any(|r| r == "admin") {
-            anyhow::bail!("[auth] default_roles must not include `admin`");
+        if cfg
+            .default_roles
+            .iter()
+            .any(|r| matches!(r.as_str(), "super_admin" | "admin" | "developer"))
+        {
+            anyhow::bail!("[auth] default_roles must not include a privileged role");
+        }
+        // One role per account (D039).
+        if cfg.default_roles.len() > 1 {
+            anyhow::bail!(
+                "[auth] default_roles holds at most one role: each role needs its own account \
+                 with its own email address and passkeys"
+            );
         }
         let open = cfg.registration == Registration::Open;
         oidc::check_providers(&mut cfg.oidc, open)?;
@@ -506,6 +519,23 @@ mod tests {
         assert_eq!(c.session_cookie(), "hammerwright_session");
         let t: toml::Table = toml::from_str("sesion_hours = 1").unwrap();
         assert!(AuthConfig::from_site(Some(&t)).is_err());
+    }
+
+    /// One role per account (D039): registration gives at most one role,
+    /// never a privileged one.
+    #[cfg(feature = "roles")]
+    #[test]
+    fn default_roles_hold_one_content_role() {
+        let ok: toml::Table = toml::from_str(r#"default_roles = ["member"]"#).unwrap();
+        assert!(AuthConfig::from_site(Some(&ok)).is_ok());
+        for bad in [
+            r#"["member", "contributor"]"#,
+            r#"["developer"]"#,
+            r#"["super_admin"]"#,
+        ] {
+            let t: toml::Table = toml::from_str(&format!("default_roles = {bad}")).unwrap();
+            assert!(AuthConfig::from_site(Some(&t)).is_err(), "{bad}");
+        }
     }
 
     #[test]

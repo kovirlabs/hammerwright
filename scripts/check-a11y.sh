@@ -187,7 +187,7 @@ check_site() {
 
   if [ "$kind" = db+admin ]; then
     echo "== $name admin (signed in)"
-    # Two accounts, as on a real site (R14): the administrator (the first
+    # Three accounts, as on a real site (R14, D039): the administrator (the first
     # account, the super-admin) for the back end, and an editor for the
     # content, which privileged roles cannot open. No password: `user
     # create` prints a setup link, which each account's first signed-in run
@@ -201,7 +201,15 @@ check_site() {
       setup_link)
     [ -n "$ESETUP" ] || fail "$name: no setup link for the editor"
     ESETUP="http://localhost:$PORT$ESETUP"
-    rm -f "$site/a11y.passkey" "$site/a11y-editor.passkey"
+    # A developer (D039): builds only; the crawl follows its own nav, which
+    # never shows jobs, webhooks, redirects, submissions or accounts.
+    DSETUP=$("$E" user create --site "$site" --email a11y-dev@example.org --name "A11y Developer" --role developer |
+      setup_link)
+    [ -n "$DSETUP" ] || fail "$name: no setup link for the developer"
+    DSETUP="http://localhost:$PORT$DSETUP"
+    rm -f "$site/a11y.passkey" "$site/a11y-editor.passkey" "$site/a11y-dev.passkey"
+    printf '/admin/\n/admin/models/\n/account/passkeys/\n' > "$site/dev-paths.txt"
+    if ls "$site"/forms/*.toml >/dev/null 2>&1; then printf '/admin/forms/\n/admin/forms/new/\n' >> "$site/dev-paths.txt"; fi
     printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/backup/\n/search/?q=iron\n' > "$site/admin-paths.txt"
     printf '/admin/\n/account/passkeys/\n' > "$site/editor-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
@@ -252,6 +260,9 @@ check_site() {
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-paths.txt" \
       --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --setup-link "$ESETUP" \
       --crawl /admin/ --max 80 --save "$site/admin-html" $EPOSTS || fail "$name: axe (editor)"
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/dev-paths.txt" \
+      --login a11y-dev@example.org --passkey "$site/a11y-dev.passkey" --setup-link "$DSETUP" \
+      --crawl /admin/ --max 40 --save "$site/admin-html" || fail "$name: axe (developer)"
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
     # The admin in each of the engine's other languages (machine-drafted

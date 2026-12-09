@@ -53,10 +53,11 @@ async fn queue(
     uri: Uri,
     Query(q): Query<Q>,
 ) -> Response {
-    let (s, forms) = match formsadmin::guard(&a, &headers, &uri).await {
-        Ok(x) => x,
-        Err(r) => return *r,
-    };
+    let (s, forms) =
+        match formsadmin::guard(&a, &headers, &uri, formsadmin::Need::Submissions).await {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
     let Some(store) = forms.store() else {
         return a.not_found(&s);
     };
@@ -124,7 +125,15 @@ async fn decide(
     Path(id): Path<i64>,
     Form(form): Form<FormData>,
 ) -> Response {
-    let (s, forms) = match formsadmin::guard_post(&a, &headers, &uri, &form).await {
+    let (s, forms) = match formsadmin::guard_post(
+        &a,
+        &headers,
+        &uri,
+        &form,
+        formsadmin::Need::Submissions,
+    )
+    .await
+    {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -149,7 +158,15 @@ async fn release(
     Path(id): Path<i64>,
     Form(form): Form<FormData>,
 ) -> Response {
-    let (s, _) = match formsadmin::guard_post(&a, &headers, &uri, &form).await {
+    let (s, _) = match formsadmin::guard_post(
+        &a,
+        &headers,
+        &uri,
+        &form,
+        formsadmin::Need::Submissions,
+    )
+    .await
+    {
         Ok(x) => x,
         Err(r) => return *r,
     };

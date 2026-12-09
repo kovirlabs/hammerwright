@@ -5,7 +5,7 @@
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use engine_auth::roles::{RoleChange, UPGRADE_CHOICES};
+use engine_auth::roles::RoleChange;
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{AuthError, Proof, Session};
 use minijinja::context;
@@ -252,7 +252,9 @@ async fn choice_view(
         Ok(r) => r,
         Err(e) => return a.error(s, e),
     };
-    let choices: Vec<_> = UPGRADE_CHOICES
+    let choices: Vec<_> = s
+        .access
+        .role_choices
         .iter()
         .filter_map(|n| roles.iter().find(|r| r.name == *n))
         .map(|r| context! { name => r.name, label => r.label })
@@ -266,7 +268,8 @@ async fn choice_view(
 }
 
 /// `GET /admin/role-choice/`: accounts that held the old all-powerful
-/// `admin` choose their role (R14) after a fresh check.
+/// `admin` (R14) or several roles (D039) choose their one role after a
+/// fresh check.
 pub(crate) async fn choice_page(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -> Response {
     let s = match a.require(&headers, &uri).await {
         Ok(s) => s,

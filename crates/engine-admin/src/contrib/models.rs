@@ -18,6 +18,7 @@ fn models(a: &Admin) -> Models {
     Models::new(a.store().db().clone())
 }
 
+/// Developer, admin and super-admin (D039).
 fn admin_only(a: &Admin, s: &engine_auth::Session) -> Result<(), Box<Response>> {
     if s.access.can_develop() {
         Ok(())

@@ -32,8 +32,9 @@ async fn written(a: &Admin) {
     }
 }
 
+/// Admin and super-admin only (D039): never a developer.
 fn admin_only(a: &Admin, s: &engine_auth::Session) -> Result<(), Box<Response>> {
-    if s.access.can_develop() {
+    if s.access.can_operate() {
         Ok(())
     } else {
         Err(Box::new(a.forbidden(s, "manage redirects")))

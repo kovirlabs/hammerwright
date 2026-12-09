@@ -630,6 +630,15 @@ changes from 0.7.0 to 0.0.9-alpha (see Changed).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- **Roles (D039):** each account holds one role; any second role is
+  refused ("each role needs its own account with its own email address and
+  passkeys"). Accounts that held several choose one on their next admin
+  visit and have only their lowest role's rights until then; the choice is
+  audited and alerts the administrators (`role_chosen`). Developers now
+  build only (components, themes, styles, content models, form
+  definitions, embeds): jobs, webhooks, redirects, form submissions and
+  moderation are for administrators and super-admins. `[auth]
+  default_roles` takes at most one, non-privileged role.
 - **Licence:** the engine is now `AGPL-3.0-or-later` (`LICENSE`), with an
   extension exception (`LICENSE-EXCEPTION.md`, a draft pending legal review):
   App crates using the documented `App` registration API, WebAssembly

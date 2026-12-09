@@ -101,8 +101,8 @@ reads, never loaded into memory. Refresh it now and then the same way.
 
 With `[auth] registration = "open"` (and the `roles` feature) visitors
 create accounts at `/account/register/`, or through the `register_form`
-component on a page of your own. New accounts get `[auth] default_roles`
-(none by default, so no admin access) and get a `welcome` email with a
+component on a page of your own. New accounts get the one role in `[auth] default_roles`
+(none by default, so no admin access; never a privileged role) and get a `welcome` email with a
 link to confirm their address (valid 48 hours); they can sign in once they
 have followed it. Signing in before that sends a fresh link (at most three
 an hour). `[auth] verify_email = false` turns confirmation off; accounts made
@@ -210,13 +210,32 @@ Administrators manage accounts under **Accounts**: create one (with a
 password, or without and the owner gets a link), block it, change its roles,
 send a reset link, turn off two-factor sign-in.
 
-A user can do what their roles allow together. Two roles exist from the
-start:
+Each account holds **one role**. A person who needs two (say, developer
+and editor) gets two accounts, each with its own email address and its own
+passkeys, so handing one to someone else never exposes the other. The
+admin refuses any second role with "each role needs its own account with
+its own email address and passkeys". A role's own rights include the ones
+below it (an editor can do what a contributor can); that is still one role.
 
 | Role | Can |
 | --- | --- |
-| `admin` | everything; cannot be edited or deleted |
+| `super_admin` | everything an administrator can, plus security policy, the control room and administrator roles |
+| `admin` | keeps the site in trust: settings, accounts and roles below administrator, `/admin/security/`, the audit log, jobs, webhooks, redirects, form submissions and moderation, and everything a developer can |
+| `developer` | build work that can be handed to a third party: components, themes, styles, content models, form definitions and embeds; never jobs, webhooks, redirects, submissions, settings, accounts or security |
 | `editor` | view, create, edit, delete and publish every type; manage terms |
+| `contributor` | view, create and edit every type; no publishing |
+| `member` | no admin access (an end user of the site) |
+
+Super-admins, administrators and developers never edit content: content
+work is done from an editor or contributor account. Every admin page
+checks the account's role on the server, whatever its menu shows. A
+developer can build and change forms made in the admin but never sees
+their submissions, which hold personal data.
+
+Accounts from before this rule that hold several roles are asked to choose
+one on their next admin visit, after a fresh passkey check. Until they
+choose they have only the rights of their lowest role. The choice is
+written to the audit log and the site's administrators are alerted.
 
 **Roles** makes more. A role grants, per content type (or for "every other
 type"): view, create, edit, delete and publish; and per field: read and

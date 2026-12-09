@@ -32,9 +32,14 @@
 <fieldset>
 <legend>{{ t("admin-roles") }}</legend>
 {% if errors.roles %}<p role="alert"><strong>Roles {{ errors.roles }}.</strong></p>{% endif %}
+<p>{{ t("admin-one-role-per-account") }}</p>
+<p>
+<input id="role-none" name="roles" type="radio" value=""{% if not values.roles %} checked{% endif %}>
+<label for="role-none">{{ t("admin-no-role") }}</label>
+</p>
 {% for r in roles %}
 <p>
-<input id="role-{{ r.name }}" name="roles" type="checkbox" value="{{ r.name }}"{% if r.name in values.roles %} checked{% endif %}>
+<input id="role-{{ r.name }}" name="roles" type="radio" value="{{ r.name }}"{% if r.name in values.roles %} checked{% endif %}>
 <label for="role-{{ r.name }}">{{ r.label }} <small>({{ r.name }})</small></label>
 </p>
 {% endfor %}

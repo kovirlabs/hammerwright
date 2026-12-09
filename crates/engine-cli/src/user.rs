@@ -25,8 +25,9 @@ pub enum UserCmd {
         email: String,
         #[arg(long, default_value = "")]
         name: String,
-        /// Role to give (repeatable; `roles` feature). Default for the first
-        /// account: super_admin.
+        /// Role to give (`roles` feature): one per account (D039), so a
+        /// second `--role` is refused. Default for the first account:
+        /// super_admin.
         #[arg(long = "role", value_name = "ROLE")]
         roles: Vec<String>,
         /// Read the password from the first line of standard input.
@@ -59,7 +60,8 @@ pub enum UserCmd {
         site: SiteArg,
         #[arg(long)]
         email: String,
-        /// Replace the account's roles (repeatable; `roles` feature).
+        /// Replace the account's role (`roles` feature; one per account,
+        /// D039).
         #[arg(long = "role", value_name = "ROLE")]
         roles: Vec<String>,
         /// Remove every role.

@@ -96,7 +96,14 @@ async fn privileged_change(
 
 fn roles_from(form: &FormData) -> Option<Vec<String>> {
     if cfg!(feature = "roles") {
-        Some(form.all("roles").iter().map(|s| s.to_string()).collect())
+        // One role per account (D039); "No role" posts an empty value.
+        Some(
+            form.all("roles")
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect(),
+        )
     } else {
         None
     }

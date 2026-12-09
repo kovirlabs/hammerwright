@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1005
+[ar] 1007
 account-profile
 add-passkey
 add-to-cart
@@ -240,6 +240,7 @@ admin-no-files-yet
 admin-no-forms-yet
 admin-no-items
 admin-no-items-match
+admin-no-role
 admin-no-submissions-yet
 admin-no-terms-yet
 admin-no-tokens-yet
@@ -281,6 +282,7 @@ admin-older
 admin-on-a-page-with
 admin-on-the-site
 admin-one-bulk-action-or-import-its-result
+admin-one-role-per-account
 admin-only
 admin-only-a-fingerprint-of-it-is-stored
 admin-only-the-roles-decide-who-may-work
@@ -1009,7 +1011,7 @@ your-name
 your-orders
 your-profile
 
-[es] 745
+[es] 747
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1207,6 +1209,7 @@ admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
+admin-no-role
 admin-no-submissions-yet
 admin-no-terms-yet
 admin-no-tokens-yet
@@ -1235,6 +1238,7 @@ admin-old-page
 admin-older
 admin-on-a-page-with
 admin-one-bulk-action-or-import-its-result
+admin-one-role-per-account
 admin-only
 admin-only-a-fingerprint-of-it-is-stored
 admin-only-the-roles-decide-who-may-work
@@ -1756,7 +1760,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 745
+[fr] 747
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1954,6 +1958,7 @@ admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
+admin-no-role
 admin-no-submissions-yet
 admin-no-terms-yet
 admin-no-tokens-yet
@@ -1982,6 +1987,7 @@ admin-old-page
 admin-older
 admin-on-a-page-with
 admin-one-bulk-action-or-import-its-result
+admin-one-role-per-account
 admin-only
 admin-only-a-fingerprint-of-it-is-stored
 admin-only-the-roles-decide-who-may-work
@@ -2503,7 +2509,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 745
+[pt] 747
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2701,6 +2707,7 @@ admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
+admin-no-role
 admin-no-submissions-yet
 admin-no-terms-yet
 admin-no-tokens-yet
@@ -2729,6 +2736,7 @@ admin-old-page
 admin-older
 admin-on-a-page-with
 admin-one-bulk-action-or-import-its-result
+admin-one-role-per-account
 admin-only
 admin-only-a-fingerprint-of-it-is-stored
 admin-only-the-roles-decide-who-may-work
@@ -3250,7 +3258,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 745
+[zh-Hans] 747
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3448,6 +3456,7 @@ admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
 admin-no-forms-yet
+admin-no-role
 admin-no-submissions-yet
 admin-no-terms-yet
 admin-no-tokens-yet
@@ -3476,6 +3485,7 @@ admin-old-page
 admin-older
 admin-on-a-page-with
 admin-one-bulk-action-or-import-its-result
+admin-one-role-per-account
 admin-only
 admin-only-a-fingerprint-of-it-is-stored
 admin-only-the-roles-decide-who-may-work

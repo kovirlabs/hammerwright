@@ -37,6 +37,9 @@ pub mod kind {
     pub const PASSWORDS_ON: &str = "passwords_on";
     /// An account's owner reported a sign-in as not theirs (`user_id`).
     pub const ACCOUNT_REPORTED: &str = "account_reported";
+    /// An upgraded account chose its one role (R14, D039; `detail`:
+    /// `user_id`, `role`, `from`).
+    pub const ROLE_CHOSEN: &str = "role_chosen";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

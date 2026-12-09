@@ -7070,3 +7070,49 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   suite on a PostgreSQL service without Mailpit, so the walk and the
   containment test skip there; host.yml's `test-postgres` and
   `acceptance-v009a` run them in full.
+
+### Developer builds only; one role per account (D039) (v0.9, 2026-12-09)
+
+- **Context:** rework of g2a before the v0.0.9a review gate, from owner
+  decision D039 (issue #65) and the owner's answer to its open point:
+  every pair of roles, content roles included. Narrows "Roles and
+  confirmations (g2a)" above.
+- **Developer scope:** `Access::can_develop` (developer, admin,
+  super-admin) now covers only build work that can be handed to a third
+  party: components, themes, styles, content models (`/admin/models/`),
+  form definitions (`Access::can_edit_forms`) and embeds. The new
+  `Access::can_operate` (admin, super-admin, every account without
+  `roles`) guards the job queue and its retry/delete actions, the webhook
+  log and redirects. Submissions, their CSV export, private form files and
+  moderation stay on `can_manage_forms` (admin or the `forms` grant), which
+  a developer never has. `formsadmin::guard` takes a `Need` (definitions
+  or submissions); a developer saving a form lands on the form list, not
+  its submissions. Site settings, accounts and roles, `/admin/security/`
+  and audit were already `is_admin`. Each route checks on the server; the
+  nav only mirrors it. Components, themes, styles and embeds have no admin
+  page yet (they are site files), so nothing gates them here.
+- **One role per account:** `roles::check_role_set` refuses any set of
+  more than one role, whatever the pair, with "each role needs its own
+  account with its own email address and passkeys"
+  (`roles::ONE_ROLE`). Every role write goes through it (create, edit,
+  role requests, approvals, the upgrade choice). Rights a role includes
+  through the hierarchy are not a second role. The account form's roles
+  are radio buttons with "No role". `[auth] default_roles` (the role of
+  accounts made by registration or org invitation) holds at most one role
+  and never a privileged one. Organisation memberships (`orgs`, owner /
+  admin / member of an organisation) are not site roles and are untouched.
+- **Upgrade:** migration `roles/0004_one_role` sets the R14
+  `engine_user_roles.choose` flag on every account holding more than one
+  role. `access_for` gives such an account only its lowest role's rights
+  (super-admin > admin > developer > editor > contributor > roles made in
+  the admin > member) and `Access::role_choices` lists the roles it held;
+  the R14 page `/admin/role-choice/` offers those (the old single `admin`
+  still gets the R14 choices). Choosing needs a fresh check, no second
+  person (the account already held the role), is audited (`user_roles`,
+  "chosen on upgrade") and raises a `role_chosen` alert to the site's
+  administrators (R14 choices too).
+- **Rejected:** refusing only privileged pairs (the owner chose every
+  pair); keeping the highest role until the choice (a handed-over
+  developer account would keep admin rights); a separate "developer forms"
+  page (one forms screen, two guards).
+- **Not here:** the Site maintenance page (v0.1.1).

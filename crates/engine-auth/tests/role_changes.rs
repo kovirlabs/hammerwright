@@ -96,23 +96,13 @@ async fn role_set_and_privileged_changes() {
     ] {
         assert!(names.contains(&n.to_string()), "{n} in {names:?}");
     }
-    // Privileged roles cannot be edited, nor mixed with content roles.
+    // Privileged roles cannot be edited.
     let r = auth.role("admin").await.unwrap().unwrap();
     assert!(
         auth.update_role("admin", r.version, "X", &Default::default())
             .await
             .is_err()
     );
-    assert!(matches!(
-        auth.create_user(
-            "mix@example.org",
-            "",
-            None,
-            &["admin".into(), "editor".into()]
-        )
-        .await,
-        Err(AuthError::Invalid(_))
-    ));
 
     let sup = user(&auth, "sup@example.org", &["super_admin"]).await;
     let mut k1 = key(&auth, &sup).await;
@@ -257,6 +247,107 @@ async fn rechecks_and_publish_policy() {
     );
     let s = reread(&auth, &tok).await;
     assert_eq!(s.checked_with.as_deref(), Some("code"));
+    drop(auth);
+    t.cleanup().await;
+}
+
+/// D039: one role per account. Every pair is refused (privileged,
+/// content and mixed); an account from before holds several, keeps only
+/// its lowest role's rights and chooses one (audited, admins alerted).
+#[tokio::test(flavor = "multi_thread")]
+async fn one_role_per_account() {
+    let Some((t, auth)) = setup("auth_one_role").await else {
+        return;
+    };
+    let all = [
+        "super_admin",
+        "admin",
+        "developer",
+        "editor",
+        "contributor",
+        "member",
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            let r = auth
+                .create_user(
+                    &format!("{a}-{b}@example.org"),
+                    "",
+                    None,
+                    &[a.to_string(), b.to_string()],
+                )
+                .await;
+            match r {
+                Err(AuthError::Invalid(e)) => {
+                    assert!(
+                        format!("{e:?}").contains(engine_auth::roles::ONE_ROLE),
+                        "{e:?}"
+                    )
+                }
+                other => panic!("{a}+{b}: {other:?}"),
+            }
+        }
+    }
+    let sup = user(&auth, "sup@example.org", &["super_admin"]).await;
+    key(&auth, &sup).await;
+    let sup = auth.user(sup.id).await.unwrap().unwrap();
+    // A second role on an existing account is refused the same way.
+    let ed = user(&auth, "ed@example.org", &["editor"]).await;
+    let (_, s) = session(&auth, &sup).await;
+    let r = auth
+        .request_role_change(&s, ed.id, &["editor".into(), "contributor".into()])
+        .await;
+    assert!(matches!(r, Err(AuthError::Invalid(_))), "{r:?}");
+
+    // Upgrade: an account holding editor and developer from before.
+    let old = user(&auth, "old@example.org", &["editor"]).await;
+    engine_db::sql::query("INSERT INTO engine_user_roles (user_id, role) VALUES ($1, 'developer')")
+        .bind(old.id)
+        .execute(&t.db)
+        .await
+        .unwrap();
+    engine_db::sql::query(include_str!(
+        "../migrations/postgres/roles_0004_one_role.sql"
+    ))
+    .execute(&t.db)
+    .await
+    .unwrap();
+    let mut ko = key(&auth, &old).await;
+    let old = auth.user(old.id).await.unwrap().unwrap();
+    let acc = auth.access(&old).await.unwrap();
+    assert!(acc.role_choice_due);
+    assert_eq!(acc.role_choices, ["developer", "editor"]);
+    // Until it chooses: the lowest role only (editor, not developer).
+    assert!(!acc.can_develop() && !acc.is_privileged());
+    assert!(acc.can("page", Action::Publish));
+    // Single-role accounts are not asked.
+    assert!(!auth.access(&sup).await.unwrap().role_choice_due);
+    assert!(!auth.access(&ed).await.unwrap().role_choice_due);
+
+    let (tok, s) = session(&auth, &old).await;
+    let cred = assert_with(&auth, &old, &mut ko).await;
+    assert!(auth.recheck(&s, Proof::Passkey(&cred), None).await.unwrap());
+    let s = reread(&auth, &tok).await;
+    let r = auth.choose_role(&s, "admin", &actor(&old)).await;
+    assert!(matches!(r, Err(AuthError::Invalid(_))), "not held: {r:?}");
+    let before = auth.alerts_after(0, 100).await.unwrap().len();
+    auth.choose_role(&s, "developer", &actor(&old))
+        .await
+        .unwrap();
+    let old = auth.user(old.id).await.unwrap().unwrap();
+    assert_eq!(roles_of(&old), ["developer"]);
+    let acc = auth.access(&old).await.unwrap();
+    assert!(!acc.role_choice_due && acc.can_develop() && !acc.can_operate());
+    let alerts = auth.alerts_after(0, 100).await.unwrap();
+    assert_eq!(alerts.len(), before + 1);
+    assert_eq!(alerts.last().unwrap().kind, "role_chosen");
+    let audited: i64 = engine_db::sql::query(
+        "SELECT count(*) FROM engine_audit WHERE object_type = 'user_roles' AND note = 'chosen on upgrade'",
+    )
+    .scalar(&t.db)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
     drop(auth);
     t.cleanup().await;
 }

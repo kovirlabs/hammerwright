@@ -28,8 +28,9 @@ pub(crate) struct ListQ {
     notice: Option<String>,
 }
 
+/// Admin and super-admin only (D039): never a developer.
 fn allowed(a: &Admin, s: &Session) -> Result<(), Refusal> {
-    if s.access.can_develop() {
+    if s.access.can_operate() {
         Ok(())
     } else {
         Err(Box::new(a.forbidden(s, "see the job queue")))

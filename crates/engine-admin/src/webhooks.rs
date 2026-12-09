@@ -30,7 +30,8 @@ pub(crate) async fn list(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    if !s.access.can_develop() {
+    // Admin and super-admin only (D039): never a developer.
+    if !s.access.can_operate() {
         return a.forbidden(&s, "see webhook deliveries");
     }
     let endpoint = q.endpoint.as_deref().filter(|e| !e.is_empty());

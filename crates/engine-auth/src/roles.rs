@@ -71,8 +71,13 @@ pub(crate) async fn set_user_roles(
     Ok(())
 }
 
-/// Check that every name is a role and that privileged and content roles
-/// are not mixed; returns the highest privilege.
+/// Refusal for a set of more than one role (D039).
+pub const ONE_ROLE: &str =
+    "each role needs its own account with its own email address and passkeys";
+
+/// Check that every name is a role and that there is at most one (D039:
+/// each role a person holds is its own account, every pair of roles
+/// included); returns its privilege.
 async fn check_role_set(ex: impl Exec, names: &[String]) -> Result<Privilege, AuthError> {
     let known: Vec<(String, Option<String>)> = sql::KNOWN_ROLES.bind(names).fetch_all(ex).await?;
     if let Some(bad) = names.iter().find(|n| !known.iter().any(|(k, _)| k == *n)) {
@@ -81,19 +86,30 @@ async fn check_role_set(ex: impl Exec, names: &[String]) -> Result<Privilege, Au
             format!("there is no role `{bad}`"),
         ));
     }
-    let privileged = known.iter().filter(|(_, p)| p.is_some()).count();
-    if privileged > 0 && privileged < known.len() {
-        return Err(AuthError::invalid(
-            "roles",
-            "privileged roles (super-administrator, administrator, developer) cannot be \
-             combined with content roles; use a separate account with its own email address",
-        ));
+    if known.len() > 1 {
+        return Err(AuthError::invalid("roles", ONE_ROLE));
     }
     Ok(known
-        .iter()
+        .first()
         .map(|(_, p)| Privilege::parse(p.as_deref()))
-        .max()
         .unwrap_or_default())
+}
+
+/// How much a role can do, for keeping the lowest of an upgraded
+/// account's roles until it chooses one (D039). Roles made in the admin
+/// rank between member and contributor.
+fn rank(name: &str, privilege: Privilege) -> u8 {
+    match privilege {
+        Privilege::SuperAdmin => 6,
+        Privilege::Admin => 5,
+        Privilege::Developer => 4,
+        Privilege::None => match name {
+            "editor" => 3,
+            "contributor" => 2,
+            "member" => 0,
+            _ => 1,
+        },
+    }
 }
 
 /// The privileged roles among `roles`, sorted.
@@ -117,19 +133,29 @@ type JsonCol = sqlx::types::Json<serde_json::Value>;
 pub(crate) async fn access_for(db: &Db, user_id: i64) -> Result<Access> {
     let rows: Vec<(String, Option<String>, JsonCol, bool)> =
         sql::ROLES_OF_USER.bind(user_id).fetch_all(db).await?;
-    let mut choose = false;
-    let parsed: Vec<(String, Privilege, Grants)> = rows
+    let choose = rows.iter().any(|r| r.3);
+    let mut parsed: Vec<(String, Privilege, Grants)> = rows
         .into_iter()
-        .map(|(name, privilege, grants, ch)| {
-            choose |= ch;
+        .map(|(name, privilege, grants, _)| {
             let g: Grants = serde_json::from_value(grants.0)
                 .with_context(|| format!("role `{name}` has invalid grants"))?;
             Ok((name, Privilege::parse(privilege.as_deref()), g))
         })
         .collect::<Result<_>>()?;
+    // An account from before one role per account (D039) holds several:
+    // it chooses one of them, and until then has only the lowest's rights.
+    let mut choices: Vec<String> = Vec::new();
+    if parsed.len() > 1 {
+        parsed.sort_by_key(|(n, p, _)| std::cmp::Reverse(rank(n, *p)));
+        choices = parsed.iter().map(|(n, _, _)| n.clone()).collect();
+        parsed.drain(..parsed.len() - 1);
+    } else if choose {
+        choices = UPGRADE_CHOICES.iter().map(|c| c.to_string()).collect();
+    }
     let mut acc = Access::from_roles(parsed.iter().map(|(n, p, g)| (n.as_str(), *p, g)));
     acc.user_id = Some(user_id);
-    acc.role_choice_due = choose;
+    acc.role_choice_due = !choices.is_empty();
+    acc.role_choices = choices;
     if !acc.is_privileged() {
         acc.objects = crate::objects::summary(db, user_id, &acc.roles).await?;
     }
@@ -522,9 +548,11 @@ impl Auth {
         row.ok_or(AuthError::NotFound)
     }
 
-    /// Upgrade: an account that held the old all-powerful `admin` chooses
-    /// its role (one of [`UPGRADE_CHOICES`]) after a fresh check. Its old
-    /// role had every right, so this needs no second person.
+    /// Upgrade: an account that held the old all-powerful `admin` (R14),
+    /// or several roles (D039), chooses its one role from
+    /// [`Access::role_choices`] after a fresh check. It held at least
+    /// these rights before, so this needs no second person. The choice is
+    /// audited and the site's administrators are alerted.
     pub async fn choose_role(
         &self,
         s: &Session,
@@ -537,11 +565,24 @@ impl Auth {
         if !s.checked_within(CHANGE_MINUTES) {
             return Err(stale());
         }
-        if !UPGRADE_CHOICES.contains(&role) {
+        if !s.access.role_choices.iter().any(|c| c == role) {
             return Err(refuse("is not one of the roles to choose from"));
         }
         self.apply_roles(s.user.id, &[role.to_string()], actor, "chosen on upgrade")
-            .await
+            .await?;
+        self.raise_alert(crate::alerts::Raise {
+            kind: crate::alerts::kind::ROLE_CHOSEN,
+            severity: crate::alerts::Severity::Info,
+            subject: format!("Account {} chose its one role: {role}", s.user.id),
+            detail: serde_json::json!({
+                "user_id": s.user.id,
+                "role": role,
+                "from": s.access.role_choices,
+            }),
+            key: format!("role_chosen:{}", s.user.id),
+        })
+        .await;
+        Ok(())
     }
 
     async fn apply_roles(
