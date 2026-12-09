@@ -214,6 +214,26 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-app-acceptance.sh
 
+  # v0.0.9a acceptance: the first administrator's setup link, passkey and
+  # confirmed backup, a privileged role change approved by a second
+  # super-admin, the admin origin and its door, a notification, an upload
+  # handed out from the user-content origin, inbound mail to a handler,
+  # payments against the fake provider and organisations with row-level
+  # security, each test binary required to run and none skipped
+  # (scripts/check-acceptance-v009a.sh; DECISIONS.md, "v0.0.9a acceptance").
+  # ci.yml's test-postgres has no Mailpit, so the walk skips there.
+  acceptance-v009a:
+    name: v0.0.9a acceptance (the v0.9 features end to end)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-acceptance-v009a.sh
+
   # The browser checks on the host as well as in ci.yml (D014, D015): axe,
   # TagCheck and the admin crawl (scripts/check-a11y.sh), then the visual
   # editor (scripts/check-editor.sh). Administrators sign in through a setup

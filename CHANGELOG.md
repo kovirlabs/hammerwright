@@ -8,7 +8,26 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
+
+The v0.9 stack in one release: roles with confirmed privileged changes,
+passkeys with a confirmed backup, a separate admin origin behind the door,
+the user-content origin, compartments and the control room, translations,
+inbound mail and notifications, payments and subscriptions through the fake
+provider, organisations with row-level security, cross-site containment,
+and the AGPL licence with its extension exception. The version scheme
+changes from 0.7.0 to 0.0.9-alpha (see Changed).
+
 ### Added
+- **Acceptance: v0.0.9a end to end** (`scripts/check-acceptance-v009a.sh`,
+  host.yml job `acceptance-v009a`): a new `engine-cli` `acceptance_v009a`
+  test walks the first administrator's setup link, passkey and confirmed
+  backup, the admin origin and its door, a privileged role change approved
+  by a second super-admin, a new-browser notice, and a visitor's upload
+  released from quarantine and handed out from the user-content origin;
+  the script then runs the inbound-mail, payments, organisation and
+  row-level-security suites, and fails when any of them skips or runs no
+  test.
 - **Acceptance: cross-site containment** (D012; docs: "Deployment", many
   sites on one host): `engine-cli` `containment` test (two `engine serve`
   processes, own keys, admin and user-content origins: B refuses A's session

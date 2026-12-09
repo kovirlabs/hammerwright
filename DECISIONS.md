@@ -2583,6 +2583,15 @@ below is one of them.
   5,432 / 5,436 KiB with RSS 30,816–31,224 KiB. 6,144 KiB leaves about
   10 % over the factory host's highest reading and 20 % over the runner;
   raise it only with a reason recorded here.
+- **Measured idle figures (v0.0.9a acceptance, 2026-12-09).** The whole
+  v0.9 stack with the licence merged (`v0.9-acceptance`, release build, cms
+  preset on PostgreSQL, idle after warm-up), three runs on the factory host:
+  anon 5,440 / 5,460 / 5,444 KiB, RSS 31,068 / 30,668 / 30,984 KiB. Anon
+  sits about 700 KiB (11 %) under the 6,144 KiB gate, flat against 4b0899e
+  (5,392–5,572) although payments, subscriptions, organisations, inbound
+  mail and notifications landed since. The host.yml runner last read RSS
+  28,412 KiB (run 47849277275, D037); RSS warnings against the 28,672 KiB
+  advisory figure are expected there and here, and are not failures.
 
 ### Roadmap after v1.0: enterprise gaps as v1.1 to v1.6 (owner, 2026-11-27)
 - **Decided by the owner:** v1.0 ships first with no new features beyond
@@ -7028,3 +7037,36 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
 - **Lock file:** `serde_json` 1.0.154 -> 1.0.157 (RUSTSEC-2026-0649/0650)
   and `pin-project-lite` 0.2.18 -> 0.2.19 (yanked), new advisories that had
   turned `cargo deny check` red independently of this change.
+
+### v0.0.9a acceptance (roadmap item 11, 2026-12-09)
+- **Context:** the v0.9 stack goes to main as one pull request; the
+  acceptance walks its features end to end with nothing skipped (D015).
+- **Decision:** `scripts/check-acceptance-v009a.sh` (host.yml job
+  `acceptance-v009a`) runs one new end-to-end test and the suites that
+  already walk the other features, each test binary on its own, and fails
+  when one runs no test or prints a skip. The new engine-cli test
+  `acceptance_v009a` drives the stock `engine` binary over HTTP on one site
+  with an admin origin behind the door and a user-content origin, with the
+  default passkey rule (one passkey plus a confirmed backup, D008): the
+  first administrator's setup link, passkey and backup step; the admin
+  refused on the public origin (404) and without the door (421); a
+  privileged role change (editor to admin) that waits until a second
+  super-admin approves it (R15); the new-browser notice (h2); a visitor's
+  upload held in quarantine, released by a moderator, then handed out only
+  through a signed link on the user-content origin. Inbound mail to a job
+  handler (engine-mail `inbound`), payments against the fake provider
+  (engine-cli `payments`, `two_sites`) and organisations with row-level
+  security (engine-auth `orgs`, `org_rows`, engine-db `containment`,
+  `roles`, engine-cli `organisations`) run beside it.
+- **Rejected:** one test that also takes payments and inbound mail on the
+  same site: the stock binary has no inbound handler to route to (an App
+  crate registers one), and the shop example already walks checkout and
+  subscriptions on two sites; duplicating them would add minutes, not
+  coverage. A `cargo test` filter run once: a filter that matches nothing
+  passes silently, so each binary is run and counted.
+- **Where it runs:** the script needs the docker test containers
+  (PostgreSQL and Mailpit), so its job is in host.yml beside the other
+  heavy checks. ci.yml's `test-postgres` runs the same tests in the whole
+  suite on a PostgreSQL service without Mailpit, so the walk and the
+  containment test skip there; host.yml's `test-postgres` and
+  `acceptance-v009a` run them in full.
