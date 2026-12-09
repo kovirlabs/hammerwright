@@ -307,6 +307,7 @@ async fn webhook(
     let msg = match status {
         StatusCode::OK => "ok",
         StatusCode::BAD_REQUEST => "refused",
+        StatusCode::SERVICE_UNAVAILABLE => "unavailable",
         _ => "error",
     };
     plain(status, msg)
@@ -328,6 +329,12 @@ async fn deliver(p: &Payments, headers: &HeaderMap, body: &[u8]) -> (StatusCode,
         Err(ReceiveError::Refused(e)) => {
             eprintln!("payments: {} webhook refused: {e}", p.provider().name());
             (StatusCode::BAD_REQUEST, "refused")
+        }
+        // Not verified (the provider could not be reached): nothing
+        // stored; the provider delivers again later.
+        Err(ReceiveError::Unavailable(e)) => {
+            eprintln!("payments: {} webhook not taken: {e}", p.provider().name());
+            (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
         }
         // The provider sends it again later either way.
         Err(ReceiveError::Internal(e)) => {

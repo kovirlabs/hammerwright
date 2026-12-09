@@ -67,16 +67,76 @@ engine_db::statements! {
 
     EVENT_INSERT = "INSERT INTO engine_payment_events
                 (provider, event_id, kind, provider_type, order_ref, session, payment, amount,
-                 currency, payload)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 currency, payload, donation)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (provider, event_id) DO NOTHING RETURNING id";
     EVENT_LOCK = "SELECT id, provider, event_id, kind, provider_type, order_ref, session,
-                payment, amount, currency, status, note, order_id, received_at
+                payment, amount, currency, status, note, order_id, received_at, donation
             FROM engine_payment_events WHERE id = $1 FOR UPDATE";
     EVENT_DONE = "UPDATE engine_payment_events SET status = $2, note = $3, order_id = $4,
                 applied_at = now()
             WHERE id = $1";
     EVENTS_OF_ORDER = "SELECT id, provider, event_id, kind, provider_type, order_ref, session,
-                payment, amount, currency, status, note, order_id, received_at
+                payment, amount, currency, status, note, order_id, received_at, donation
             FROM engine_payment_events WHERE order_id = $1 ORDER BY id";
+    EVENTS_OF_DONATION = "SELECT id, provider, event_id, kind, provider_type, order_ref, session,
+                payment, amount, currency, status, note, order_id, received_at, donation
+            FROM engine_payment_events WHERE donation_id = $1 ORDER BY id";
+    EVENT_DONE_DONATION = "UPDATE engine_payment_events SET status = $2, note = $3,
+                donation_id = $4, applied_at = now()
+            WHERE id = $1";
+
+    DONATION_INSERT = "INSERT INTO engine_donations
+                (public_id, user_id, status, currency, amount, provider, provider_session,
+                 provider_payment, source_event, idempotency_key, giver_name, giver_email,
+                 employer, occupation, paid_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                    CASE WHEN $3 = 'paid' THEN now() END)
+            ON CONFLICT DO NOTHING RETURNING id";
+    DONATION_BY_ID = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE id = $1";
+    DONATION_BY_KEY = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE idempotency_key = $1";
+    DONATION_BY_PUBLIC = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE public_id = $1 AND provider = $2";
+    DONATION_BY_SESSION = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE provider = $1 AND provider_session = $2";
+    DONATION_BY_PAYMENT = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE provider = $1 AND provider_payment = $2
+            ORDER BY id DESC LIMIT 1";
+    DONATION_BY_SOURCE = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE provider = $1 AND source_event = $2";
+    DONATIONS_PAGE = "SELECT id, public_id, user_id, status, currency, amount, provider,
+                provider_session, provider_payment, source_event, giver_name, giver_email,
+                employer, occupation, note, version, created_at, updated_at, paid_at
+            FROM engine_donations WHERE (CAST($1 AS TEXT) IS NULL OR status = $1)
+            ORDER BY id DESC LIMIT $2 OFFSET $3";
+    DONATION_COUNTS = "SELECT status, count(*) FROM engine_donations GROUP BY status
+            ORDER BY status";
+    DONATION_SET_SESSION = "UPDATE engine_donations SET provider_session = $2,
+                version = version + 1, updated_at = now()
+            WHERE id = $1 AND status = 'pending'";
+    DONATION_TRANSITION = "UPDATE engine_donations SET status = $3, note = $4,
+                provider_payment = coalesce($5, provider_payment),
+                paid_at = CASE WHEN $3 = 'paid' THEN now() ELSE paid_at END,
+                version = version + 1, updated_at = now()
+            WHERE id = $1 AND version = $2";
+    DONATION_NOTE = "UPDATE engine_donations SET note = $2, version = version + 1,
+                updated_at = now()
+            WHERE id = $1";
+    ORDER_NOTE_ANY = "UPDATE engine_orders SET note = $2, version = version + 1,
+                updated_at = now()
+            WHERE id = $1";
 }

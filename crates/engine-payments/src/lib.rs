@@ -24,13 +24,21 @@
 //!    and currency must match the order, illegal moves are refused and
 //!    logged, every change is version-checked.
 //!
-//! Providers: [`stripe::Stripe`] and [`fake::Fake`] (in-process, for tests
-//! and examples; refused unless `ENGINE_PAYMENTS_FAKE=1`).
+//! Providers: [`stripe::Stripe`], [`paypal::Paypal`] and [`fake::Fake`]
+//! (in-process, for tests and examples; refused unless
+//! `ENGINE_PAYMENTS_FAKE=1`).
+//!
+//! Donations ([`donations`]) are a second record type beside orders: the
+//! giver picks the amount, and a donation may arrive by webhook with no
+//! record made first (a donate button). Administrators refund orders and
+//! donations through the provider ([`Payments::refund`]).
 
 pub mod catalogue;
+pub mod donations;
 pub mod fake;
 pub mod money;
 pub mod orders;
+pub mod paypal;
 pub mod provider;
 /// Webhook signatures (Stripe's scheme), shared with the outbound
 /// webhooks that sign the same way.
@@ -43,7 +51,7 @@ pub mod web;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use axum::http::HeaderMap;
 use engine_db::{Db, Migration};
 use serde::Deserialize;
@@ -69,6 +77,10 @@ pub fn migrations() -> Vec<Migration> {
             "payments/0002_settlement",
             include_str!("../migrations/postgres/0002_settlement.sql"),
         ),
+        Migration::new(
+            "payments/0003_donations",
+            include_str!("../migrations/postgres/0003_donations.sql"),
+        ),
     ]
 }
 
@@ -77,6 +89,7 @@ pub fn migrations() -> Vec<Migration> {
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
     Stripe,
+    Paypal,
     Fake,
 }
 
@@ -90,8 +103,8 @@ fn d_cancel() -> String {
     "/shop/cart/".into()
 }
 
-/// `[payments]` in `site.toml`. No keys here: Stripe's come from the
-/// environment.
+/// `[payments]` in `site.toml`. No keys here: Stripe's and PayPal's come
+/// from the environment.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaymentsConfig {
@@ -115,6 +128,13 @@ pub struct PaymentsConfig {
     /// How far a webhook's signed timestamp may be from now, in seconds.
     #[serde(default = "d_tolerance")]
     pub webhook_tolerance_seconds: i64,
+    /// PayPal only: use PayPal's sandbox (`api-m.sandbox.paypal.com`) with
+    /// sandbox keys. Off: live.
+    #[serde(default)]
+    pub paypal_sandbox: bool,
+    /// Accept donations at `/_engine/donate/` (any provider).
+    #[serde(default)]
+    pub donations: bool,
 }
 
 impl PaymentsConfig {
@@ -143,6 +163,9 @@ impl PaymentsConfig {
         if !(30..=3600).contains(&cfg.webhook_tolerance_seconds) {
             bail!("[payments] webhook_tolerance_seconds must be between 30 and 3600");
         }
+        if cfg.paypal_sandbox && cfg.provider != ProviderKind::Paypal {
+            bail!("[payments] paypal_sandbox is only for provider = \"paypal\"");
+        }
         if cfg.product_type.is_some() && cfg.products_file.is_some() {
             bail!("[payments] has both product_type and products_file; choose one");
         }
@@ -169,9 +192,24 @@ impl PaymentsConfig {
 
 /// Build the configured provider. The fake one only with
 /// `ENGINE_PAYMENTS_FAKE=1`, so a `site.toml` that names it cannot go live
-/// by accident; Stripe only with its keys in the environment.
+/// by accident; Stripe only with its keys in the environment. PayPal
+/// without its keys starts degraded: the shop's pages work, checkout and
+/// webhooks are refused until the keys are set (a warning says so).
 pub fn provider(cfg: &PaymentsConfig) -> Result<Arc<dyn Provider>> {
     match cfg.provider {
+        ProviderKind::Paypal => {
+            let keys = paypal::PaypalConfig::from_env();
+            if keys.is_none() {
+                eprintln!(
+                    "payments: PayPal starts degraded: set {}, {} and {} in the environment \
+                     to take payments (keys are never read from site.toml)",
+                    paypal::CLIENT_ID_ENV,
+                    paypal::CLIENT_SECRET_ENV,
+                    paypal::WEBHOOK_ID_ENV
+                );
+            }
+            Ok(Arc::new(paypal::Paypal::new(keys, cfg.paypal_sandbox)?))
+        }
         ProviderKind::Stripe => Ok(Arc::new(stripe::Stripe::new(
             stripe::StripeConfig::from_env()?,
         )?)),
@@ -244,6 +282,11 @@ impl Payments {
         &self.inner.store
     }
 
+    /// Donations (same database and events as orders).
+    pub fn donations(&self) -> donations::DonationStore {
+        donations::DonationStore::new(self.inner.store.db().clone())
+    }
+
     pub fn provider(&self) -> &dyn Provider {
         self.inner.provider.as_ref()
     }
@@ -286,7 +329,11 @@ impl Payments {
                 now(),
                 self.config().webhook_tolerance_seconds,
             )
-            .map_err(ReceiveError::Refused)?;
+            .await
+            .map_err(|e| match e {
+                WebhookError::Unavailable(_) => ReceiveError::Unavailable(e),
+                e => ReceiveError::Refused(e),
+            })?;
         let Some(ev) = ev else {
             return Ok(Received::Ignored);
         };
@@ -304,12 +351,111 @@ impl Payments {
     }
 }
 
+/// What an administrator refunds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefundTarget {
+    Order(i64),
+    Donation(i64),
+}
+
+impl Payments {
+    /// Refund a paid order or donation in full through the provider. The
+    /// caller has checked the administrator's fresh credential (D020) and
+    /// writes the audit entry. The record moves to `refunded` when the
+    /// provider's refund webhook arrives; the request is noted on the
+    /// record now. Repeating it sends the same idempotency key, so the
+    /// provider refunds once.
+    pub async fn refund(&self, target: RefundTarget) -> Result<provider::RefundOutcome> {
+        let (public_id, status, payment, amount, currency, provider_name) = match target {
+            RefundTarget::Order(id) => {
+                let o = self.store().order(id).await?.context("no such order")?;
+                (
+                    o.public_id,
+                    o.status,
+                    o.provider_payment,
+                    o.total,
+                    o.currency,
+                    o.provider,
+                )
+            }
+            RefundTarget::Donation(id) => {
+                let d = self
+                    .donations()
+                    .donation(id)
+                    .await?
+                    .context("no such donation")?;
+                (
+                    d.public_id,
+                    d.status,
+                    d.provider_payment,
+                    d.amount,
+                    d.currency,
+                    d.provider,
+                )
+            }
+        };
+        if status != "paid" {
+            bail!("only a paid {public_id} can be refunded (it is {status})");
+        }
+        if provider_name != self.provider().name() {
+            bail!("{public_id} was paid through {provider_name}, not the provider in use");
+        }
+        let payment = payment.context("the provider gave no payment id to refund")?;
+        let out = self
+            .provider()
+            .refund(&provider::RefundRequest {
+                payment,
+                amount,
+                currency,
+                idempotency_key: format!("refund-{public_id}"),
+            })
+            .await?;
+        let note = format!("refund {} asked of the provider ({})", out.id, out.status);
+        match target {
+            RefundTarget::Order(id) => self.store().note(id, &note).await?,
+            RefundTarget::Donation(id) => self.donations().note(id, &note).await?,
+        }
+        self.deliver_fake_outbox().await;
+        Ok(out)
+    }
+
+    /// The fake provider's queued deliveries (refunds), handed to the
+    /// webhook handling like real ones.
+    pub async fn deliver_fake_outbox(&self) {
+        let Some(f) = self.fake() else { return };
+        for d in f.take_outbox() {
+            let mut h = HeaderMap::new();
+            if let Ok(v) = axum::http::HeaderValue::from_str(&d.signature) {
+                h.insert(fake::SIGNATURE_HEADER, v);
+            }
+            let status = match self.receive(&h, &d.body).await {
+                Ok(_) => 200,
+                Err(ReceiveError::Refused(_)) => 400,
+                Err(_) => 503,
+            };
+            f.record(
+                &d.session,
+                fake::Delivery {
+                    event: d.event,
+                    signature: d.signature,
+                    body: String::from_utf8_lossy(&d.body).into_owned(),
+                    status,
+                },
+            );
+        }
+    }
+}
+
 /// Why a delivery was not taken.
 #[derive(Debug, thiserror::Error)]
 pub enum ReceiveError {
     /// Forged, stale or unreadable: 400.
     #[error("{0}")]
     Refused(WebhookError),
+    /// Could not be verified now (the provider is unreachable): 503,
+    /// nothing stored.
+    #[error("{0}")]
+    Unavailable(WebhookError),
     /// Our side failed (database): 500, the provider retries.
     #[error("{0:#}")]
     Internal(anyhow::Error),
@@ -362,7 +508,8 @@ mod tests {
             .unwrap();
         assert_eq!(c.products_file(), None);
         for bad in [
-            "provider = \"paypal\"\ncurrency = \"GBP\"",
+            "provider = \"pay-pal\"\ncurrency = \"GBP\"",
+            "provider = \"stripe\"\ncurrency = \"GBP\"\npaypal_sandbox = true",
             "provider = \"fake\"\ncurrency = \"gbp\"",
             "provider = \"fake\"\ncurrency = \"GBP\"\nsecret_key = \"sk\"",
             "provider = \"fake\"\ncurrency = \"GBP\"\nsuccess_path = \"https://evil.test/\"",

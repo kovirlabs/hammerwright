@@ -13,6 +13,14 @@
 //! listed at `/_engine/payments/fake/deliveries/<session>/` as JSON, so a
 //! delivery can be replayed by hand with curl.
 //!
+//! Two event shapes: the fake's own (`checkout.paid`, ...) and PayPal's
+//! (`PAYMENT.CAPTURE.COMPLETED` with a `resource`, see
+//! [`crate::paypal::parse_event`]), so the PayPal mapping runs end to end
+//! without PayPal. Donation events ([`Fake::donation`]) arrive with no
+//! order made first, as a provider's donate button sends them. Refunds
+//! asked through [`Provider::refund`] are queued in an outbox that
+//! [`crate::Payments::refund`] delivers like any other webhook.
+//!
 //! The fake provider only runs when `ENGINE_PAYMENTS_FAKE=1` is set
 //! (see [`crate::provider`]). Its signing secret is random per process,
 //! or `ENGINE_PAYMENTS_FAKE_SECRET` when set (to sign events by hand).
@@ -25,8 +33,8 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 
 use crate::provider::{
-    BoxFuture, CheckoutRequest, CheckoutSession, Event, EventKind, Provider, ProviderError,
-    WebhookError,
+    BoxFuture, CheckoutRequest, CheckoutSession, Event, EventKind, Giver, Provider, ProviderError,
+    RefundOutcome, RefundRequest, WebhookError,
 };
 use crate::signature;
 
@@ -85,8 +93,29 @@ impl Outcome {
     }
 }
 
+/// Which provider's event bodies the fake sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shape {
+    /// The fake's own (`checkout.paid`, ...).
+    #[default]
+    Native,
+    /// PayPal's webhook bodies (`event_type`, `resource`).
+    Paypal,
+}
+
+/// A signed delivery waiting to be handed to the webhook handling.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub session: String,
+    pub event: String,
+    pub body: Vec<u8>,
+    pub signature: String,
+}
+
 pub struct Fake {
     secret: String,
+    shape: Shape,
+    outbox: Mutex<Vec<Pending>>,
     sessions: Mutex<HashMap<String, FakeSession>>,
     by_key: Mutex<HashMap<String, String>>,
     deliveries: Mutex<HashMap<String, Vec<Delivery>>>,
@@ -107,10 +136,117 @@ impl Fake {
     pub fn new(secret: String) -> Self {
         Fake {
             secret,
+            shape: Shape::Native,
+            outbox: Mutex::default(),
             sessions: Mutex::default(),
             by_key: Mutex::default(),
             deliveries: Mutex::default(),
         }
+    }
+
+    /// A fake that sends PayPal-shaped bodies.
+    pub fn with_shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    /// Take the queued deliveries (refunds asked through the provider).
+    pub fn take_outbox(&self) -> Vec<Pending> {
+        self.outbox
+            .lock()
+            .map(|mut o| std::mem::take(&mut *o))
+            .unwrap_or_default()
+    }
+
+    /// A donation paid through a donate button: no order and no checkout
+    /// made by the engine first. Returns (event id, body, signature) and
+    /// the payment id (a pseudo-session keeps it, so it can be refunded).
+    pub fn donation(
+        &self,
+        amount: i64,
+        currency: &str,
+        giver: &Giver,
+    ) -> Option<(String, Vec<u8>, String, String)> {
+        let session = FakeSession {
+            id: rand_id("cs_fake_"),
+            order: String::new(),
+            currency: currency.to_string(),
+            total: amount,
+            total_display: crate::money::format(amount, currency),
+            lines: Vec::new(),
+            success_url: String::new(),
+            cancel_url: String::new(),
+            state: "paid".into(),
+            payment: rand_id("pi_fake_"),
+        };
+        let id = rand_id("evt_fake_");
+        let body = self.body(&id, "paid", &session, amount, Some(giver));
+        let payment = session.payment.clone();
+        self.sessions
+            .lock()
+            .ok()?
+            .insert(session.id.clone(), session);
+        let header = signature::header(&self.secret, crate::now(), &body);
+        Some((id, body, header, payment))
+    }
+
+    /// An event body in the fake's shape. `what` is the engine's kind
+    /// (`paid`, `failed`, `cancelled`, `expired`, `refunded`).
+    fn body(
+        &self,
+        id: &str,
+        what: &str,
+        s: &FakeSession,
+        amount: i64,
+        giver: Option<&Giver>,
+    ) -> Vec<u8> {
+        let v = match self.shape {
+            Shape::Native => {
+                let ty = match what {
+                    "paid" if s.order.is_empty() => "donation.paid",
+                    "paid" => "checkout.paid",
+                    "failed" => "checkout.failed",
+                    "cancelled" => "checkout.cancelled",
+                    "expired" => "checkout.expired",
+                    _ => "payment.refunded",
+                };
+                json!({
+                    "id": id,
+                    "type": ty,
+                    "created": crate::now(),
+                    "session": s.id,
+                    "order": s.order,
+                    "payment": s.payment,
+                    "amount": amount,
+                    "currency": s.currency,
+                    "giver": giver,
+                })
+            }
+            Shape::Paypal => {
+                let ty = match what {
+                    "paid" => "PAYMENT.CAPTURE.COMPLETED",
+                    "failed" => "PAYMENT.CAPTURE.DENIED",
+                    "cancelled" => "CHECKOUT.PAYMENT-APPROVAL.REVERSED",
+                    "expired" => "CHECKOUT.ORDER.VOIDED",
+                    _ => "PAYMENT.CAPTURE.REFUNDED",
+                };
+                crate::paypal::shaped_event(
+                    id,
+                    ty,
+                    &s.id,
+                    &s.payment,
+                    (!s.order.is_empty()).then_some(s.order.as_str()),
+                    amount,
+                    &s.currency,
+                    giver,
+                )
+            }
+        };
+        v.to_string().into_bytes()
     }
 
     pub fn from_env() -> Self {
@@ -155,20 +291,12 @@ impl Fake {
             Outcome::Refund if s.state == "paid" => ("payment.refunded", "refunded", s.total),
             _ => return None,
         };
+        let _ = ty;
         s.state = state.into();
         let id = rand_id("evt_fake_");
-        let body = json!({
-            "id": id,
-            "type": ty,
-            "created": crate::now(),
-            "session": s.id,
-            "order": s.order,
-            "payment": s.payment,
-            "amount": amount,
-            "currency": s.currency,
-        })
-        .to_string()
-        .into_bytes();
+        let s = s.clone();
+        drop(sessions);
+        let body = self.body(&id, state, &s, amount, None);
         let header = signature::header(&self.secret, crate::now(), &body);
         Some((id, body, header))
     }
@@ -179,8 +307,11 @@ impl Fake {
     }
 }
 
-/// Map a fake event's JSON to the engine's terms.
+/// Map a fake event's JSON to the engine's terms (either shape).
 pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
+    if v.get("event_type").is_some() {
+        return crate::paypal::parse_event(v);
+    }
     let s = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let id = s("id").ok_or_else(|| WebhookError::Payload("no event id".into()))?;
     let ty = s("type").ok_or_else(|| WebhookError::Payload("no event type".into()))?;
@@ -190,17 +321,28 @@ pub fn parse_event(v: &Json) -> Result<Option<Event>, WebhookError> {
         "checkout.cancelled" => EventKind::Cancelled,
         "checkout.expired" => EventKind::Expired,
         "payment.refunded" => EventKind::Refunded,
+        "donation.paid" => EventKind::Paid,
         _ => return Ok(None),
     };
+    let order = s("order");
+    let donation = (ty == "donation.paid"
+        || v["giver"].is_object()
+        || order.as_deref().is_some_and(|o| o.starts_with("don_")))
+    .then(|| {
+        serde_json::from_value::<Giver>(v["giver"].clone())
+            .unwrap_or_default()
+            .cleaned()
+    });
     Ok(Some(Event {
         id,
         kind,
         provider_type: ty,
-        order: s("order"),
+        order,
         session: s("session"),
         payment: s("payment"),
         amount: v["amount"].as_i64(),
         currency: s("currency"),
+        donation,
     }))
 }
 
@@ -256,18 +398,69 @@ impl Provider for Fake {
         })
     }
 
-    fn parse_webhook(
-        &self,
-        headers: &HeaderMap,
-        body: &[u8],
+    fn parse_webhook<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        body: &'a [u8],
         now: i64,
         tolerance: i64,
-    ) -> Result<Option<Event>, WebhookError> {
-        let header = headers.get(SIGNATURE_HEADER).and_then(|v| v.to_str().ok());
-        signature::verify(header, body, &self.secret, now, tolerance)?;
-        let v: Json = serde_json::from_slice(body)
-            .map_err(|e| WebhookError::Payload(format!("not JSON ({e})")))?;
-        parse_event(&v)
+    ) -> BoxFuture<'a, Result<Option<Event>, WebhookError>> {
+        Box::pin(async move {
+            let header = headers.get(SIGNATURE_HEADER).and_then(|v| v.to_str().ok());
+            signature::verify(header, body, &self.secret, now, tolerance)?;
+            let v: Json = serde_json::from_slice(body)
+                .map_err(|e| WebhookError::Payload(format!("not JSON ({e})")))?;
+            parse_event(&v)
+        })
+    }
+
+    fn refund<'a>(
+        &'a self,
+        req: &'a RefundRequest,
+    ) -> BoxFuture<'a, Result<RefundOutcome, ProviderError>> {
+        Box::pin(async move {
+            let s = {
+                let mut sessions = self
+                    .sessions
+                    .lock()
+                    .map_err(|_| ProviderError::Unexpected("lock".into()))?;
+                let Some(s) = sessions.values_mut().find(|s| s.payment == req.payment) else {
+                    return Err(ProviderError::Refused {
+                        status: 404,
+                        message: "no such payment".into(),
+                    });
+                };
+                if s.state != "paid" {
+                    return Err(ProviderError::Refused {
+                        status: 409,
+                        message: format!("the payment is {}", s.state),
+                    });
+                }
+                if req.amount != s.total || req.currency != s.currency {
+                    return Err(ProviderError::Refused {
+                        status: 400,
+                        message: "only full refunds".into(),
+                    });
+                }
+                s.state = "refunded".into();
+                s.clone()
+            };
+            let id = rand_id("evt_fake_");
+            let body = self.body(&id, "refunded", &s, s.total, None);
+            let signature = signature::header(&self.secret, crate::now(), &body);
+            if let Ok(mut o) = self.outbox.lock() {
+                o.push(Pending {
+                    session: s.id.clone(),
+                    event: id,
+                    body,
+                    signature,
+                });
+            }
+            Ok(RefundOutcome {
+                id: rand_id("re_fake_"),
+                status: "succeeded".into(),
+            })
+        })
     }
 }
 
@@ -304,6 +497,7 @@ mod tests {
         h.insert(SIGNATURE_HEADER, HeaderValue::from_str(&sig).unwrap());
         let ev = f
             .parse_webhook(&h, &body, crate::now(), 300)
+            .await
             .unwrap()
             .unwrap();
         assert_eq!(ev.id, id);
@@ -312,7 +506,12 @@ mod tests {
         assert_eq!(ev.order.as_deref(), Some("ord_abcdefgh"));
         // Another provider's secret does not verify.
         let other = Fake::new("another secret, long enough".into());
-        assert!(other.parse_webhook(&h, &body, crate::now(), 300).is_err());
+        assert!(
+            other
+                .parse_webhook(&h, &body, crate::now(), 300)
+                .await
+                .is_err()
+        );
         assert!(f.event(&a.id, Outcome::Refund).is_some());
     }
 }
