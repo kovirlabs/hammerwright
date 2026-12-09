@@ -1,0 +1,151 @@
+/* Hammerwright's component kit for the engine's own pages: sign-in, the
+   control room (admin), and later the Pi and server recovery pages. It
+   sits on top of TagBrush (classless) and is phone first (D005):
+
+   - The narrow layout is the base. Wider layouts come from container
+     queries on <main>, never from device detection, so a browser without
+     container queries gets a plain single column that still works.
+   - Tables are cards below 42rem of <main>: every row a card, every cell
+     labelled from its `data-label`. The <thead> stays for screen readers.
+   - Tap targets are at least 44 CSS px (2.75rem); nothing needs hover.
+   - Logical properties only (inline/block), so right-to-left scripts
+     mirror without extra rules.
+
+   Partials that go with it: templates/engine/kit/*.html. */
+
+:root { --kit-tap: 2.75rem; --kit-bar: 4.5rem; }
+
+/* The focused field stays above the on-screen keyboard (with the viewport's
+   `interactive-widget=resizes-content`) and clear of the sticky bars. */
+html { scroll-padding-block: 1rem 1rem; }
+html:has(.kit-bar) { scroll-padding-block-end: calc(var(--kit-bar) + 1rem); }
+:is(input, select, textarea, button):focus { scroll-margin-block: 4rem 6rem; }
+
+main { container: kit-main / inline-size; }
+
+/* ---- Tap targets --------------------------------------------------- */
+button, [role="button"], select,
+input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="color"]) {
+  min-block-size: var(--kit-tap);
+}
+input[type="checkbox"], input[type="radio"] {
+  inline-size: 1.375rem; block-size: 1.375rem; margin-block: 0; flex: none;
+}
+/* A checkbox or radio and its label make one 44 px row. */
+label:has(> input[type="checkbox"], > input[type="radio"]),
+input[type="checkbox"] + label, input[type="radio"] + label,
+.kit-check {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  min-block-size: var(--kit-tap);
+}
+nav a, nav button, summary, .kit-tap,
+main th[scope="row"] > a:first-child {
+  display: inline-flex; align-items: center; min-block-size: var(--kit-tap);
+}
+nav a { padding-inline: 0.5rem; min-inline-size: var(--kit-tap); justify-content: center; }
+main th[scope="row"] > a:first-child { min-inline-size: var(--kit-tap); }
+/* Links that stand alone (a paragraph or cell holding just the link, the
+   skip link) are tap targets too; links inside a sentence are not. */
+a[href="#main"], main p > a:only-child, main td > a:only-child {
+  display: inline-flex; align-items: center; min-block-size: var(--kit-tap);
+}
+nav ul { gap: 0.25rem 0.5rem; }
+nav [aria-current="page"] { font-weight: 700; text-decoration-thickness: 0.15em; }
+/* An inline form holding one button (sign out, retry, delete). */
+nav form, td form { display: inline-block; margin: 0; }
+
+/* ---- Header navigation: wraps into a block of chips on a phone ------ */
+header nav { flex-wrap: wrap; gap: 0.25rem; }
+header nav ul { flex-wrap: wrap; }
+
+/* ---- Tables become cards ------------------------------------------- */
+main table {
+  display: block; inline-size: 100%; max-inline-size: 100%; overflow: visible;
+  border-collapse: separate;
+}
+main :is(thead, tbody, tfoot, tr, caption) { display: block; }
+main :is(th, td) {
+  display: block; border: 0; padding-block: 0.25rem; padding-inline: 0;
+  text-align: start;
+}
+main caption { text-align: start; padding-block-end: 0.5rem; }
+/* The column headings are read by screen readers, not shown: each cell
+   carries its own label. */
+main thead {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
+main :is(tbody, tfoot) tr {
+  border: var(--border-width, 1px) solid var(--color-border, #ccc);
+  border-radius: var(--border-radius, 0.5rem);
+  padding: 0.5rem 0.75rem; margin-block-end: 0.75rem;
+}
+main tbody th[scope="row"] { font-size: 1.0625rem; }
+main td[data-label]::before {
+  content: attr(data-label); display: block;
+  font-size: var(--font-size-sm, 0.875rem); font-weight: 600;
+  color: var(--color-text-muted, #555);
+}
+main td[data-label=""]::before { content: none; }
+main td pre { white-space: pre-wrap; }
+main td img { max-inline-size: 100%; block-size: auto; }
+
+/* Wide enough: tables again. */
+@container kit-main (min-width: 42rem) {
+  main table {
+    display: block; inline-size: max-content; max-inline-size: 100%;
+    overflow-x: auto; border-collapse: collapse;
+  }
+  main thead {
+    display: table-header-group; position: static; inline-size: auto;
+    block-size: auto; overflow: visible; clip-path: none; white-space: normal;
+  }
+  main tbody { display: table-row-group; }
+  main tfoot { display: table-footer-group; }
+  main caption { display: table-caption; }
+  main :is(tbody, tfoot) tr {
+    display: table-row; border: 0; border-radius: 0; padding: 0; margin: 0;
+  }
+  main :is(th, td) {
+    display: table-cell; padding: var(--spacing-sm, 0.5rem);
+    border-block-start: var(--border-width, 1px) solid var(--color-border, #ccc);
+  }
+  main thead th { border-block-end: 2px solid var(--color-border, #ccc); }
+  main tbody th[scope="row"] { font-size: inherit; }
+  main td[data-label]::before { content: none; }
+}
+
+/* ---- Filters: one column on a phone, a row when there is room ------- */
+.kit-filter p { display: grid; gap: 0.25rem 0.75rem; }
+.kit-filter :is(label, input, select, button) { margin: 0; }
+@container kit-main (min-width: 36rem) {
+  .kit-filter p { grid-template-columns: auto 1fr auto 1fr auto; align-items: center; }
+}
+
+/* ---- Select mode and bulk actions ---------------------------------- */
+.kit-bar {
+  position: sticky; inset-block-end: 0; z-index: 5;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  min-block-size: var(--kit-bar); padding: 0.5rem 0.75rem;
+  margin-block: 0.75rem; margin-inline: -0.75rem;
+  background: var(--color-background, #fff);
+  border-block-start: var(--border-width, 1px) solid var(--color-border, #ccc);
+  box-shadow: 0 -2px 6px rgb(0 0 0 / 0.08);
+}
+.kit-bar fieldset { display: contents; }
+.kit-bar legend { flex-basis: 100%; padding: 0; font-weight: 600; }
+.kit-bar button { margin: 0; }
+.kit-row-check { float: inline-end; }
+@container kit-main (min-width: 42rem) {
+  .kit-row-check { float: none; }
+}
+
+/* ---- Actions in a card or row -------------------------------------- */
+.kit-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; }
+.kit-actions > * { margin: 0; }
+
+/* ---- Pager ---------------------------------------------------------- */
+nav.kit-pager ul { justify-content: space-between; }
+
+/* Old browsers without :has() or container queries still get every
+   rule above that they know; nothing here hides content from them. */

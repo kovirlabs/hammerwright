@@ -7225,3 +7225,22 @@ cells (D004); no network sync yet.
   `records/0001_cell` before its own migration, after every v0.9 auth
   migration, so a fresh database and an upgraded v0.0.9a one both run it
   last.
+
+### The control room is phone first: one component kit, container queries (D005, 2026-12-06)
+
+The existing admin is reworked phone first without new screens, URLs or wording changes (the one addition is bulk actions on the jobs screen).
+- **One kit:** `crates/engine-auth/assets/kit.css` (served as `kit-<fnv32>.css`, loaded by `engine/base.html` after TagBrush on every engine page) and the macros in `engine/kit/macros.html` (pager, row checkbox, bulk bar). It lives in engine-auth, next to the shared layout, so sign-in, the admin and the later Pi and server recovery pages share it. No second stylesheet or device-specific template.
+- **Container queries, never device detection:** the narrow layout is the base and wider layouts come from `@container kit-main (min-width: …)` on `<main>`. A browser without container queries gets one plain column that works. Tables are cards by default: each row is a card, each `<td>` is labelled from `data-label` (its column heading), and the visually hidden `<thead>` stays for screen readers. They are tables again from 42rem of `<main>`.
+- **Tap targets:** at least 2.75rem (44 CSS px) for buttons, fields, nav links and row headings, and a checkbox with its label makes one 44 px row. Inline links in sentences are exempt (WCAG 2.5.8). The editor's preview no longer depends on hover: blocks always show a faint outline, a tap selects, and the toolbar buttons are 44 px with text beside each icon.
+- **Keyboard:** `interactive-widget=resizes-content` in the viewport, plus `scroll-margin`/`scroll-padding` so the focused field stays above the on-screen keyboard and clear of the sticky bulk bar. Where a list is known, a `<datalist>` offers picks (token expiry days, a form's field names).
+- **Bulk actions (jobs):** a server-rendered select mode (`?select=1`, no JavaScript needed) puts a checkbox on each job and a sticky bar that applies retry or delete to the ticked jobs at once (`Jobs::retry_many`/`delete_many` on their ids, the same statements as the single-job retry and delete), or with `retry-all`/`delete-all` to everything the status filter shows, after a confirmation page (below).
+- **Checked by** `scripts/check-phone.sh` (`scripts/a11y/phone-check.mjs`): every admin page at 360 and 390 px, LTR and RTL, with screenshots, failing on a tap target under 44 px or sideways scrolling, and reporting pages over 100 KB compressed or 30 KB of JavaScript. Until the admin is translated (v0.9-i18n), RTL is simulated with `dir="rtl" lang="ar"`. The kit uses logical properties only, so translation needs no new CSS.
+
+### Everything-matching job actions confirm first (Q20, 2026-12-07)
+
+"Retry every dead one" and "Delete all but running" can reach many jobs, queued emails included when the filter is All, so they take two POSTs; ticked-job actions stay one step.
+- **First POST changes nothing:** `/admin/jobs/bulk/` with `retry-all`/`delete-all` renders `admin/jobs-confirm.html`: the filter, the count, and the kinds affected with their counts (`Jobs::matching`, one `GROUP BY GROUPING SETS ((kind), ())` statement). No JavaScript; kit buttons with an icon beside the text; Cancel goes back to select mode.
+- **Second POST acts on exactly what was shown:** the page carries `confirm`, a stamp (md5 of the matching ids in order; not a secret), with `_csrf`, `status` and `action`. `Jobs::apply_matching` is one statement: it locks the matching rows (`FOR UPDATE`), compares their stamp, and retries or deletes those rows only if it matches. A job that joined, left or changed status since (a worker claiming it, a new email queued) makes the stamp differ: nothing changes and the page is shown again (409) with the new count. Jobs queued after the lock are never swept in.
+- **One code path:** `Pick` is gone. `retry_many`/`delete_many` take ids; "everything matching" exists only as `matching` + `apply_matching`.
+- **Checks:** `scripts/check-phone.sh` and `check-a11y.sh` (cms-site) visit the confirmation page with a paths line `PATH >> SELECTOR` (open PATH, click the submit button, check the page it leads to); the click is a DOM click, because headless Chromium may run no animation frames and Playwright's stable-element wait would never end.
+- **Strings:** English in the template. This branch has no message catalogue yet; v0.9-i18n moves them with the rest of the admin.

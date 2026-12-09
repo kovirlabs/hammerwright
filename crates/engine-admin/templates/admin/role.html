@@ -47,7 +47,7 @@
 {% for f in row.fields %}
 <tr>
 <th scope="row"><label for="f-{{ row.name }}-{{ f.name }}">{{ f.label }}</label></th>
-<td>
+<td data-label="{{ t('admin-access') }}">
 <select id="f-{{ row.name }}-{{ f.name }}" name="f.{{ row.name }}.{{ f.name }}">
 <option value="write"{% if f.level == "write" %} selected{% endif %}>{{ t("admin-read-and-change") }}</option>
 <option value="read"{% if f.level == "read" %} selected{% endif %}>{{ t("admin-read-only-2") }}</option>

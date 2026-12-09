@@ -9,11 +9,11 @@
 {% for u in users %}
 <tr>
 <th scope="row"><a href="/admin/users/{{ u.id }}/">{{ u.email }}</a></th>
-<td>{{ u.name }}</td>
-{% if roles_feature %}<td>{{ u.roles | join(", ") }}</td>{% endif %}
-<td>{% if u.active %}yes{% else %}no{% endif %}</td>
-<td>{% if u.totp_enabled %}on{% else %}off{% endif %}</td>
-<td>{% if u.last_login_at %}<time datetime="{{ u.last_login_at }}">{{ u.last_login_at | date }}</time>{% else %}never{% endif %}</td>
+<td data-label="{{ t('name') }}">{{ u.name }}</td>
+{% if roles_feature %}<td data-label="{{ t('admin-roles') }}">{{ u.roles | join(", ") }}</td>{% endif %}
+<td data-label="{{ t('admin-active') }}">{% if u.active %}yes{% else %}no{% endif %}</td>
+<td data-label="{{ t('admin-two-factor') }}">{% if u.totp_enabled %}on{% else %}off{% endif %}</td>
+<td data-label="{{ t('admin-last-sign-in') }}">{% if u.last_login_at %}<time datetime="{{ u.last_login_at }}">{{ u.last_login_at | date }}</time>{% else %}never{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>

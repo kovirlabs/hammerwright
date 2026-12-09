@@ -18,10 +18,10 @@
 <thead><tr><th scope="col">{{ t("product") }}</th><th scope="col">{{ t("price") }}</th><th scope="col">{{ t("quantity") }}</th><th scope="col">{{ t("amount") }}</th></tr></thead>
 <tbody>
 {% for l in order.lines %}
-<tr><th scope="row">{{ l.name }} <small><code>{{ l.product }}</code></small></th><td>{{ l.unit_display }}</td><td>{{ l.quantity }}</td><td>{{ l.amount_display }}</td></tr>
+<tr><th scope="row">{{ l.name }} <small><code>{{ l.product }}</code></small></th><td data-label="{{ t('price') }}">{{ l.unit_display }}</td><td data-label="{{ t('quantity') }}">{{ l.quantity }}</td><td data-label="{{ t('amount') }}">{{ l.amount_display }}</td></tr>
 {% endfor %}
 </tbody>
-<tfoot><tr><th scope="row" colspan="3">{{ t("total") }}</th><td>{{ order.total_display }}</td></tr></tfoot>
+<tfoot><tr><th scope="row" colspan="3">{{ t("total") }}</th><td data-label="">{{ order.total_display }}</td></tr></tfoot>
 </table>
 <table>
 <caption>{{ t("admin-provider-events") }}</caption>
@@ -29,11 +29,11 @@
 <tbody>
 {% for e in events %}
 <tr>
-<td>{{ e.received_at | date }}</td>
+<td data-label="{{ t('admin-received') }}">{{ e.received_at | date }}</td>
 <th scope="row"><code>{{ e.event_id }}</code> <small>{{ e.provider_type }}</small></th>
-<td>{{ e.kind }}</td>
-<td>{{ e.amount_display or "—" }}</td>
-<td>{{ e.status }}{% if e.note %}: {{ e.note }}{% endif %}</td>
+<td data-label="{{ t('admin-kind') }}">{{ e.kind }}</td>
+<td data-label="{{ t('amount') }}">{{ e.amount_display or "—" }}</td>
+<td data-label="{{ t('admin-result') }}">{{ e.status }}{% if e.note %}: {{ e.note }}{% endif %}</td>
 </tr>
 {% else %}
 <tr><td colspan="5">{{ t("admin-no-events-yet") }}</td></tr>

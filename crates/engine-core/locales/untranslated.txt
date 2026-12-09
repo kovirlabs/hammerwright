@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1007
+[ar] 1010
 account-profile
 add-passkey
 add-to-cart
@@ -603,6 +603,9 @@ gallery
 get-started
 have-account
 home-latest
+kit-done-selecting
+kit-everything-matching
+kit-ticked
 label
 leave-empty
 link-not-valid
@@ -1011,7 +1014,7 @@ your-name
 your-orders
 your-profile
 
-[es] 747
+[es] 750
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1492,6 +1495,9 @@ email-me-a-code
 email-other-browser
 email-other-browser-title
 email-sign-in-heading
+kit-done-selecting
+kit-everything-matching
+kit-ticked
 login-held
 login-held-review
 mail-alert-button
@@ -1760,7 +1766,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 747
+[fr] 750
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2241,6 +2247,9 @@ email-me-a-code
 email-other-browser
 email-other-browser-title
 email-sign-in-heading
+kit-done-selecting
+kit-everything-matching
+kit-ticked
 login-held
 login-held-review
 mail-alert-button
@@ -2509,7 +2518,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 747
+[pt] 750
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2990,6 +2999,9 @@ email-me-a-code
 email-other-browser
 email-other-browser-title
 email-sign-in-heading
+kit-done-selecting
+kit-everything-matching
+kit-ticked
 login-held
 login-held-review
 mail-alert-button
@@ -3258,7 +3270,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 747
+[zh-Hans] 750
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3739,6 +3751,9 @@ email-me-a-code
 email-other-browser
 email-other-browser-title
 email-sign-in-heading
+kit-done-selecting
+kit-everything-matching
+kit-ticked
 login-held
 login-held-review
 mail-alert-button

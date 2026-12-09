@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>{{ ty.label }}</h1>
 <p>{% if can_create %}<a href="/admin/content/{{ ty.name }}/new/">{{ t("admin-new-item", type=ty.label | lower) }}</a> · {% endif %}<a href="{{ export }}" hx-boost="false" download>{{ t("admin-export-as-csv") }}</a>{% if can_import %} · <a href="/admin/content/{{ ty.name }}/import/">{{ t("admin-import-from-csv") }}</a>{% endif %}</p>
@@ -67,15 +68,15 @@
 <tbody>
 {% for r in rows %}
 <tr>
-{% if can_bulk %}<td><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></td>{% endif %}
+{% if can_bulk %}<td data-label=""><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></td>{% endif %}
 <th scope="row"><a href="{{ r.edit }}"{% if r.locale %} lang="{{ r.locale }}"{% endif %}>{{ r.title }}</a>{% if r.locale %} <small>({{ locale_name(r.locale) }})</small>{% endif %}</th>
-<td>{{ r.status }}</td>
+<td data-label="{{ t('status') }}">{{ r.status }}</td>
 {% for c in r.cols %}
-<td>{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
+<td data-label="{{ c.label }}">{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
 {% endfor %}
-<td><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
-<td>{{ r.version }}</td>
-<td>{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>{{ t("admin-not-published") }}</small>{% endif %}</td>
+<td data-label="{{ t('admin-updated') }}"><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
+<td data-label="{{ t('admin-version') }}">{{ r.version }}</td>
+<td data-label="{{ t('admin-on-the-site') }}">{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>{{ t("admin-not-published") }}</small>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
@@ -109,14 +110,7 @@
 </fieldset>
 {% endif %}
 </form>
-{% if pager.pages > 1 %}
-<nav aria-label="{{ t('admin-pages') }}">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
-</ul>
-</nav>
-{% endif %}
+{{ kit.pager(pager) }}
 {% else %}
 <p>{% if filtered %}{{ t("admin-no-items-match") }}{% else %}{{ t("admin-no-items") }}{% endif %}</p>
 {% endif %}

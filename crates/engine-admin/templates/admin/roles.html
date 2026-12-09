@@ -9,9 +9,9 @@
 {% for r in roles %}
 <tr>
 <th scope="row"><a href="/admin/roles/{{ r.name }}/">{{ r.label }}</a></th>
-<td><code>{{ r.name }}</code></td>
-<td>{{ r.users }}</td>
-<td>{% if r.is_admin %}administrator (everything){% else %}custom{% endif %}</td>
+<td data-label="{{ t('name') }}"><code>{{ r.name }}</code></td>
+<td data-label="{{ t('admin-accounts') }}">{{ r.users }}</td>
+<td data-label="{{ t('admin-kind') }}">{% if r.is_admin %}administrator (everything){% else %}custom{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>

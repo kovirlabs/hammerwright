@@ -1108,3 +1108,9 @@ pay-notice-refused = The payment provider did not accept that. Nothing changed; 
 shop-next-period = The subscription's next period
 shop-renew = Renew: take the next payment
 shop-fail-renewal = Fail the renewal
+
+## The component kit (phone first, D005)
+
+kit-ticked = Ticked
+kit-everything-matching = Everything matching this filter ({ $n })
+kit-done-selecting = Done selecting

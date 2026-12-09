@@ -171,7 +171,7 @@
 <thead><tr><th scope="col">{{ t("admin-field") }}</th><th scope="col">{{ t("admin-your-version") }}</th><th scope="col">{{ t("admin-current-version") }}</th></tr></thead>
 <tbody>
 {% for r in conflict.rows %}
-<tr><th scope="row">{{ r.label }}{% if r.both %} <small>{{ t("admin-changed-by-both-of-you") }}</small>{% endif %}</th><td><pre tabindex="0">{{ r.yours }}</pre></td><td><pre tabindex="0">{{ r.theirs }}</pre></td></tr>
+<tr><th scope="row">{{ r.label }}{% if r.both %} <small>{{ t("admin-changed-by-both-of-you") }}</small>{% endif %}</th><td data-label="{{ t('admin-your-version') }}"><pre tabindex="0">{{ r.yours }}</pre></td><td data-label="{{ t('admin-current-version') }}"><pre tabindex="0">{{ r.theirs }}</pre></td></tr>
 {% endfor %}
 </tbody>
 </table>

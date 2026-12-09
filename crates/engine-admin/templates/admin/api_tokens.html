@@ -17,12 +17,12 @@
 {% for ty in tokens %}
 <tr>
 <th scope="row">{{ ty.name }}</th>
-{% if all %}<td>{{ ty.owner or "?" }}</td>{% endif %}
-<td><code>{{ ty.prefix }}…</code></td>
-<td>{{ ty.scopes }}</td>
-<td>{% if ty.last_used_at %}<time datetime="{{ ty.last_used_at }}">{{ ty.last_used_at }}</time>{% else %}never{% endif %}</td>
-<td>{% if ty.expires_at %}<time datetime="{{ ty.expires_at }}">{{ ty.expires_at }}</time>{% else %}never{% endif %}</td>
-<td>{% if ty.revoked_at %}revoked{% else %}
+{% if all %}<td data-label="{{ t('admin-account') }}">{{ ty.owner or "?" }}</td>{% endif %}
+<td data-label="{{ t('admin-starts-with') }}"><code>{{ ty.prefix }}…</code></td>
+<td data-label="{{ t('admin-scopes') }}">{{ ty.scopes }}</td>
+<td data-label="{{ t('admin-last-used') }}">{% if ty.last_used_at %}<time datetime="{{ ty.last_used_at }}">{{ ty.last_used_at }}</time>{% else %}never{% endif %}</td>
+<td data-label="{{ t('admin-expires') }}">{% if ty.expires_at %}<time datetime="{{ ty.expires_at }}">{{ ty.expires_at }}</time>{% else %}never{% endif %}</td>
+<td data-label="{{ t('admin-state') }}">{% if ty.revoked_at %}revoked{% else %}
 <form method="post" action="/admin/api-tokens/{{ ty.id }}/revoke/"><input type="hidden" name="_csrf" value="{{ csrf }}"><button type="submit" class="outline">Revoke “{{ ty.name }}”</button></form>
 {% endif %}</td>
 </tr>
@@ -43,7 +43,7 @@
 <p><input id="sc-w-{{ ty.name }}" type="checkbox" name="scope" value="write:{{ ty.name }}"> <label for="sc-w-{{ ty.name }}">Write {{ ty.label }} only</label></p>
 {% endfor %}
 </fieldset>
-<p><label for="days">{{ t("admin-expires-after-days") }}</label> <input id="days" name="days" type="number" min="1" max="3650" value="90" aria-describedby="days-help"> <small id="days-help">{{ t("admin-leave-empty-for-a-token-that-works") }}</small></p>
+<p><label for="days">{{ t("admin-expires-after-days") }}</label> <input id="days" name="days" type="number" inputmode="numeric" min="1" max="3650" value="90" list="days-choices" aria-describedby="days-help"><datalist id="days-choices"><option value="7"><option value="30"><option value="90"><option value="365"></datalist> <small id="days-help">{{ t("admin-leave-empty-for-a-token-that-works") }}</small></p>
 <p><button type="submit">{{ t("admin-create-token") }}</button></p>
 </form>
 {% endblock %}

@@ -252,6 +252,19 @@ check_site() {
       POSTS=""
       EPOSTS=""
     fi
+    # The jobs screen's confirmation page for everything matching (a POST;
+    # the first one changes nothing), with dead jobs to list.
+    if [ "$name" = cms-site ]; then
+      JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
+        SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2)"
+      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+        psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
+      else
+        psql_c -d "${CHECK_DB_URL##*/}" -c "$JOBS_SQL" >/dev/null </dev/null
+      fi
+      printf '%s\n' '/admin/jobs/?status=dead&select=1 >> button[value="retry-all"]' \
+        '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/admin-paths.txt"
+    fi
     # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
       --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" --control-link "$LINK" \

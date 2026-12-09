@@ -18,6 +18,10 @@
 // that is not in that language (`<html lang>`) or is the sign-in page:
 // the saved HTML cannot show it, because it is fetched without the
 // browser's `Secure` cookies (session, language) on plain http.
+//
+// A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
+// button) and checks the page that leads to: a page only a POST shows,
+// such as a confirmation page. It is not crawled from.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
@@ -90,22 +94,41 @@ while (queue.length && checked < maxPages) {
   const path = queue.shift();
   if (seen.has(path)) continue;
   seen.add(path);
-  const url = new URL(path, base).href;
-  const res = await context.request.get(url);
-  const type = res.headers()["content-type"] ?? "";
-  if (!type.startsWith("text/html")) continue;
-  checked++;
-  const html = await res.text();
-  if (save) {
-    const file = join(save, path.replace(/^\//, ""), path.endsWith("/") ? "index.html" : "");
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file.endsWith(".html") ? file : `${file}.html`, html);
+  const [from, click] = path.split(" >> ");
+  const url = new URL(from, base).href;
+  // The server's HTML for `--save`: a GET, or the page the click leads to.
+  let html;
+  if (!click) {
+    const res = await context.request.get(url);
+    const type = res.headers()["content-type"] ?? "";
+    if (!type.startsWith("text/html")) continue;
+    html = await res.text();
   }
+  checked++;
   for (const view of VIEWS) {
     const page = await context.newPage({});
     await page.setViewportSize(view.viewport);
     await page.emulateMedia({ colorScheme: view.colorScheme });
     await page.goto(url, { waitUntil: "load" });
+    if (click) {
+      // A DOM click: it submits the form without waiting for animation
+      // frames, which headless Chromium may not run while hidden.
+      let res;
+      const onResponse = (r) => {
+        if (r.request().method() === "POST" && r.frame() === page.mainFrame()) res = r;
+      };
+      page.on("response", onResponse);
+      await page.$eval(click, (b) => b.click());
+      await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+      page.off("response", onResponse);
+      html ??= res ? await res.text() : await page.content();
+    }
+    if (save && view === VIEWS[0]) {
+      const name = click ? `${from.replace(/[?#].*$/, "")}${click.replace(/[^a-z0-9]+/gi, "_")}.html` : path;
+      const file = join(save, name.replace(/^\//, ""), name.endsWith("/") ? "index.html" : "");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file.endsWith(".html") ? file : `${file}.html`, html);
+    }
     // The visual editor renders after it has loaded its data.
     if (await page.$("#hammerwright-editor")) {
       await page.waitForSelector("#hammerwright-editor[data-ready]", { timeout: 15000 });
@@ -142,7 +165,7 @@ while (queue.length && checked < maxPages) {
       const why = (v.nodes[0].failureSummary ?? "").split("\n").slice(1, 2).join(" ").trim();
       if (why) console.log(`    ${why}`);
     }
-    if (crawl && view === VIEWS[0]) {
+    if (crawl && !click && view === VIEWS[0]) {
       const links = await page.$$eval("a[href]", (as) => as.map((a) => a.href));
       for (const l of links) {
         const u = new URL(l);
