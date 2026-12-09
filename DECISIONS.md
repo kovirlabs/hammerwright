@@ -7203,3 +7203,25 @@ cells (D004); no network sync yet.
 - JSON, not a binary format: readable, the same in the API, and fast
   enough for records of a few kilobytes. A later format version can
   change that; `format` is checked first.
+
+### Organisations are records too (D036) (v0.1, 2026-12-09)
+
+- **Decision:** `organisations/0003_records` makes `engine_organisations`
+  and `engine_org_members` records tables with `engine_records_adopt`
+  (record id, origin cell, clock, delete marker, site owner, published),
+  so they travel in the versioned sync format like terms, media and
+  content. Both default to unpublished. Memberships have no change time:
+  their id and clock come from `joined_at`. `owner` is the site's owning
+  organisation, as on every records table, not the row's `org_id`.
+- **Not records:** invitations stay cell-local, like the other one-time
+  links (emailed sign-in, verification): a pending token hash should not
+  travel, and an invitation lives for days. Accounts wait for the v0.1.3
+  site/user database split; sessions, jobs and the audit log stay in
+  their cell (owner's answer on issue #8).
+- **Row-level security** is unchanged: the policies key on `org_id`, the
+  stamp trigger only reads `engine_cell`, and the request role's writes
+  are stamped under its policies (`engine-auth` test `org_records`).
+- **Order:** the `organisations` feature lists the shared
+  `records/0001_cell` before its own migration, after every v0.9 auth
+  migration, so a fresh database and an upgraded v0.0.9a one both run it
+  last.

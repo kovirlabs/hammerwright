@@ -120,6 +120,14 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("roles/0003_role_set", "roles_0003_role_set.sql"));
     #[cfg(feature = "roles")]
     v.push(m!("roles/0004_one_role", "roles_0004_one_role.sql"));
+    // Organisations are site data: records tables (D004, D036), after the
+    // shared records schema (listed once by the runner however many
+    // features bring it).
+    #[cfg(feature = "organisations")]
+    {
+        v.extend(engine_db::records::migrations());
+        v.push(m!("organisations/0003_records", "orgs_0003_records.sql"));
+    }
     v
 }
 

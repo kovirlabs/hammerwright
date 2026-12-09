@@ -15,6 +15,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   `deleted`, `owner` and `published`. A trigger stamps every write, and
   existing rows are backfilled by reversible migrations
   (`content/0004_records`, `media/0004_records`, `forms/0004_records`).
+- **Organisations as records** (D036): organisations and memberships get
+  the same records columns and enter the sync format
+  (`organisations/0003_records`); invitations, accounts, sessions, jobs
+  and the audit log stay cell-local. Row-level security is unchanged.
 
 ## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
 
