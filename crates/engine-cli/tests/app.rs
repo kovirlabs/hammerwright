@@ -468,13 +468,15 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     assert_eq!(stored(), 1);
 
     // --- The emailed receipt, through the job queue and real SMTP.
-    let got = mail
-        .wait_for(&ann, 3, Duration::from_secs(30))
+    // Selected by subject: other mail to Ann (the new-device sign-in alert)
+    // can arrive in any order around it.
+    let receipt = mail
+        .wait_for_subject(
+            &ann,
+            "We received your support request",
+            Duration::from_secs(30),
+        )
         .unwrap_or_else(|e| panic!("{e}\n{}", log()));
-    let receipt = got
-        .iter()
-        .find(|m| m.subject.starts_with("We received your support request"))
-        .expect("a receipt");
     assert!(receipt.subject.contains("(#"), "{}", receipt.subject);
     assert!(receipt.from.contains("hello@small-app.test"));
     assert!(
@@ -710,6 +712,17 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         Some("hits=2 misses=0")
     );
 
+    // Ann signed in from a second browser after the account had learnt its
+    // first: she got a new-device alert (h2) with a "not me" link.
+    let alert = mail
+        .wait_for_subject(&ann, "New sign-in to your account", Duration::from_secs(20))
+        .expect("new-device alert");
+    assert!(
+        alert.text.contains("/account/not-me/?token="),
+        "{}",
+        alert.text
+    );
+
     // --- Password reset by email.
     let mut forgetful = Browser::new(port);
     let page = forgetful.get("/reset/");
@@ -718,10 +731,8 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         &[("_csrf", &csrf(&page)), ("email", &ann)],
     );
     assert_eq!(r.status, 200);
-    let msgs = mail.wait_for(&ann, 4, Duration::from_secs(20)).unwrap();
-    let reset = msgs
-        .iter()
-        .find(|m| m.subject.starts_with("Reset your password"))
+    let reset = mail
+        .wait_for_subject(&ann, "Reset your password", Duration::from_secs(20))
         .expect("reset mail");
     let link = reset
         .text

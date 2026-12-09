@@ -156,6 +156,29 @@ impl Mailpit {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+
+    /// Wait up to `timeout` for a message to `address` whose subject starts
+    /// with `subject`; the newest such message. Counting messages is not
+    /// enough where other mail (a new-device sign-in alert, say) can reach
+    /// the same address in between.
+    pub fn wait_for_subject(
+        &self,
+        address: &str,
+        subject: &str,
+        timeout: Duration,
+    ) -> Result<Received> {
+        let start = Instant::now();
+        loop {
+            let got = self.messages_to(address)?;
+            if let Some(m) = got.into_iter().find(|m| m.subject.starts_with(subject)) {
+                return Ok(m);
+            }
+            if start.elapsed() > timeout {
+                bail!("no message to {address} with subject {subject:?} within {timeout:?}");
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
 }
 
 fn dechunk(body: &[u8]) -> Vec<u8> {
