@@ -8,6 +8,14 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+### Added
+- **Federation-ready records, part 1** (D004): each site has a cell
+  identity, and terms, redirects, media, form entries and content types
+  get `record_id` (UUIDv7), `origin_cell`, a hybrid-logical-clock `hlc`,
+  `deleted`, `owner` and `published`. A trigger stamps every write, and
+  existing rows are backfilled by reversible migrations
+  (`content/0004_records`, `media/0004_records`, `forms/0004_records`).
+
 ## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
 
 The v0.9 stack in one release: roles with confirmed privileged changes,

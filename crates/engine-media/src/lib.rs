@@ -67,7 +67,8 @@ pub use store::{Media, MediaError, MediaStore, Quarantine, Upload};
 
 /// The `media` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![
+    let mut all = engine_db::records::migrations();
+    all.extend([
         Migration::new(
             "media/0001_media",
             include_str!("../migrations/postgres/0001_media.sql"),
@@ -76,7 +77,12 @@ pub fn migrations() -> Vec<Migration> {
             "media/0003_quarantine",
             include_str!("../migrations/postgres/0003_quarantine.sql"),
         ),
-    ]
+        Migration::new(
+            "media/0004_records",
+            include_str!("../migrations/postgres/0004_records.sql"),
+        ),
+    ]);
+    all
 }
 
 /// With `content`: media changes feed the change log, so pages showing an
