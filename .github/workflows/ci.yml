@@ -26,6 +26,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The token reads the repository and nothing else.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
