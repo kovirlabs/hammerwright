@@ -1,5 +1,9 @@
 # Shared by scripts/test-postgres.sh and scripts/check-queries.sh (sourced).
 
+# Fixed ports the check scripts listen on stay below 32768: Linux hands out
+# 32768-60999 (macOS 49152-65535) to outgoing connections, and one of those
+# can hold a port for a minute after closing ("Address already in use").
+
 # `docker compose up -d --wait` for one test service, with a diagnosis and
 # up to two retries when it fails: on a cold start a container's health
 # check can time out on a loaded machine, and a published port in the

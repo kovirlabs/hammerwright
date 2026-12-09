@@ -7,7 +7,7 @@
 // cms example on PostgreSQL and serves it); needs `playwright` from
 // target/a11y-tools.
 //
-//   node editor-e2e.mjs --base http://localhost:59420 --type article --id 1 \
+//   node editor-e2e.mjs --base http://localhost:29420 --type article --id 1 \
 //        --login a@x --setup-link URL --login2 b@x --setup-link2 URL2
 //
 // Both editors sign in with a passkey through their setup links

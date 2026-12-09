@@ -2,7 +2,7 @@
 // Run by scripts/check-a11y.sh; needs `playwright` and `@axe-core/playwright`
 // (installed by the script into its tools folder).
 //
-//   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
+//   node axe-check.mjs --base http://127.0.0.1:29310 --paths paths.txt
 //        [--login email --passkey FILE [--setup-link URL]] [--control-link URL]
 //        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag]
 //

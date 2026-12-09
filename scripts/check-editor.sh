@@ -11,7 +11,7 @@
 #   scripts/check-editor.sh
 #
 # Uses the Playwright install of scripts/check-a11y.sh (target/a11y-tools;
-# run that once first, or set HAMMERWRIGHT_A11Y_TOOLS). Port 59420
+# run that once first, or set HAMMERWRIGHT_A11Y_TOOLS). Port 29420
 # (HAMMERWRIGHT_EDITOR_PORT). The site's database is a throwaway one on
 # wrought-test-postgres (started if needed), or on the server HAMMERWRIGHT_PG_URL
 # names (scripts/lib.sh, `check_db`); it is dropped afterwards.
@@ -20,7 +20,7 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/editor-work
-PORT=${HAMMERWRIGHT_EDITOR_PORT:-59420}
+PORT=${HAMMERWRIGHT_EDITOR_PORT:-29420}
 . scripts/lib.sh
 [ -f "$TOOLS/node_modules/playwright/package.json" ] ||
   { echo "Playwright is not installed in $TOOLS: run scripts/check-a11y.sh once" >&2; exit 2; }

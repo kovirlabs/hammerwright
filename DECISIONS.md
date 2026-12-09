@@ -2340,6 +2340,10 @@ below is one of them.
   that is free. **Guard:** `common::fixed_port` refuses (panics on) any
   fixed test port inside `/proc/sys/net/ipv4/ip_local_port_range`, so a
   future fixed port in that range fails every run, not one in fifty.
+- **Same race in the check scripts (2026-12-09):** `check-a11y.sh` failed on
+  CI when `engine serve` could not bind 59310. Every fixed port a check
+  script starts the engine or Caddy on moved from 58xxx/59xxx to 28xxx/29xxx
+  (59310 is now 29310); the `HAMMERWRIGHT_*_PORT` overrides are unchanged.
 - **Not proven:** the owner's failing run (exit 1 from the Postgres script)
   left no log. Exit 1, not cargo's 101, points at the script's own steps
   (container start); those did not fail in the reproduction. The port race
@@ -3132,7 +3136,7 @@ below is one of them.
 - **Verified** by `scripts/check-front-door.sh` (host.yml job
   `front-door`): `engine serve` on the cms example (SQLite) behind the
   shipped `Caddyfile.tls` in a `wrought-test-front-door` container
-  (host network, bound to 127.0.0.1, ports 59443/59480; read-only root,
+  (host network, bound to 127.0.0.1, ports 29443/29480; read-only root,
   `/data` on tmpfs), switched by a test-only `global.d` file to
   `local_certs` (Caddy's internal CA: no ACME, no public calls; its keys
   vanish with the container, nothing generated is kept or committed).

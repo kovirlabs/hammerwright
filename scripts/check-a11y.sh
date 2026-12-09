@@ -28,7 +28,7 @@
 # @axe-core/playwright (pinned below) and Playwright's headless Chromium are
 # installed into target/a11y-tools (override with HAMMERWRIGHT_A11Y_TOOLS);
 # TagCheck runs through `engine check` (npx @kovirlabs/tagcheck@0.1.3).
-# Ports 59310.. on 127.0.0.1 (HAMMERWRIGHT_A11Y_PORT). Exit code 1 when either
+# Ports 29310.. on 127.0.0.1 (HAMMERWRIGHT_A11Y_PORT). Exit code 1 when either
 # checker reports a problem. HAMMERWRIGHT_A11Y_INSTALL_ONLY=1 installs the tools
 # and stops.
 set -eu
@@ -55,7 +55,7 @@ AXE_PLAYWRIGHT_VERSION=4.14.1
 
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/a11y-work
-PORT=${HAMMERWRIGHT_A11Y_PORT:-59310}
+PORT=${HAMMERWRIGHT_A11Y_PORT:-29310}
 export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 . scripts/lib.sh
 

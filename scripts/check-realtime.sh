@@ -12,8 +12,8 @@
 #   scripts/check-realtime.sh
 #
 # Uses the Playwright install of scripts/check-a11y.sh (target/a11y-tools;
-# run that once first, or set HAMMERWRIGHT_A11Y_TOOLS). Ports 59450
-# (engine, HAMMERWRIGHT_REALTIME_PORT) and 59451 (Caddy,
+# run that once first, or set HAMMERWRIGHT_A11Y_TOOLS). Ports 29450
+# (engine, HAMMERWRIGHT_REALTIME_PORT) and 29451 (Caddy,
 # HAMMERWRIGHT_REALTIME_CADDY_PORT). HAMMERWRIGHT_REALTIME_NO_CADDY=1 skips
 # the Caddy run. The site's database is a throwaway one on
 # wrought-test-postgres (started if needed), or on the server
@@ -23,8 +23,8 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/realtime-work
-PORT=${HAMMERWRIGHT_REALTIME_PORT:-59450}
-CPORT=${HAMMERWRIGHT_REALTIME_CADDY_PORT:-59451}
+PORT=${HAMMERWRIGHT_REALTIME_PORT:-29450}
+CPORT=${HAMMERWRIGHT_REALTIME_CADDY_PORT:-29451}
 CADDY_IMAGE=caddy:2.11.8-alpine
 CADDY=wrought-test-realtime
 . scripts/lib.sh

@@ -15,7 +15,7 @@
 //    304 again.
 //
 //   E2E_EDIT_ARTICLE='...' E2E_EDIT_SEARCH='...' node caching-e2e.mjs \
-//     --base http://127.0.0.1:59430 --article /articles/x/ \
+//     --base http://127.0.0.1:29430 --article /articles/x/ \
 //     --title-before 'Old' --title-after 'New' --color-before 'rgb(1, 2, 3)' \
 //     --color-after 'rgb(4, 5, 6)' --search '/search/?q=word' --search-after 'Newer'
 

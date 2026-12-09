@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/phone-work
-PORT=${HAMMERWRIGHT_PHONE_PORT:-59320}
+PORT=${HAMMERWRIGHT_PHONE_PORT:-29320}
 export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 . scripts/lib.sh
 [ -f "$TOOLS/node_modules/playwright/package.json" ] || {
