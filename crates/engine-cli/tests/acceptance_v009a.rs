@@ -122,7 +122,10 @@ fn make_site(root: &Path, db: &str, port: u16) -> Site {
         .replacen("admin_passkeys = 0\n", "", 1)
         .replacen(
             "[auth]\n",
-            &format!("[auth]\nadmin_url = \"http://{}\"\ndoor = true\n", site.admin()),
+            &format!(
+                "[auth]\nadmin_url = \"http://{}\"\ndoor = true\n",
+                site.admin()
+            ),
             1,
         )
         .replacen(
@@ -186,7 +189,6 @@ fn backup_step(b: &mut Browser, site: &Site, email: &str) {
              WHERE u.email = '{email}'"
         )),
     );
-
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,8 +252,16 @@ fn walk(db: &str, mail: &Mailpit) {
 
     // 2. The admin answers on its origin, through the door only.
     let home = b.request("GET", "/admin/", None, &[("Host", &admin)]);
-    assert_eq!(home.status, 200, "the admin after the backup: {}", home.body);
-    assert_eq!(b.get("/admin/").status, 404, "the admin on the public origin");
+    assert_eq!(
+        home.status, 200,
+        "the admin after the backup: {}",
+        home.body
+    );
+    assert_eq!(
+        b.get("/admin/").status,
+        404,
+        "the admin on the public origin"
+    );
     let stranger = Browser::new(port).request("GET", "/admin/", None, &[("Host", &admin)]);
     assert_eq!(stranger.status, 421, "the admin without the door");
 
@@ -286,7 +296,11 @@ fn walk(db: &str, mail: &Mailpit) {
              WHERE user_id = {editor_id}"
         ))
     };
-    assert_eq!(roles(), "editor", "a privileged change is never applied at once");
+    assert_eq!(
+        roles(),
+        "editor",
+        "a privileged change is never applied at once"
+    );
     assert_eq!(
         site.sql(&format!(
             "SELECT count(*) FROM engine_role_requests WHERE user_id = {editor_id}"
@@ -354,7 +368,12 @@ fn walk(db: &str, mail: &Mailpit) {
     std::thread::sleep(std::time::Duration::from_millis(2100));
     let pairs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (&**k, &**v)).collect();
     let sent = visitor.multipart(&action, &pairs, &[("screenshot", "screen.png", &PNG)]);
-    assert!(sent.status < 400, "the support form: {} {}", sent.status, sent.body);
+    assert!(
+        sent.status < 400,
+        "the support form: {} {}",
+        sent.status,
+        sent.body
+    );
     let id = site.sql("SELECT max(id) FROM engine_media WHERE private");
     assert_ne!(id, "", "the screenshot is a private file");
     // Uploads wait in quarantine until a scan or a moderator clears them.
