@@ -68,7 +68,7 @@
 <tbody>
 {% for r in rows %}
 <tr>
-{% if can_bulk %}<td data-label=""><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></td>{% endif %}
+{% if can_bulk %}<td data-label=""><label class="kit-check"><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></label></td>{% endif %}
 <th scope="row"><a href="{{ r.edit }}"{% if r.locale %} lang="{{ r.locale }}"{% endif %}>{{ r.title }}</a>{% if r.locale %} <small>({{ locale_name(r.locale) }})</small>{% endif %}</th>
 <td data-label="{{ t('status') }}">{{ r.status }}</td>
 {% for c in r.cols %}

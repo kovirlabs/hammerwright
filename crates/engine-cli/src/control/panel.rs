@@ -64,10 +64,13 @@ pub fn own_listener(c: Arc<ControlRoom>) -> Router {
         .route("/", get(|| async { see_other("/admin/control/") }))
         .route(
             "/_engine/ui/{file}",
-            get(move |axum::extract::Path(f): axum::extract::Path<String>| {
-                let a = assets.clone();
-                async move { a.ui.asset_response(&f) }
-            }),
+            get(
+                move |axum::extract::Path(f): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap| {
+                    let a = assets.clone();
+                    async move { a.ui.asset_response(&f, &headers).await }
+                },
+            ),
         )
         .layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {

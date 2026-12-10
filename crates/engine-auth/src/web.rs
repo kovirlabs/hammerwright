@@ -18,10 +18,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use engine_core::precompress::{Encoding, MIN_BYTES};
+use engine_core::serve::accepted_encodings;
 use include_dir::{Dir, include_dir};
 use minijinja::{AutoEscape, Environment, Value, context};
 use serde::Deserialize;
@@ -48,11 +51,45 @@ pub struct UiAsset {
     pub content_type: &'static str,
 }
 
+/// A [`UiAsset`] with its Brotli and gzip copies. A copy is made once, when
+/// a browser first asks for it, and kept: nothing is compressed per request,
+/// and files nobody opens (the visual editor's) cost no memory.
+struct Served {
+    asset: UiAsset,
+    copies: [tokio::sync::OnceCell<Option<Bytes>>; Encoding::ALL.len()],
+}
+
+impl Served {
+    /// The smallest copy the request accepts; `None`: the file as it is.
+    async fn copy(&self, headers: &HeaderMap) -> Option<(Encoding, Bytes)> {
+        let body = self.asset.body;
+        if body.len() < MIN_BYTES {
+            return None;
+        }
+        for e in accepted_encodings(headers) {
+            let i = Encoding::ALL.iter().position(|a| *a == e)?;
+            // Off the request threads: the editor's script takes a while.
+            let copy = self.copies[i]
+                .get_or_init(|| async move {
+                    tokio::task::spawn_blocking(move || Bytes::from(e.encode(body)))
+                        .await
+                        .ok()
+                        .filter(|c| c.len() < body.len())
+                })
+                .await;
+            if let Some(c) = copy {
+                return Some((e, c.clone()));
+            }
+        }
+        None
+    }
+}
+
 /// The engine's own pages: a minijinja environment over embedded template
 /// folders (later folders override earlier ones) plus the assets they use.
 pub struct Ui {
     env: Environment<'static>,
-    assets: Vec<UiAsset>,
+    assets: Vec<Served>,
     site_name: String,
 }
 
@@ -174,7 +211,13 @@ impl Ui {
         env.add_global("site_name", site_name.to_string());
         Ui {
             env,
-            assets: all,
+            assets: all
+                .into_iter()
+                .map(|asset| Served {
+                    asset,
+                    copies: Default::default(),
+                })
+                .collect(),
             site_name: site_name.to_string(),
         }
     }
@@ -218,24 +261,33 @@ impl Ui {
     }
 
     /// The response for the UI asset `name` (`/_engine/ui/{name}`), for a
-    /// router of its own (the control room's listener).
-    pub fn asset_response(&self, name: &str) -> Response {
-        match self.asset(name) {
-            Some(a) => (
-                [
-                    (header::CONTENT_TYPE, a.content_type),
-                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ],
-                a.body,
-            )
-                .into_response(),
-            None => (StatusCode::NOT_FOUND, "Not found\n").into_response(),
+    /// router of its own (the control room's listener): compressed when the
+    /// browser takes it (every asset is text).
+    pub async fn asset_response(&self, name: &str, headers: &HeaderMap) -> Response {
+        let Some(a) = self.assets.iter().find(|a| a.asset.name == name) else {
+            return (StatusCode::NOT_FOUND, "Not found\n").into_response();
+        };
+        let (encoding, body) = match a.copy(headers).await {
+            Some((e, copy)) => (Some(e), copy),
+            None => (None, Bytes::from_static(a.asset.body)),
+        };
+        let mut r = (
+            [
+                (header::CONTENT_TYPE, a.asset.content_type),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::VARY, "accept-encoding"),
+            ],
+            body,
+        )
+            .into_response();
+        if let Some(e) = encoding {
+            r.headers_mut().insert(
+                header::CONTENT_ENCODING,
+                HeaderValue::from_static(e.token()),
+            );
         }
-    }
-
-    fn asset(&self, name: &str) -> Option<&UiAsset> {
-        self.assets.iter().find(|a| a.name == name)
+        r
     }
 }
 
@@ -492,8 +544,9 @@ pub fn router(web: Web) -> Router {
 async fn asset(
     State(web): State<Web>,
     axum::extract::Path(file): axum::extract::Path<String>,
+    headers: HeaderMap,
 ) -> Response {
-    web.ui.asset_response(&file)
+    web.ui.asset_response(&file, &headers).await
 }
 
 pub(crate) async fn login_form(
@@ -1674,5 +1727,40 @@ mod tests {
             )),
             "{html}"
         );
+    }
+
+    /// Every page loads these on a first visit, so a phone must get them
+    /// compressed; the copy is the same file, and a client that takes no
+    /// encoding gets the file itself.
+    #[tokio::test]
+    async fn ui_assets_are_sent_compressed() {
+        let ui = Ui::new("Site", &[], &[]);
+        let name = ui.assets[0].asset.name;
+        let plain = ui.assets[0].asset.body;
+        let get = async |accept: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, accept.parse().unwrap());
+            let r = ui.asset_response(name, &h).await;
+            assert_eq!(r.headers()[header::VARY], "accept-encoding");
+            let e = r.headers().get(header::CONTENT_ENCODING).cloned();
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+            (e, body.unwrap())
+        };
+        for (accept, e) in [
+            ("gzip, deflate, br, zstd", Encoding::Br),
+            ("gzip", Encoding::Gzip),
+        ] {
+            for _ in 0..2 {
+                let (encoding, body) = get(accept).await;
+                assert_eq!(encoding.unwrap(), e.token());
+                assert_eq!(body, e.encode(plain));
+                assert!(body.len() * 4 < plain.len(), "{}", body.len());
+            }
+        }
+        let (encoding, body) = get("identity").await;
+        assert!(encoding.is_none());
+        assert_eq!(body, plain);
+        let r = ui.asset_response("no-such.css", &HeaderMap::new()).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 }

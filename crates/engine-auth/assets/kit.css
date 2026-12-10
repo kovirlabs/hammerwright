@@ -28,15 +28,17 @@ button, [role="button"], select,
 input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="color"]) {
   min-block-size: var(--kit-tap);
 }
+button, [role="button"], select { min-inline-size: var(--kit-tap); }
 input[type="checkbox"], input[type="radio"] {
   inline-size: 1.375rem; block-size: 1.375rem; margin-block: 0; flex: none;
 }
-/* A checkbox or radio and its label make one 44 px row. */
+/* A checkbox or radio and its label make one 44 px row; a short label
+   ("Edit") is still 44 px wide. */
 label:has(> input[type="checkbox"], > input[type="radio"]),
 input[type="checkbox"] + label, input[type="radio"] + label,
 .kit-check {
   display: inline-flex; align-items: center; gap: 0.5rem;
-  min-block-size: var(--kit-tap);
+  min-inline-size: var(--kit-tap); min-block-size: var(--kit-tap);
 }
 nav a, nav button, summary, .kit-tap,
 main th[scope="row"] > a:first-child {
@@ -44,10 +46,11 @@ main th[scope="row"] > a:first-child {
 }
 nav a { padding-inline: 0.5rem; min-inline-size: var(--kit-tap); justify-content: center; }
 main th[scope="row"] > a:first-child { min-inline-size: var(--kit-tap); }
-/* Links that stand alone (a paragraph or cell holding just the link, the
-   skip link) are tap targets too; links inside a sentence are not. */
-a[href="#main"], main p > a:only-child, main td > a:only-child {
-  display: inline-flex; align-items: center; min-block-size: var(--kit-tap);
+/* Links that stand alone (a paragraph, cell or description holding just the
+   link, the skip link) are tap targets too; links inside a sentence are not. */
+a[href="#main"], main :is(p, td, dd) > a:only-child {
+  display: inline-flex; align-items: center;
+  min-inline-size: var(--kit-tap); min-block-size: var(--kit-tap);
 }
 nav ul { gap: 0.25rem 0.5rem; }
 nav [aria-current="page"] { font-weight: 700; text-decoration-thickness: 0.15em; }
