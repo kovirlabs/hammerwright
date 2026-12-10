@@ -315,7 +315,8 @@ jobs:
         with:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app
-      - run: sudo -E env "PATH=$PATH" scripts/check-containment.sh
+      # Variables go through `env`: the runner's sudo ignores -E.
+      - run: sudo env "PATH=$PATH" scripts/check-containment.sh
 
   # One site can't starve its neighbours or the control room (D033): the
   # shipped units on the runner's own systemd, two sites in
@@ -328,9 +329,6 @@ jobs:
   slice:
     name: one site can't starve the others (slice and storage floor, root)
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
-    env:
-      HAMMERWRIGHT_SLICE_P95_MS: ${{ vars.HAMMERWRIGHT_SLICE_P95_MS }}
-      HAMMERWRIGHT_SLICE_WORST_MS: ${{ vars.HAMMERWRIGHT_SLICE_WORST_MS }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -339,7 +337,22 @@ jobs:
         with:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app
-      - run: sudo -E env "PATH=$PATH" scripts/check-slice.sh
+      # The runner's sudo ignores -E, so each variable the script reads is
+      # passed through `env` (an empty one means the script's default).
+      # Only GitHub's own machines are declared disposable. On a self-hosted
+      # HAMMERWRIGHT_DOCKER_RUNNER the value is empty and the script refuses
+      # to run: the job fails there, it is never skipped (D015). CI is left
+      # out on purpose, because it is true on those machines too.
+      - env:
+          HAMMERWRIGHT_SLICE_HOST: ${{ runner.environment == 'github-hosted' && 'disposable' || '' }}
+          HAMMERWRIGHT_SLICE_P95_MS: ${{ vars.HAMMERWRIGHT_SLICE_P95_MS }}
+          HAMMERWRIGHT_SLICE_WORST_MS: ${{ vars.HAMMERWRIGHT_SLICE_WORST_MS }}
+        run: |
+          sudo env "PATH=$PATH" \
+            "HAMMERWRIGHT_SLICE_HOST=$HAMMERWRIGHT_SLICE_HOST" \
+            "HAMMERWRIGHT_SLICE_P95_MS=$HAMMERWRIGHT_SLICE_P95_MS" \
+            "HAMMERWRIGHT_SLICE_WORST_MS=$HAMMERWRIGHT_SLICE_WORST_MS" \
+            scripts/check-slice.sh
 
   queries:
     name: statement catalogue (PostgreSQL)

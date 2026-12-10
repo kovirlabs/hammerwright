@@ -32,7 +32,10 @@
 # yourself, then:
 #
 #   cargo build -q -p engine-cli --features app
-#   sudo -E env "PATH=$PATH" scripts/check-containment.sh
+#   sudo env "PATH=$PATH" scripts/check-containment.sh
+#
+# sudo may drop the caller's environment, even with -E: put any of these you
+# set after `env` as well, as NAME=value.
 #
 #   HAMMERWRIGHT_ENGINE           the engine binary (target/debug/engine)
 #   HAMMERWRIGHT_PG_URL           a PostgreSQL superuser URL (default: the
@@ -48,7 +51,7 @@ fail_setup() {
   echo "check-containment: $*" >&2
   exit 2
 }
-[ "$(id -u)" -eq 0 ] || fail_setup "run as root: sudo -E env \"PATH=\$PATH\" $0"
+[ "$(id -u)" -eq 0 ] || fail_setup "run as root: sudo env \"PATH=\$PATH\" $0"
 for c in useradd userdel setpriv psql; do
   command -v "$c" >/dev/null 2>&1 || fail_setup "needs $c"
 done
