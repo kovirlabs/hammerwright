@@ -132,10 +132,19 @@ fn dkim_check(r: &dyn Resolver, domain: &str, dkim: Option<(&str, Option<&str>)>
         Some(p) if p_of(found).as_deref() != Some(p.as_str()) => c(
             "DKIM",
             Level::Fail,
-            format!("the key at {host} is not the site's signing key: replace the record"),
+            format!(
+                "the key published at {host} differs from the site's signing key, so receivers \
+                 reject its signatures: replace the record"
+            ),
             add,
         ),
-        _ => c("DKIM", Level::Ok, format!("key published at {host}"), None),
+        Some(_) => c(
+            "DKIM",
+            Level::Ok,
+            format!("the site's signing key is published at {host}"),
+            None,
+        ),
+        None => c("DKIM", Level::Ok, format!("key published at {host}"), None),
     }
 }
 
@@ -434,6 +443,11 @@ mod tests {
         assert!(cs.iter().all(|c| c.level == Level::Ok), "{cs:?}");
         let cs = check(&r, "example.test", Some(("hw1", Some("v=DKIM1; p=XYZ"))));
         assert_eq!(cs[1].level, Level::Fail);
+        assert!(
+            cs[1]
+                .message
+                .contains("differs from the site's signing key")
+        );
         let cs = check(&r, "two.test", None);
         assert_eq!(cs[0].level, Level::Fail);
         assert!(cs[0].message.contains("merge"));

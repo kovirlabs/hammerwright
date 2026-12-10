@@ -34,7 +34,7 @@ include_dir.workspace = true
 minijinja.workspace = true
 reqwest = { workspace = true, optional = true }
 # Passkey signatures (WebAuthn) and OIDC token checks.
-ring = "0.17"
+ring.workspace = true
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde.workspace = true
 serde_json.workspace = true

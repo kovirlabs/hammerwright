@@ -6773,6 +6773,44 @@ Spec "Inbound email" and "Mail deliverability".
   listener behind a switch, the admin page for the suppression list,
   ClamAV on inbound attachments.
 
+### Mail: DKIM signing (v0.1.0 prep, 2026-12-10)
+D028 and D029; replaces "DKIM signing is not in chunk 1" above.
+- **Signer** (`engine_mail::dkim`): `rsa-sha256`, PKCS#1 v1.5 on `ring`
+  (constant time, already in the tree). Not lettre's `dkim` feature: it
+  needs the `rsa` crate (RUSTSEC-2023-0071). No advisory is ignored.
+- **What is signed:** the finished bytes. `Mailer::wire` formats the
+  message once, signs it and hands exactly those bytes to the relay
+  (`send_raw`) or to `engine dev`'s capture; nothing formats it again.
+- **Canonicalisation:** relaxed/relaxed only (RFC 6376, 3.4.2 and 3.4.4),
+  because relays refold headers and trim line ends. Simple is not written:
+  nothing needs it. Checked against the RFC 6376 examples, the RFC 8463
+  signed message, and a second implementation in `engine_mail::testing`
+  that verifies what Mailpit received.
+- **Signed fields:** From, To, Cc, Subject, Date, Message-ID, Reply-To,
+  MIME-Version, Content-Type, Content-Transfer-Encoding, List-Unsubscribe
+  and List-Unsubscribe-Post: what a reader sees or a mail program acts on,
+  every instance present. From is listed once more than it occurs, so an
+  added second From breaks the signature. Trace fields are left out
+  (relays add them). No `l=` (it would let text be appended) and no `x=`.
+- **Key:** imported, never made here (D029). One credential per selector,
+  `mail.dkim.<selector>`, in the site's encrypted credentials
+  (`engine_credentials`, sealed with the site key), like every other
+  secret the owner gives a site; a separate file or systemd credential
+  would have been a second scheme. Per selector, so the next key waits
+  beside the one in use. RSA 2048 to 4096 bits, PKCS#8 or PKCS#1; a test
+  signature at load finds damaged keys. `Debug` and errors never show key
+  material. Overwriting a selector's key with another needs `--replace`.
+- **Selector but no key:** a warning at start-up and in `engine doctor`,
+  and the mail goes out unsigned. Refusing to start was rejected: the
+  selector already had a meaning without a key (the relay signs, the
+  doctor checks its record), and a mail setting must not take a site down
+  or stop its password resets.
+- **Key present but unusable:** the site runs, `mail.send` jobs fail with
+  the reason and are retried, so nothing the owner meant to sign goes out
+  unsigned. A mailer with a selector that was never told its key
+  (`Mailer::set_signing`) also sends nothing: forgotten wiring can't pass
+  unnoticed.
+
 ### Notifications, new-device alerts, operator alerts (h2, chunk 2 of 2) (v0.9, 2026-12-08)
 
 - **Context:** job 190 (h2). One notification layer over h1's mail; D008
