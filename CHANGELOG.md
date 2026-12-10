@@ -38,6 +38,8 @@ change are in [DECISIONS.md](DECISIONS.md).
   `hammerwright-migrate@` units, then restart the sites.
 - **`scripts/check-slice.sh`** (host CI): one site takes all the CPU,
   memory, tasks and disk it can while its neighbour must keep answering.
+  The load starts again whatever the kernel kills of it, and must still be
+  working at the end.
 - **Federation-ready records, part 1** (D004): each site has a cell
   identity, and terms, redirects, media, form entries and content types
   get `record_id` (UUIDv7), `origin_cell`, a hybrid-logical-clock `hlc`,

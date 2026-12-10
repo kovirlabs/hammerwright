@@ -16,6 +16,7 @@
 #     the slice;
 #   - and so does the noisy site's ceiling: the kernel killed in its unit, and
 #     nothing in the neighbour's, whose engine is the same process as before;
+#   - the load itself goes on to the end, whatever the kernel kills of it;
 #   - the control room's state (outside the sites' filesystem) is written: a
 #     lever pulled through its socket, and a synced file;
 #   - the engine refuses to publish past the storage floor, says so, and
@@ -114,7 +115,28 @@ cleanup() {
   done
   for u in $USERS; do userdel "$u" >/dev/null 2>&1 || true; done
 }
-trap cleanup EXIT
+# What the load did and how it ended, before cleanup removes it. The units'
+# stderr (a Python traceback) and the shell's end are only in the journal.
+evidence() {
+  echo "== evidence" >&2
+  logs "$QUIET" || true
+  for f in load.log forks.log build.txt doctor.txt; do
+    [ ! -f "$WORK/$f" ] || { echo "-- $f" && tail -n 40 "$WORK/$f"; } >&2
+  done
+  for u in hammerwright-load.service hammerwright-forks.service; do
+    echo "-- journal of $u" >&2
+    journalctl -q --no-pager -n 60 -u "$u" >&2 || true
+  done
+  echo "-- the kernel's last memory kills" >&2
+  journalctl -q --no-pager -k -g "Killed process" -n 20 >&2 || true
+}
+# Also when a command aborts the script (set -e), so nothing is lost then.
+finish() {
+  status=$?
+  [ "$status" -eq 0 ] || [ ! -e "$WORK/load.log" ] || evidence
+  cleanup
+}
+trap finish EXIT
 trap 'exit 130' INT TERM
 
 FAILS=0
@@ -129,6 +151,9 @@ expect() {
   shift
   if "$@"; then ok "$what"; else bad "$what"; fi
 }
+logs() { journalctl -q --no-pager -n 40 -u "hammerwright-site@$1.service" >&2; }
+# A unit that has ended already is a failure, not the end of the script.
+stop_unit() { systemctl stop "$1" || bad "$1 was not there to stop: it had ended"; }
 as() {
   u="hammerwright-$1"
   shift
@@ -142,7 +167,7 @@ echo "== the slice: 4 GiB and 2000 tasks of this machine for the sites"
 install -d -m 0755 "$WORK" /etc/hammerwright
 install -d -m 0700 /etc/hammerwright/sites
 install -m 0755 "$ENGINE_SRC" "$ENGINE"
-install -m 0755 scripts/slice/load.py scripts/slice/probe.py "$WORK/"
+install -m 0755 scripts/slice/load.py scripts/slice/load.sh scripts/slice/probe.py "$WORK/"
 total_mib=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024))
 pid_max=$(cat /proc/sys/kernel/pid_max)
 threads_max=$(cat /proc/sys/kernel/threads-max)
@@ -223,7 +248,6 @@ for s in $SITES; do
     >"$UNITS/hammerwright-site@$s.socket.d/port.conf"
 done
 systemctl daemon-reload
-logs() { journalctl -q --no-pager -n 40 -u "hammerwright-site@$1.service" >&2; }
 for s in $SITES; do
   port=$PORT_NOISY
   [ "$s" = "$NOISY" ] || port=$PORT_QUIET
@@ -266,16 +290,25 @@ page_before="$(curl -fsS "$PAGE" | sha256sum)"
 # One unit may take half the slice's tasks: systemd gives every service a
 # limit of its own (DefaultTasksMax=); the last step has none. The load has a
 # site's memory ceiling, but not its OOMPolicy=kill: that would end it at the
-# first kill, and it has to go on.
+# first kill, and it has to go on. load.sh and load.py start again whatever
+# the kernel kills of it.
 # shellcheck disable=SC2086 # several arguments
 systemd-run -q --collect --unit=hammerwright-load --slice="$SLICE" $CEILING \
   --uid="hammerwright-$NOISY" --gid="hammerwright-$NOISY" \
   -p OOMPolicy=continue -p TasksMax=1000 -p StandardOutput="file:$WORK/load.log" \
-  python3 "$WORK/load.py" all "/srv/hammerwright/$NOISY"
+  sh "$WORK/load.sh" "/srv/hammerwright/$NOISY"
 sleep 2
 probe_status=0
 python3 "$WORK/probe.py" "$PAGE" "$SECONDS_LOAD" "$P95" "$WORST" >"$WORK/probe.txt" 2>&1 &
 probe=$!
+# What the load had reported by the last third of the window: each part must
+# report more before the end.
+count() { grep -c "^$1:" "$WORK/load.log" || true; }
+(
+  sleep $((SECONDS_LOAD - SECONDS_LOAD / 3))
+  for what in memory forks disk; do count "$what" >"$WORK/late.$what"; done
+) &
+late=$!
 # The sites' filesystem fills up.
 i=0
 until grep -q "^disk: refused" "$WORK/load.log"; do
@@ -292,29 +325,47 @@ expect "a lever is pulled through the control socket" \
 expect "and its state is on the host's disk" \
   grep -q "203.0.113.0/24" "$STATE/$QUIET/control.json"
 wait "$probe" || probe_status=$?
+# Both at once, at the end of the window, before the checks below take time.
+load_active=0
+systemctl is-active -q hammerwright-load.service || load_active=$?
+wait "$late" || true
+for what in memory forks disk; do count "$what" >"$WORK/end.$what"; done
 echo "   under load: $(cat "$WORK/probe.txt")"
 expect "the neighbour answered every request (p95 <= $P95 ms, worst <= $WORST ms)" \
   [ "$probe_status" -eq 0 ]
 expect "its page is the one published before" \
   [ "$(curl -fsS "$PAGE" | sha256sum)" = "$page_before" ]
-expect "the load ran to the end" systemctl is-active -q hammerwright-load.service
-for what in memory forks disk; do
-  expect "the load's $what was refused or killed" grep -q "^$what:" "$WORK/load.log"
+echo "   started again by then: the whole load $(count load) times, one of its workers $(count worker) times"
+expect "the load ran to the end" [ "$load_active" -eq 0 ]
+for part in memory forks disk; do
+  was="$(cat "$WORK/late.$part" 2>/dev/null || echo missing)"
+  now="$(cat "$WORK/end.$part")"
+  expect "and its $part part still worked in the last $((SECONDS_LOAD / 3)) s ($was -> $now reports)" \
+    [ "$now" -gt "$was" ]
+  expect "the load's $part was refused or killed" grep -q "^$part:" "$WORK/load.log"
 done
 # Read while the unit is there: its cgroup goes with it.
 LOAD="$CG/hammerwright-load.service"
-load_max="$(cat "$LOAD/memory.max" 2>/dev/null || echo missing)"
-load_kills="$(value "$LOAD/memory.events" oom_kill 2>/dev/null || true)"
-load_peak="$(cat "$LOAD/memory.peak" 2>/dev/null || echo "$((ceiling * 2))")"
-# For reading a failure; no check depends on these two lines.
-echo "   the load's own memory.events: $(tr '\n' ' ' 2>/dev/null <"$LOAD/memory.events" || true)"
-echo "   the slice's own memory.events.local: $(tr '\n' ' ' <"$CG/memory.events.local" || true)"
-expect "the load had a site's ceiling ($load_max)" [ "$load_max" = "$ceiling" ]
-expect "it was stopped there: $((load_peak / 1048576)) of $ceiling_mib MiB at most" \
-  [ "$load_peak" -le $((ceiling + ceiling / 100)) ]
-expect "the kernel killed for memory inside the noisy site's unit (${load_kills:-0})" \
-  [ "${load_kills:-0}" -gt 0 ]
-systemctl stop hammerwright-load.service
+if [ -d "$LOAD" ]; then
+  load_max="$(cat "$LOAD/memory.max" 2>/dev/null || echo missing)"
+  load_kills="$(value "$LOAD/memory.events" oom_kill 2>/dev/null || true)"
+  load_peak="$(cat "$LOAD/memory.peak" 2>/dev/null || true)"
+  # For reading a failure; no check depends on these two lines.
+  echo "   the load's own memory.events: $(tr '\n' ' ' 2>/dev/null <"$LOAD/memory.events" || true)"
+  echo "   the slice's own memory.events.local: $(tr '\n' ' ' <"$CG/memory.events.local" || true)"
+  expect "the load had a site's ceiling ($load_max)" [ "$load_max" = "$ceiling" ]
+  if [ -n "$load_peak" ]; then
+    expect "it was stopped there: $((load_peak / 1048576)) of $ceiling_mib MiB at most" \
+      [ "$load_peak" -le $((ceiling + ceiling / 100)) ]
+  else
+    bad "the load's memory peak can't be read (no memory.peak)"
+  fi
+  expect "the kernel killed for memory inside the noisy site's unit (${load_kills:-0})" \
+    [ "${load_kills:-0}" -gt 0 ]
+else
+  bad "the load's cgroup is gone (its unit ended): its ceiling, memory peak and kills were not measured"
+fi
+stop_unit hammerwright-load.service
 
 echo "== the filesystem is still full"
 (
@@ -345,7 +396,7 @@ expect "the slice refused them at its limit ($now of $max tasks)" \
   [ "$now" -le "$max" -a "$now" -ge $((max - 100)) ]
 expect "the host still starts processes and writes the state" \
   as "$QUIET" timeout 10 dd if=/dev/zero of="$STATE/$QUIET/probe" bs=1M count=1 conv=fsync status=none
-systemctl stop hammerwright-forks.service
+stop_unit hammerwright-forks.service
 expect "the neighbour answers afterwards" curl -fsS --max-time 10 -o /dev/null "$PAGE"
 
 echo "== the slice's limits held"
@@ -373,8 +424,6 @@ for s in $SITES; do
 done
 
 if [ "$FAILS" -ne 0 ]; then
-  logs "$QUIET"
-  tail -n 20 "$WORK/load.log" "$WORK/build.txt" "$WORK/doctor.txt" >&2
   echo "check-slice: $FAILS check(s) failed" >&2
   exit 1
 fi
