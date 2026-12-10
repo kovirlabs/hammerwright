@@ -155,6 +155,15 @@ mod s3;
     feature = "realtime"
 ))]
 mod server;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod storage;
 /// The test client and factories (feature `testing`, for a site crate's
 /// `[dev-dependencies]`): the site's whole server driven in-process on a
 /// fresh database.

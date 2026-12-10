@@ -48,7 +48,8 @@ impl ApiError {
     }
 
     /// A failure: `503` with `Retry-After` if its cause is that the
-    /// database is unavailable (by the error's chain), else `500`.
+    /// database is unavailable (by the error's chain), `507` if the
+    /// disk is full, else `500`.
     fn internal(e: impl Into<anyhow::Error>) -> Self {
         let e = e.into();
         eprintln!("api: {e:#}");
@@ -60,6 +61,13 @@ impl ApiError {
             );
             r.retry_after = Some(30);
             return r;
+        }
+        if engine_core::storage::is_full(&e) {
+            return ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "storage_full",
+                "The server is out of storage space for new data; nothing was saved.",
+            );
         }
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -43,6 +43,75 @@ pub fn engine_dir(site: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The folder of the control room's own files (its key, lever state, used
+/// break-glass links and waiting audit entries): `<root>/<site folder's
+/// name>` when the host made one for this site (the unit's
+/// `StateDirectory=`), else `.engine/`. The server and `engine control` in a
+/// shell find the same one without any setting. The folder must belong to
+/// the site folder's owner, so a site of the same name elsewhere on the
+/// machine doesn't use it.
+pub fn state_dir(site: &Path) -> PathBuf {
+    state_dir_in(&engine_core::host::control_state_root(), site)
+}
+
+fn state_dir_in(root: &Path, site: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let found = || {
+            let site = site.canonicalize().ok()?;
+            let dir = root.join(site.file_name()?);
+            let m = std::fs::symlink_metadata(&dir).ok()?;
+            (m.is_dir() && m.uid() == std::fs::metadata(&site).ok()?.uid()).then_some(dir)
+        };
+        if let Some(dir) = found() {
+            return dir;
+        }
+    }
+    let _ = root;
+    site.join(".engine")
+}
+
+/// Move what an earlier version kept in `.engine/` to [`state_dir`] (the
+/// server, when it starts). Nothing is lost if it stops half way: the old
+/// file goes last.
+pub fn adopt_state(site: &Path) -> Result<()> {
+    adopt(&site.join(".engine"), &state_dir(site))
+}
+
+fn adopt(old: &Path, new: &Path) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    for name in [
+        "control.key",
+        "control.json",
+        "break-glass-used",
+        "control-audit.jsonl",
+        "control-audit.jsonl.replaying",
+    ] {
+        let (from, to) = (old.join(name), new.join(name));
+        let Ok(body) = std::fs::read(&from) else {
+            continue;
+        };
+        // Audit entries are added to those already there; of the rest the
+        // newer folder's file is the one in use.
+        let audit = name.starts_with("control-audit");
+        if audit || !to.exists() {
+            let to = if audit {
+                new.join("control-audit.jsonl")
+            } else {
+                to
+            };
+            let mut f = owner_only(&to, true)?;
+            f.write_all(&body)?;
+            f.sync_all()?;
+        }
+        std::fs::remove_file(&from).with_context(|| format!("removing {}", from.display()))?;
+    }
+    Ok(())
+}
+
 /// Create (or truncate) `path` readable by the owner only.
 pub fn owner_only(path: &Path, append: bool) -> Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
@@ -71,7 +140,7 @@ impl std::fmt::Debug for HostKey {
 }
 
 pub fn key_path(site: &Path) -> PathBuf {
-    site.join(".engine/control.key")
+    state_dir(site).join("control.key")
 }
 
 fn random32() -> Result<[u8; 32]> {
@@ -278,5 +347,43 @@ mod tests {
                 .unwrap();
             assert!(HostKey::load(d.path()).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_hosts_folder_is_used_when_it_is_this_sites() {
+        let t = tempfile::tempdir().unwrap();
+        let (site, root) = (t.path().join("srv/blog"), t.path().join("state"));
+        let old = engine_dir(&{
+            std::fs::create_dir_all(&site).unwrap();
+            site.clone()
+        })
+        .unwrap();
+        assert_eq!(state_dir_in(&root, &site), old);
+        // A link there could lead anywhere.
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(t.path(), root.join("blog")).unwrap();
+        assert_eq!(state_dir_in(&root, &site), old);
+        std::fs::remove_file(root.join("blog")).unwrap();
+        std::fs::create_dir(root.join("blog")).unwrap();
+        let new = state_dir_in(&root, &site);
+        assert_eq!(new, root.join("blog"));
+
+        // An upgrade moves the files; waiting audit entries are joined.
+        std::fs::write(old.join("control.key"), "key").unwrap();
+        std::fs::write(old.join("control.json"), "old").unwrap();
+        std::fs::write(new.join("control.json"), "in use").unwrap();
+        std::fs::write(old.join("control-audit.jsonl"), "2\n").unwrap();
+        std::fs::write(new.join("control-audit.jsonl"), "1\n").unwrap();
+        adopt(&old, &new).unwrap();
+        let read = |f: &str| std::fs::read_to_string(new.join(f)).unwrap();
+        assert_eq!(read("control.key"), "key");
+        assert_eq!(read("control.json"), "in use");
+        assert_eq!(read("control-audit.jsonl"), "1\n2\n");
+        assert!(!old.join("control.key").exists());
+        assert!(!old.join("control-audit.jsonl").exists());
+        // Nothing to do, and nothing lost, when both are the same folder.
+        adopt(&new, &new).unwrap();
+        assert_eq!(read("control.key"), "key");
     }
 }

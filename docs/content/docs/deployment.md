@@ -457,6 +457,9 @@ refused, and so is one that leaves the sites nothing to run in.
   uses to `[reserve] memory`.
 - **Upgrading a host:** a running unit stays where it was started. Install
   the new units, then restart each site and each `hammerwright-pg@<site>`.
+- **Disk space** has a floor of its own: `[reserve] storage`, and a
+  filesystem or quota for the sites. See
+  [The slice, the reserve and the floor](/docs/operations/#the-slice-the-reserve-and-the-floor).
 - The limits are for the sites together. Inside the slice, CPU is shared
   evenly between busy units; there is no per-site memory limit.
 

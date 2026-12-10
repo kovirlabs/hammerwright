@@ -1895,9 +1895,13 @@ async fn guarded(AxState(g): AxState<Guard>, req: Request, next: Next) -> Respon
             }
             // A `4xx` is the feature working (the request was wrong); a
             // `503` is someone else's refusal (the database's outage
-            // handling), neither.
+            // handling), and so is a `507` (the storage floor): neither. A
+            // full disk must not switch a feature off for its readers.
             let status = resp.status();
-            let outcome = if status == StatusCode::SERVICE_UNAVAILABLE {
+            let outcome = if matches!(
+                status,
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::INSUFFICIENT_STORAGE
+            ) {
                 Outcome::Neutral
             } else if status.is_server_error() {
                 Outcome::Failure(format!("answered {}", status.as_u16()))

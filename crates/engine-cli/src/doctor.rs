@@ -36,6 +36,7 @@ pub fn run(site: &Path) -> Result<()> {
         )
     );
     print!("{}", crate::hostcmd::doctor_report());
+    print!("{}", crate::hostcmd::storage_report(site));
     if let Some(hooks) = hooks.as_ref().filter(|h| !h.is_empty()) {
         print!("{}", webhooks_report(hooks));
     }

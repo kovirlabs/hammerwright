@@ -274,6 +274,15 @@ pub enum SaveError {
     Other(#[from] anyhow::Error),
 }
 
+/// Saving adds rows (the item, its revision, the audit log): refused once
+/// the storage floor is reached. Deleting is not.
+fn admit_data() -> Result<(), SaveError> {
+    // With a context, so the cause stays in the chain: a transparent error
+    // shows only what is below its own.
+    engine_core::storage::admit_data()
+        .map_err(|e| SaveError::Other(anyhow::Error::from(e).context("not saved")))
+}
+
 impl From<sqlx::Error> for SaveError {
     fn from(e: sqlx::Error) -> Self {
         SaveError::Other(e.into())
@@ -1717,6 +1726,7 @@ mod imp {
         mut v: Validated,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
+        admit_data()?;
         let life = engine_lifecycle::of(db);
         let mut tx = db.begin().await?;
         // Only cloned when a hook may change it.
@@ -1945,6 +1955,7 @@ mod imp {
         actor: &Actor,
     ) -> Result<Item, SaveError> {
         let Target { id, expected, note } = target;
+        admit_data()?;
         let life = engine_lifecycle::of(db);
         let mut tx = db.begin().await?;
         // The row as it is, locked: the version check, the action, the

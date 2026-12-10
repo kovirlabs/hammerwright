@@ -383,6 +383,10 @@ impl MediaStore {
                 max_mb: self.cfg.max_mb,
             });
         }
+        // Before the scan and the resizing, which would be for nothing. The
+        // original and its copies together are taken as twice the upload.
+        engine_core::storage::admit(&self.dir, 2 * up.bytes.len() as u64)
+            .map_err(|e| MediaError::Other(anyhow::Error::from(e).context("upload not stored")))?;
         let kind = sniff::sniff(up.bytes).map_err(|r| MediaError::Refused(r.to_string()))?;
         if up.alt.chars().count() > 500 {
             return Err(MediaError::Invalid(

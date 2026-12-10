@@ -118,6 +118,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     // database is reached (it may be asleep or down), its migrations are
     // checked and the features are wired. Nothing that needs the database
     // is answered before that is done (DECISIONS.md, "Start on demand").
+    engine_core::storage::serve_site(&site);
     let rt = crate::runtime()?;
     #[cfg(feature = "auth")]
     let auth_cfg = engine_auth::AuthConfig::from_site(cfg.auth.as_ref())?;
@@ -479,12 +480,19 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     if live_keeps_awake {
         println!("Live regions: open streams keep the site awake (the hosting admin's setting)");
     }
+    #[cfg(feature = "auth")]
+    let storage_alerts = w.alerts;
     conn.rt.block_on(async move {
         let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
         // Shedding under overload, and compartments that could not start
         // tried again.
         let _monitor = reg.spawn_monitor();
         let _supervisor = reg.spawn_supervisor();
+        tokio::spawn(crate::storage::watch(
+            site.clone(),
+            #[cfg(feature = "auth")]
+            storage_alerts,
+        ));
         // A new database (or one restored without its index) gets its
         // search index built once; later the change feed keeps it current.
         // Checked beside serving, not before it (a cold start answers
@@ -675,6 +683,9 @@ pub(crate) struct Wired {
     pub config: ServeConfig,
     /// Its compartments: `serve` runs their monitor and supervisor.
     pub compartments: Arc<Registry>,
+    /// For the operator alerts of `serve`'s own tasks.
+    #[cfg(feature = "auth")]
+    pub alerts: engine_auth::Auth,
     /// The control room (with the admin): `serve` starts its thread.
     #[cfg(feature = "admin")]
     pub control: Option<Arc<crate::control::ControlRoom>>,
@@ -1015,6 +1026,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         }
         auth
     };
+    #[cfg(feature = "auth")]
+    let alerts = auth.clone();
     // The separate admin origin and its black-hole door: sorts every
     // request by host; the live devices are kept in memory (reloaded each
     // minute for revocations made by other processes).
@@ -1685,6 +1698,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     Ok(Wired {
         config,
         compartments: reg,
+        #[cfg(feature = "auth")]
+        alerts,
         #[cfg(feature = "admin")]
         control,
         background,

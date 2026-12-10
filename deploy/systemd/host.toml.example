@@ -23,6 +23,12 @@ passwords = "allow"
 # memory = "1G"
 # cpu = 0.5
 # tasks = 4096
+# Disk space site writes can't use (publishing, uploads, form posts, saved
+# content are refused past it; pages are still served). Left out: a twentieth
+# of the filesystem the sites are on (512M to 5G, at most a quarter). Read
+# when a site's engine starts. Also give the sites a filesystem or a quota of
+# their own: docs/content/docs/operations.md, "The storage floor".
+# storage = "5G"
 
 [defaults]
 # Exit the engine after this many seconds without a request or a running

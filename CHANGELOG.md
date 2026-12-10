@@ -17,6 +17,19 @@ change are in [DECISIONS.md](DECISIONS.md).
   them. Existing hosts: install the slice and the new units, then restart
   the sites. A fractional CPU quota now counts as a whole CPU when the
   engine sizes its threads.
+- **The storage floor** (D033): disk space that site writes never use, a
+  twentieth of the disk (512 MiB to 5 GiB) or `[reserve] storage` in
+  `host.toml`. Past it, publishing, uploads, form posts, inbound mail and
+  saved content are refused with `507` and administrators get a
+  `storage_full` alert; pages, sign-in and deleting keep working. Give the
+  sites a filesystem or quota of their own as well (docs, "Agency
+  operations"). `engine doctor` shows the floor, the free space and the
+  headroom. The control room's files move from `.engine/` to
+  `/var/lib/hammerwright/sites/<site>`, and a site's `/tmp` is in memory.
+  Existing hosts: install the new `hammerwright-site@` and
+  `hammerwright-migrate@` units, then restart the sites.
+- **`scripts/check-slice.sh`** (host CI): one site takes all the CPU,
+  memory, tasks and disk it can while its neighbour must keep answering.
 - **Federation-ready records, part 1** (D004): each site has a cell
   identity, and terms, redirects, media, form entries and content types
   get `record_id` (UUIDv7), `origin_cell`, a hybrid-logical-clock `hlc`,

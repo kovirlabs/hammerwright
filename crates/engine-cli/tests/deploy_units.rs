@@ -35,6 +35,7 @@ fn each_site_runs_apart_from_the_others() {
             "ProtectProc=invisible",
             "NoNewPrivileges=yes",
             "ProtectSystem=strict",
+            "TemporaryFileSystem=/tmp:mode=1777,size=64M /var/tmp:mode=1777,size=64M",
             "EnvironmentFile=/etc/hammerwright/sites/%i.env",
         ] {
             assert!(l.contains(&want), "{name} lacks {want}");
@@ -53,6 +54,25 @@ fn only_the_migrate_unit_has_the_owner_login() {
     let serve = unit("hammerwright-site@.service");
     assert!(!serve.contains(".owner.env"));
     assert!(!serve.contains("ENGINE_DATABASE_OWNER_URL"));
+}
+
+/// The control room's files must be writable when the sites' filesystem is
+/// full, so they can't be in the site's folder (D033).
+#[test]
+fn the_control_rooms_state_is_outside_the_sites_folder() {
+    let text = unit("hammerwright-site@.service");
+    let l = lines(&text);
+    let state = l
+        .iter()
+        .find_map(|x| x.strip_prefix("StateDirectory="))
+        .expect("a StateDirectory=");
+    let root = engine_core::host::control_state_root();
+    assert_eq!(
+        std::path::Path::new("/var/lib").join(state),
+        root.join("%i")
+    );
+    assert!(!root.starts_with("/srv"));
+    assert!(l.contains(&"StateDirectoryMode=0700"));
 }
 
 /// Every template service is a site's (one instance per site); a service

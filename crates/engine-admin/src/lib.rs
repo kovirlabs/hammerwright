@@ -570,6 +570,16 @@ impl Admin {
         if engine_db::health::is_unavailable_any(&e) {
             return self.unavailable(s);
         }
+        if engine_core::storage::is_full(&e) {
+            return self.message(
+                s,
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Out of storage space",
+                "The server is out of storage space for new data, so nothing was saved. Pages can \
+                 still be read, and deleting still works. The hosting admin can make room \
+                 (engine doctor shows how much is missing).",
+            );
+        }
         self.message(
             s,
             StatusCode::INTERNAL_SERVER_ERROR,

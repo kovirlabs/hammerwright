@@ -129,7 +129,7 @@ pub(crate) async fn upload(
     };
     let parts = match read_multipart(mp, store.config().max_bytes(), 1).await {
         Ok(p) => p,
-        Err(e @ MediaError::Other(_)) => return a.error(&s, e),
+        Err(MediaError::Other(e)) => return a.error(&s, e),
         Err(e) => {
             let status = media_status(&e);
             return list_page(&a, &s, &q, status, Some(e.to_string())).await;
@@ -167,7 +167,7 @@ pub(crate) async fn upload(
         .await
     {
         Ok(m) => see_other(&format!("/admin/media/{}/?notice=uploaded", m.id)),
-        Err(e @ MediaError::Other(_)) => a.error(&s, e),
+        Err(MediaError::Other(e)) => a.error(&s, e),
         Err(e) => list_page(&a, &s, &q, media_status(&e), Some(e.to_string())).await,
     }
 }

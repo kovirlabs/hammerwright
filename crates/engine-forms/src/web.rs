@@ -463,6 +463,12 @@ async fn submit(
         return unavailable(30);
     }
 
+    // A post is rows, and maybe files, for good: not taken once the storage
+    // floor is reached (the spool asks for itself).
+    if !db_down && let Err(e) = engine_core::storage::admit_data() {
+        return failed(&e.into(), "forms", "");
+    }
+
     // Validation of every field (steps included: hidden values can be
     // edited by anyone).
     #[cfg(feature = "media")]
@@ -675,11 +681,17 @@ async fn submit(
 }
 
 /// A failure: `503` if its cause is that the database is unavailable (by
-/// the error's chain), else `500` with `message`. Logged either way.
+/// the error's chain), `507` if the disk is full, else `500` with `message`. Logged either way.
 fn failed(e: &anyhow::Error, what: &str, message: &'static str) -> Response {
     eprintln!("{what}: {e:#}");
     if engine_db::health::is_unavailable_any(e) {
         return unavailable(30);
+    }
+    if engine_core::storage::is_full(e) {
+        return plain(
+            StatusCode::INSUFFICIENT_STORAGE,
+            engine_core::storage::FULL_MESSAGE,
+        );
     }
     plain(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
@@ -751,13 +763,11 @@ async fn to_spool(
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
             r
         }
-        Ok(Err(SpoolError::Io(e))) => {
-            eprintln!("forms: spooling a `{form}` post: {e:#}");
-            plain(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The form could not be saved.",
-            )
-        }
+        Ok(Err(SpoolError::Io(e))) => failed(
+            &e,
+            &format!("forms: spooling a `{form}` post"),
+            "The form could not be saved.",
+        ),
         Err(e) => {
             eprintln!("forms: spooling a `{form}` post: {e}");
             plain(

@@ -82,6 +82,54 @@ pub(crate) fn doctor_report() -> String {
     report(Path::new(CGROUP_ROOT), &units, host::slice_plan())
 }
 
+/// The storage floor where this site writes, and what holds it
+/// (`engine_core::storage`).
+pub(crate) fn storage_report(site: &Path) -> String {
+    use engine_core::storage::{self, Wall};
+    let mut out =
+        String::from("\nStorage floor (disk space sites can't use, the hosting admin's)\n");
+    if let Err(e) = host::storage_floor_set() {
+        out.push_str(&format!(
+            "  setting     WARNING: host settings: {e:#} (the default applies)\n"
+        ));
+    }
+    let site = site.canonicalize().unwrap_or_else(|_| site.to_path_buf());
+    let Some(room) = storage::room(&site) else {
+        out.push_str("  free        not measured on this system\n");
+        return out;
+    };
+    out.push_str(&storage_lines(room));
+    let state = host::control_state_root();
+    let wall = match storage::wall(&site, &state) {
+        Some(Wall::Filesystem) => "the sites have a filesystem of their own",
+        Some(Wall::Quota) => "a quota limits the sites' folder",
+        _ => {
+            "WARNING: only the engine's own check: the sites share the host's filesystem \
+             without a quota (docs, \"The storage floor\")"
+        }
+    };
+    out.push_str(&format!("  held by     {wall}\n"));
+    out
+}
+
+fn storage_lines(r: engine_core::storage::Room) -> String {
+    let mib = |b: u64| b >> 20;
+    let mut out = format!(
+        "  floor       {} MiB of {} MiB\n  free        {} MiB\n  headroom    {} MiB",
+        mib(r.floor),
+        mib(r.total),
+        mib(r.free),
+        mib(r.headroom())
+    );
+    if r.is_full() {
+        out.push_str(" (WARNING: at the floor: site writes are refused until there is room)");
+    } else if r.headroom() < r.floor {
+        out.push_str(" (WARNING: less than the floor itself: make room soon)");
+    }
+    out.push('\n');
+    out
+}
+
 /// The limits in force against the planned ones, and the site units that
 /// run, or would start, outside the slice.
 fn report(cgroups: &Path, unit_dirs: &[&Path], plan: Result<SlicePlan>) -> String {
@@ -238,6 +286,21 @@ mod tests {
         assert!(r().contains("@.service has no Slice="), "{}", r());
         std::fs::write(&unit, "[Service]\nSlice=hammerwright-sites.slice\n").unwrap();
         assert!(!r().contains("has no Slice="), "{}", r());
+    }
+
+    #[test]
+    fn doctor_shows_the_floor_and_warns_near_it() {
+        let lines = |free: u64| {
+            storage_lines(engine_core::storage::Room {
+                free: free << 20,
+                total: 10_000 << 20,
+                floor: 512 << 20,
+            })
+        };
+        assert!(lines(5000).contains("floor       512 MiB of 10000 MiB\n"));
+        assert!(lines(5000).contains("headroom    4488 MiB\n"));
+        assert!(lines(700).contains("make room soon"));
+        assert!(lines(100).contains("headroom    0 MiB (WARNING: at the floor"));
     }
 
     #[test]

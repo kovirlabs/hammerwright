@@ -27,6 +27,7 @@
 //! memory = "1G"                     # the control room; each key wins over
 //! cpu = 0.5                         # the default computed from the machine
 //! tasks = 4096
+//! storage = "10G"                   # disk space site writes can't use
 //! ```
 //!
 //! `ENGINE_IDLE_EXIT_SECONDS` in the environment wins over the file. A
@@ -52,6 +53,20 @@ pub const IDLE_EXIT_ENV: &str = "ENGINE_IDLE_EXIT_SECONDS";
 pub const HOST_CONFIG_ENV: &str = "ENGINE_HOST_CONFIG";
 /// This site's name in the host file (the systemd instance name).
 pub const SITE_ID_ENV: &str = "ENGINE_SITE_ID";
+
+/// Where the host keeps each site's control-room state, one folder per
+/// site: outside the sites' folders, so a full or locked site filesystem
+/// never stops the control room from recording (DECISIONS.md, "The storage
+/// floor").
+pub const CONTROL_STATE_ENV: &str = "ENGINE_CONTROL_STATE";
+const DEFAULT_CONTROL_STATE: &str = "/var/lib/hammerwright/sites";
+
+/// `ENGINE_CONTROL_STATE`, or `/var/lib/hammerwright/sites`.
+pub fn control_state_root() -> PathBuf {
+    std::env::var_os(CONTROL_STATE_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| DEFAULT_CONTROL_STATE.into(), PathBuf::from)
+}
 
 const DEFAULT_PATH: &str = "/etc/hammerwright/host.toml";
 
@@ -291,6 +306,8 @@ struct ReserveConfig {
     /// CPUs, in fractions: `0.5`.
     cpu: Option<f64>,
     tasks: Option<u64>,
+    /// The storage floor ([`storage_floor`]), a size like `memory`.
+    storage: Option<String>,
 }
 
 /// How a host is divided between its reserve and its sites.
@@ -376,7 +393,46 @@ pub fn sites_share(host: Share, reserve: Share) -> Result<Share> {
     })
 }
 
-fn size(s: &str) -> Result<u64> {
+/// The smallest storage floor accepted.
+const MIN_FLOOR: u64 = 64 * MIB;
+
+/// The disk space kept free when `[reserve] storage` says nothing: a
+/// twentieth of the filesystem (512 MiB to 5 GiB), and never more than a
+/// quarter of it.
+pub fn default_storage_floor(total: u64) -> u64 {
+    (total / 20)
+        .clamp(512 * MIB, 5 * GIB)
+        .min(total / 4)
+        .next_multiple_of(MIB)
+}
+
+/// `[reserve] storage` of the host file (`None`: not set, the floor follows
+/// the filesystem's size).
+pub fn storage_floor_set() -> Result<Option<u64>> {
+    match host_file()? {
+        Some((path, text)) => {
+            storage_floor_from(&text).with_context(|| format!("in {}", path.display()))
+        }
+        None => Ok(None),
+    }
+}
+
+fn storage_floor_from(text: &str) -> Result<Option<u64>> {
+    let set = toml::from_str::<HostFile>(text)?.reserve.storage;
+    let Some(floor) = set.map(|s| size("storage", &s)).transpose()? else {
+        return Ok(None);
+    };
+    if floor < MIN_FLOOR {
+        anyhow::bail!(
+            "[reserve] storage: {} MiB is below the minimum of {} MiB",
+            floor / MIB,
+            MIN_FLOOR / MIB
+        );
+    }
+    Ok(Some(floor))
+}
+
+fn size(key: &str, s: &str) -> Result<u64> {
     let unit = match s.trim().as_bytes().last() {
         Some(b'K') => 1 << 10,
         Some(b'M') => MIB,
@@ -388,7 +444,7 @@ fn size(s: &str) -> Result<u64> {
         .and_then(|n| n.trim().parse::<u64>().ok())
         .and_then(|n| n.checked_mul(unit))
         .with_context(|| {
-            format!("[reserve] memory = {s:?}: expected a whole number and a unit, such as \"1536M\" or \"2G\"")
+            format!("[reserve] {key} = {s:?}: expected a whole number and a unit, such as \"1536M\" or \"2G\"")
         })
 }
 
@@ -396,7 +452,7 @@ fn slice_plan_from(text: &str, host: Share) -> Result<SlicePlan> {
     let set = toml::from_str::<HostFile>(text)?.reserve;
     let mut reserve = default_reserve(host);
     if let Some(m) = &set.memory {
-        reserve.memory = size(m)?;
+        reserve.memory = size("memory", m)?;
     }
     if let Some(c) = set.cpu {
         // A negative number or NaN becomes 0, which is below the minimum.
@@ -641,6 +697,23 @@ db_sleep_seconds = 120
         ] {
             assert!(d.lines().any(|x| x == l), "{l} in {d}");
         }
+    }
+
+    #[test]
+    fn the_storage_floor_follows_the_disk_unless_set() {
+        for (total, floor) in [
+            (GIB, 256 * MIB),
+            (8 * GIB, 512 * MIB),
+            (32 * GIB, 1639 * MIB),
+            (1000 * GIB, 5 * GIB),
+        ] {
+            assert_eq!(default_storage_floor(total), floor, "{total}");
+        }
+        assert_eq!(storage_floor_from("").unwrap(), None);
+        let set = |v: &str| storage_floor_from(&format!("[reserve]\nstorage = \"{v}\"\n"));
+        assert_eq!(set("20G").unwrap(), Some(20 * GIB));
+        assert!(format!("{:#}", set("1M").unwrap_err()).contains("below the minimum"));
+        assert!(format!("{:#}", set("5%").unwrap_err()).contains("[reserve] storage"));
     }
 
     #[test]

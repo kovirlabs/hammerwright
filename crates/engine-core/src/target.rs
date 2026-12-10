@@ -139,6 +139,11 @@ impl DiskTarget {
         check_rel(rel)?;
         let path = self.root.join(rel);
         let dir = path.parent().expect("joined path has a parent");
+        let copied: usize = copies
+            .iter()
+            .filter_map(|(_, c)| Some(c.as_ref()?.len()))
+            .sum();
+        crate::storage::admit(&self.root, (body.len() + copied) as u64)?;
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let mut tmps: Vec<(PathBuf, PathBuf)> = Vec::new();
         let result = (|| -> Result<()> {

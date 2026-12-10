@@ -254,7 +254,14 @@ impl RequestMode {
         }
         let outcome = match &resp {
             None => Outcome::Neutral,
-            Some(r) if r.status() == StatusCode::SERVICE_UNAVAILABLE => Outcome::Neutral,
+            Some(r)
+                if matches!(
+                    r.status(),
+                    StatusCode::SERVICE_UNAVAILABLE | StatusCode::INSUFFICIENT_STORAGE
+                ) =>
+            {
+                Outcome::Neutral
+            }
             Some(r) if r.status().is_server_error() => Outcome::Failure(
                 r.extensions()
                     .get::<FailureNote>()

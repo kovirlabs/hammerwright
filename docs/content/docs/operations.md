@@ -1,6 +1,6 @@
 +++
 title = "Agency operations"
-description = "Running many client sites: encrypted credentials, feature flags, the health check and structured logs with an error-reporting hook."
+description = "Running many client sites: encrypted credentials, feature flags, the health check, structured logs with an error-reporting hook, and what keeps one site from starving the others."
 weight = 30
 +++
 
@@ -106,3 +106,89 @@ engine_cli::log::add_reporter(std::sync::Arc::new(Count(Default::default())));
 
 A reporter runs on the thread that logged: keep it quick, and send to an
 outside service from a task of its own.
+
+## The slice, the reserve and the floor
+
+Three limits keep one site, or all of them, from taking the host down. They
+belong to the hosting admin (`/etc/hammerwright/host.toml`); no site can
+change them.
+
+| Limit | What it stops | Set by |
+| --- | --- | --- |
+| The sites' slice | sites using more memory, CPU or tasks than the host can spare | `hammerwright-sites.slice` |
+| The reserve | the OS and the control room being left with too little | `[reserve]`, `engine host slice --write` |
+| The storage floor | sites filling the disk | a filesystem or quota of their own, and `[reserve] storage` |
+
+[The sites' slice and the host's reserve](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) is in the
+deployment guide. `engine doctor` shows all three: the limits in force, the
+floor, the free space and the headroom (what sites may still write).
+
+### The storage floor
+
+The floor is disk space that site writes never use. Without a setting it is a
+twentieth of the filesystem, from 512 MiB to 5 GiB and at most a quarter:
+
+```toml
+[reserve]
+storage = "10G"    # a whole number with K, M or G; 64M or more
+```
+
+The engine reads it when it starts. Past the floor:
+
+- publishing, uploads, form posts, inbound mail and saved content are refused
+  with `507` and a message that says why (the API's code is `storage_full`);
+- pages are still served, people can sign in, and deleting works, so space
+  can be freed;
+- administrators get one `storage_full` alert, by the notifications they
+  chose, and the log has an `ALERT` line;
+- changes that wait are published once there is room, within a minute.
+
+### Give the sites a filesystem of their own
+
+The engine's check covers what the engine writes. It can't stop PostgreSQL, or
+a site's process that was taken over, so put a wall in the filesystem as well.
+Keep `/srv/hammerwright` (the sites) and `/srv/hammerwright-pg` (their own
+PostgreSQL servers) apart from `/var/lib/hammerwright`, in one of two ways:
+
+**A filesystem of its own** (preferred: it works on every host, with any
+filesystem). A partition or a logical volume mounted at `/srv`:
+
+```sh
+lvcreate -L 200G -n sites vg0
+mkfs.ext4 /dev/vg0/sites
+echo '/dev/vg0/sites /srv ext4 defaults,nodev,nosuid 0 2' >> /etc/fstab
+mount /srv
+```
+
+**A project quota**, when there is one large filesystem (XFS mounted with
+`prjquota`; ext4 needs the `project` and `quota` features as well). Both
+folders share one project, so one limit holds for both:
+
+```sh
+xfs_quota -x -c 'project -s -p /srv/hammerwright -p /srv/hammerwright-pg 42' /
+xfs_quota -x -c 'limit -p bhard=200g 42' /
+```
+
+`engine doctor` says which one it found (`held by`), and warns when there is
+only the engine's check.
+
+What stays outside, and can be written when the sites' part is full:
+
+- **The control room's files**: its key, lever state and waiting audit entries
+  are in `/var/lib/hammerwright/sites/<site>` (the unit's `StateDirectory=`).
+  An upgraded site moves them there from `.engine/` when it starts.
+- **Logs** go to the journal, which has limits of its own (`SystemMaxUse=` and
+  `SystemKeepFree=` in `journald.conf`).
+- **A site's `/tmp` and `/var/tmp`** are in memory, 64 MiB each, and count in
+  the slice.
+
+A PostgreSQL server shared by the sites keeps its data wherever the
+distribution put it, usually on the host's own filesystem. Move it to the
+sites' filesystem, or watch it yourself.
+
+### Check it
+
+`scripts/check-slice.sh` (root, on a machine made to be thrown away; host CI)
+lets one site take every CPU, all the slice's memory and tasks and the whole
+disk. The other site must answer every request (p95 within 500 ms, none over
+5 s), and the control room must still write its state.

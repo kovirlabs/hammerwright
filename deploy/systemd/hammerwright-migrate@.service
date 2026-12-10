@@ -21,7 +21,9 @@ Environment=ENGINE_SITE_ID=%i
 ExecStart=/usr/local/bin/engine migrate --site /srv/hammerwright/%i
 
 NoNewPrivileges=yes
-PrivateTmp=yes
+# Its own /tmp and /var/tmp, in memory (counted in the slice): PrivateTmp=
+# would put them on the host's disk, past the sites' filesystem or quota.
+TemporaryFileSystem=/tmp:mode=1777,size=64M /var/tmp:mode=1777,size=64M
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/srv/hammerwright/%i
