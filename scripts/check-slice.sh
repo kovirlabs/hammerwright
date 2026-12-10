@@ -1,0 +1,324 @@
+#!/bin/sh
+# One busy site can't starve its neighbours or the control room (D033;
+# DECISIONS.md, "The sites' slice and the host reserve" and "The storage
+# floor"). On a real systemd host, with the units as shipped: two sites,
+# each its own user, database and hammerwright-site@ unit, in
+# hammerwright-sites.slice, their folders on a filesystem of their own. Then
+# scripts/slice/load.py, as the noisy site's user and inside the slice, burns
+# every CPU, takes memory until it is killed, forks until it is refused and
+# fills the sites' filesystem, all at once. While it does:
+#
+#   - the other site answers every request: p95 and worst latency within the
+#     bounds below;
+#   - the slice's limits hold: its memory peak stays at memory.max, and every process the kernel killed for memory, on the whole machine,
+#     was one in the slice;
+#   - the control room's state (outside the sites' filesystem) is written: a
+#     lever pulled through its socket, and a synced file;
+#   - the engine refuses to publish past the storage floor, says so, and
+#     raises the operator alert; what is published stays as it was.
+#
+# Last, forks with no limit but the slice's own: the host can still start
+# processes, and the site answers once they are gone.
+#
+# Root, systemd and cgroup v2. It installs units (in /run/systemd/system),
+# two users, /etc/hammerwright, /srv/hammerwright (a loop mount) and
+# /usr/local/bin/engine, and removes them, so it only runs on a machine made
+# to be thrown away: CI, or HAMMERWRIGHT_SLICE_HOST=disposable. It refuses a
+# host that has any of these already. Never skips (D015): anything missing
+# is a failure. Build the engine first as yourself, then:
+#
+#   cargo build -q -p engine-cli --features app
+#   sudo -E env "PATH=$PATH" scripts/check-slice.sh
+#
+#   HAMMERWRIGHT_ENGINE          the engine binary (target/debug/engine)
+#   HAMMERWRIGHT_PG_URL          a PostgreSQL superuser URL (default: the
+#                                wrought-test-postgres container)
+#   HAMMERWRIGHT_SLICE_SECONDS   how long the load runs (30)
+#   HAMMERWRIGHT_SLICE_P95_MS    p95 of the neighbour's page under load (500)
+#   HAMMERWRIGHT_SLICE_WORST_MS  its slowest request (5000)
+set -eu
+cd "$(dirname "$0")/.."
+. scripts/lib.sh
+
+fail_setup() {
+  echo "check-slice: $*" >&2
+  exit 2
+}
+[ "$(id -u)" -eq 0 ] || fail_setup "run as root: sudo -E env \"PATH=\$PATH\" $0"
+[ "${CI:-}" = true ] || [ "${HAMMERWRIGHT_SLICE_HOST:-}" = disposable ] ||
+  fail_setup "installs units and fills a disk: only on a throwaway machine (HAMMERWRIGHT_SLICE_HOST=disposable)"
+for c in systemctl systemd-run useradd userdel setpriv psql mkfs.ext4 mount python3 curl; do
+  command -v "$c" >/dev/null 2>&1 || fail_setup "needs $c"
+done
+[ -d /run/systemd/system ] || fail_setup "systemd is not running this machine"
+[ -f /sys/fs/cgroup/cgroup.controllers ] || fail_setup "needs cgroup v2"
+ENGINE_SRC="${HAMMERWRIGHT_ENGINE:-$PWD/target/debug/engine}"
+[ -x "$ENGINE_SRC" ] ||
+  fail_setup "no engine at $ENGINE_SRC: run cargo build -p engine-cli --features app first (as yourself)"
+
+NOISY=slice-noisy
+QUIET=slice-quiet
+SITES="$NOISY $QUIET"
+PORT_NOISY="${HAMMERWRIGHT_SLICE_PORT_NOISY:-28471}"
+PORT_QUIET="${HAMMERWRIGHT_SLICE_PORT_QUIET:-28472}"
+SECONDS_LOAD="${HAMMERWRIGHT_SLICE_SECONDS:-30}"
+P95="${HAMMERWRIGHT_SLICE_P95_MS:-500}"
+WORST="${HAMMERWRIGHT_SLICE_WORST_MS:-5000}"
+ENGINE=/usr/local/bin/engine
+UNITS=/run/systemd/system
+SLICE=hammerwright-sites.slice
+CG="/sys/fs/cgroup/hammerwright.slice/$SLICE"
+STATE=/var/lib/hammerwright/sites
+WORK=/var/lib/hammerwright-slice
+for p in "$ENGINE" /etc/hammerwright /srv/hammerwright /var/lib/hammerwright "$WORK" \
+  /etc/systemd/system/hammerwright* "$UNITS"/hammerwright*; do
+  [ ! -e "$p" ] || fail_setup "$p exists: this host has Hammerwright, or a run left it"
+done
+for s in $SITES; do
+  id "hammerwright-$s" >/dev/null 2>&1 && fail_setup "user hammerwright-$s exists; not ours to remove"
+done
+require_free_port "$PORT_NOISY"
+require_free_port "$PORT_QUIET"
+
+[ -n "${HAMMERWRIGHT_PG_URL:-}" ] || start_postgres
+PG_SERVER="$(check_pg_server)"
+PG_ADMIN="${HAMMERWRIGHT_PG_URL:-$PG_SERVER/wrought}"
+pg() { psql "$1" -q -v ON_ERROR_STOP=1 -Atc "$2" </dev/null; }
+
+USERS=""
+DBS=""
+cleanup() {
+  systemctl stop hammerwright-load.service hammerwright-forks.service 2>/dev/null || true
+  for s in $SITES; do
+    systemctl stop "hammerwright-site@$s.socket" "hammerwright-site@$s.service" 2>/dev/null || true
+  done
+  systemctl stop "$SLICE" 2>/dev/null || true
+  rm -rf "$UNITS"/hammerwright-*
+  systemctl daemon-reload
+  systemctl reset-failed 'hammerwright-*' 2>/dev/null || true
+  if mountpoint -q /srv/hammerwright; then umount /srv/hammerwright; fi
+  rm -rf "$WORK" /etc/hammerwright /var/lib/hammerwright "$ENGINE"
+  rmdir /srv/hammerwright 2>/dev/null || true
+  for d in $DBS; do
+    pg "$PG_ADMIN" "DROP DATABASE IF EXISTS \"$d\" WITH (FORCE)" >/dev/null 2>&1 || true
+    pg "$PG_ADMIN" "DROP ROLE IF EXISTS \"${d}_app\"" >/dev/null 2>&1 || true
+    pg "$PG_ADMIN" "DROP ROLE IF EXISTS \"${d}_owner\"" >/dev/null 2>&1 || true
+  done
+  for u in $USERS; do userdel "$u" >/dev/null 2>&1 || true; done
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+FAILS=0
+ok() { echo "ok: $*"; }
+bad() {
+  echo "FAIL: $*" >&2
+  FAILS=$((FAILS + 1))
+}
+# expect <what> <command...>
+expect() {
+  what=$1
+  shift
+  if "$@"; then ok "$what"; else bad "$what"; fi
+}
+as() {
+  u="hammerwright-$1"
+  shift
+  setpriv --reuid="$u" --regid="$u" --init-groups -- "$@"
+}
+value() { awk -v k="$2" '$1 == k { print $2 }' "$1"; }
+
+# Enough memory that the load's 2000 small processes fit: were they to fill
+# it, the kernel would kill the largest process left, which is a site's engine
+# (DECISIONS.md, "The storage floor", "Not covered").
+echo "== the slice: 4 GiB and 2000 tasks of this machine for the sites"
+install -d -m 0755 "$WORK" /etc/hammerwright
+install -d -m 0700 /etc/hammerwright/sites
+install -m 0755 "$ENGINE_SRC" "$ENGINE"
+install -m 0755 scripts/slice/load.py scripts/slice/probe.py "$WORK/"
+total_mib=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024))
+pid_max=$(cat /proc/sys/kernel/pid_max)
+threads_max=$(cat /proc/sys/kernel/threads-max)
+tasks=$((pid_max < threads_max ? pid_max : threads_max))
+[ "$total_mib" -gt 5120 ] || fail_setup "needs more than 5 GiB of memory"
+cat >/etc/hammerwright/host.toml <<TOML
+[reserve]
+memory = "$((total_mib - 4096))M"
+tasks = $((tasks - 2000))
+storage = "256M"
+TOML
+cp deploy/systemd/hammerwright-site@.service deploy/systemd/hammerwright-site@.socket \
+  "deploy/systemd/$SLICE" "$UNITS/"
+systemctl daemon-reload
+# Running before its drop-in is there, as on a host being upgraded.
+systemctl start "$SLICE"
+before="$(cat "$CG/memory.max")"
+"$ENGINE" host slice --write "$UNITS"
+systemctl daemon-reload
+expect "daemon-reload applies the drop-in to the running slice ($before -> $(cat "$CG/memory.max"))" \
+  [ "$(cat "$CG/memory.max")" -le $((4097 * 1048576)) ]
+
+echo "== two sites on a filesystem of their own (1 GiB)"
+truncate -s 1G "$WORK/sites.img"
+mkfs.ext4 -q -m 0 "$WORK/sites.img"
+install -d -m 0755 /srv/hammerwright
+mount -o loop "$WORK/sites.img" /srv/hammerwright
+for s in $SITES; do
+  u="hammerwright-$s"
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$u"
+  USERS="$USERS $u"
+  db="hw_$(echo "$s" | tr - _)_$$"
+  DBS="$DBS $db"
+  "$ENGINE" migrate roles --name "$db" | psql "$PG_ADMIN" -q -v ON_ERROR_STOP=1 >/dev/null
+  pw_o="$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  pw_a="$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  pg "$PG_ADMIN" "ALTER ROLE \"${db}_owner\" PASSWORD '$pw_o'"
+  pg "$PG_ADMIN" "ALTER ROLE \"${db}_app\" PASSWORD '$pw_a'"
+  srv="${PG_SERVER#*://}"
+  srv="${srv#*@}"
+  port=$PORT_NOISY
+  [ "$s" = "$NOISY" ] || port=$PORT_QUIET
+  env="/etc/hammerwright/sites/$s.env"
+  install -m 0600 /dev/null "$env"
+  {
+    echo "ENGINE_DATABASE_URL=postgres://${db}_app:$pw_a@$srv/$db"
+    echo "ENGINE_SECRET_KEY=$(head -c 36 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    echo "ENGINE_PUBLIC_URL=http://localhost:$port"
+  } >"$env"
+  dir="/srv/hammerwright/$s"
+  cp -R examples/small-app "$dir"
+  rm -rf "$dir/public" "$dir/.engine"
+  (
+    set -a
+    . "$env"
+    ENGINE_DATABASE_OWNER_URL="postgres://${db}_owner:$pw_o@$srv/$db"
+    set +a
+    "$ENGINE" migrate --site "$dir" >/dev/null
+    "$ENGINE" content seed --site "$dir" >/dev/null
+    "$ENGINE" build --site "$dir" >/dev/null
+  )
+  chown -R "$u:$u" "$dir"
+  chmod 0750 "$dir"
+  install -d "$UNITS/hammerwright-site@$s.socket.d"
+  printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:%s\n' "$port" \
+    >"$UNITS/hammerwright-site@$s.socket.d/port.conf"
+done
+systemctl daemon-reload
+logs() { journalctl -q --no-pager -n 40 -u "hammerwright-site@$1.service" >&2; }
+for s in $SITES; do
+  port=$PORT_NOISY
+  [ "$s" = "$NOISY" ] || port=$PORT_QUIET
+  systemctl start "hammerwright-site@$s.socket"
+  curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null \
+    "http://127.0.0.1:$port/_engine/health" || { logs "$s"; fail_setup "$s did not start"; }
+  [ -d "$CG" ] && find "$CG" -name cgroup.procs -path "*hammerwright-site@$s.service*" | grep -q . ||
+    fail_setup "$s does not run in $SLICE"
+done
+expect "the control room's files are outside the sites' filesystem" test -f "$STATE/$QUIET/control.key"
+PAGE="http://127.0.0.1:$PORT_QUIET/updates/"
+(
+  set -a
+  . "/etc/hammerwright/sites/$QUIET.env"
+  set +a
+  "$ENGINE" doctor --site "/srv/hammerwright/$QUIET"
+) >"$WORK/doctor.txt"
+expect "engine doctor: the slice has the planned limits" \
+  sh -c '! sed -n "/^Sites. slice/,/^$/p" "$1" | grep WARNING >&2' _ "$WORK/doctor.txt"
+expect "engine doctor: the sites have their own filesystem" \
+  grep -q "held by  *the sites have a filesystem of their own" "$WORK/doctor.txt"
+echo "   without load: $(python3 "$WORK/probe.py" "$PAGE" 3 "$P95" "$WORST")"
+
+echo "== the noisy site takes all it can for $SECONDS_LOAD s"
+kills_host="$(value /proc/vmstat oom_kill)"
+kills_slice="$(value "$CG/memory.events" oom_kill)"
+page_before="$(curl -fsS "$PAGE" | sha256sum)"
+# One unit may take half the slice's tasks: systemd gives every service a
+# limit of its own (DefaultTasksMax=); the last step has none.
+systemd-run -q --collect --unit=hammerwright-load --slice="$SLICE" \
+  --uid="hammerwright-$NOISY" --gid="hammerwright-$NOISY" \
+  -p OOMPolicy=continue -p TasksMax=1000 -p StandardOutput="file:$WORK/load.log" \
+  python3 "$WORK/load.py" all "/srv/hammerwright/$NOISY"
+sleep 2
+probe_status=0
+python3 "$WORK/probe.py" "$PAGE" "$SECONDS_LOAD" "$P95" "$WORST" >"$WORK/probe.txt" 2>&1 &
+probe=$!
+# The sites' filesystem fills up.
+i=0
+until grep -q "^disk: refused" "$WORK/load.log"; do
+  i=$((i + 1))
+  [ "$i" -le "$SECONDS_LOAD" ] || break
+  sleep 1
+done
+free="$(df --output=avail -k /srv/hammerwright | tail -n 1)"
+expect "the sites' filesystem is full ($free KiB left)" [ "$free" -lt 65536 ]
+expect "the control room's state takes a synced 1 MiB" \
+  as "$QUIET" timeout 10 dd if=/dev/zero of="$STATE/$QUIET/probe" bs=1M count=1 conv=fsync status=none
+expect "a lever is pulled through the control socket" \
+  as "$QUIET" timeout 10 "$ENGINE" control block 203.0.113.0/24 --site "/srv/hammerwright/$QUIET"
+expect "and its state is on the host's disk" \
+  grep -q "203.0.113.0/24" "$STATE/$QUIET/control.json"
+wait "$probe" || probe_status=$?
+echo "   under load: $(cat "$WORK/probe.txt")"
+expect "the neighbour answered every request (p95 <= $P95 ms, worst <= $WORST ms)" \
+  [ "$probe_status" -eq 0 ]
+expect "its page is the one published before" \
+  [ "$(curl -fsS "$PAGE" | sha256sum)" = "$page_before" ]
+expect "the load ran to the end" systemctl is-active -q hammerwright-load.service
+for what in memory forks disk; do
+  expect "the load's $what was refused or killed" grep -q "^$what:" "$WORK/load.log"
+done
+systemctl stop hammerwright-load.service
+
+echo "== the filesystem is still full"
+(
+  set -a
+  . "/etc/hammerwright/sites/$QUIET.env"
+  set +a
+  as "$QUIET" "$ENGINE" build --site "/srv/hammerwright/$QUIET" --output "/srv/hammerwright/$QUIET/again"
+) >"$WORK/build.txt" 2>&1 && bad "a site published past the storage floor"
+expect "publishing is refused at the storage floor" grep -q "storage floor reached" "$WORK/build.txt"
+db_quiet="${DBS##* }"
+expect "operators have the storage alert" \
+  [ "$(pg "${PG_ADMIN%/*}/$db_quiet" "SELECT count(*) FROM engine_alerts WHERE kind = 'storage_full'")" -ge 1 ]
+
+echo "== forks with no limit but the slice's"
+systemd-run -q --collect --unit=hammerwright-forks --slice="$SLICE" \
+  --uid="hammerwright-$NOISY" --gid="hammerwright-$NOISY" \
+  -p OOMPolicy=continue -p TasksMax=infinity -p StandardOutput="file:$WORK/forks.log" \
+  python3 "$WORK/load.py" forks
+i=0
+until grep -q "^forks: refused" "$WORK/forks.log" || [ "$i" -ge 30 ]; do
+  i=$((i + 1))
+  sleep 1
+done
+now="$(cat "$CG/pids.current")"
+max="$(cat "$CG/pids.max")"
+expect "the slice refused them at its limit ($now of $max tasks)" \
+  [ "$now" -le "$max" -a "$now" -ge $((max - 100)) ]
+expect "the host still starts processes and writes the state" \
+  as "$QUIET" timeout 10 dd if=/dev/zero of="$STATE/$QUIET/probe" bs=1M count=1 conv=fsync status=none
+systemctl stop hammerwright-forks.service
+expect "the neighbour answers afterwards" curl -fsS --max-time 10 -o /dev/null "$PAGE"
+
+echo "== the slice's limits held"
+peak="$(cat "$CG/memory.peak")"
+limit="$(cat "$CG/memory.max")"
+# The kernel lets a few pages it can't refuse go over: 1%.
+expect "memory: $((peak / 1048576)) of $((limit / 1048576)) MiB at most" \
+  [ "$peak" -le $((limit + limit / 100)) ]
+kills_host=$(($(value /proc/vmstat oom_kill) - kills_host))
+kills_slice=$(($(value "$CG/memory.events" oom_kill) - kills_slice))
+expect "the kernel killed for memory inside the slice ($kills_slice)" [ "$kills_slice" -gt 0 ]
+expect "and nowhere else ($kills_host on the whole machine)" [ "$kills_host" -eq "$kills_slice" ]
+for s in $SITES; do
+  expect "$s was never restarted" \
+    [ "$(systemctl show -P NRestarts "hammerwright-site@$s.service")" = 0 ]
+done
+
+if [ "$FAILS" -ne 0 ]; then
+  logs "$QUIET"
+  tail -n 20 "$WORK/load.log" "$WORK/build.txt" "$WORK/doctor.txt" >&2
+  echo "check-slice: $FAILS check(s) failed" >&2
+  exit 1
+fi
+echo "check-slice: one site took all it could; its neighbour and the control room carried on"
