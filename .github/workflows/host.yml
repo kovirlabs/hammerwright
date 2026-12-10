@@ -321,9 +321,9 @@ jobs:
   # One site can't starve its neighbours or the control room (D033): the
   # shipped units on the runner's own systemd, two sites in
   # hammerwright-sites.slice on a filesystem of their own, and a load that
-  # takes every CPU, all the slice's memory and tasks, and the whole disk.
-  # The other site must keep answering within the bounds, only the slice may
-  # see the OOM killer, and the control room's state must be written. Root
+  # takes every CPU, the memory a site's ceiling allows (D042), all the
+  # tasks and the whole disk. The other site must keep answering within the
+  # bounds, only the noisy one may see the OOM killer, and the control room's state must be written. Root
   # only, and only on a throwaway machine (scripts/check-slice.sh;
   # DECISIONS.md, "The storage floor").
   slice:

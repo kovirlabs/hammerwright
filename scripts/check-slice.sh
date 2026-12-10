@@ -4,14 +4,18 @@
 # floor"). On a real systemd host, with the units as shipped: two sites,
 # each its own user, database and hammerwright-site@ unit, in
 # hammerwright-sites.slice, their folders on a filesystem of their own. Then
-# scripts/slice/load.py, as the noisy site's user and inside the slice, burns
+# scripts/slice/load.py, as the noisy site's user, inside the slice and under
+# the memory ceiling `engine host slice` gives a site's units (D042), burns
 # every CPU, takes memory until it is killed, forks until it is refused and
 # fills the sites' filesystem, all at once. While it does:
 #
 #   - the other site answers every request: p95 and worst latency within the
 #     bounds below;
-#   - the slice's limits hold: its memory peak stays at memory.max, and every process the kernel killed for memory, on the whole machine,
-#     was one in the slice;
+#   - the slice's limits hold: its memory peak stays at memory.max, and every
+#     process the kernel killed for memory, on the whole machine, was one in
+#     the slice;
+#   - and so does the noisy site's ceiling: the kernel killed in its unit, and
+#     nothing in the neighbour's, whose engine is the same process as before;
 #   - the control room's state (outside the sites' filesystem) is written: a
 #     lever pulled through its socket, and a synced file;
 #   - the engine refuses to publish past the storage floor, says so, and
@@ -132,9 +136,8 @@ as() {
 }
 value() { awk -v k="$2" '$1 == k { print $2 }' "$1"; }
 
-# Enough memory that the load's 2000 small processes fit: were they to fill
-# it, the kernel would kill the largest process left, which is a site's engine
-# (DECISIONS.md, "The storage floor", "Not covered").
+# Enough memory that the load's 2000 small processes fit under one site's
+# ceiling, so that forks are refused at the task limit and not killed.
 echo "== the slice: 4 GiB and 2000 tasks of this machine for the sites"
 install -d -m 0755 "$WORK" /etc/hammerwright
 install -d -m 0700 /etc/hammerwright/sites
@@ -164,6 +167,15 @@ expect "daemon-reload applies the drop-in to the running slice ($before -> $(cat
   [ "$(cat "$CG/memory.max")" -le $((4097 * 1048576)) ]
 swap_max="$(cat "$CG/memory.swap.max" 2>/dev/null || echo missing)"
 expect "the sites get none of the host's swap (memory.swap.max $swap_max)" [ "$swap_max" = 0 ]
+# One site's ceiling, as the engine computed it for this machine: the load
+# gets the same properties, whatever they are.
+CEILING_CONF="$UNITS/hammerwright-site@.service.d/50-ceiling.conf"
+CEILING="$(sed -n 's/^\(Memory[A-Za-z]*=[0-9A-Z]*\)$/-p \1/p' "$CEILING_CONF" | tr '\n' ' ')"
+ceiling_mib="$(sed -n 's/^MemoryMax=\([0-9]*\)M$/\1/p' "$CEILING_CONF")"
+[ -n "$ceiling_mib" ] || fail_setup "no MemoryMax= in $CEILING_CONF"
+ceiling=$((ceiling_mib * 1048576))
+expect "one site's ceiling is below the slice's limit ($ceiling_mib MiB)" \
+  [ "$ceiling" -lt "$(cat "$CG/memory.max")" ]
 
 echo "== two sites on a filesystem of their own (1 GiB)"
 truncate -s 1G "$WORK/sites.img"
@@ -220,7 +232,15 @@ for s in $SITES; do
     "http://127.0.0.1:$port/_engine/health" || { logs "$s"; fail_setup "$s did not start"; }
   [ -d "$CG" ] && find "$CG" -name cgroup.procs -path "*hammerwright-site@$s.service*" | grep -q . ||
     fail_setup "$s does not run in $SLICE"
+  unit="$CG/hammerwright-site@$s.service"
+  now="$(cat "$unit/memory.max") $(cat "$unit/memory.swap.max" 2>/dev/null || echo missing)"
+  expect "$s has the ceiling and no swap ($now)" [ "$now" = "$ceiling 0" ]
+  expect "$s is killed as a whole, never in part" [ "$(cat "$unit/memory.oom.group")" = 1 ]
 done
+# A new one for every start of the unit, whoever started it.
+invocation() { systemctl show -P InvocationID "hammerwright-site@$1.service"; }
+started_noisy="$(invocation "$NOISY")"
+started_quiet="$(invocation "$QUIET")"
 expect "the control room's files are outside the sites' filesystem" test -f "$STATE/$QUIET/control.key"
 PAGE="http://127.0.0.1:$PORT_QUIET/updates/"
 (
@@ -231,6 +251,10 @@ PAGE="http://127.0.0.1:$PORT_QUIET/updates/"
 ) >"$WORK/doctor.txt"
 expect "engine doctor: the slice has the planned limits" \
   sh -c '! sed -n "/^Sites. slice/,/^$/p" "$1" | grep WARNING >&2' _ "$WORK/doctor.txt"
+for s in $SITES; do
+  expect "engine doctor: shows the ceiling of $s" \
+    grep -q "one site  *hammerwright-site@$s.service: at most $ceiling_mib MiB\$" "$WORK/doctor.txt"
+done
 expect "engine doctor: the sites have their own filesystem" \
   grep -q "held by  *the sites have a filesystem of their own" "$WORK/doctor.txt"
 echo "   without load: $(python3 "$WORK/probe.py" "$PAGE" 3 "$P95" "$WORST")"
@@ -240,8 +264,11 @@ kills_host="$(value /proc/vmstat oom_kill)"
 kills_slice="$(value "$CG/memory.events" oom_kill)"
 page_before="$(curl -fsS "$PAGE" | sha256sum)"
 # One unit may take half the slice's tasks: systemd gives every service a
-# limit of its own (DefaultTasksMax=); the last step has none.
-systemd-run -q --collect --unit=hammerwright-load --slice="$SLICE" \
+# limit of its own (DefaultTasksMax=); the last step has none. The load has a
+# site's memory ceiling, but not its OOMPolicy=kill: that would end it at the
+# first kill, and it has to go on.
+# shellcheck disable=SC2086 # several arguments
+systemd-run -q --collect --unit=hammerwright-load --slice="$SLICE" $CEILING \
   --uid="hammerwright-$NOISY" --gid="hammerwright-$NOISY" \
   -p OOMPolicy=continue -p TasksMax=1000 -p StandardOutput="file:$WORK/load.log" \
   python3 "$WORK/load.py" all "/srv/hammerwright/$NOISY"
@@ -274,6 +301,19 @@ expect "the load ran to the end" systemctl is-active -q hammerwright-load.servic
 for what in memory forks disk; do
   expect "the load's $what was refused or killed" grep -q "^$what:" "$WORK/load.log"
 done
+# Read while the unit is there: its cgroup goes with it.
+LOAD="$CG/hammerwright-load.service"
+load_max="$(cat "$LOAD/memory.max" 2>/dev/null || echo missing)"
+load_kills="$(value "$LOAD/memory.events" oom_kill 2>/dev/null || true)"
+load_peak="$(cat "$LOAD/memory.peak" 2>/dev/null || echo "$((ceiling * 2))")"
+# For reading a failure; no check depends on these two lines.
+echo "   the load's own memory.events: $(tr '\n' ' ' 2>/dev/null <"$LOAD/memory.events" || true)"
+echo "   the slice's own memory.events.local: $(tr '\n' ' ' <"$CG/memory.events.local" || true)"
+expect "the load had a site's ceiling ($load_max)" [ "$load_max" = "$ceiling" ]
+expect "it was stopped there: $((load_peak / 1048576)) of $ceiling_mib MiB at most" \
+  [ "$load_peak" -le $((ceiling + ceiling / 100)) ]
+expect "the kernel killed for memory inside the noisy site's unit (${load_kills:-0})" \
+  [ "${load_kills:-0}" -gt 0 ]
 systemctl stop hammerwright-load.service
 
 echo "== the filesystem is still full"
@@ -289,7 +329,8 @@ expect "operators have the storage alert" \
   [ "$(pg "${PG_ADMIN%/*}/$db_quiet" "SELECT count(*) FROM engine_alerts WHERE kind = 'storage_full'")" -ge 1 ]
 
 echo "== forks with no limit but the slice's"
-systemd-run -q --collect --unit=hammerwright-forks --slice="$SLICE" \
+# shellcheck disable=SC2086 # several arguments
+systemd-run -q --collect --unit=hammerwright-forks --slice="$SLICE" $CEILING \
   --uid="hammerwright-$NOISY" --gid="hammerwright-$NOISY" \
   -p OOMPolicy=continue -p TasksMax=infinity -p StandardOutput="file:$WORK/forks.log" \
   python3 "$WORK/load.py" forks
@@ -323,6 +364,12 @@ expect "and nowhere else ($kills_host on the whole machine)" [ "$kills_host" -eq
 for s in $SITES; do
   expect "$s was never restarted" \
     [ "$(systemctl show -P NRestarts "hammerwright-site@$s.service")" = 0 ]
+  started=$started_noisy
+  [ "$s" = "$NOISY" ] || started=$started_quiet
+  expect "$s has run since before the load" [ "$(invocation "$s")" = "$started" ]
+  kills="$(value "$CG/hammerwright-site@$s.service/memory.events" oom_kill || true)"
+  expect "the kernel killed nothing in the unit of $s's engine (${kills:-unknown})" \
+    [ "${kills:-unknown}" = 0 ]
 done
 
 if [ "$FAILS" -ne 0 ]; then
