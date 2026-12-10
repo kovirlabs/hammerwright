@@ -301,3 +301,81 @@ async fn signed_mail_verifies_as_received_and_a_broken_key_holds_it() {
     }
     t.cleanup().await;
 }
+
+/// Line breaks and control characters in an address are refused before
+/// anything is queued; in a display name they stay inside the `To` field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn line_breaks_in_addresses_and_names_add_no_header() {
+    let Some(t) = TestDb::create("line_breaks_in_addresses").await else {
+        return;
+    };
+    migrate::apply(
+        &t.db,
+        &[engine_jobs::migrations(), engine_mail::migrations()].concat(),
+    )
+    .await
+    .unwrap();
+    let mailer = Mailer::new(
+        Jobs::new(t.db.clone()),
+        MailConfig::default(),
+        &std::env::temp_dir(),
+        "S",
+        "https://s.example",
+    )
+    .unwrap();
+    let capture = engine_mail::Capture::new();
+    mailer.capture_into(capture.clone());
+    for brk in ["\r\n", "\n", "\r", "\u{b}", "\0"] {
+        for to in [
+            format!("a@example.test{brk}X"),
+            format!("a{brk}X@example.test"),
+            format!("\"a{brk}X\"@example.test"),
+            format!("\"a\\{brk}X\"@example.test"),
+            format!("a@[192.0.2.1{brk}X]"),
+            format!("a@ex{brk}ample.test"),
+        ] {
+            assert!(
+                mailer
+                    .render(&to, "", "welcome", serde_json::json!({}))
+                    .is_err(),
+                "{to:?} was accepted"
+            );
+        }
+    }
+    let names = [
+        "Ada\r\nX-Added: 1\nX-Added: 2\rX-Added: 3",
+        "Ada\u{b}X-Added: 4\u{c}X-Added: 5",
+    ];
+    for name in names {
+        mailer
+            .send("a@example.test", name, "welcome", serde_json::json!({}))
+            .await
+            .unwrap();
+    }
+    let mut h = Handlers::new();
+    mailer.register(&mut h);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let w = tokio::spawn(engine_jobs::run(t.db.clone(), h, options(), async {
+        let _ = rx.await;
+    }));
+    let start = std::time::Instant::now();
+    while capture.list().len() < names.len() && start.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = tx.send(());
+    w.await.unwrap().unwrap();
+    let got = capture.list();
+    assert_eq!(got.len(), names.len());
+    for m in &got {
+        let headers = &m.headers;
+        assert!(headers.iter().any(|(k, _)| k == "To"), "{headers:?}");
+        for (k, v) in headers {
+            assert!(!k.eq_ignore_ascii_case("X-Added"), "{headers:?}");
+            assert!(
+                !v.contains(|c: char| c.is_control() && c != '\t'),
+                "{k}: {v:?}"
+            );
+        }
+    }
+    t.cleanup().await;
+}
