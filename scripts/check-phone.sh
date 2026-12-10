@@ -1,12 +1,16 @@
 #!/bin/sh
-# Phone-first check of the control room (D005): the cms-site example with
-# a throwaway database, an administrator signed in, and every admin page
-# at 360 and 390 CSS px, left to right and right to left, screenshotted
-# (target/phone-work/shots/) and checked for tap targets under 44 px,
-# sideways scrolling, and pages over 100 KB compressed or 30 KB of
-# JavaScript (reported, not failed). Uses check-a11y.sh's Playwright
-# (HAMMERWRIGHT_A11Y_TOOLS; run `HAMMERWRIGHT_A11Y_INSTALL_ONLY=1
-# scripts/check-a11y.sh` once to install it).
+# Phone-first release gate (D005, D034): the cms-site example with a
+# throwaway database, every admin page at 360 and 390 CSS px, in English
+# and in Arabic (right to left), as an administrator, as an editor and
+# signed out. Fails on a tap target under 44 px, sideways scrolling, a
+# page over its size budget (100 KB transferred, 30 KB of JavaScript on a
+# first visit) and a key page over its time limit on slow 3G with a slow
+# CPU. Limits and details: scripts/a11y/phone-check.mjs. Screenshots and
+# report.json: target/phone-work/shots/.
+# Uses check-a11y.sh's Playwright (HAMMERWRIGHT_A11Y_TOOLS; run
+# `HAMMERWRIGHT_A11Y_INSTALL_ONLY=1 scripts/check-a11y.sh` once to install
+# it). HAMMERWRIGHT_PHONE_MAX: pages crawled per account (60);
+# HAMMERWRIGHT_PHONE_SLOW_RUNS: slow loads per key page (3, the median counts).
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -49,9 +53,12 @@ done
 # needs a host name: the server's public address is localhost.
 ENGINE_PUBLIC_URL="http://localhost:$PORT"
 export ENGINE_PUBLIC_URL
-SETUP=$("$E" user create --site "$site" --email phone@example.org --name "Phone Check" |
-  sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1)
+setup_path() { sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1; }
+SETUP=$("$E" user create --site "$site" --email phone@example.org --name "Phone Check" | setup_path)
 [ -n "$SETUP" ] || { echo "check-phone: no setup link for the administrator" >&2; exit 1; }
+# Administrators have no content rights (R14): an editor opens those pages.
+ESETUP=$("$E" user create --site "$site" --email phone-editor@example.org --name "Phone Editor" --role editor | setup_path)
+[ -n "$ESETUP" ] || { echo "check-phone: no setup link for the editor" >&2; exit 1; }
 # Dead jobs, so the jobs screen has rows for select mode and the
 # everything-matching confirmation page has kinds to list.
 JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
@@ -69,9 +76,15 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
   [ "$i" -le 100 ] || { tail -n 20 "$site/serve.log"; exit 1; }
   sleep 0.2
 done
-printf '/admin/\n/admin/jobs/?status=all&select=1\n/admin/users/new/\n/account/login/\n' > "$site/paths.txt"
+echo /account/login/ > "$WORK/public-paths.txt"
 # The confirmation page "Delete all but running" shows first (it changes nothing).
-echo '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/paths.txt"
+printf '%s\n' /admin/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
+  '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' > "$WORK/admin-paths.txt"
+# Article 1 has blocks: the edit form, and the visual editor with one open.
+printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ \
+  '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
-  --login phone@example.org --setup-link "http://localhost:$PORT$SETUP" --paths "$site/paths.txt" \
-  --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}"
+  --public-paths "$WORK/public-paths.txt" \
+  --admin phone@example.org --admin-link "http://localhost:$PORT$SETUP" --admin-paths "$WORK/admin-paths.txt" \
+  --editor phone-editor@example.org --editor-link "http://localhost:$PORT$ESETUP" --editor-paths "$WORK/editor-paths.txt" \
+  --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}" --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"

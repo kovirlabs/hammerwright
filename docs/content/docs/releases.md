@@ -58,6 +58,21 @@ order, owners and times), `SHA256SUMS`, and a signature for each file, then
 verifies them against `release/allowed_signers`. The private key exists only
 as the CI secret `RELEASE_SIGNING_KEY`.
 
+Before the tag:
+
+1. The `ci` and `host` workflows are green on the commit to be tagged.
+   `host` includes the phone gate (`scripts/check-phone.sh`): tap targets,
+   sideways scrolling, page sizes, slow 3G and right-to-left, with
+   screenshots in its `phone-check` artifact.
+2. Spot check by hand on one cheap real Android phone, over HTTPS and the
+   phone's own mobile connection: sign in with a passkey, open the
+   dashboard, find an item in a content list, change and save it, retry a
+   job, then switch the language to Arabic and look at the same pages. Type
+   into a form with the on-screen keyboard open. Write the phone, its
+   Android and browser versions and anything wrong in the release's notes
+   for maintainers. CI does not run this step; it shows what an emulated
+   phone can't (the real keyboard, touch, the passkey prompt).
+
 What protects the key and the artefacts:
 
 - The workflow runs only on a pushed `v*` tag (no manual runs), and the

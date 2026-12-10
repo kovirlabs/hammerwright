@@ -118,4 +118,4 @@ every run.
 Two-factor sign-in (`login` refuses an account that has it), file uploads
 (forms with a file field are posted without the file), and JavaScript:
 the client reads HTML; the browser checks (`scripts/check-a11y.sh`,
-`scripts/check-realtime.sh`) cover pages in a real browser.
+`scripts/check-phone.sh`, `scripts/check-realtime.sh`) cover pages in a real browser.

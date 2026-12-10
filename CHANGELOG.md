@@ -59,6 +59,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   selector without a key is warned about at start-up and by `engine
   doctor`.
 
+### Changed
+- **The engine's own pages are lighter:** `/_engine/ui/` files (styles,
+  scripts, the visual editor) are sent Brotli- or gzip-compressed. A first
+  visit to an admin page takes about 50 KB instead of 160 KB.
+- **The phone check is a release gate** (D005, D034): `scripts/check-phone.sh`
+  runs in host CI and also fails on page size, on slow 3G load times and on
+  the Arabic pages. Short checkbox labels, list checkboxes, short links and
+  the editor's toolbar buttons are now at least 44 px wide.
+
 ### Security
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.

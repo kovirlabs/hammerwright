@@ -65,6 +65,7 @@ scripts/test-postgres.sh        # every crate and feature on PostgreSQL, with Ma
 scripts/check-queries.sh        # every statement prepares on PostgreSQL
 scripts/check-features.sh       # every allowed feature combination compiles
 scripts/check-a11y.sh           # TagCheck and axe-core over the built pages (Node.js)
+scripts/check-phone.sh          # every admin page on a phone: tap targets, page size, slow 3G, Arabic (after check-a11y)
 scripts/check-editor.sh         # the visual editor in headless Chromium (after check-a11y)
 scripts/check-caching.sh        # one refresh shows an edit; 304s and cached assets (Chromium; Caddy in Docker)
 scripts/check-front-door.sh     # TLS versions and suites, HTTP/3, HSTS and headers of Caddyfile.tls (Docker)
