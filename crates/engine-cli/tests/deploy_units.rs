@@ -128,3 +128,41 @@ fn the_slice_is_limited_even_before_its_drop_in() {
     // Or the memory limit only moves the load to the host's swap.
     assert!(l.contains(&"MemorySwapMax=0"));
 }
+
+/// Below the slice's limit even before `engine host slice --write`, so a
+/// runaway site is killed inside its own unit (D042).
+#[test]
+fn every_site_unit_has_a_memory_ceiling_below_the_slice() {
+    let percent = |text: &str| -> u64 {
+        lines(text)
+            .iter()
+            .find_map(|l| l.strip_prefix("MemoryMax=")?.strip_suffix('%'))
+            .expect("MemoryMax= in percent")
+            .parse()
+            .unwrap()
+    };
+    let slice = percent(&unit("hammerwright-sites.slice"));
+    for name in engine_core::host::SITE_UNITS {
+        let text = unit(&format!("{name}.service"));
+        // Percent of the machine, as the slice's: three quarters of it.
+        assert_eq!(percent(&text) * 100, slice * 75, "{name}");
+        assert!(lines(&text).contains(&"MemorySwapMax=0"), "{name}");
+    }
+    // Killed as a whole; PostgreSQL recovers from a killed backend itself.
+    for (name, policy) in [
+        ("hammerwright-site@.service", "OOMPolicy=kill"),
+        ("hammerwright-migrate@.service", "OOMPolicy=kill"),
+        ("hammerwright-pg@.service", "OOMPolicy=continue"),
+    ] {
+        assert!(lines(&unit(name)).contains(&policy), "{name}");
+    }
+    // No named shared memory left behind by a site's own user. Not for the
+    // databases: they all run as `postgres`.
+    for name in [
+        "hammerwright-site@.service",
+        "hammerwright-migrate@.service",
+    ] {
+        assert!(lines(&unit(name)).contains(&"RemoveIPC=yes"), "{name}");
+    }
+    assert!(!unit("hammerwright-pg@.service").contains("RemoveIPC"));
+}

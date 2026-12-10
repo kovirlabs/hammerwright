@@ -126,8 +126,9 @@ worker and blocking threads, database connections (also the renders at
 once), job workers, image variants at once, the caches in MiB and the
 allocator's arenas. Each line gives the value, the formula, and, when the
 site's configuration set it, which key did. See [limits](/docs/site-config/#limits).
-It also compares the limits of the sites' slice with the planned ones and
-warns about any site unit outside it.
+It also compares the limits of the sites' slice, and the memory ceiling of
+each running site unit, with the planned ones, and warns about any site unit
+outside the slice or without a ceiling.
 
 ## engine host slice
 
@@ -135,11 +136,13 @@ warns about any site unit outside it.
 engine host slice [--write [FOLDER]]
 ```
 
-For the host's admin: prints the systemd drop-in with the most memory, CPU
-and tasks all sites of this machine may use together, which is the machine
-minus the host's reserve, and no swap. `--write` puts it in `/etc/systemd/system` (or
-FOLDER) instead. See
-[the sites' slice](/docs/deployment/#the-sites-slice-and-the-host-s-reserve).
+For the host's admin: prints the systemd drop-ins that limit the sites. The
+slice's has the most memory, CPU and tasks all sites of this machine may use
+together, which is the machine minus the host's reserve, and no swap. Each
+site unit's has the most memory one site may use. `--write` puts them in
+`/etc/systemd/system` (or FOLDER) instead. See
+[the sites' slice](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) and
+[one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).
 
 ## engine check
 

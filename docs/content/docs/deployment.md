@@ -423,7 +423,7 @@ once per host:
 ```sh
 cp deploy/systemd/hammerwright-sites.slice /etc/systemd/system/
 engine host slice            # look at the numbers
-engine host slice --write    # write them as the slice's drop-in
+engine host slice --write    # write them as drop-ins for the slice and the site units
 systemctl daemon-reload
 engine doctor                # the limits in force, and any unit outside
 ```
@@ -446,6 +446,7 @@ No default takes more than half the machine. `[reserve]` in
 memory = "2G"    # a whole number with K, M or G
 cpu = 0.5        # CPUs
 tasks = 4096
+site_memory_percent = 75    # one site's ceiling, below
 ```
 
 Run `engine host slice --write` and `systemctl daemon-reload` again after
@@ -465,8 +466,31 @@ refused, and so is one that leaves the sites nothing to run in.
   stops a process there instead of slowing it down. The host's own services
   still use swap. If `engine doctor` warns about swap, run
   `engine host slice --write` and `systemctl daemon-reload`.
-- The limits are for the sites together. Inside the slice, CPU is shared
-  evenly between busy units; there is no per-site memory limit.
+- **CPU has no limit per site:** inside the slice it is shared evenly between
+  busy units.
+
+#### One site's memory ceiling
+
+Each site unit may use at most 75% of the memory all sites have together. A
+site that runs away reaches that limit before the slice's, so the kernel kills
+only inside it and its neighbours keep running. `engine host slice --write`
+computes the ceiling and writes it for every site at once
+(`50-ceiling.conf`); there is nothing to set per site. It is a safety net, not
+a quota: a site may use all of it when the memory is free.
+
+`[reserve] site_memory_percent` changes the share, from 10 to 95. A lower
+value leaves more for the other sites when one runs away. A share that gives a
+site less than 64 MiB is refused.
+
+- **At the ceiling** the kernel kills the site's engine with everything it
+  started, and systemd starts it again. The journal says `oom-kill`. A site's
+  own PostgreSQL loses only the query's connection process and recovers by
+  itself.
+- **`engine doctor`** lists the ceiling of each running site unit and warns
+  about one that has none.
+- **Not covered:** several sites that run away at the same time can still fill
+  the slice together, and so can one site's engine and its own PostgreSQL. The
+  kernel then chooses among all sites.
 
 ### Set up a site
 

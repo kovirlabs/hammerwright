@@ -23,6 +23,11 @@ passwords = "allow"
 # memory = "1G"
 # cpu = 0.5
 # tasks = 4096
+# The most memory one site may use, in percent of what all sites have
+# together (10 to 95; the default is 75). A runaway site then reaches its own
+# limit first, and the kernel kills only inside it. The same for every site:
+# a safety net, not a quota. Also written by `engine host slice --write`.
+# site_memory_percent = 75
 # Disk space site writes can't use (publishing, uploads, form posts, saved
 # content are refused past it; pages are still served). Left out: a twentieth
 # of the filesystem the sites are on (512M to 5G, at most a quarter). Read

@@ -9,7 +9,8 @@
 #
 # The second line sizes the limits for this machine in a drop-in
 # (hammerwright-sites.slice.d/50-reserve.conf), from [reserve] in
-# /etc/hammerwright/host.toml or from defaults. Run it again after changing
+# /etc/hammerwright/host.toml or from defaults, and gives each site unit a
+# memory ceiling below them (<unit>.d/50-ceiling.conf). Run it again after changing
 # [reserve] or the hardware. `engine doctor` shows the limits in force.
 [Unit]
 Description=All Hammerwright sites of this host

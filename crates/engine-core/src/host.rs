@@ -28,6 +28,7 @@
 //! cpu = 0.5                         # the default computed from the machine
 //! tasks = 4096
 //! storage = "10G"                   # disk space site writes can't use
+//! site_memory_percent = 75          # one site's share of the sites' memory
 //! ```
 //!
 //! `ENGINE_IDLE_EXIT_SECONDS` in the environment wins over the file. A
@@ -254,6 +255,21 @@ fn live_keeps_awake_from(text: &str, site: Option<&str>) -> Result<bool> {
 /// (DECISIONS.md, "The sites' slice and the host reserve", D033).
 pub const SITES_SLICE: &str = "hammerwright-sites.slice";
 
+/// The site units, as template names (`deploy/systemd`): all of them run in
+/// [`SITES_SLICE`], each under the memory ceiling of one site.
+pub const SITE_UNITS: &[&str] = &[
+    "hammerwright-site@",
+    "hammerwright-migrate@",
+    "hammerwright-wake@",
+    "hammerwright-pg@",
+];
+
+/// One site's memory ceiling, in percent of the sites' slice, when
+/// `[reserve] site_memory_percent` says nothing (D042).
+const DEFAULT_SITE_PERCENT: i64 = 75;
+/// The smallest ceiling accepted: below it an engine may not start.
+const MIN_CEILING: u64 = 64 * MIB;
+
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -308,6 +324,8 @@ struct ReserveConfig {
     tasks: Option<u64>,
     /// The storage floor ([`storage_floor`]), a size like `memory`.
     storage: Option<String>,
+    /// One site's memory ceiling, in percent of the sites' part.
+    site_memory_percent: Option<i64>,
 }
 
 /// How a host is divided between its reserve and its sites.
@@ -317,6 +335,10 @@ pub struct SlicePlan {
     pub reserve: Share,
     /// The slice's hard limits: `host` minus `reserve`.
     pub sites: Share,
+    /// The most memory one unit of a site may use, in bytes: below
+    /// `sites.memory`, so a runaway site is stopped at its own limit, where
+    /// the kernel can only kill inside it (D042). A safety net, not a quota.
+    pub site_memory: u64,
 }
 
 /// The reserve of a machine of this size, when `[reserve]` says nothing:
@@ -448,6 +470,29 @@ fn size(key: &str, s: &str) -> Result<u64> {
         })
 }
 
+/// `percent` of the sites' memory, in whole MiB. Refuses a share that is no
+/// ceiling (the slice's own limit would come first, for every site at once)
+/// and one too small to run a site in.
+fn site_ceiling(sites_memory: u64, percent: i64) -> Result<u64> {
+    if !(10..=95).contains(&percent) {
+        anyhow::bail!(
+            "[reserve] site_memory_percent = {percent}: expected 10 to 95 (percent of the \
+             sites' memory that one site may use)"
+        );
+    }
+    let ceiling = sites_memory / MIB * percent as u64 / 100 * MIB;
+    if ceiling < MIN_CEILING {
+        anyhow::bail!(
+            "[reserve] site_memory_percent = {percent}: {percent}% of the sites' {} MiB leaves \
+             one site {} MiB, less than the {} MiB it needs",
+            sites_memory / MIB,
+            ceiling / MIB,
+            MIN_CEILING / MIB
+        );
+    }
+    Ok(ceiling)
+}
+
 fn slice_plan_from(text: &str, host: Share) -> Result<SlicePlan> {
     let set = toml::from_str::<HostFile>(text)?.reserve;
     let mut reserve = default_reserve(host);
@@ -461,10 +506,15 @@ fn slice_plan_from(text: &str, host: Share) -> Result<SlicePlan> {
     if let Some(t) = set.tasks {
         reserve.tasks = t;
     }
+    let sites = sites_share(host, reserve)?;
     Ok(SlicePlan {
         host,
         reserve,
-        sites: sites_share(host, reserve)?,
+        sites,
+        site_memory: site_ceiling(
+            sites.memory,
+            set.site_memory_percent.unwrap_or(DEFAULT_SITE_PERCENT),
+        )?,
     })
 }
 
@@ -500,6 +550,36 @@ impl SlicePlan {
             self.sites.cpu_percent,
             self.sites.tasks
         )
+    }
+
+    /// The drop-in for each of [`SITE_UNITS`]: one site's memory ceiling.
+    /// The same for every site; there is nothing to tune per site.
+    pub fn unit_drop_in(&self) -> String {
+        format!(
+            "# Written by `engine host slice`; a change made here is lost at its next run.\n\
+             # Change [reserve] site_memory_percent in the host file\n\
+             # (/etc/hammerwright/host.toml) instead.\n\
+             #   one site at most {} MiB of the sites' {} MiB\n\
+             [Service]\n\
+             MemoryMax={}M\n\
+             MemorySwapMax=0\n",
+            self.site_memory / MIB,
+            self.sites.memory / MIB,
+            self.site_memory / MIB
+        )
+    }
+
+    /// Every drop-in of this plan: its path under systemd's unit folder, and
+    /// its text.
+    pub fn drop_ins(&self) -> Vec<(String, String)> {
+        let mut files = vec![(format!("{SITES_SLICE}.d/50-reserve.conf"), self.drop_in())];
+        files.extend(SITE_UNITS.iter().map(|unit| {
+            (
+                format!("{unit}.service.d/50-ceiling.conf"),
+                self.unit_drop_in(),
+            )
+        }));
+        files
     }
 }
 
@@ -700,6 +780,71 @@ db_sleep_seconds = 120
             "TasksMax=30768",
         ] {
             assert!(d.lines().any(|x| x == l), "{l} in {d}");
+        }
+    }
+
+    #[test]
+    fn one_site_has_a_ceiling_below_the_slice() {
+        // Three quarters of what the sites have together, on any machine.
+        for (mib, ceiling) in [
+            (3790, 2458),
+            (8056, 5286),
+            (15_990, 10_494),
+            (128_700, 90_381),
+            (960, 360),
+        ] {
+            let p = slice_plan_from("", machine(mib, 4, 32_768)).unwrap();
+            assert_eq!(p.site_memory, ceiling * MIB, "{mib}");
+            assert!(p.site_memory < p.sites.memory);
+        }
+
+        let host = machine(8056, 4, 32_768);
+        let set = |v: &str| {
+            slice_plan_from(&format!("[reserve]\nsite_memory_percent = {v}\n"), host)
+                .map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(set("50").unwrap().site_memory, 3524 * MIB);
+        assert_eq!(set("10").unwrap().site_memory, 704 * MIB);
+        assert_eq!(set("95").unwrap().site_memory, 6696 * MIB);
+        for v in ["9", "96", "100", "0", "-5"] {
+            let e = set(v).unwrap_err();
+            assert!(e.contains("expected 10 to 95"), "{v}: {e}");
+        }
+        // Too little to run in, though the percentage is allowed.
+        let e = slice_plan_from(
+            "[reserve]\nsite_memory_percent = 10\n",
+            machine(960, 1, 7600),
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("less than the 64 MiB"), "{e:#}");
+        // A wrong share stops `engine host slice`, not a site's engine.
+        assert!(idle_exit_from("[reserve]\nsite_memory_percent = 400\n", None).is_ok());
+    }
+
+    #[test]
+    fn every_site_unit_gets_the_ceiling() {
+        let p = slice_plan_from("", machine(8056, 4, 32_768)).unwrap();
+        let files = p.drop_ins();
+        assert_eq!(
+            files[0],
+            (
+                "hammerwright-sites.slice.d/50-reserve.conf".to_string(),
+                p.drop_in()
+            )
+        );
+        let units: Vec<&str> = files[1..].iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(
+            units,
+            [
+                "hammerwright-site@.service.d/50-ceiling.conf",
+                "hammerwright-migrate@.service.d/50-ceiling.conf",
+                "hammerwright-wake@.service.d/50-ceiling.conf",
+                "hammerwright-pg@.service.d/50-ceiling.conf",
+            ]
+        );
+        for (_, text) in &files[1..] {
+            let set: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+            assert_eq!(set, ["[Service]", "MemoryMax=5286M", "MemorySwapMax=0"]);
         }
     }
 

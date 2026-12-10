@@ -14,6 +14,18 @@ User=hammerwright-%i
 Group=hammerwright-%i
 # All sites together stay below hammerwright-sites.slice's hard limits.
 Slice=hammerwright-sites.slice
+# One site stays below the slice's memory limit, so a runaway one is stopped
+# by its own and the kernel kills only inside it (DECISIONS.md, "One site's
+# memory ceiling"). These are for a host where `engine host slice --write` has
+# not run: three quarters of the slice's own 80%. Its drop-in
+# (50-ceiling.conf) has the figure for this machine.
+MemoryMax=60%
+MemorySwapMax=0
+# At the ceiling the whole unit goes; the migration fails and is run again.
+OOMPolicy=kill
+# Shared memory with a name (/dev/shm, System V) outlives its processes and
+# would keep counting in the slice: removed when the site's last unit stops.
+RemoveIPC=yes
 WorkingDirectory=/srv/hammerwright/%i
 EnvironmentFile=/etc/hammerwright/sites/%i.env
 EnvironmentFile=/etc/hammerwright/sites/%i.owner.env

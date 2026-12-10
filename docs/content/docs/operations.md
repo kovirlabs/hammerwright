@@ -109,19 +109,21 @@ outside service from a task of its own.
 
 ## The slice, the reserve and the floor
 
-Three limits keep one site, or all of them, from taking the host down. They
+Four limits keep one site, or all of them, from taking the host down. They
 belong to the hosting admin (`/etc/hammerwright/host.toml`); no site can
 change them.
 
 | Limit | What it stops | Set by |
 | --- | --- | --- |
 | The sites' slice | sites using more memory, CPU or tasks than the host can spare | `hammerwright-sites.slice` |
+| One site's memory ceiling | a runaway site getting its neighbours killed | `[reserve] site_memory_percent`, `engine host slice --write` |
 | The reserve | the OS and the control room being left with too little | `[reserve]`, `engine host slice --write` |
 | The storage floor | sites filling the disk | a filesystem or quota of their own, and `[reserve] storage` |
 
 [The sites' slice and the host's reserve](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) is in the
-deployment guide. `engine doctor` shows all three: the limits in force, the
-floor, the free space and the headroom (what sites may still write).
+deployment guide, with [one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).
+`engine doctor` shows all four: the limits in force, the floor, the free space
+and the headroom (what sites may still write).
 
 ### The storage floor
 
@@ -189,6 +191,6 @@ sites' filesystem, or watch it yourself.
 ### Check it
 
 `scripts/check-slice.sh` (root, on a machine made to be thrown away; host CI)
-lets one site take every CPU, all the slice's memory and tasks and the whole
-disk. The other site must answer every request (p95 within 500 ms, none over
-5 s), and the control room must still write its state.
+lets one site take every CPU, all the memory its ceiling allows, all the tasks
+and the whole disk. The other site must answer every request (p95 within
+500 ms, none over 5 s), its engine must not be killed or restarted, and the control room must still write its state.

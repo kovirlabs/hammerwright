@@ -2,15 +2,16 @@
 //!
 //! `slice` turns the host's reserve (`engine_core::host`, `[reserve]` in
 //! the host file) into the limits of `hammerwright-sites.slice`, the slice
-//! every site unit runs in, and `engine doctor` compares them with what the
-//! kernel enforces now (DECISIONS.md, "The sites' slice and the host
-//! reserve").
+//! every site unit runs in, and the memory ceiling of each site unit, and
+//! `engine doctor` compares them with what the kernel enforces now
+//! (DECISIONS.md, "The sites' slice and the host reserve", "One site's
+//! memory ceiling").
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use engine_core::host::{self, SITES_SLICE, SlicePlan};
+use engine_core::host::{self, SITE_UNITS, SITES_SLICE, SlicePlan};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// Where systemd looks for units, first match wins.
@@ -20,22 +21,16 @@ const UNIT_DIRS: &[&str] = &[
     "/usr/local/lib/systemd/system",
     "/usr/lib/systemd/system",
 ];
-/// The site units, as template names (`deploy/systemd`).
-const SITE_UNITS: &[&str] = &[
-    "hammerwright-site@",
-    "hammerwright-migrate@",
-    "hammerwright-wake@",
-    "hammerwright-pg@",
-];
 
 #[derive(Subcommand)]
 pub enum HostCmd {
-    /// Print the systemd drop-in for hammerwright-sites.slice: the most
-    /// memory, CPU and tasks all sites may use together, which is this
-    /// machine minus the reserve for the OS and the control room
+    /// Print the systemd drop-ins that limit the sites: the most memory,
+    /// CPU and tasks all sites may use together (hammerwright-sites.slice),
+    /// which is this machine minus the reserve for the OS and the control
+    /// room, and the most memory one site may use, a share of that
     /// ([reserve] in /etc/hammerwright/host.toml, else computed).
     Slice {
-        /// Write the drop-in under FOLDER instead of printing it.
+        /// Write the drop-ins under FOLDER instead of printing them.
         #[arg(
             long,
             value_name = "FOLDER",
@@ -49,16 +44,19 @@ pub enum HostCmd {
 pub fn run(cmd: HostCmd) -> Result<()> {
     match cmd {
         HostCmd::Slice { write } => {
-            let text = host::slice_plan()?.drop_in();
+            let files = host::slice_plan()?.drop_ins();
             let Some(folder) = write else {
-                print!("{text}");
+                for (i, (file, text)) in files.iter().enumerate() {
+                    let gap = if i == 0 { "" } else { "\n" };
+                    print!("{gap}# {file}\n{text}");
+                }
                 return Ok(());
             };
-            let path = write_drop_in(&folder, &text)?;
+            for (file, text) in &files {
+                println!("Wrote {}.", write_drop_in(&folder, file, text)?.display());
+            }
             println!(
-                "Wrote {}.\nApply it with `systemctl daemon-reload`, then check it with \
-                 `engine doctor`.",
-                path.display()
+                "Apply them with `systemctl daemon-reload`, then check them with `engine doctor`."
             );
         }
     }
@@ -66,11 +64,11 @@ pub fn run(cmd: HostCmd) -> Result<()> {
 }
 
 /// Written beside the target and renamed, so systemd never reads half.
-fn write_drop_in(folder: &Path, text: &str) -> Result<PathBuf> {
-    let dir = folder.join(format!("{SITES_SLICE}.d"));
-    let path = dir.join("50-reserve.conf");
-    let tmp = dir.join(".50-reserve.conf.new");
-    std::fs::create_dir_all(&dir)
+fn write_drop_in(folder: &Path, file: &str, text: &str) -> Result<PathBuf> {
+    let path = folder.join(file);
+    // systemd reads only names that end in .conf.
+    let tmp = path.with_extension("conf.new");
+    std::fs::create_dir_all(path.parent().unwrap_or(folder))
         .and_then(|()| std::fs::write(&tmp, text))
         .and_then(|()| std::fs::rename(&tmp, &path))
         .with_context(|| format!("writing {}", path.display()))?;
@@ -139,8 +137,11 @@ fn report(cgroups: &Path, unit_dirs: &[&Path], plan: Result<SlicePlan>) -> Strin
     let mut out = format!("\nSites' slice ({SITES_SLICE}, the hosting admin's)\n");
     match &plan {
         Ok(p) => out.push_str(&format!(
-            "  planned     sites at most {}; kept for the host: {}\n",
-            p.sites, p.reserve
+            "  planned     sites at most {}; kept for the host: {}; one site at most {} MiB \
+             memory\n",
+            p.sites,
+            p.reserve,
+            p.site_memory >> 20
         )),
         Err(e) => out.push_str(&format!("  planned     host settings: {e:#}\n")),
     }
@@ -188,6 +189,10 @@ fn report(cgroups: &Path, unit_dirs: &[&Path], plan: Result<SlicePlan>) -> Strin
                 Err(_) => out.push_str(&format!("  swap        NO LIMIT{NOT_PLANNED}\n")),
             }
         }
+        out.push_str(&ceiling_lines(
+            &slice,
+            plan.as_ref().ok().map(|p| p.site_memory >> 20),
+        ));
     } else {
         out.push_str("  now         not running (no site unit has started in it)\n");
     }
@@ -216,6 +221,41 @@ fn report(cgroups: &Path, unit_dirs: &[&Path], plan: Result<SlicePlan>) -> Strin
                 path.display()
             ));
         }
+    }
+    out
+}
+
+/// The memory ceiling of each site unit that runs in the slice. Without one
+/// below the slice's limit, a runaway site gets its neighbours killed (D042).
+fn ceiling_lines(slice: &Path, want: Option<u64>) -> String {
+    let mut units: Vec<(String, Option<u64>)> = std::fs::read_dir(slice)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if !name.ends_with(".service") || !SITE_UNITS.iter().any(|u| name.starts_with(u)) {
+                return None;
+            }
+            // A unit that stopped just now has no file left, and no limit to miss.
+            let max = std::fs::read_to_string(e.path().join("memory.max")).ok()?;
+            Some((name, max.trim().parse::<u64>().ok().map(|b| b >> 20)))
+        })
+        .collect();
+    units.sort();
+    let mut out = String::new();
+    for (name, now) in units {
+        let value = now.map_or("NO CEILING".to_string(), |n| format!("at most {n} MiB"));
+        out.push_str(&format!("  one site    {name}: {value}"));
+        match (now, want) {
+            (None, _) => out.push_str(
+                " (WARNING: this site can take all the sites' memory and get its neighbours \
+                 killed: run `engine host slice --write` and `systemctl daemon-reload`)",
+            ),
+            (Some(n), Some(w)) if n.abs_diff(w) * 100 > w => out.push_str(NOT_PLANNED),
+            _ => {}
+        }
+        out.push('\n');
     }
     out
 }
@@ -254,6 +294,7 @@ mod tests {
             host: share(8000, 400, 32_768),
             reserve: share(1000, 40, 4096),
             sites: share(7000, 360, 28_672),
+            site_memory: 5250 << 20,
         }
     }
 
@@ -295,6 +336,29 @@ mod tests {
         set("pids.max", "100\n");
         assert_eq!(r().matches("WARNING").count(), 2, "{}", r());
 
+        // Each running site unit against its own ceiling.
+        set("cpu.max", "360000 100000\n");
+        set("pids.max", "28672\n");
+        assert!(!r().contains("one site    "), "{}", r());
+        assert!(r().contains("one site at most 5250 MiB"), "{}", r());
+        let site = "hammerwright-site@blog.service/memory.max";
+        set(site, &format!("{}\n", 5250u64 << 20));
+        assert!(
+            r().contains("one site    hammerwright-site@blog.service: at most 5250 MiB\n"),
+            "{}",
+            r()
+        );
+        assert!(!r().contains("WARNING"), "{}", r());
+        set(site, &format!("{}\n", 7000u64 << 20));
+        assert!(r().contains("at most 7000 MiB (WARNING: not"), "{}", r());
+        set(site, "max\n");
+        assert!(
+            r().contains("hammerwright-site@blog.service: NO CEILING (WARNING"),
+            "{}",
+            r()
+        );
+        assert_eq!(r().matches("WARNING").count(), 1, "{}", r());
+
         std::fs::create_dir_all(
             cg.join("system.slice/system-hammerwright\\x2dpg.slice/hammerwright-pg@shop.service"),
         )
@@ -328,25 +392,23 @@ mod tests {
     }
 
     #[test]
-    fn the_drop_in_is_written_where_systemd_reads_it() {
+    fn the_drop_ins_are_written_where_systemd_reads_them() {
         let t = tempfile::tempdir().unwrap();
+        let files = plan().drop_ins();
         for _ in 0..2 {
-            let p = write_drop_in(t.path(), &plan().drop_in()).unwrap();
-            assert_eq!(
-                p,
-                t.path().join("hammerwright-sites.slice.d/50-reserve.conf")
-            );
-            assert!(
-                std::fs::read_to_string(&p)
-                    .unwrap()
-                    .contains("\nMemoryMax=7000M\n")
-            );
+            for (file, text) in &files {
+                let p = write_drop_in(t.path(), file, text).unwrap();
+                assert_eq!(p, t.path().join(file));
+                assert_eq!(&std::fs::read_to_string(&p).unwrap(), text);
+            }
         }
-        assert_eq!(
-            std::fs::read_dir(t.path().join("hammerwright-sites.slice.d"))
-                .unwrap()
-                .count(),
-            1
-        );
+        let read = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap();
+        assert!(read("hammerwright-sites.slice.d/50-reserve.conf").contains("\nMemoryMax=7000M\n"));
+        for unit in SITE_UNITS {
+            let dir = format!("{unit}.service.d");
+            assert!(read(&format!("{dir}/50-ceiling.conf")).contains("\nMemoryMax=5250M\n"));
+            // Nothing half-written stays.
+            assert_eq!(std::fs::read_dir(t.path().join(dir)).unwrap().count(), 1);
+        }
     }
 }
