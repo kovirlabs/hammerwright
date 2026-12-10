@@ -25,7 +25,7 @@ anyhow.workspace = true
 axum.workspace = true
 base64 = "0.22"
 include_dir.workspace = true
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "hostname", "pool", "tokio1-rustls-tls"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "hostname", "pool", "tokio1-rustls-tls"] }
 mail-parser = { version = "0.11", default-features = false }
 minijinja.workspace = true
 getrandom = "0.2"
