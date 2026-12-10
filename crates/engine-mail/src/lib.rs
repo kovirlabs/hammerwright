@@ -30,6 +30,9 @@
 //! delivery checks first ([`suppress`]) and the deliverability checks of
 //! `engine doctor` ([`dns`]).
 //!
+//! Outgoing mail is signed with the site's own DKIM key when `[mail]
+//! dkim_selector` is set and a key is stored ([`dkim`]).
+//!
 //! SMTP URLs: `smtp://host:25` (no TLS, local relays and test sinks only),
 //! `smtp://user:password@host:587?tls=required` (STARTTLS),
 //! `smtps://user:password@host:465` (TLS). `ENGINE_SMTP_URL` overrides
@@ -37,6 +40,7 @@
 
 pub mod capture;
 mod config;
+pub mod dkim;
 pub mod dns;
 pub mod inbound;
 #[cfg(feature = "auth")]
@@ -54,6 +58,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use engine_db::Migration;
 use engine_jobs::{Enqueue, Handlers, JobContext, Jobs};
+use lettre::address::Envelope;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde::{Deserialize, Serialize};
@@ -111,6 +116,21 @@ struct Inner {
     reply_to: Option<Mailbox>,
     /// `engine dev`: messages are kept here instead of sent.
     capture: std::sync::OnceLock<Capture>,
+    /// What `dkim_selector` came to ([`Mailer::set_signing`]).
+    signing: std::sync::OnceLock<Signing>,
+}
+
+/// How a mailer with `[mail] dkim_selector` signs its messages.
+#[derive(Debug)]
+pub enum Signing {
+    /// With the site's key.
+    Key(Box<dkim::Signer>),
+    /// Not at all: the site has no key for the selector (its relay may
+    /// sign). Whoever sets this has said so to the operator.
+    NoKey,
+    /// The site has a key that cannot be used (why): its mail waits in
+    /// the queue instead of going out unsigned.
+    Broken(String),
 }
 
 impl Mailer {
@@ -154,6 +174,7 @@ impl Mailer {
                 from,
                 reply_to,
                 capture: std::sync::OnceLock::new(),
+                signing: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -177,6 +198,19 @@ impl Mailer {
     /// The capture, under `engine dev`.
     pub fn captured(&self) -> Option<&Capture> {
         self.inner.capture.get()
+    }
+
+    /// What was found for `[mail] dkim_selector` (the key is in the site's
+    /// credentials, which this crate does not read). Until it is said, a
+    /// mailer with a selector delivers nothing. Set once; later calls are
+    /// ignored.
+    pub fn set_signing(&self, signing: Signing) {
+        let _ = self.inner.signing.set(signing);
+    }
+
+    /// The domain of `[mail] from`, which signs (`d=`).
+    pub fn from_domain(&self) -> Option<&str> {
+        self.inner.from.as_ref().map(|m| m.email.domain())
     }
 
     /// The queue messages go through.
@@ -286,8 +320,8 @@ impl Mailer {
         if let Some(c) = self.inner.capture.get() {
             let fallback: Mailbox = "Hammerwright dev <dev@localhost>".parse()?;
             let from = self.inner.from.clone().unwrap_or(fallback);
-            let msg = self.message(&out, &from)?;
-            let headers = capture::headers_of(&msg.formatted());
+            let (_, raw) = self.wire(&out, &from)?;
+            let headers = capture::headers_of(&raw);
             let at = headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("date"))
@@ -333,9 +367,9 @@ impl Mailer {
                 self.inner.transport.get().expect("just set")
             }
         };
-        let msg = self.message(&out, from)?;
+        let (envelope, raw) = self.wire(&out, from)?;
         transport
-            .send(msg)
+            .send_raw(&envelope, &raw)
             .await
             .map_err(|e| anyhow::anyhow!("SMTP: {e}"))?;
         // The body may hold a live link; don't keep it once delivered.
@@ -343,7 +377,26 @@ impl Mailer {
         Ok(())
     }
 
-    /// The message as it is sent.
+    /// The envelope and the very bytes that go to the relay: formatted,
+    /// then signed, then left alone.
+    fn wire(&self, out: &Outgoing, from: &Mailbox) -> Result<(Envelope, Vec<u8>)> {
+        let msg = self.message(out, from)?;
+        let raw = msg.formatted();
+        let raw = match (&self.inner.cfg.dkim_selector, self.inner.signing.get()) {
+            (None, _) | (Some(_), Some(Signing::NoKey)) => raw,
+            (Some(_), Some(Signing::Key(s))) => s.sign(&raw).context("DKIM")?,
+            (Some(_), Some(Signing::Broken(why))) => {
+                anyhow::bail!("not sent: the site's DKIM key cannot be used: {why}")
+            }
+            (Some(_), None) => anyhow::bail!(
+                "not sent: [mail] dkim_selector is set, but this mailer was not told the key \
+                 (Mailer::set_signing)"
+            ),
+        };
+        Ok((msg.envelope().clone(), raw))
+    }
+
+    /// The message before it is signed.
     fn message(&self, out: &Outgoing, from: &Mailbox) -> Result<Message> {
         let to_addr: lettre::Address = out.to.parse().context("bad recipient")?;
         let to = Mailbox::new(

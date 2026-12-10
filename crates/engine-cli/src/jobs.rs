@@ -262,6 +262,16 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
                 .filter(|u| !u.is_empty())
                 .unwrap_or_else(|| cfg.site.base_url.clone());
             let p = parts(&site.site, &cfg, &c.db, &public_url)?;
+            #[cfg(feature = "mail")]
+            if p.mailer.config().dkim_selector.is_some() {
+                let key = crate::ops::site_key(&site.site)?;
+                let all =
+                    c.rt.block_on(engine_lifecycle::credentials::Credentials::load(
+                        &c.db,
+                        key.as_ref(),
+                    ))?;
+                crate::mail::set_signing(&p.mailer, &all);
+            }
             let mut wo = engine_jobs::WorkerOptions::from_config(&p.config)?;
             wo.schedules.extend(engine_schedules());
             // Each kind's compartment: its share of these workers and of

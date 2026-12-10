@@ -50,6 +50,14 @@ change are in [DECISIONS.md](DECISIONS.md).
   the same records columns and enter the sync format
   (`organisations/0003_records`); invitations, accounts, sessions, jobs
   and the audit log stay cell-local. Row-level security is unchanged.
+- **DKIM signatures on outgoing mail** (docs: "Jobs and mail", Signing
+  mail): with `[mail] dkim_selector` set and a key imported, every message
+  is signed (`rsa-sha256`, relaxed/relaxed) over the bytes the relay gets.
+  `engine mail dkim-key` imports an RSA key you made with `openssl`, stores
+  it with the site's encrypted credentials and prints the DNS record;
+  `engine doctor` compares the published key with the stored one. A
+  selector without a key is warned about at start-up and by `engine
+  doctor`.
 
 ## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
 

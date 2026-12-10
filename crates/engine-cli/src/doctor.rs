@@ -50,7 +50,7 @@ pub fn run(site: &Path) -> Result<()> {
     // The sending domain's SPF, DKIM and DMARC records.
     #[cfg(feature = "mail")]
     if mail.is_some() {
-        print!("{}", crate::mail::doctor_report(mail.as_ref()));
+        print!("{}", crate::mail::doctor_report(site, mail.as_ref()));
     }
     if let Some(i) = &i18n {
         print!("{}", i18n_report(i));

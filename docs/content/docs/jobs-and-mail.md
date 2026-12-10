@@ -142,8 +142,67 @@ provider with its own format needs a small adapter in front.
 
 `engine doctor` looks up the sending domain's SPF, DKIM and DMARC records
 (the domain of `[mail] from`) and prints exactly which TXT record to add
-or fix. Set `dkim_selector = "..."` under `[mail]` to the selector your
-mail provider signs with, so its key is checked too.
+or fix.
+
+## Signing mail (DKIM)
+
+A DKIM signature lets receivers check that a message comes from your domain
+and was not changed on the way. Large mailbox providers expect one. The site
+signs its own mail with an RSA key you make:
+
+1. Pick a selector, a short name for the key, and set it in `site.toml`:
+
+   ```toml
+   [mail]
+   from = "Example <noreply@example.org>"
+   dkim_selector = "hw1"
+   ```
+
+2. Make the key and import it. Hammerwright never makes keys itself;
+   `engine mail dkim-key` without a file prints these commands.
+
+   ```sh
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out dkim.pem
+   engine mail dkim-key dkim.pem
+   ```
+
+   The key is stored with the site's
+   [encrypted credentials](/docs/operations/#credentials), so the site key
+   must be set. RSA keys of 2048 to 4096 bits are accepted, as PKCS#8 or
+   PKCS#1 PEM without a passphrase.
+
+3. Publish the TXT record the command prints
+   (`hw1._domainkey.example.org`), and run `engine doctor` until it finds
+   the record. It also says when the published key differs from the stored
+   one.
+
+4. Restart the server, and any `engine jobs work` process. Delete
+   `dkim.pem`, or keep it offline.
+
+| `dkim_selector` | Key | Mail |
+| --- | --- | --- |
+| not set | any | goes out unsigned |
+| set | stored | is signed |
+| set | none | goes out unsigned; start-up and `engine doctor` warn |
+| set | stored, but damaged | is not sent: its job is retried, then kept as `dead`; start-up warns |
+
+If your mail provider signs for you, set `dkim_selector` to the provider's
+selector and import nothing. `engine doctor` then checks that its key is
+published, and you can ignore the warning about the missing key.
+
+### Changing the key
+
+Give the new key a second selector, so mail signed with the old key still
+verifies while it is on its way:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out dkim.pem
+engine mail dkim-key --selector hw2 dkim.pem
+```
+
+Publish the new record and wait until it is visible. Then set
+`dkim_selector = "hw2"` and restart. After a week, remove the old DNS record
+and the old key (`engine credentials remove mail.dkim.hw1`).
 
 ## A local mail sink
 

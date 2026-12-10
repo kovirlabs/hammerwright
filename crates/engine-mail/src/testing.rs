@@ -73,8 +73,12 @@ impl Mailpit {
 
     /// A message as received, headers and all (`/api/v1/message/<id>/raw`).
     pub fn raw(&self, id: &str) -> Result<String> {
-        let b = self.get_bytes(&format!("/api/v1/message/{id}/raw"))?;
-        Ok(String::from_utf8_lossy(&b).into_owned())
+        Ok(String::from_utf8_lossy(&self.raw_bytes(id)?).into_owned())
+    }
+
+    /// [`Mailpit::raw`], byte for byte.
+    pub fn raw_bytes(&self, id: &str) -> Result<Vec<u8>> {
+        self.get_bytes(&format!("/api/v1/message/{id}/raw"))
     }
 
     fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
@@ -243,4 +247,132 @@ impl FakeProvider {
             .collect();
         serde_json::to_vec(&serde_json::json!({ "events": ev })).expect("json")
     }
+}
+
+/// Check the DKIM signature of `selector` on `message`, as received,
+/// against the published `record` (RSA of 2048 bits or more). For tests:
+/// its canonicalisation is written apart from the signer's
+/// ([`crate::dkim`]), so a mistake in one does not hide in the other.
+pub fn verify_dkim(message: &[u8], selector: &str, record: &str) -> Result<()> {
+    verify_dkim_with(
+        message,
+        selector,
+        record,
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+    )
+}
+
+pub(crate) fn verify_dkim_with(
+    message: &[u8],
+    selector: &str,
+    record: &str,
+    algorithm: &'static ring::signature::RsaParameters,
+) -> Result<()> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    // One char per byte, so 8-bit text survives the string work.
+    let text: String = message.iter().map(|b| *b as char).collect();
+    let bytes = |s: &str| s.chars().map(|c| c as u8).collect::<Vec<u8>>();
+    let tags = |v: &str| -> std::collections::HashMap<String, String> {
+        v.split(';')
+            .filter_map(|t| t.split_once('='))
+            .map(|(k, v)| {
+                let v = v.split_whitespace().collect::<String>();
+                (k.trim().to_string(), v)
+            })
+            .collect()
+    };
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let mut fields: Vec<String> = Vec::new();
+    for line in head.trim_end_matches("\r\n").split("\r\n") {
+        match fields.last_mut() {
+            Some(f) if line.starts_with([' ', '\t']) => f.push_str(line),
+            _ => fields.push(line.to_string()),
+        }
+    }
+    let squeeze = |s: &str| {
+        let mut s = s.replace('\t', " ");
+        while s.contains("  ") {
+            s = s.replace("  ", " ");
+        }
+        s.trim_end_matches(' ').to_string()
+    };
+    let relaxed = |f: &str| {
+        let (k, v) = f.split_once(':').unwrap_or((f, ""));
+        format!(
+            "{}:{}",
+            k.trim_end().to_ascii_lowercase(),
+            squeeze(v).trim_start_matches(' ')
+        )
+    };
+    let named = |f: &str, name: &str| {
+        f.split_once(':')
+            .is_some_and(|(k, _)| k.trim_end().eq_ignore_ascii_case(name))
+    };
+    let (own, sig) = fields
+        .iter()
+        .filter(|f| named(f, "dkim-signature"))
+        .map(|f| (f, tags(f.split_once(':').expect("a field").1)))
+        .find(|(_, t)| t.get("s").map(String::as_str) == Some(selector))
+        .with_context(|| format!("no DKIM signature with selector {selector}"))?;
+    let tag = |k: &str| sig.get(k).with_context(|| format!("no {k}= tag"));
+    if tag("v")? != "1" || tag("a")? != "rsa-sha256" || tag("c")? != "relaxed/relaxed" {
+        bail!("not an rsa-sha256, relaxed/relaxed signature");
+    }
+
+    let lines: Vec<String> = body.split("\r\n").map(squeeze).collect();
+    let kept = lines
+        .iter()
+        .rposition(|l| !l.is_empty())
+        .map_or(0, |i| i + 1);
+    let canonical: String = lines[..kept].iter().map(|l| format!("{l}\r\n")).collect();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &bytes(&canonical));
+    if b64.encode(hash) != *tag("bh")? {
+        bail!("the body hash does not match");
+    }
+
+    let mut left: Vec<&String> = fields.iter().collect();
+    let mut data = String::new();
+    for name in tag("h")?.split(':') {
+        if let Some(i) = left.iter().rposition(|f| named(f, name)) {
+            data.push_str(&relaxed(left.remove(i)));
+            data.push_str("\r\n");
+        }
+    }
+    // The signature's own field, without the value of its `b=`.
+    let own = relaxed(own);
+    let at = own
+        .match_indices("b=")
+        .map(|(i, _)| i)
+        .find(|i| own[..*i].trim_end().ends_with(';'))
+        .context("no b= tag")?;
+    let end = own[at..].find(';').map_or(own.len(), |i| at + i);
+    data.push_str(own[..at + 2].trim_end());
+    data.push_str(&own[end..]);
+
+    let record = tags(record);
+    let spki = b64.decode(record.get("p").context("no p= in the record")?)?;
+    ring::signature::UnparsedPublicKey::new(algorithm, rsa_public_key(&spki)?)
+        .verify(&bytes(&data), &b64.decode(tag("b")?)?)
+        .map_err(|_| anyhow::anyhow!("the signature does not match"))
+}
+
+/// The `RSAPublicKey` inside a `SubjectPublicKeyInfo`.
+fn rsa_public_key(spki: &[u8]) -> Result<&[u8]> {
+    fn inner(der: &[u8]) -> Option<(&[u8], &[u8])> {
+        let first = *der.get(1)? as usize;
+        let (len, at) = if first < 0x80 {
+            (first, 2)
+        } else {
+            let n = first & 0x7f;
+            let len = der.get(2..2 + n)?.iter();
+            (len.fold(0, |a, b| a << 8 | *b as usize), 2 + n)
+        };
+        Some((der.get(at..at + len)?, der.get(at + len..)?))
+    }
+    let bits = inner(spki)
+        .and_then(|(seq, _)| inner(seq))
+        .and_then(|(_algorithm, rest)| inner(rest));
+    bits.and_then(|(b, _)| b.strip_prefix(&[0]))
+        .context("the record's p= is not an RSA public key")
 }

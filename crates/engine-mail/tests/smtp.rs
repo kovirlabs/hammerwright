@@ -7,8 +7,8 @@ use std::time::Duration;
 use engine_db::migrate;
 use engine_db::testing::{TestDb, query_i64};
 use engine_jobs::{Handlers, Jobs, WorkerOptions};
-use engine_mail::testing::Mailpit;
-use engine_mail::{MailConfig, Mailer};
+use engine_mail::testing::{Mailpit, verify_dkim};
+use engine_mail::{MailConfig, Mailer, Signing, dkim};
 
 fn options() -> WorkerOptions {
     WorkerOptions {
@@ -162,5 +162,142 @@ async fn without_an_smtp_server_mail_fails_and_is_retried() {
     }
     let _ = tx.send(());
     w.await.unwrap().unwrap();
+    t.cleanup().await;
+}
+
+/// What the relay receives verifies against the published key: the
+/// signature is over the very bytes sent. A mailer that has a selector but
+/// no usable key keeps the mail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_mail_verifies_as_received_and_a_broken_key_holds_it() {
+    let Some(mp) = Mailpit::from_env("signed_mail_verifies_as_received") else {
+        return;
+    };
+    let Some(t) = TestDb::create("signed_mail_verifies_as_received").await else {
+        return;
+    };
+    migrate::apply(
+        &t.db,
+        &[engine_jobs::migrations(), engine_mail::migrations()].concat(),
+    )
+    .await
+    .unwrap();
+    let jobs = Jobs::new(t.db.clone());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("templates/mail")).unwrap();
+    std::fs::write(
+        dir.path().join("templates/mail/odd.txt"),
+        "{% block subject %}{{ s }}{% endblock %}{% block body %}{{ b }}{% endblock %}",
+    )
+    .unwrap();
+    let mailer = |max_attempts: u32| {
+        let table: toml::Table = toml::from_str(&format!(
+            "from = 'Tëst Site <noreply@example.test>'\nreply_to = 'office@example.test'\n\
+             smtp_url = '{}'\ndkim_selector = 'hw1'\nmax_attempts = {max_attempts}",
+            mp.smtp_url
+        ))
+        .unwrap();
+        Mailer::new(
+            jobs.clone(),
+            MailConfig::from_site(Some(&table)).unwrap(),
+            dir.path(),
+            "Test Site",
+            "https://site.example",
+        )
+        .unwrap()
+    };
+    let pem = include_str!("fixtures/dkim/test-key-pkcs8.pem");
+    let key = dkim::Key::from_pem(pem).unwrap();
+    let record = key.record();
+    let good = mailer(3);
+    let domain = good.from_domain().unwrap().to_string();
+    good.set_signing(Signing::Key(Box::new(
+        dkim::Signer::new(key, &domain, "hw1").unwrap(),
+    )));
+    let long = "a very long line ".repeat(100);
+    let subject = "A subject long enough to be folded over more than one line, with Grüße, twice";
+    let bodies = [
+        "plain\n".to_string(),
+        "Grüße  aus Köln\t\n\n\n.\n..dots\nFrom me\n\n\n".to_string(),
+        long,
+        "日本語のメール\n".repeat(40),
+    ];
+    let mut to = Vec::new();
+    for b in &bodies {
+        let addr = Mailpit::address(&format!("dkim{}", to.len()));
+        let data = serde_json::json!({ "s": subject, "b": b });
+        good.send(&addr, "Ada Ümlaut", "odd", data).await.unwrap();
+        to.push(addr);
+    }
+    // One with an HTML part.
+    let addr = Mailpit::address("dkim-html");
+    good.send(
+        &addr,
+        "",
+        "password_reset",
+        serde_json::json!({ "link": "https://site.example/?token=abc", "valid_minutes": 60 }),
+    )
+    .await
+    .unwrap();
+    to.push(addr);
+
+    let mut h = Handlers::new();
+    good.register(&mut h);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let w = tokio::spawn(engine_jobs::run(t.db.clone(), h, options(), async {
+        let _ = rx.await;
+    }));
+    let pit = mp.clone();
+    let raws = tokio::task::spawn_blocking(move || {
+        to.iter()
+            .map(|a| {
+                let got = pit.wait_for(a, 1, Duration::from_secs(20)).unwrap();
+                pit.raw_bytes(&got[0].id).unwrap()
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    let _ = tx.send(());
+    w.await.unwrap().unwrap();
+    for raw in &raws {
+        let text = String::from_utf8_lossy(raw);
+        assert!(text.contains("d=example.test;"), "{text}");
+        assert!(
+            text.contains("h=From:From:To:Subject:Date:Reply-To"),
+            "{text}"
+        );
+        verify_dkim(raw, "hw1", &record).unwrap_or_else(|e| panic!("{e}: {text}"));
+    }
+
+    // Broken, and not told at all: the message is never sent.
+    for signing in [Some(Signing::Broken("damaged".into())), None] {
+        let m = mailer(1);
+        if let Some(s) = signing {
+            m.set_signing(s);
+        }
+        let id = m
+            .send("a@example.test", "", "welcome", serde_json::json!({}))
+            .await
+            .unwrap();
+        let mut h = Handlers::new();
+        m.register(&mut h);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let w = tokio::spawn(engine_jobs::run(t.db.clone(), h, options(), async {
+            let _ = rx.await;
+        }));
+        let start = std::time::Instant::now();
+        let error = loop {
+            let j = jobs.job(id).await.unwrap().unwrap();
+            if j.status == "dead" {
+                break j.last_error.unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "{j:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(error.contains("not sent"), "{error}");
+        let _ = tx.send(());
+        w.await.unwrap().unwrap();
+    }
     t.cleanup().await;
 }

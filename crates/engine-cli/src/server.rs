@@ -1071,6 +1071,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     if !credentials.is_empty() {
         say!("Credentials: {} loaded.", credentials.len());
     }
+    #[cfg(feature = "mail")]
+    if let Some(p) = &jobs_parts {
+        crate::mail::set_signing(&p.mailer, &credentials);
+    }
     // What the site crate's handlers and hooks get (App::route...).
     let app_cx = crate::app::Context::new(crate::app::ContextParts {
         db: db.clone(),

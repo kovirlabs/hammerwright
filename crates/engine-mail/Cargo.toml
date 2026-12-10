@@ -29,6 +29,8 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 mail-parser = { version = "0.11", default-features = false }
 minijinja.workspace = true
 getrandom = "0.2"
+# DKIM signatures (constant-time RSA; never the `rsa` crate).
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -41,3 +43,4 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 base64 = "0.22"
 reqwest.workspace = true
+tempfile.workspace = true
