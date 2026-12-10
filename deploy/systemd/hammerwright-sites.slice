@@ -18,4 +18,7 @@ Description=All Hammerwright sites of this host
 # Until the drop-in is written: never unlimited. CPUQuota= has no "percent
 # of the machine", so the CPU limit comes only with the drop-in.
 MemoryMax=80%
+# Without this, sites at their memory limit spill into the host's swap and
+# load its disk instead of being stopped there.
+MemorySwapMax=0
 TasksMax=80%

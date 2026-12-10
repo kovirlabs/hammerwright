@@ -480,7 +480,9 @@ pub fn slice_plan() -> Result<SlicePlan> {
 }
 
 impl SlicePlan {
-    /// The drop-in for [`SITES_SLICE`] that sets these limits.
+    /// The drop-in for [`SITES_SLICE`] that sets these limits. No swap: at
+    /// `MemoryMax` the kernel would move the sites' memory to the host's swap
+    /// and load its disk. It is here too for hosts with an older slice unit.
     pub fn drop_in(&self) -> String {
         format!(
             "# Written by `engine host slice`; a change made here is lost at its next run.\n\
@@ -489,6 +491,7 @@ impl SlicePlan {
              #   reserve: {}\n\
              [Slice]\n\
              MemoryMax={}M\n\
+             MemorySwapMax=0\n\
              CPUQuota={}%\n\
              TasksMax={}\n",
             self.host,
@@ -692,6 +695,7 @@ db_sleep_seconds = 120
         for l in [
             "[Slice]",
             "MemoryMax=7049M",
+            "MemorySwapMax=0",
             "CPUQuota=375%",
             "TasksMax=30768",
         ] {

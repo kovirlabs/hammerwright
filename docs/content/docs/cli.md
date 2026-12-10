@@ -137,7 +137,7 @@ engine host slice [--write [FOLDER]]
 
 For the host's admin: prints the systemd drop-in with the most memory, CPU
 and tasks all sites of this machine may use together, which is the machine
-minus the host's reserve. `--write` puts it in `/etc/systemd/system` (or
+minus the host's reserve, and no swap. `--write` puts it in `/etc/systemd/system` (or
 FOLDER) instead. See
 [the sites' slice](/docs/deployment/#the-sites-slice-and-the-host-s-reserve).
 

@@ -144,6 +144,7 @@ total_mib=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024))
 pid_max=$(cat /proc/sys/kernel/pid_max)
 threads_max=$(cat /proc/sys/kernel/threads-max)
 tasks=$((pid_max < threads_max ? pid_max : threads_max))
+echo "   the machine has $total_mib MiB of memory and $(($(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo) / 1024)) MiB of swap"
 [ "$total_mib" -gt 5120 ] || fail_setup "needs more than 5 GiB of memory"
 cat >/etc/hammerwright/host.toml <<TOML
 [reserve]
@@ -161,6 +162,8 @@ before="$(cat "$CG/memory.max")"
 systemctl daemon-reload
 expect "daemon-reload applies the drop-in to the running slice ($before -> $(cat "$CG/memory.max"))" \
   [ "$(cat "$CG/memory.max")" -le $((4097 * 1048576)) ]
+swap_max="$(cat "$CG/memory.swap.max" 2>/dev/null || echo missing)"
+expect "the sites get none of the host's swap (memory.swap.max $swap_max)" [ "$swap_max" = 0 ]
 
 echo "== two sites on a filesystem of their own (1 GiB)"
 truncate -s 1G "$WORK/sites.img"
@@ -305,6 +308,9 @@ systemctl stop hammerwright-forks.service
 expect "the neighbour answers afterwards" curl -fsS --max-time 10 -o /dev/null "$PAGE"
 
 echo "== the slice's limits held"
+# For reading a failure; no check depends on these two lines.
+echo "   memory.events: $(tr '\n' ' ' <"$CG/memory.events" || true)"
+echo "   memory.swap.peak: $(cat "$CG/memory.swap.peak" 2>/dev/null || echo "not on this kernel")"
 peak="$(cat "$CG/memory.peak")"
 limit="$(cat "$CG/memory.max")"
 # The kernel lets a few pages it can't refuse go over: 1%.

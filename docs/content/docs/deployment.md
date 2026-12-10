@@ -460,6 +460,11 @@ refused, and so is one that leaves the sites nothing to run in.
 - **Disk space** has a floor of its own: `[reserve] storage`, and a
   filesystem or quota for the sites. See
   [The slice, the reserve and the floor](/docs/operations/#the-slice-the-reserve-and-the-floor).
+- **No swap for the sites:** the slice sets `MemorySwapMax=0`, so sites at
+  their memory limit can't fill the host's swap and load its disk. The kernel
+  stops a process there instead of slowing it down. The host's own services
+  still use swap. If `engine doctor` warns about swap, run
+  `engine host slice --write` and `systemctl daemon-reload`.
 - The limits are for the sites together. Inside the slice, CPU is shared
   evenly between busy units; there is no per-site memory limit.
 

@@ -125,4 +125,6 @@ fn the_slice_is_limited_even_before_its_drop_in() {
             "{key}"
         );
     }
+    // Or the memory limit only moves the load to the host's swap.
+    assert!(l.contains(&"MemorySwapMax=0"));
 }

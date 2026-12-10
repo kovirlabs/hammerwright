@@ -130,6 +130,9 @@ fn storage_lines(r: engine_core::storage::Room) -> String {
     out
 }
 
+const NOT_PLANNED: &str = " (WARNING: not the planned limit: run `engine host slice --write` \
+                           and `systemctl daemon-reload`)";
+
 /// The limits in force against the planned ones, and the site units that
 /// run, or would start, outside the slice.
 fn report(cgroups: &Path, unit_dirs: &[&Path], plan: Result<SlicePlan>) -> String {
@@ -169,12 +172,21 @@ fn report(cgroups: &Path, unit_dirs: &[&Path], plan: Result<SlicePlan>) -> Strin
                 (Some(_), None) => false,
             };
             if off {
-                out.push_str(
-                    " (WARNING: not the planned limit: run `engine host slice --write` and \
-                     `systemctl daemon-reload`)",
-                );
+                out.push_str(NOT_PLANNED);
             }
             out.push('\n');
+        }
+        // Swap has one right value, 0. A kernel without swap accounting has
+        // no file, and then there is nothing to set.
+        if let Ok(swap) = std::fs::read_to_string(slice.join("memory.swap.max")) {
+            match swap.trim().parse::<u64>() {
+                Ok(0) => out.push_str("  swap        none\n"),
+                Ok(n) => out.push_str(&format!(
+                    "  swap        {} MiB{NOT_PLANNED}\n",
+                    n.div_ceil(1 << 20)
+                )),
+                Err(_) => out.push_str(&format!("  swap        NO LIMIT{NOT_PLANNED}\n")),
+            }
         }
     } else {
         out.push_str("  now         not running (no site unit has started in it)\n");
@@ -265,6 +277,18 @@ mod tests {
         assert!(!r().contains("WARNING"), "{}", r());
         set("pids.max", "28600\n");
         assert!(!r().contains("WARNING"), "{}", r());
+
+        // No swap accounting: no file, nothing to say.
+        assert!(!r().contains("swap"), "{}", r());
+        set("memory.swap.max", "0\n");
+        assert!(r().contains("swap        none\n"), "{}", r());
+        assert!(!r().contains("WARNING"), "{}", r());
+        set("memory.swap.max", "max\n");
+        assert!(r().contains("swap        NO LIMIT (WARNING"), "{}", r());
+        assert_eq!(r().matches("WARNING").count(), 1, "{}", r());
+        set("memory.swap.max", "1073741824\n");
+        assert!(r().contains("swap        1024 MiB (WARNING"), "{}", r());
+        set("memory.swap.max", "0\n");
 
         set("cpu.max", "max 100000\n");
         assert!(r().contains("NO LIMIT (WARNING"), "{}", r());

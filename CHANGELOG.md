@@ -14,9 +14,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   machine minus a reserve for the OS and the control room. The reserve is
   computed from the hardware or set in `[reserve]` in `host.toml`;
   `engine host slice --write` writes the limits and `engine doctor` checks
-  them. Existing hosts: install the slice and the new units, then restart
-  the sites. A fractional CPU quota now counts as a whole CPU when the
-  engine sizes its threads.
+  them. The sites get none of the host's swap (`MemorySwapMax=0`), so the
+  memory limit is a hard one. Existing hosts: install the slice and the new
+  units, then restart the sites. A fractional CPU quota now counts as a whole
+  CPU when the engine sizes its threads.
 - **The storage floor** (D033): disk space that site writes never use, a
   twentieth of the disk (512 MiB to 5 GiB) or `[reserve] storage` in
   `host.toml`. Past it, publishing, uploads, form posts, inbound mail and
