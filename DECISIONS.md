@@ -7219,3 +7219,6 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   machine:** the build host is x86-64 with 4 KiB pages and no emulator.
   Run the ARM64 binary and check-memory.sh on a Raspberry Pi 5 before
   relying on it there.
+- **Still static and reproducible:** release.sh's readelf checks pass for
+  both targets, and two builds of the static preset per target, from two
+  checkouts into two target folders, gave identical archives.
