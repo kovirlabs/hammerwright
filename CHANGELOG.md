@@ -9,6 +9,11 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **A speed budget per layer** (`bench/layer-budget.toml`,
+  `scripts/check-layers.sh`, host CI): what the client address, rate limit,
+  compartment, session, access check, CSRF, organisation scope, rendering
+  and the other layers of a request cost in microseconds, each with a limit,
+  and how much of a whole signed-in request they explain.
 - **The sites' slice** (D033): every site unit runs in
   `hammerwright-sites.slice`, whose hard memory, CPU and task limits are the
   machine minus a reserve for the OS and the control room. The reserve is

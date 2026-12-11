@@ -7391,3 +7391,37 @@ An outsider must not learn from an answer's status, headers, body, size or time 
 - **Compression (BREACH):** the engine never compresses a page per request, but the shipped Caddyfile did (`encode zstd gzip` for everything passed to the engine). Every personal answer is now `private, no-store, no-transform`, which Caddy's `encode` respects, and the Caddyfile leaves `/admin` and `/account` out as well. Public pages the engine renders (search, misses, links with a query string) are still compressed, and published files keep their stored copies.
 - **Tests:** `crates/engine-cli/tests/refusals.rs` compares status, headers and body for four kinds of account (password, passkey only, switched off, administrator) with none. The timing half is ignored in the suite and runs from `scripts/check-refusals.sh` in host CI, pinned to two CPUs: 60 rounds in random order, medians, and a tolerance of five standard errors plus what two sets of unknown addresses differ by plus 0.25 ms. It waits for no disk (`synchronous_commit = off`), or the disk's noise would hide an extra statement. Measured on the development machine (debug build): differences up to 0.9 ms for pages that hash a password (tolerance 3 to 5 ms) and up to 0.45 ms for the rest (1 to 3 ms). With the dummy hash removed the password page differs by 32 ms and the test fails.
 - **Left:** the follow-up itself is more work for an account than without one. Someone who sends many requests of their own in the 50 ms after asking might see it as load on a very small, idle machine. An invitation's page says whether the invited address has an account, but only to whoever holds the link. The first use of a passkey's key type other than P-256 takes some microseconds more or less than the dummy; finding it needs a random credential id of at least 16 bytes.
+
+### Per-layer speed budget (v0.1, 2026-12-11)
+
+R22 wants security checks priced in microseconds, with a budget per layer in host CI. `bench/layer-budget.toml` is the ledger (layer, what it protects, median, limit, date, machine), `crates/engine-cli/tests/layers.rs` measures, and `scripts/check-layers.sh` runs it in host CI (`layers`). The p99 target of R22 belongs to the v0.2.0 gate and is neither measured nor claimed here.
+- **No timers in the engine, and no off switch.** The middleware of `engine_core::serve::router` is priced by building the router with and without one part of its `ServeConfig`, in front of a handler that answers at once. `language` and `compartment` wrap a plain route the same way. Session, access, CSRF, organisation scope and rendering are called directly. The test client (feature `testing`, never in a production binary) gained access to its router and renderer for this; nothing else in the engine changed.
+- **How:** release build, test process pinned to one CPU, PostgreSQL not pinned, one warm-up and five measured runs; the median run is judged. In-memory layers: 150 pairs of 100-request batches next to each other, alternating order, median difference. Layers that ask the database: 400 calls.
+- **Figures** in microseconds (Xeon Silver 4214 at 2.20 GHz, the middle of six runs of the script):
+
+  | Layer | Median | Limit |
+  | --- | --- | --- |
+  | user-content origin | 0.51 | 1.5 |
+  | admin door | 0.56 | 1.5 |
+  | rate limit and 32 blocked networks | 1.10 | 2.5 |
+  | "under attack" pass (lever on) | 3.23 | 6.5 |
+  | client address | 0.99 | 2.0 |
+  | cache safety, request count, hand-over | 1.25 | 2.5 |
+  | language (feature routes only) | 0.68 | 1.5 |
+  | compartment | 0.90 | 2.0 |
+  | session and account (2 queries) | 842 | 1,700 |
+  | access check (roles) | 487 | 1,000 |
+  | CSRF check | 0.19 | 0.5 |
+  | organisation scope, rows filtered | 704 | 1,450 |
+  | render (small-app's account page) | 880 | 1,800 |
+  | response headers | 0.34 | 1.0 |
+  | whole page, `GET /me/` | 2,434 | 4,900 |
+  | whole form, site handler with CSRF and organisation | 2,132 | 4,300 |
+
+- **Reading it:** the in-memory security layers together cost under 10 microseconds. The time goes to the database's round trips: session and access are over half of the signed-in page.
+- **Limits are twice the median,** rounded up. In-memory layers move by up to 15% between runs; those that ask the database moved by up to 40% with the machine's other load, so a much smaller margin could fail without a cause. A regression below 2x passes: compare the table's `ledger` column when a layer is touched.
+- **The gap.** Of both whole requests the listed layers explain about 98%; 42 and 31 microseconds are left (routing, the hand-over between tasks, the form's body, noise). The limit is 250, about half of what one query costs here, so an unlisted layer that asks the database fails the check: with `access-check` taken off the page's list the gap is 583. An unlisted layer that costs a few microseconds in memory is **not** caught; that stays a matter of review. Database layers are taken off call by call, timed beside the request: with separate loops the database's drift put the gap anywhere from -490 to 320.
+- **Organisation scope has two figures:** the price is measured as the request role, where the row policies filter. The gap of the form uses the same call on the test server's own database, whose owner is not filtered.
+- **Not in it:** HTTP parsing, the socket, TLS and Caddy (the requests go straight into the router), and layers that only act on refusals.
+- **The lists must match.** The normal suite fails when the ledger and the harness name different layers, and so does the script.
+- **Other runners:** `HAMMERWRIGHT_LAYERS_SCALE` (a repository variable) multiplies every limit, `HAMMERWRIGHT_LAYERS_LIMIT_<NAME>` sets one. Not yet run on GitHub: unknown whether the defaults hold there.

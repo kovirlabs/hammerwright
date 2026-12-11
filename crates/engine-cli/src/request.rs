@@ -463,7 +463,7 @@ impl RequestMode {
 
     /// The context of a request render: `user`, `csrf`, `request`, plus
     /// `extra`.
-    fn context(
+    pub fn context(
         session: Option<&Session>,
         csrf: &str,
         path: &str,

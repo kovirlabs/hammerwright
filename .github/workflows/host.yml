@@ -124,6 +124,25 @@ jobs:
           cache-key: host-memory
       - run: scripts/check-speed.sh
 
+  # The price of every layer of the request path, in microseconds, against
+  # bench/layer-budget.toml, and what they leave unexplained of two whole
+  # signed-in requests (scripts/check-layers.sh; DECISIONS.md, "Per-layer
+  # speed budget"). The limits are for the benchmark machine; a slower
+  # runner sets HAMMERWRIGHT_LAYERS_SCALE, which multiplies them all.
+  layers:
+    name: layer budget (request path, PostgreSQL)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_LAYERS_SCALE: ${{ vars.HAMMERWRIGHT_LAYERS_SCALE }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-layers
+      - run: scripts/check-layers.sh
+
   # Browser caching end to end through `engine serve` and through the
   # shipped deploy/Caddyfile.publish (Caddy in a `wrought-test-caching`
   # container on the host network, removed afterwards): one refresh shows

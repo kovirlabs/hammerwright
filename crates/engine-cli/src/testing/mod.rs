@@ -71,6 +71,15 @@ use crate::App;
 use crate::app::{Context, FactoryContext};
 pub use html::{Document, Element};
 
+/// The request path's own pieces, for `tests/layers.rs`, which times each
+/// layer by itself (DECISIONS.md, "Per-layer speed budget"). Not an API.
+#[doc(hidden)]
+#[cfg(any(feature = "auth", feature = "forms"))]
+pub mod internals {
+    pub use crate::i18n::layer as language_layer;
+    pub use crate::request::{Rendered, RequestMode, page_response};
+}
+
 /// The address requests appear to come from (login rate limits, the health
 /// endpoint's detail).
 const PEER: ([u8; 4], u16) = ([127, 0, 0, 1], 49152);
@@ -120,6 +129,7 @@ pub struct TestApp {
 
 struct Shared {
     router: axum::Router,
+    current: crate::server::CurrentRenderer,
     compartments: Arc<engine_core::compartments::Registry>,
     #[cfg(feature = "admin")]
     control: Option<Arc<crate::control::ControlRoom>>,
@@ -284,6 +294,17 @@ impl TestApp {
             s: self.s.clone(),
             jar: Arc::default(),
         }
+    }
+
+    /// The router itself, as `engine serve` mounts it, for a test that
+    /// times requests: no cookie jar, no query log.
+    pub fn router(&self) -> axum::Router {
+        self.s.router.clone()
+    }
+
+    /// The renderer that answers pages now.
+    pub fn renderer(&self) -> Arc<engine_core::builder::Renderer> {
+        (self.s.current)()
     }
 
     /// The control room (with the admin): its levers, readings and
@@ -533,6 +554,7 @@ fn wire(
     };
     let s = Shared {
         router,
+        current: w.current,
         compartments,
         #[cfg(feature = "admin")]
         control,

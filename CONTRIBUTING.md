@@ -72,6 +72,7 @@ scripts/check-caching.sh        # one refresh shows an edit; 304s and cached ass
 scripts/check-front-door.sh     # TLS versions and suites, HTTP/3, HSTS and headers of Caddyfile.tls (Docker)
 scripts/check-memory.sh         # idle memory of the cms preset under its budget (Docker)
 scripts/check-speed.sh          # requests a second above their floors (Docker)
+scripts/check-layers.sh         # each layer of the request path within its limit in bench/layer-budget.toml (Docker; run it on a quiet machine)
 scripts/check-app-acceptance.sh # v0.8 acceptance: a generated app tested and served on PostgreSQL (Docker)
 cargo deny check && cargo audit # licences, advisories, sources
 python3 scripts/check-manifest.py # hammerwright.manifest.toml matches Cargo.toml and the editor
@@ -102,8 +103,8 @@ CI runs from three workflows in `.github/workflows/`:
   `ubuntu-latest` label.
 - `host.yml` runs the PostgreSQL suite (with Mailpit and the other test
   containers), the statement catalogue, the idle memory budget
-  (`scripts/check-memory.sh`), the speed guard (`scripts/check-speed.sh`)
-  browser caching through Caddy (`scripts/check-caching.sh`) and the HTTPS
+  (`scripts/check-memory.sh`), the speed guard (`scripts/check-speed.sh`),
+  the layer budget (`scripts/check-layers.sh`), browser caching through Caddy (`scripts/check-caching.sh`) and the HTTPS
   front door (`scripts/check-front-door.sh`). These need Docker on the
   runner's host, so `host.yml` has **no pull-request trigger**: it runs only
   after a change is merged to `main`, or when a maintainer starts it by
