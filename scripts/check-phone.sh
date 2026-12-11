@@ -63,6 +63,12 @@ ESETUP=$("$E" user create --site "$site" --email phone-editor@example.org --name
 # everything-matching confirmation page has kinds to list.
 JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
   SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 3)"
+# A role change the administrator has waiting: its confirmation page shows a
+# command with two addresses, which must wrap on a phone.
+JOBS_SQL="$JOBS_SQL;
+  INSERT INTO engine_role_requests (user_id, roles, requested_by, created_at, expires_at)
+  SELECT e.id, '{developer}', a.id, now(), now() + interval '1 day' FROM engine_users e, engine_users a
+  WHERE e.email = 'phone-editor@example.org' AND a.email = 'phone@example.org'"
 if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
   psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
 else
@@ -78,7 +84,7 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
 done
 echo /account/login/ > "$WORK/public-paths.txt"
 # The confirmation page "Delete all but running" shows first (it changes nothing).
-printf '%s\n' /admin/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
+printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ \
