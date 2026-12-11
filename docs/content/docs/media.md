@@ -39,6 +39,50 @@ jpeg_quality = 82
 - **Resized copies** for each of `widths` smaller than the original are
   written next to it at upload time (GIF copies are PNG).
 
+## Uploads that continue
+
+A script can send a file in parts and go on where a lost connection, or a
+restart of the engine, left off. The form on the **Media** page sends the
+file in one request and needs no script; the parts are for scripts in the
+admin.
+
+The requests are the core of the [tus protocol](https://tus.io/protocols/resumable-upload)
+1.0 with its creation, expiration and termination extensions, and one of our
+own to finish. Each needs the signed-in session, the right to use the media
+library, the session's CSRF token in `X-CSRF-Token` and, except for
+`finish/`, `Tus-Resumable: 1.0.0`.
+
+| Request to `/admin/api/media/uploads/` | Send | Answer |
+| --- | --- | --- |
+| `POST` | `Upload-Length` (bytes), `Upload-Metadata: filename <base64>` | `201`, `Location` |
+| `HEAD <id>/` | | `200`, `Upload-Offset`, `Upload-Length`, `Upload-Expires` |
+| `PATCH <id>/` | `Upload-Offset`, `Content-Type: application/offset+octet-stream`, the bytes | `204`, the new `Upload-Offset` |
+| `POST <id>/finish/` | `{"alt": "..."}` or nothing | `200`, the file as JSON (`id`, `url`, `edit`, ...) |
+| `DELETE <id>/` | | `204` |
+
+- **The answer's `Upload-Offset` counts**, not what was sent: a request is
+  ended after 20 seconds without a byte or 60 seconds in all, and what
+  arrived is kept. Send parts that take a few seconds each.
+- **After a lost answer**, ask with `HEAD` and go on from there. Bytes sent
+  for another place are refused with `409` and the right `Upload-Offset`;
+  they never change the file, also when two requests arrive at once.
+- **`finish/` runs all the checks above.** Until then the file is in no list
+  and has no address. Sent again after a lost answer, it returns the same
+  file. A file that is refused (`415`, `413`) is deleted; after a `503` or
+  `507` the parts stay, so `finish/` can be tried again. `423` means it is
+  being finished right now: ask again in two seconds.
+- **Limits:** `max_mb` (`413`), 10 unfinished uploads per account and 100
+  per site (`429`), and the [storage floor](/docs/operations/#the-storage-floor)
+  (`507`). At an account's limit, its longest idle upload makes way once
+  nothing was added to it for an hour.
+- **Abandoned uploads are removed** 24 hours after the last byte, or after
+  15 minutes when none arrived. `404` means an upload is gone (or is
+  somebody else's): start again.
+
+Errors are JSON: `{"error": {"status", "code", "message"}}`. The parts are
+kept in `partial/` in the media folder, which is never served and needs no
+backup.
+
 ## How files are served
 
 Public files are at `/media/<id>/<name>.<ext>` and their copies at

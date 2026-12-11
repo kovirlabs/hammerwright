@@ -12,6 +12,9 @@ engine-core = { workspace = true, features = ["media"] }
 engine-db.workspace = true
 anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
+base64 = "0.22"
+futures-core = "0.3"
+getrandom = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 minijinja.workspace = true
 serde.workspace = true

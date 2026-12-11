@@ -3,7 +3,8 @@
 # hammerwright-site.caddy) as shipped: TLS versions and cipher suites, HTTP/2
 # and HTTP/3, HSTS and the security headers, that the engine's own
 # stricter headers (sign-in, admin, the visual editor's frame) survive,
-# and the closed world's uniform 404s and reflex list.
+# the closed world's uniform 404s and reflex list, and that an upload in
+# parts gets through and goes on after a cut connection.
 #
 # Starts `engine serve` on the cms example (a throwaway database on
 # wrought-test-postgres, dropped afterwards) and Caddy
@@ -51,6 +52,12 @@ export ENGINE_DATABASE_URL
 "$E" migrate --site "$S" >/dev/null
 "$E" content seed --site "$S" >/dev/null
 "$E" build --site "$S" >/dev/null
+
+# An editor, for the upload through the front door.
+PW="an editor password, long enough"
+printf '%s\n' "$PW" | "$E" user create --site "$S" --email ed@example.org --role editor \
+  --password-stdin >/dev/null
+"$E" user passwords --site "$S" on --accept-risk >/dev/null
 
 # Test-only global options: internal CA, no trust store changes, high
 # ports, loopback only.
@@ -191,6 +198,37 @@ done
 code=$(curl -sk -o /dev/null -w '%{http_code}' "$B/.engine-manifest.json")
 [ "$code" != 200 ] || fail "the publish manifest is served"
 ok "probes for hidden files look like any other miss; hidden files stay hidden"
+# An upload in parts (docs, "Uploads that continue") over HTTP/2: chunks of
+# any size pass, and what arrived before a lost connection is kept.
+J=$WORK/jar
+field() { sed -n 's/.*name="_csrf" value="\([^"]*\)".*/\1/p' | head -1; }
+T=$(curl -sk -c "$J" "$B/account/login/" | field)
+curl -sk -o /dev/null -b "$J" -c "$J" --data-urlencode "_csrf=$T" --data-urlencode "email=ed@example.org" \
+  --data-urlencode "password=$PW" --data-urlencode "next=/admin/" "$B/account/login/"
+T=$(curl -sk -b "$J" "$B/admin/media/" | field)
+[ -n "$T" ] || fail "the editor could not sign in"
+up() { curl -sk -b "$J" -D - -o /dev/null -H "X-CSRF-Token: $T" -H 'Tus-Resumable: 1.0.0' "$@" | tr -d '\r'; }
+SIZE=8000000
+{ printf '%%PDF-1.4\n'; head -c "$SIZE" /dev/urandom; } | head -c "$SIZE" >"$WORK/big.pdf"
+AT=$(hv "$(up -X POST -H "Upload-Length: $SIZE" -H 'Upload-Metadata: filename YmlnLnBkZg==' \
+  "$B/admin/api/media/uploads/")" location)
+[ -n "$AT" ] || fail "no upload was started"
+OCTETS='Content-Type: application/offset+octet-stream'
+at() { hv "$(up -I "$B$AT")" upload-offset; }
+# Cut off by the client after a second, at 2 MB a second.
+up -X PATCH -H "$OCTETS" -H 'Upload-Offset: 0' --data-binary "@$WORK/big.pdf" --limit-rate 2M --max-time 1 "$B$AT" >/dev/null || true
+i=0
+O=$(at)
+while [ "${O:-0}" -eq 0 ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); O=$(at); done
+sleep 0.5
+O=$(at)
+[ "${O:-0}" -gt 0 ] && [ "$O" -lt "$SIZE" ] || fail "after a cut the upload is at '${O:-}'"
+tail -c +$((O + 1)) "$WORK/big.pdf" >"$WORK/rest"
+R=$(up -X PATCH -H "$OCTETS" -H "Upload-Offset: $O" --data-binary "@$WORK/rest" "$B$AT")
+[ "$(hv "$R" upload-offset)" = "$SIZE" ] || fail "the rest did not go through: $R"
+URL=$(curl -sk -b "$J" -H "X-CSRF-Token: $T" -X POST "$B${AT}finish/" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+curl -sk "$B$URL" | cmp -s - "$WORK/big.pdf" || fail "the finished upload ($URL) differs from the file"
+ok "an upload goes on after a cut connection (at $O of $SIZE bytes), in chunks of megabytes"
 # A marked client: its misses are refused by Caddy alone (the engine is
 # stopped, so anything that reached it would be a 502), with the same 404
 # page; published files are still served to it. The engine clears the

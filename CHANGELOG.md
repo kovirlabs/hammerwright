@@ -9,6 +9,12 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Uploads that continue** (D005, server side): the admin's media library
+  takes a file in parts at `/admin/api/media/uploads/` and goes on after a
+  lost connection or a restart (tus 1.0 with creation, expiration and
+  termination, and a `finish/` that runs every upload check). 10 unfinished
+  uploads per account, 100 per site, removed after 24 idle hours. The form
+  without JavaScript stays. The browser script follows.
 - **A host-shell code for a single administrator's role change** (D019):
   `engine user role-code` prints a one-time code (10 minutes) that confirms
   one waiting privileged role change after the administrator's passkey, in
@@ -72,6 +78,8 @@ change are in [DECISIONS.md](DECISIONS.md).
   doctor`.
 
 ### Changed
+- An editor's upload is answered with `503` (was `415`) when the malware
+  scan can't check it at the moment.
 - **The engine's own pages are lighter:** `/_engine/ui/` files (styles,
   scripts, the visual editor) are sent Brotli- or gzip-compressed. A first
   visit to an admin page takes about 50 KB instead of 160 KB.

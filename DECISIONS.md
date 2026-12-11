@@ -7436,3 +7436,20 @@ R22 wants security checks priced in microseconds, with a budget per layer in hos
 - **The command on the page is quoted for the shell.** An email address may hold `$`, a backquote or a quote, and the page invites copying it into a shell on the server.
 - **What it doesn't protect against:** whoever has the host shell can already set roles with `engine user set`. The code adds no right there; it lets the change go through the admin, with its passkey check.
 - **Rejected:** a code not tied to a change (it would be a general second credential); accepting it after a recovery code (neither would be a passkey); a script to copy the command (`/admin/security/` is near its JavaScript budget, and the text can be selected).
+
+### Resumable uploads: tus on files, checked at every write (D005) (v0.1, 2026-12-11)
+
+An editor on a bad phone connection must be able to continue an upload. This is the server side for the admin's media library (`engine_media::partial`, routes in `engine-admin/src/media.rs`); the browser script comes next.
+- **A subset of tus 1.0:** core, creation, expiration, termination. Not the IETF draft: it still changes between versions and leans on `104` interim responses, which our HTTP stack doesn't send. Left out: checksum, concatenation, deferred length, creation with upload, and `OPTIONS` discovery (it would be a route without the gate).
+- **`finish/` is ours.** In tus the last `PATCH` completes the file. Here completing means a scan, a re-encode and a library number, which can take long and whose answer can be lost. A request of its own takes the alt text and can be repeated: it returns the same file.
+- **The state is the folder,** `<media>/partial/<128 random bits>/`, no table: the length of `part` is the offset, so a crash leaves nothing to reconcile, and a part costs no database query beyond the session's. Not synced to the disk per part: after a power cut the offset may be lower, which the client asks for anyway.
+- **Compare under a lock at each write,** not one lock per request. Each write (128 KiB or less) goes in only if the file ends where it begins. A retry, parallel appends, and a dead connection that wakes up are all the same case. A lock per request was rejected: the server may hold a dead phone connection for up to 20 s, and the phone coming back would be refused that long. `flock` also covers the two engines of a hand-over and dies with its process.
+- **Appends and finishing run to their end when the request is gone** (a task in the same compartment): the last bytes read are kept, and a finish whose phone vanished is found done by the next try.
+- **An append ends after 20 s of silence or 60 s in all** and answers with the offset reached. The admin's compartment ends requests at 120 s and counts that as a failure of the feature, so slow phones would have switched the admin off for everyone.
+- **Nothing is looked at before `finish/`,** which calls `MediaStore::upload`: one way into the library. A refused file is deleted at once.
+- **`MediaError::Later`** (`503`) for "the scanner can't be reached". It was `Refused` (`415`), which would have thrown a complete upload away for a restart of clamd.
+- **Limits are constants** (10 per account, 100 per site, 24 h, 15 min when empty), not settings: nobody has asked to change them. The site's limit isn't a disk quota; the storage floor is asked at creation, for the whole file, and before each write.
+- **At the account's limit the longest idle upload makes way after an hour.** Else an editor whose answers got lost ten times would be locked out for a day.
+- **Another account's id gets the unknown id's answer,** and ids can't be guessed. `HEAD` needs the CSRF token too, so all five requests share one gate.
+- **Known gap:** an engine killed between the library's commit and the `done` note leaves a file in the library that a repeated finish adds again. The editor can delete it; closing the gap would need a column for it.
+- **Caddy:** nothing to change; no body limit, no read timeout, bodies are streamed. `scripts/check-front-door.sh` now sends an upload through the shipped files over HTTP/2, cuts it and continues it.

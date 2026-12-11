@@ -2,7 +2,8 @@
 //! the admin's router source (so a route added later is covered without
 //! touching this test), filled with sample parameters, and each one must
 //! refuse: (a) no session, (b) a signed-in member without admin access,
-//! and (d) a state-changing request (POST/PUT) without the CSRF token, from
+//! and (d) a state-changing request (POST/PUT/PATCH/DELETE, and HEAD, which
+//! only the resumable uploads have) without the CSRF token, from
 //! an administrator who is otherwise allowed; and (e) every route that
 //! keeps the site in trust or holds personal data, as a developer (D039).
 //! ((c), the retired
@@ -77,7 +78,14 @@ fn admin_routes() -> Vec<(String, String)> {
                 })
                 .collect::<Vec<_>>()
                 .join("/");
-            for (needle, method) in [("get(", "GET"), ("post(", "POST"), ("put(", "PUT")] {
+            for (needle, method) in [
+                ("get(", "GET"),
+                ("head(", "HEAD"),
+                ("post(", "POST"),
+                ("put(", "PUT"),
+                ("patch(", "PATCH"),
+                ("delete(", "DELETE"),
+            ] {
                 if call.contains(needle) {
                     out.push((method.to_string(), filled.clone()));
                 }
@@ -95,7 +103,18 @@ fn send(b: &mut Browser, method: &str, path: &str, csrf: Option<&str>) -> Resp {
         h.push(("X-CSRF-Token", c));
     }
     match method {
-        "GET" => b.request("GET", path, None, &h),
+        "GET" | "HEAD" | "DELETE" => b.request(method, path, None, &h),
+        // An upload's next bytes: whole but for what the caller leaves out.
+        "PATCH" => {
+            h.push(("Tus-Resumable", "1.0.0"));
+            h.push(("Upload-Offset", "0"));
+            b.request_bytes(
+                "PATCH",
+                path,
+                Some((b"x".to_vec(), "application/offset+octet-stream".into())),
+                &h,
+            )
+        }
         "PUT" => {
             h.push(("Content-Type", "application/json"));
             b.request(
@@ -168,6 +187,20 @@ fn scenario(db: &str) {
                 .any(|(m, p)| m == "GET" && p.ends_with("/blocks/") && p.contains("/api/")),
             "no handler is misread: {routes:?}"
         );
+    }
+    if cfg!(feature = "media") {
+        for want in [
+            ("POST", "/admin/api/media/uploads/"),
+            ("HEAD", "/admin/api/media/uploads/1/"),
+            ("PATCH", "/admin/api/media/uploads/1/"),
+            ("DELETE", "/admin/api/media/uploads/1/"),
+            ("POST", "/admin/api/media/uploads/1/finish/"),
+        ] {
+            assert!(
+                routes.iter().any(|(m, p)| m == want.0 && p == want.1),
+                "the resumable uploads' {want:?} is enumerated: {routes:?}"
+            );
+        }
     }
     let dir = tempfile::tempdir().unwrap();
     let site = dir.path().join("site");

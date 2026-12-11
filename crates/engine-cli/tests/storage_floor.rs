@@ -101,6 +101,26 @@ fn support(b: &mut Browser) -> Resp {
     )
 }
 
+const START: [(&str, &str); 2] = [
+    ("Upload-Length", "1000"),
+    ("Upload-Metadata", "filename YS5wZGY="),
+];
+
+/// A request of an upload in parts (`at`: where it is; empty to start one).
+fn part(b: &mut Browser, method: &str, at: &str, h: &[(&str, &str)], body: &[u8]) -> Resp {
+    let csrf = hidden(&b.get("/admin/media/").body, "_csrf");
+    let mut all = vec![("X-CSRF-Token", csrf.as_str()), ("Tus-Resumable", "1.0.0")];
+    all.extend_from_slice(h);
+    let at = if at.is_empty() {
+        "/admin/api/media/uploads/"
+    } else {
+        at
+    };
+    let body =
+        (method != "HEAD").then(|| (body.to_vec(), "application/offset+octet-stream".to_string()));
+    b.request_bytes(method, at, body, &all)
+}
+
 fn scenario(db: &str) {
     let dir = tempfile::tempdir().unwrap();
     let site = dir.path().join("floorsite");
@@ -146,6 +166,20 @@ fn scenario(db: &str) {
     });
     let r = support(&mut b);
     assert_eq!(r.status, 303, "{}", r.body);
+    // An upload in parts, begun while there is room.
+    let mut ed = Browser::new(port);
+    assert_eq!(ed.sign_in(ED).status, 303);
+    let r = part(&mut ed, "POST", "", &START, b"");
+    assert_eq!(r.status, 201, "{}", r.body);
+    let begun = r.location().to_string();
+    let r = part(
+        &mut ed,
+        "PATCH",
+        &begun,
+        &[("Upload-Offset", "0")],
+        b"%PDF-",
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
     assert!(state.join("floorsite/control.key").is_file());
     assert!(!site.join(".engine/control.key").exists());
     drop(server);
@@ -185,6 +219,26 @@ fn scenario(db: &str) {
     assert_eq!(r.status, 507, "{}", r.body);
     assert!(r.body.contains("Out of storage space"), "{}", r.body);
     assert_eq!(query(db, "SELECT count(*) FROM engine_media"), 0);
+    // Parts too: no new upload, not one more byte of an open one, which
+    // keeps what it has and can still be given up (below).
+    let r = part(&mut ed, "POST", "", &START, b"");
+    assert_eq!(r.status, 507, "{}", r.body);
+    let r = part(
+        &mut ed,
+        "PATCH",
+        &begun,
+        &[("Upload-Offset", "5")],
+        b"1.4\n",
+    );
+    assert_eq!(r.status, 507, "{}", r.body);
+    assert!(r.body.contains("storage_full"), "{}", r.body);
+    let r = part(&mut ed, "HEAD", &begun, &[], b"");
+    assert_eq!(
+        (r.status, r.header("upload-offset")),
+        (200, Some("5")),
+        "{r:?}"
+    );
+    assert_eq!(part(&mut ed, "DELETE", &begun, &[], b"").status, 204);
 
     let page = ed.get("/admin/content/update/new/");
     assert_eq!(page.status, 200, "{}", page.body);

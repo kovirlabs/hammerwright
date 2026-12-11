@@ -1425,6 +1425,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let _ = behind_proxy;
     #[cfg(feature = "media")]
     if let Some(m) = &extras.media {
+        background.push(rt.spawn(engine_media::partial::sweep_forever(m.clone())));
         if let Some((url, _)) = m.user_content() {
             config.user_content = engine_core::usercontent::UserContent::new(
                 url,

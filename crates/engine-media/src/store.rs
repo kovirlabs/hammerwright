@@ -135,6 +135,9 @@ pub enum MediaError {
     TooLarge { max_mb: u64 },
     #[error("{0}")]
     Refused(String),
+    /// Not refused for what it is: the same file may pass later.
+    #[error("{0}")]
+    Later(String),
     #[error("{0}")]
     Invalid(String),
     #[error("this file was changed by someone else (version {expected} edited, now {current})")]
@@ -359,6 +362,11 @@ impl MediaStore {
         &self.db
     }
 
+    /// The media folder.
+    pub(crate) fn root(&self) -> &Path {
+        &self.dir
+    }
+
     /// Folder of public files (what `/media/` serves).
     pub fn public_dir(&self) -> PathBuf {
         self.dir.join("public")
@@ -415,7 +423,7 @@ impl MediaStore {
                 }
                 Err(e) => {
                     eprintln!("media: scan failed, upload refused: {e}");
-                    return Err(MediaError::Refused(
+                    return Err(MediaError::Later(
                         "the malware scan could not check the file; try again in a few minutes"
                             .into(),
                     ));

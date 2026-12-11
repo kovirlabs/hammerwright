@@ -4,20 +4,31 @@
 //! paging, describe (alt text, version-checked), delete, and download of
 //! private files (form attachments). Who: anyone who may create or edit
 //! some content type ([`engine_auth::Access::can_manage_media`]).
+//!
+//! The form takes a file in one request and needs no script. Scripts send
+//! it in parts to `/admin/api/media/uploads/` and go on where a lost
+//! connection left off: the core of the tus protocol 1.0 with its creation,
+//! expiration and termination extensions (<https://tus.io>), and a `finish/`
+//! of our own (docs, "Uploads that continue"; [`engine_media::partial`]).
+//! Every one of those requests needs the session, the media right and the
+//! CSRF token in `X-CSRF-Token`; errors are JSON.
 
 use crate::Refusal;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, head, post};
 use axum::{Form, Router};
 use engine_auth::Session;
 use engine_auth::web::{FormData, csrf_ok, forbidden_csrf, see_other};
 use engine_media::upload::{body_limit, read_multipart};
-use engine_media::{ImageData, Media, MediaError, Upload};
+use engine_media::{ImageData, Media, MediaError, PartialError, Partials, Progress, Upload};
 use minijinja::context;
 use serde::Deserialize;
+use serde_json::json;
 
+use crate::blocksapi::{self, json_response};
 use crate::{Admin, PER_PAGE, Pager};
 
 #[derive(Deserialize)]
@@ -176,6 +187,7 @@ fn media_status(e: &MediaError) -> StatusCode {
     match e {
         MediaError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         MediaError::Refused(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        MediaError::Later(_) => StatusCode::SERVICE_UNAVAILABLE,
         MediaError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         MediaError::Conflict { .. } => StatusCode::CONFLICT,
         MediaError::NotFound => StatusCode::NOT_FOUND,
@@ -359,6 +371,263 @@ pub(crate) async fn file(
     resp
 }
 
+const TUS: &str = "1.0.0";
+const TUS_RESUMABLE: HeaderName = HeaderName::from_static("tus-resumable");
+const UPLOAD_OFFSET: HeaderName = HeaderName::from_static("upload-offset");
+const UPLOAD_LENGTH: HeaderName = HeaderName::from_static("upload-length");
+const UPLOAD_EXPIRES: HeaderName = HeaderName::from_static("upload-expires");
+const UPLOADS: &str = "/admin/api/media/uploads/";
+
+/// The gate of every request about an upload in parts.
+async fn parts_gate(a: &Admin, headers: &HeaderMap) -> Result<(Partials, Session), Refusal> {
+    let s = blocksapi::gated(a, headers).await?;
+    let no = |status, code, message| Err(Box::new(blocksapi::error(status, code, message)));
+    if !csrf_ok(&s, headers, &FormData::default()) {
+        return no(
+            StatusCode::FORBIDDEN,
+            "csrf",
+            "send the session's CSRF token in X-CSRF-Token, from this site",
+        );
+    }
+    if !s.access.can_manage_media() {
+        return no(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "your roles do not allow you to use the media library",
+        );
+    }
+    let Some(store) = a.media() else {
+        return no(StatusCode::NOT_FOUND, "not_found", "no media library");
+    };
+    Ok((store.partials(), s))
+}
+
+/// [`parts_gate`] for tus's own requests, which name their version.
+async fn tus_gate(a: &Admin, headers: &HeaderMap) -> Result<(Partials, Session), Refusal> {
+    let ok = parts_gate(a, headers).await?;
+    if headers.get(TUS_RESUMABLE).is_none_or(|v| v != TUS) {
+        let mut r = blocksapi::error(
+            StatusCode::PRECONDITION_FAILED,
+            "tus_version",
+            "send Tus-Resumable: 1.0.0",
+        );
+        r.headers_mut().insert(
+            HeaderName::from_static("tus-version"),
+            HeaderValue::from_static(TUS),
+        );
+        return Err(Box::new(r));
+    }
+    Ok(ok)
+}
+
+fn part_error(e: PartialError) -> Response {
+    let message = e.to_string();
+    let offset = match e {
+        PartialError::WrongOffset { offset } | PartialError::Incomplete { offset, .. } => {
+            Some(offset)
+        }
+        _ => None,
+    };
+    let (status, code) = match e {
+        PartialError::Media(MediaError::Other(e)) => return tus(blocksapi::server_error(e)),
+        PartialError::Media(e) => (
+            media_status(&e),
+            match e {
+                MediaError::TooLarge { .. } => "too_large",
+                MediaError::Refused(_) => "refused",
+                MediaError::Later(_) => "try_later",
+                _ => "invalid",
+            },
+        ),
+        PartialError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+        PartialError::WrongOffset { .. } => (StatusCode::CONFLICT, "wrong_offset"),
+        PartialError::Incomplete { .. } => (StatusCode::CONFLICT, "incomplete"),
+        PartialError::TooLong { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "too_long"),
+        PartialError::TooMany => (StatusCode::TOO_MANY_REQUESTS, "too_many_uploads"),
+        PartialError::Busy => (StatusCode::LOCKED, "finishing"),
+        PartialError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid"),
+    };
+    let mut r = tus(blocksapi::error(status, code, &message));
+    let h = r.headers_mut();
+    if let Some(o) = offset {
+        h.insert(UPLOAD_OFFSET, o.into());
+    }
+    match status {
+        StatusCode::LOCKED => h.insert(header::RETRY_AFTER, HeaderValue::from_static("2")),
+        StatusCode::SERVICE_UNAVAILABLE => {
+            h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"))
+        }
+        _ => None,
+    };
+    r
+}
+
+fn tus(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(TUS_RESUMABLE, HeaderValue::from_static(TUS));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// An answer that says where the upload is.
+fn at(status: StatusCode, p: Progress) -> Response {
+    let mut r = tus(status.into_response());
+    let h = r.headers_mut();
+    h.insert(UPLOAD_OFFSET, p.offset.into());
+    h.insert(UPLOAD_LENGTH, p.length.into());
+    if let Some(v) = engine_db::Timestamp::from_unix(p.expires)
+        .and_then(|t| HeaderValue::from_str(&t.http_date()).ok())
+    {
+        h.insert(UPLOAD_EXPIRES, v);
+    }
+    r
+}
+
+fn number(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<u64> {
+    let v = headers.get(name)?.to_str().ok()?;
+    // `parse` alone would take a sign.
+    v.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| v.parse().ok())?
+}
+
+/// `POST /admin/api/media/uploads/`: start one.
+pub(crate) async fn part_create(State(a): State<Admin>, headers: HeaderMap) -> Response {
+    let (parts, s) = match tus_gate(&a, &headers).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(length) = number(&headers, UPLOAD_LENGTH) else {
+        return part_error(PartialError::Invalid(
+            "send the file's size in Upload-Length",
+        ));
+    };
+    let metadata = headers
+        .get("upload-metadata")
+        .map_or("", |v| v.to_str().unwrap_or(""));
+    let Some(filename) = engine_media::partial::filename(metadata) else {
+        return part_error(PartialError::Invalid(
+            "Upload-Metadata must hold the file's name: filename <base64>",
+        ));
+    };
+    match parts.create(s.user.id, &filename, length).await {
+        Ok((id, p)) => {
+            let mut r = at(StatusCode::CREATED, p);
+            if let Ok(v) = HeaderValue::from_str(&format!("{UPLOADS}{id}/")) {
+                r.headers_mut().insert(header::LOCATION, v);
+            }
+            r
+        }
+        Err(e) => part_error(e),
+    }
+}
+
+/// `HEAD /admin/api/media/uploads/<id>/`: where it is.
+pub(crate) async fn part_offset(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (parts, s) = match tus_gate(&a, &headers).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match parts.progress(s.user.id, &id).await {
+        Ok(p) => at(StatusCode::OK, p),
+        Err(e) => part_error(e),
+    }
+}
+
+/// `PATCH /admin/api/media/uploads/<id>/`: add bytes at `Upload-Offset`.
+/// The body is written as it comes in, never held whole, so it needs no
+/// body limit: the upload's announced length is one.
+pub(crate) async fn part_append(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Body,
+) -> Response {
+    let (parts, s) = match tus_gate(&a, &headers).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    if headers
+        .get(header::CONTENT_TYPE)
+        .is_none_or(|v| v != "application/offset+octet-stream")
+    {
+        return tus(blocksapi::error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content_type",
+            "send Content-Type: application/offset+octet-stream",
+        ));
+    }
+    let Some(offset) = number(&headers, UPLOAD_OFFSET) else {
+        return part_error(PartialError::Invalid("send the position in Upload-Offset"));
+    };
+    let announced = number(&headers, header::CONTENT_LENGTH);
+    match parts.append(s.user.id, &id, offset, announced, body).await {
+        Ok(p) => at(StatusCode::NO_CONTENT, p),
+        Err(e) => part_error(e),
+    }
+}
+
+/// `DELETE /admin/api/media/uploads/<id>/`: give it up.
+pub(crate) async fn part_cancel(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (parts, s) = match tus_gate(&a, &headers).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match parts.cancel(s.user.id, &id).await {
+        Ok(()) => tus(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => part_error(e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Finish {
+    alt: String,
+}
+
+/// `POST /admin/api/media/uploads/<id>/finish/`, body `{"alt": "..."}` (or
+/// none): check the complete file and put it into the library.
+pub(crate) async fn part_finish(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (parts, s) = match parts_gate(&a, &headers).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let finish: Finish = if body.is_empty() {
+        Finish::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(f) => f,
+            Err(_) => {
+                return part_error(PartialError::Invalid("the body must be {\"alt\": \"...\"}"));
+            }
+        }
+    };
+    match parts.finish(s.user.id, &id, &finish.alt).await {
+        Ok(m) => json_response(
+            StatusCode::OK,
+            &json!({
+                "id": m.id, "name": m.file_name(), "type": m.mime, "bytes": m.bytes,
+                "width": m.width, "height": m.height, "alt": m.alt, "url": m.url(),
+                "edit": format!("/admin/media/{}/", m.id),
+            }),
+        ),
+        Err(e) => part_error(e),
+    }
+}
+
 /// The library's routes; uploads get a body limit that fits `[media] max_mb`.
 pub(crate) fn routes(r: Router<Admin>, max_bytes: u64) -> Router<Admin> {
     r.route(
@@ -370,4 +639,13 @@ pub(crate) fn routes(r: Router<Admin>, max_bytes: u64) -> Router<Admin> {
     .route("/admin/media/{id}/", get(item).post(save))
     .route("/admin/media/{id}/delete/", post(delete))
     .route("/admin/media/{id}/file", get(file))
+    .route("/admin/api/media/uploads/", post(part_create))
+    .route(
+        "/admin/api/media/uploads/{id}/",
+        head(part_offset).patch(part_append).delete(part_cancel),
+    )
+    .route(
+        "/admin/api/media/uploads/{id}/finish/",
+        post(part_finish).layer(DefaultBodyLimit::max(16 * 1024)),
+    )
 }
