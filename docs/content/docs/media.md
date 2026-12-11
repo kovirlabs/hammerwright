@@ -39,12 +39,36 @@ jpeg_quality = 82
 - **Resized copies** for each of `widths` smaller than the original are
   written next to it at upload time (GIF copies are PNG).
 
+## Uploading from a phone
+
+The **Media** page is made for slow and broken connections:
+
+- **An upload continues.** When the connection is lost, the page tries again
+  by itself, with growing waits, and goes on where the server stopped. Pause,
+  Continue and Cancel are on the page. After about two minutes without a
+  connection it waits for Continue.
+- **After a reload,** or when the phone closed the page, choose the same file
+  again within 24 hours and the upload goes on. Another file starts a new
+  upload and removes the unfinished one.
+- **Large photos are made smaller first,** on the phone: JPEG, PNG and WebP
+  files of 256 KB or more are resized to the widest of `widths` and to
+  `max_megapixels`, and written with `jpeg_quality`. Photos are turned
+  upright and never enlarged. The original is sent when the result wouldn't be
+  smaller, when the browser can't do it, or when you tick **Send the
+  original**. GIFs and PDFs are always sent as they are.
+- **What the browser keeps:** one cookie (`hammerwright_upload`, 24 hours)
+  with the upload's number and a hash of what is being sent. No file name, no
+  picture, no token. Signing out clears it, so a shared phone keeps nothing.
+  Continuing after a reload needs HTTPS (or `localhost`).
+
+Without JavaScript the form sends the original in one request. Either way the
+server runs every check above.
+
 ## Uploads that continue
 
-A script can send a file in parts and go on where a lost connection, or a
-restart of the engine, left off. The form on the **Media** page sends the
-file in one request and needs no script; the parts are for scripts in the
-admin.
+The page's script sends a file in parts and goes on where a lost connection,
+or a restart of the engine, left off. Other scripts in the admin can do the
+same.
 
 The requests are the core of the [tus protocol](https://tus.io/protocols/resumable-upload)
 1.0 with its creation, expiration and termination extensions, and one of our

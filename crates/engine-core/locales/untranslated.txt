@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1018
+[ar] 1045
 account-profile
 add-passkey
 add-to-cart
@@ -444,6 +444,33 @@ admin-two-factor
 admin-unpublish
 admin-updated
 admin-upload
+admin-upload-busy
+admin-upload-cancel
+admin-upload-cancelled
+admin-upload-continue
+admin-upload-detail
+admin-upload-expired
+admin-upload-failed
+admin-upload-finishing
+admin-upload-full
+admin-upload-large
+admin-upload-lost
+admin-upload-many
+admin-upload-offline
+admin-upload-original
+admin-upload-original-help
+admin-upload-pause
+admin-upload-paused
+admin-upload-progress
+admin-upload-refused
+admin-upload-sending
+admin-upload-sending-percent
+admin-upload-session
+admin-upload-shrinking
+admin-upload-signin
+admin-upload-smaller
+admin-upload-unreadable
+admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -1022,7 +1049,7 @@ your-name
 your-orders
 your-profile
 
-[es] 758
+[es] 785
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1384,6 +1411,33 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
+admin-upload-busy
+admin-upload-cancel
+admin-upload-cancelled
+admin-upload-continue
+admin-upload-detail
+admin-upload-expired
+admin-upload-failed
+admin-upload-finishing
+admin-upload-full
+admin-upload-large
+admin-upload-lost
+admin-upload-many
+admin-upload-offline
+admin-upload-original
+admin-upload-original-help
+admin-upload-pause
+admin-upload-paused
+admin-upload-progress
+admin-upload-refused
+admin-upload-sending
+admin-upload-sending-percent
+admin-upload-session
+admin-upload-shrinking
+admin-upload-signin
+admin-upload-smaller
+admin-upload-unreadable
+admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -1782,7 +1836,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 758
+[fr] 785
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2144,6 +2198,33 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
+admin-upload-busy
+admin-upload-cancel
+admin-upload-cancelled
+admin-upload-continue
+admin-upload-detail
+admin-upload-expired
+admin-upload-failed
+admin-upload-finishing
+admin-upload-full
+admin-upload-large
+admin-upload-lost
+admin-upload-many
+admin-upload-offline
+admin-upload-original
+admin-upload-original-help
+admin-upload-pause
+admin-upload-paused
+admin-upload-progress
+admin-upload-refused
+admin-upload-sending
+admin-upload-sending-percent
+admin-upload-session
+admin-upload-shrinking
+admin-upload-signin
+admin-upload-smaller
+admin-upload-unreadable
+admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -2542,7 +2623,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 758
+[pt] 785
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2904,6 +2985,33 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
+admin-upload-busy
+admin-upload-cancel
+admin-upload-cancelled
+admin-upload-continue
+admin-upload-detail
+admin-upload-expired
+admin-upload-failed
+admin-upload-finishing
+admin-upload-full
+admin-upload-large
+admin-upload-lost
+admin-upload-many
+admin-upload-offline
+admin-upload-original
+admin-upload-original-help
+admin-upload-pause
+admin-upload-paused
+admin-upload-progress
+admin-upload-refused
+admin-upload-sending
+admin-upload-sending-percent
+admin-upload-session
+admin-upload-shrinking
+admin-upload-signin
+admin-upload-smaller
+admin-upload-unreadable
+admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -3302,7 +3410,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 758
+[zh-Hans] 785
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3664,6 +3772,33 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
+admin-upload-busy
+admin-upload-cancel
+admin-upload-cancelled
+admin-upload-continue
+admin-upload-detail
+admin-upload-expired
+admin-upload-failed
+admin-upload-finishing
+admin-upload-full
+admin-upload-large
+admin-upload-lost
+admin-upload-many
+admin-upload-offline
+admin-upload-original
+admin-upload-original-help
+admin-upload-pause
+admin-upload-paused
+admin-upload-progress
+admin-upload-refused
+admin-upload-sending
+admin-upload-sending-percent
+admin-upload-session
+admin-upload-shrinking
+admin-upload-signin
+admin-upload-smaller
+admin-upload-unreadable
+admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as

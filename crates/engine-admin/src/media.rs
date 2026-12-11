@@ -5,8 +5,9 @@
 //! private files (form attachments). Who: anyone who may create or edit
 //! some content type ([`engine_auth::Access::can_manage_media`]).
 //!
-//! The form takes a file in one request and needs no script. Scripts send
-//! it in parts to `/admin/api/media/uploads/` and go on where a lost
+//! The form takes a file in one request and needs no script. The page's own
+//! script (`assets/upload.mjs`) makes large photos smaller and sends the file
+//! in parts to `/admin/api/media/uploads/` and go on where a lost
 //! connection left off: the core of the tus protocol 1.0 with its creation,
 //! expiration and termination extensions (<https://tus.io>), and a `finish/`
 //! of our own (docs, "Uploads that continue"; [`engine_media::partial`]).
@@ -96,6 +97,10 @@ async fn list_page(
         context! {
             items, pager, kind, private, error, notice => q.notice,
             max_mb => cfg.max_mb, max_megapixels => cfg.max_megapixels,
+            // For the script: photos are made no larger than the widest
+            // copy the server makes (no width when it makes none).
+            max_width => cfg.widths.iter().max(), jpeg_quality => cfg.jpeg_quality,
+            upload_note => engine_auth::web::UPLOAD_NOTE, uploads => UPLOADS,
         },
     )
 }

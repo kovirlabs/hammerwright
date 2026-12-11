@@ -261,7 +261,8 @@ jobs:
   # TagCheck and the admin crawl (scripts/check-a11y.sh), then the visual
   # editor (scripts/check-editor.sh). Between them the phone-first release
   # gate (scripts/check-phone.sh, D034): every admin page at 360 and 390 px in
-  # English and Arabic, size budgets, and key pages on slow 3G; its
+  # English and Arabic, size budgets, key pages on slow 3G, and uploads
+  # that are cut, reloaded and cancelled (scripts/a11y/upload-e2e.mjs); its
   # screenshots and report.json are kept as an artifact, also when it fails.
   # All three share one Playwright. Administrators sign in through a setup
   # link with Playwright's virtual passkey and finish the backup step; the

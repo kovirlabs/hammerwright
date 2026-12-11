@@ -5,12 +5,15 @@
 # signed out. Fails on a tap target under 44 px, sideways scrolling, a
 # page over its size budget (100 KB transferred, 30 KB of JavaScript on a
 # first visit) and a key page over its time limit on slow 3G with a slow
-# CPU. Limits and details: scripts/a11y/phone-check.mjs. Screenshots and
-# report.json: target/phone-work/shots/.
+# CPU. Limits and details: scripts/a11y/phone-check.mjs. Then the media
+# page's uploads on such a phone, with the connection cut on the way
+# (scripts/a11y/upload-e2e.mjs). Screenshots and report.json:
+# target/phone-work/shots/.
 # Uses check-a11y.sh's Playwright (HAMMERWRIGHT_A11Y_TOOLS; run
 # `HAMMERWRIGHT_A11Y_INSTALL_ONLY=1 scripts/check-a11y.sh` once to install
 # it). HAMMERWRIGHT_PHONE_MAX: pages crawled per account (60);
-# HAMMERWRIGHT_PHONE_SLOW_RUNS: slow loads per key page (3, the median counts).
+# HAMMERWRIGHT_PHONE_SLOW_RUNS: slow loads per key page (3, the median counts);
+# HAMMERWRIGHT_PHONE_ONLY=uploads: only the uploads.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -26,7 +29,7 @@ export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 require_free_port "$PORT"
 cargo build -q -p engine-cli --features app
 E=$ROOT/target/debug/engine
-cp scripts/a11y/phone-check.mjs scripts/a11y/passkey.mjs "$TOOLS/"
+cp scripts/a11y/phone-check.mjs scripts/a11y/upload-e2e.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 SERVER=""
@@ -59,6 +62,8 @@ SETUP=$("$E" user create --site "$site" --email phone@example.org --name "Phone 
 # Administrators have no content rights (R14): an editor opens those pages.
 ESETUP=$("$E" user create --site "$site" --email phone-editor@example.org --name "Phone Editor" --role editor | setup_path)
 [ -n "$ESETUP" ] || { echo "check-phone: no setup link for the editor" >&2; exit 1; }
+USETUP=$("$E" user create --site "$site" --email phone-upload@example.org --name "Phone Upload" --role editor | setup_path)
+[ -n "$USETUP" ] || { echo "check-phone: no setup link for the uploading editor" >&2; exit 1; }
 # Dead jobs, so the jobs screen has rows for select mode and the
 # everything-matching confirmation page has kinds to list.
 JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
@@ -87,10 +92,14 @@ echo /account/login/ > "$WORK/public-paths.txt"
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
-printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ \
+printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
-node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
-  --public-paths "$WORK/public-paths.txt" \
-  --admin phone@example.org --admin-link "http://localhost:$PORT$SETUP" --admin-paths "$WORK/admin-paths.txt" \
-  --editor phone-editor@example.org --editor-link "http://localhost:$PORT$ESETUP" --editor-paths "$WORK/editor-paths.txt" \
-  --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}" --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"
+if [ "${HAMMERWRIGHT_PHONE_ONLY:-}" != uploads ]; then
+  node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
+    --public-paths "$WORK/public-paths.txt" \
+    --admin phone@example.org --admin-link "http://localhost:$PORT$SETUP" --admin-paths "$WORK/admin-paths.txt" \
+    --editor phone-editor@example.org --editor-link "http://localhost:$PORT$ESETUP" --editor-paths "$WORK/editor-paths.txt" \
+    --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}" --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"
+fi
+node "$TOOLS/upload-e2e.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
+  --editor phone-upload@example.org --editor-link "http://localhost:$PORT$USETUP"

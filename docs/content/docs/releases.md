@@ -62,7 +62,8 @@ Before the tag:
 
 1. The `ci` and `host` workflows are green on the commit to be tagged.
    `host` includes the phone gate (`scripts/check-phone.sh`): tap targets,
-   sideways scrolling, page sizes, slow 3G and right-to-left, with
+   sideways scrolling, page sizes, slow 3G, right-to-left and an upload whose
+   connection is cut, with
    screenshots in its `phone-check` artifact.
 2. Spot check by hand on one cheap real Android phone, over HTTPS and the
    phone's own mobile connection: sign in with a passkey, open the

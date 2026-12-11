@@ -776,7 +776,20 @@ fn scenario(db: &str) {
     // --- Sign out ------------------------------------------------------------------
     let r = admin.post("/account/logout/", &[("_csrf", &acsrf)]);
     assert_eq!(r.status, 303);
-    assert!(admin.set_cookies.last().unwrap().contains("Max-Age=0"));
+    // The session, and the media page's note about an unfinished upload.
+    for name in [
+        "hammerwright_session=;",
+        "hammerwright_upload=; Path=/admin/media/;",
+    ] {
+        assert!(
+            admin
+                .set_cookies
+                .iter()
+                .any(|c| c.contains(name) && c.contains("Max-Age=0")),
+            "{name} in {:?}",
+            admin.set_cookies
+        );
+    }
     assert_eq!(admin.get("/admin/").status, 303);
 
     drop(server);

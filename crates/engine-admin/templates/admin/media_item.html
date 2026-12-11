@@ -1,6 +1,6 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<p><a href="/admin/media/">{{ t("admin-all-media") }}</a></p>
+<p><a href="/admin/media/" hx-boost="false">{{ t("admin-all-media") }}</a></p>
 <h1>{{ m.name }}</h1>
 {% if notice == "uploaded" %}<p role="status"><strong>{{ t("admin-uploaded-copies-for-small-screens") }}</strong></p>{% endif %}
 {% if notice == "saved" %}<p role="status"><strong>{{ t("admin-saved-pages-showing-this-file-are") }}</strong></p>{% endif %}
@@ -34,7 +34,7 @@
 <p><button type="submit">{{ t("admin-save") }}</button></p>
 </form>
 <h2>{{ t("admin-delete") }}</h2>
-<form method="post" action="/admin/media/{{ m.id }}/delete/">
+<form method="post" action="/admin/media/{{ m.id }}/delete/" hx-boost="false">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ m.version }}">
 <p>{{ t("admin-pages-that-show-this-file-lose-it") }}</p>

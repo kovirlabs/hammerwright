@@ -9,12 +9,17 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **Uploads from a phone** (D005): the media page sends files in parts,
+  continues after a lost connection or a reload, and has a progress bar with
+  Pause, Continue and Cancel. Large JPEG, PNG and WebP photos are made smaller
+  on the device first, to the `[media]` limits (`widths`, `max_megapixels`,
+  `jpeg_quality`), unless "Send the original" is ticked. Signing out clears
+  the one cookie this needs. The form still works without JavaScript.
 - **Uploads that continue** (D005, server side): the admin's media library
   takes a file in parts at `/admin/api/media/uploads/` and goes on after a
   lost connection or a restart (tus 1.0 with creation, expiration and
   termination, and a `finish/` that runs every upload check). 10 unfinished
-  uploads per account, 100 per site, removed after 24 idle hours. The form
-  without JavaScript stays. The browser script follows.
+  uploads per account, 100 per site, removed after 24 idle hours.
 - **A host-shell code for a single administrator's role change** (D019):
   `engine user role-code` prints a one-time code (10 minutes) that confirms
   one waiting privileged role change after the administrator's passkey, in

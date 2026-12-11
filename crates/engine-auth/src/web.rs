@@ -335,6 +335,12 @@ pub fn see_other(to: &str) -> Response {
 
 pub use engine_core::web::{Client, FormData, cookie, same_origin, set_cookie, url_encode};
 
+/// The cookie in which the admin's media page (`upload.mjs`) keeps the number
+/// of an unfinished upload, so it can go on after a reload. A cookie, not
+/// browser storage, because the server can clear it from any page and in
+/// every tab: a shared phone keeps nothing after signing out (D005).
+pub const UPLOAD_NOTE: &str = "hammerwright_upload";
+
 impl Auth {
     /// The client's network for rate limits and sessions: the address the
     /// front door's trust rule resolved (`Trust::client`, never a value
@@ -389,9 +395,18 @@ impl Auth {
         )
     }
 
-    pub fn clear_session_cookie(&self) -> HeaderValue {
+    /// What signing out takes from the browser: the session, and the media
+    /// page's note about an unfinished upload ([`UPLOAD_NOTE`]).
+    pub fn clear_cookies(&self) -> [HeaderValue; 2] {
         let cfg = self.config();
-        set_cookie(cfg.session_cookie(), "", 0, cfg.cookie_secure, "Lax")
+        let secure = if cfg.cookie_secure { "; Secure" } else { "" };
+        [
+            set_cookie(cfg.session_cookie(), "", 0, cfg.cookie_secure, "Lax"),
+            HeaderValue::from_str(&format!(
+                "{UPLOAD_NOTE}=; Path=/admin/media/; SameSite=Strict; Max-Age=0{secure}"
+            ))
+            .expect("a constant cookie"),
+        ]
     }
 }
 
@@ -842,7 +857,7 @@ async fn logout(
     }
     with_cookies(
         see_other("/account/login/?done=logout"),
-        [web.auth.clear_session_cookie()],
+        web.auth.clear_cookies(),
     )
 }
 
@@ -906,7 +921,7 @@ async fn not_me_post(
             "engine/not_me.html",
             context! { title => "not-me-title", live => done, done },
         ),
-        done.then(|| web.auth.clear_session_cookie()),
+        done.then(|| web.auth.clear_cookies()).into_iter().flatten(),
     )
 }
 
