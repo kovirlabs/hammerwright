@@ -30,7 +30,7 @@ use minijinja::{AutoEscape, Environment, Value, context};
 use serde::Deserialize;
 
 use crate::accounts::{LoginResult, Session, Stage};
-use crate::{Auth, AuthError, secret};
+use crate::{Auth, AuthError, Registered, secret};
 
 #[path = "email_web.rs"]
 mod email_web;
@@ -1198,7 +1198,7 @@ async fn register_post(
         .register(&email, &name, password, ip.as_deref())
         .await
     {
-        Ok(user) if !user.email_verified => web.ui.page(
+        Ok(Registered::Confirm(email)) => web.ui.page(
             StatusCode::OK,
             "engine/message.html",
             context! {
@@ -1206,16 +1206,16 @@ async fn register_post(
                 message => format!(
                     "We sent a link to {} to confirm the address. Follow it to finish \
                      creating your account.",
-                    user.email
+                    email
                 ),
             },
         ),
         // No address to confirm: straight on to adding the passkey.
-        Ok(user) if passkey => match web.auth.setup_path(user.id).await {
+        Ok(Registered::Account(user)) if passkey => match web.auth.setup_path(user.id).await {
             Ok(path) => see_other(&path),
             Err(e) => server_error(&web, e),
         },
-        Ok(user) => {
+        Ok(Registered::Account(user)) => {
             let token = match web
                 .auth
                 .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)

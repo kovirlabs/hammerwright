@@ -131,6 +131,16 @@ pub(crate) async fn active_admin_count(ex: impl Exec) -> Result<i64> {
 type JsonCol = sqlx::types::Json<serde_json::Value>;
 
 pub(crate) async fn access_for(db: &Db, user_id: i64) -> Result<Access> {
+    let mut acc = role_access(db, user_id).await?;
+    if !acc.is_privileged() {
+        acc.objects = crate::objects::summary(db, user_id, &acc.roles).await?;
+    }
+    Ok(acc)
+}
+
+/// [`access_for`] without the grants on single items: one query, whatever
+/// the account's roles are and whether or not it exists.
+pub(crate) async fn role_access(db: &Db, user_id: i64) -> Result<Access> {
     let rows: Vec<(String, Option<String>, JsonCol, bool)> =
         sql::ROLES_OF_USER.bind(user_id).fetch_all(db).await?;
     let choose = rows.iter().any(|r| r.3);
@@ -156,9 +166,6 @@ pub(crate) async fn access_for(db: &Db, user_id: i64) -> Result<Access> {
     acc.user_id = Some(user_id);
     acc.role_choice_due = !choices.is_empty();
     acc.role_choices = choices;
-    if !acc.is_privileged() {
-        acc.objects = crate::objects::summary(db, user_id, &acc.roles).await?;
-    }
     Ok(acc)
 }
 

@@ -106,7 +106,11 @@ component on a page of your own. New accounts get the one role in `[auth] defaul
 link to confirm their address (valid 48 hours); they can sign in once they
 have followed it. Signing in before that sends a fresh link (at most three
 an hour). `[auth] verify_email = false` turns confirmation off; accounts made
-by administrators or `engine user create` count as confirmed. Registration
+by administrators or `engine user create` count as confirmed. With
+confirmation on, the page answers the same when the address already has an
+account; its owner gets a message saying so (`already_registered`) and
+nothing changes. With it off, the visitor is signed in at once, so the page
+has to say that an address is taken, and anyone can ask. Registration
 has a honeypot field and a limit per client address
 (`max_registrations_per_address`, 5 an hour). Every signed-in
 person can change their name and password at `/account/profile/` (or the

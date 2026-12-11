@@ -202,6 +202,8 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         r.header("set-cookie")
             .is_none_or(|c| !c.contains("hammerwright_session="))
     );
+    // The account is made after the answer, which says nothing about it.
+    mail.wait_for(&ann, 1, Duration::from_secs(20)).unwrap();
     let page = a.get("/login/");
     let r = a.post(
         "/account/login/",
@@ -266,7 +268,10 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         me.body
     );
     assert!(me.body.contains("No requests yet"), "empty state");
-    assert_eq!(me.header("cache-control"), Some("private, no-store"));
+    assert_eq!(
+        me.header("cache-control"),
+        Some("private, no-store, no-transform")
+    );
 
     // --- Sign out and in again through the site's login page.
     let r = a.post("/account/logout/", &[("_csrf", &csrf(&me))]);

@@ -294,6 +294,27 @@ pub fn verify_assertion(
     Ok(ad.sign_count)
 }
 
+/// A P-256 key nobody holds (the private half is dropped), checked against
+/// when a passkey is not on file, so that refusal does the same work.
+pub(crate) fn dummy_public_key() -> &'static [u8] {
+    static K: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        use ring::signature::KeyPair;
+        let alg = &signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = signature::EcdsaKeyPair::generate_pkcs8(alg, &rng).expect("a random key");
+        let key = signature::EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng)
+            .expect("a key just made");
+        // Uncompressed: 4, x, y. As COSE: {1: 2, 3: -7, -1: 1, -2: x, -3: y}.
+        let p = key.public_key().as_ref();
+        let mut out = vec![0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32];
+        out.extend_from_slice(&p[1..33]);
+        out.extend_from_slice(&[0x22, 0x58, 32]);
+        out.extend_from_slice(&p[33..]);
+        out
+    });
+    &K
+}
+
 // ----- authenticator data ---------------------------------------------------------
 
 struct Attested {
@@ -806,6 +827,13 @@ mod tests {
         let client = ClientData::parse(&cred.response.client_data_json).unwrap();
         assert_eq!(cred.raw_id().unwrap(), stored.id);
         verify_assertion(&rp(), &client, &cred, &stored.public_key, stored.sign_count)
+    }
+
+    #[test]
+    fn the_dummy_key_is_a_real_key() {
+        let k = CoseKey::parse(dummy_public_key()).unwrap();
+        assert!(matches!(&k, CoseKey::Es256(p) if p.len() == 65));
+        assert!(k.verify(b"x", &[0; 70]).is_err());
     }
 
     #[test]

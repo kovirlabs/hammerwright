@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1010
+[ar] 1014
 account-profile
 add-passkey
 add-to-cart
@@ -618,6 +618,10 @@ mail-alert-subject
 mail-alert-text
 mail-alert-title
 mail-alert-why
+mail-already-not-you
+mail-already-subject
+mail-already-text
+mail-already-title
 mail-code-button
 mail-code-ignore
 mail-code-link-intro
@@ -1014,7 +1018,7 @@ your-name
 your-orders
 your-profile
 
-[es] 750
+[es] 754
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1505,6 +1509,10 @@ mail-alert-subject
 mail-alert-text
 mail-alert-title
 mail-alert-why
+mail-already-not-you
+mail-already-subject
+mail-already-text
+mail-already-title
 mail-code-button
 mail-code-ignore
 mail-code-link-intro
@@ -1766,7 +1774,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 750
+[fr] 754
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2257,6 +2265,10 @@ mail-alert-subject
 mail-alert-text
 mail-alert-title
 mail-alert-why
+mail-already-not-you
+mail-already-subject
+mail-already-text
+mail-already-title
 mail-code-button
 mail-code-ignore
 mail-code-link-intro
@@ -2518,7 +2530,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 750
+[pt] 754
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3009,6 +3021,10 @@ mail-alert-subject
 mail-alert-text
 mail-alert-title
 mail-alert-why
+mail-already-not-you
+mail-already-subject
+mail-already-text
+mail-already-title
 mail-code-button
 mail-code-ignore
 mail-code-link-intro
@@ -3270,7 +3286,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 750
+[zh-Hans] 754
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3761,6 +3777,10 @@ mail-alert-subject
 mail-alert-text
 mail-alert-title
 mail-alert-why
+mail-already-not-you
+mail-already-subject
+mail-already-text
+mail-already-title
 mail-code-button
 mail-code-ignore
 mail-code-link-intro

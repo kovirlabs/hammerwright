@@ -359,6 +359,9 @@ impl TestApp {
     /// not run again here: see [`engine_jobs::Ran::failed`].
     #[cfg(feature = "jobs")]
     pub async fn run_jobs(&self) -> engine_jobs::Ran {
+        // Account mail is queued after the answer.
+        #[cfg(feature = "auth")]
+        self.s.cx.auth().settle().await;
         let Some((handlers, opts)) = &self.s.jobs else {
             return engine_jobs::Ran::default();
         };

@@ -453,21 +453,19 @@ impl Auth {
             .bind(&cred_id)
             .fetch_optional(self.db())
             .await?;
-        let Some((key_id, owner, public_key, count, handle)) = row else {
-            return self.address_failure(ip).await.map(Err);
-        };
-        if user_id.is_some_and(|u| u != owner) {
-            return self.address_failure(ip).await.map(Err);
-        }
-        if let Some(h) = cred
+        // A passkey that is not on file, or not this account's, is checked
+        // against a key nobody holds and then refused: the same work as a
+        // wrong signature.
+        let on_file = row.is_some();
+        let (key_id, owner, public_key, count, handle) =
+            row.unwrap_or_else(|| (0, 0, webauthn::dummy_public_key().to_vec(), 0, Vec::new()));
+        let right_account = user_id.is_none_or(|u| u == owner);
+        let right_handle = cred
             .response
             .user_handle
             .as_deref()
             .filter(|h| !h.is_empty())
-            && webauthn::unb64(h).is_none_or(|h| h != handle)
-        {
-            return self.address_failure(ip).await.map(Err);
-        }
+            .is_none_or(|h| webauthn::unb64(h).is_some_and(|h| h == handle));
         let stored = u32::try_from(count).unwrap_or(u32::MAX);
         let new_count = match webauthn::verify_assertion(&rp, &client, &cred, &public_key, stored) {
             Ok(c) => c,
@@ -476,6 +474,9 @@ impl Auth {
                 return self.address_failure(ip).await.map(Err);
             }
         };
+        if !(on_file && right_account && right_handle) {
+            return self.address_failure(ip).await.map(Err);
+        }
         // Compare-and-set: two sign-ins racing with one counter value
         // cannot both pass.
         let n = sql::USE_PASSKEY

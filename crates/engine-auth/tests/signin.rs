@@ -20,7 +20,8 @@ fn browser() -> String {
     engine_auth::secret::token()
 }
 
-fn take(n: &MemoryNotifier) -> Vec<Message> {
+async fn take(auth: &Auth, n: &MemoryNotifier) -> Vec<Message> {
+    auth.settle().await;
     std::mem::take(&mut *n.sent.lock().unwrap())
 }
 
@@ -74,12 +75,12 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("nobody@example.org", &b0, ip)
         .await
         .unwrap();
-    assert!(take(&mail).is_empty());
+    assert!(take(&auth, &mail).await.is_empty());
     let b1 = browser();
     auth.request_email_signin(" ADA@example.org", &b1, ip)
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].template, "sign_in_code");
     let code = sent[0].data["code"].as_str().unwrap().to_string();
@@ -126,7 +127,7 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("ada@example.org", &b2, Some("192.0.2.2"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     let token = sent[0].data["link"]
         .as_str()
         .unwrap()
@@ -148,7 +149,10 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("ada@example.org", &b3, Some("192.0.2.3"))
         .await
         .unwrap();
-    let code = take(&mail)[0].data["code"].as_str().unwrap().to_string();
+    let code = take(&auth, &mail).await[0].data["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let wrong = if code == "999999" { "888888" } else { "999999" };
     for _ in 0..5 {
         auth.email_code_login(&b3, wrong, Some("192.0.2.3"))
@@ -167,7 +171,7 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("ada@example.org", &b4, Some("198.51.100.4"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1, "only the owner's notice: {sent:?}");
     assert_eq!(sent[0].template, "sign_in_hold");
     assert_eq!(sent[0].data["reason"], reason::ACCOUNT_REQUESTS);
@@ -213,19 +217,22 @@ async fn emailed_codes_throttles_and_holds() {
             .as_deref(),
         Some(reason::ACCOUNT_FAILURES)
     );
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].template, "sign_in_hold");
     assert_eq!(sent[0].data["reason"], reason::ACCOUNT_FAILURES);
     auth.login("ada@example.org", "wrong", Some("203.0.113.100"))
         .await
         .unwrap();
-    assert!(take(&mail).is_empty(), "told once per hold");
+    assert!(take(&auth, &mail).await.is_empty(), "told once per hold");
     let b5 = browser();
     auth.request_email_signin("ada@example.org", &b5, Some("203.0.113.101"))
         .await
         .unwrap();
-    let code = take(&mail)[0].data["code"].as_str().unwrap().to_string();
+    let code = take(&auth, &mail).await[0].data["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
     ok(auth
         .email_code_login(&b5, &code, Some("203.0.113.101"))
         .await
@@ -254,12 +261,12 @@ async fn emailed_codes_throttles_and_holds() {
             .as_deref(),
         Some(reason::REVIEW)
     );
-    take(&mail);
+    take(&auth, &mail).await;
     let b6 = browser();
     auth.request_email_signin("ada@example.org", &b6, Some("203.0.113.103"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].data["passkey_only"], true);
     assert!(sent[0].data.get("code").is_none());
@@ -315,7 +322,7 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
     auth.request_email_signin("grace@example.org", &b, Some("192.0.2.9"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1, "a code was sent");
     let code = sent[0].data["code"].as_str().unwrap().to_string();
     // Every try already taken by guesses still in flight (their wrong

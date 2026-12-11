@@ -241,6 +241,7 @@ async fn emailed_code_by_role_and_passkeys() {
                         .await
                         .unwrap();
                     // Security alerts (a passkey added) are not sign-ins.
+                    auth.settle().await;
                     let mut sent = std::mem::take(&mut *mail.sent.lock().unwrap());
                     sent.retain(|m| m.template.starts_with("sign_in"));
                     assert_eq!(sent.len(), 1, "{email}");
@@ -292,6 +293,7 @@ async fn emailed_code_refused_without_roles() {
     auth.request_email_signin("ada@example.org", &b, None)
         .await
         .unwrap();
+    auth.settle().await;
     let sent = std::mem::take(&mut *mail.sent.lock().unwrap());
     assert_eq!(sent[0].data["passkey_only"], true);
     drop(auth);

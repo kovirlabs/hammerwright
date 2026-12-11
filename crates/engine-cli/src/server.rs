@@ -482,6 +482,8 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     }
     #[cfg(feature = "auth")]
     let storage_alerts = w.alerts;
+    #[cfg(feature = "auth")]
+    let accounts = storage_alerts.clone();
     conn.rt.block_on(async move {
         let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
         // Shedding under overload, and compartments that could not start
@@ -608,6 +610,14 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             ));
         }
         let served = starting.serve(config).await;
+        // Account mail of the last requests is queued after their answers.
+        #[cfg(feature = "auth")]
+        if tokio::time::timeout(Duration::from_secs(10), accounts.settle())
+            .await
+            .is_err()
+        {
+            eprintln!("auth: stopped before all account mail was queued");
+        }
         let _ = stop_tx.send(());
         #[cfg(feature = "jobs")]
         if let Some(w) = workers {

@@ -64,13 +64,15 @@ pub mod totp;
 pub mod web;
 pub mod webauthn;
 
+use std::future::Future;
 use std::sync::Arc;
 
 use engine_db::{Db, Migration};
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 pub use access::{Access, Action, FieldAccess, Grants, Privilege, TypeGrant};
-pub use accounts::{LoginResult, Session, Stage, User, UserChanges};
+pub use accounts::{LoginResult, Registered, Session, Stage, User, UserChanges};
 pub use notify::{AccountNotifier, LogNotifier, Message};
 pub use passkeys::Passkey;
 pub use recheck::Proof;
@@ -99,6 +101,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0009_recheck", "0009_recheck.sql"));
     v.push(m!("auth/0010_door", "0010_door.sql"));
     v.push(m!("auth/0011_notify", "0011_notify.sql"));
+    v.push(m!("auth/0012_uniform_signin", "0012_uniform_signin.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
@@ -420,7 +423,19 @@ struct Inner {
     notifier: Arc<dyn AccountNotifier>,
     policy: policy::Cache,
     door: Option<Arc<engine_core::door::Door>>,
+    later: Arc<Semaphore>,
+    later_lanes: Arc<Semaphore>,
 }
+
+/// Follow-up work ([`Auth::later`]) waiting or running at once. A full
+/// queue makes the next request wait, whatever address it names.
+const LATER_MAX: u32 = 256;
+/// Follow-up work running at once: it must not take the request path's
+/// database connections.
+const LATER_LANES: usize = 2;
+/// Follow-up work starts this long after it was asked for, always: the
+/// answer is out by then and doesn't share a CPU with it.
+const LATER_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl Auth {
     /// `public_url`: where links in messages point (see
@@ -457,6 +472,8 @@ impl Auth {
                 public_url,
                 notifier,
                 policy: policy::Cache::default(),
+                later: Arc::new(Semaphore::new(LATER_MAX as usize)),
+                later_lanes: Arc::new(Semaphore::new(LATER_LANES)),
             }),
         }
     }
@@ -488,6 +505,42 @@ impl Auth {
 
     pub fn notifier(&self) -> &dyn AccountNotifier {
         self.inner.notifier.as_ref()
+    }
+
+    /// Run `work` after the answer. What depends on whether an address has
+    /// an account (looking it up, storing its token, rendering and queuing
+    /// its mail) goes here, so the answer takes the same time either way
+    /// (DECISIONS.md, "Uniform refusals"). Keeps the request's language:
+    /// the mail is written in it. A failure is logged; the visitor was
+    /// answered already and can ask again.
+    pub(crate) async fn later<F>(&self, what: &'static str, work: F)
+    where
+        F: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        // Taken before the answer, so `settle` sees all work begun so far.
+        let Ok(slot) = self.inner.later.clone().acquire_owned().await else {
+            return;
+        };
+        let lanes = self.inner.later_lanes.clone();
+        let locale = engine_core::i18n::current();
+        tokio::spawn(async move {
+            let _slot = slot;
+            tokio::time::sleep(LATER_DELAY).await;
+            let _lane = lanes.acquire().await;
+            let r = match locale {
+                Some(l) => engine_core::i18n::scope(l, work).await,
+                None => work.await,
+            };
+            if let Err(e) = r {
+                eprintln!("auth: {what}: {e:#}");
+            }
+        });
+    }
+
+    /// Wait until the follow-up work of earlier requests (account mail) is
+    /// done: before the engine stops, and in tests.
+    pub async fn settle(&self) {
+        let _all = self.inner.later.acquire_many(LATER_MAX).await;
     }
 }
 

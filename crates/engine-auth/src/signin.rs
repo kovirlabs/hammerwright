@@ -141,9 +141,19 @@ impl Auth {
             .execute(self.db())
             .await?;
         eprintln!("auth: sign-in hold on {key}: {reason}");
-        if let (Some(_), Some(email)) = (new, account)
-            && let Some(user) = self.user_by_email(email).await?.filter(|u| u.active)
-        {
+        if let (Some(_), Some(email)) = (new, account) {
+            let (auth, email, reason) = (self.clone(), email.to_string(), reason.to_string());
+            self.later("the sign-in hold notice", async move {
+                auth.send_hold_notice(&email, &reason).await
+            })
+            .await;
+        }
+        Ok(reason.to_string())
+    }
+
+    /// Tell the owner of `email`, if it has an account, about a new hold.
+    async fn send_hold_notice(&self, email: &str, reason: &str) -> anyhow::Result<()> {
+        if let Some(user) = self.user_by_email(email).await?.filter(|u| u.active) {
             let minutes = if reason == reason::REVIEW {
                 REVIEW_HOURS * 60
             } else {
@@ -160,11 +170,9 @@ impl Auth {
                     "link": format!("{}/account/login/", self.public_url()),
                 }),
             };
-            if let Err(e) = self.notifier().send(msg).await {
-                eprintln!("auth: could not send the sign-in hold notice: {e:#}");
-            }
+            self.notifier().send(msg).await?;
         }
-        Ok(reason.to_string())
+        Ok(())
     }
 
     async fn active_hold(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -224,8 +232,10 @@ impl Auth {
 
     /// Email a sign-in link and code to `email`'s owner, bound to the
     /// browser holding `browser` (a fresh [`secret::token`] the caller
-    /// sets as a cookie). Does the same visible thing whether or not the
-    /// account exists; over the limits it quietly sends nothing.
+    /// sets as a cookie). Does the same work before the answer whether or
+    /// not the account exists: it stores a sign-in nothing matches, and the
+    /// follow-up arms it for an account. Over the limits it quietly sends
+    /// nothing.
     /// Accounts [`Self::email_code_refused`] and accounts held for review
     /// get a message saying to use a passkey instead (DECISIONS.md D009).
     pub async fn request_email_signin(
@@ -245,28 +255,52 @@ impl Auth {
         {
             return Ok(());
         }
-        let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
-            return Ok(());
-        };
         let now = Timestamp::now();
         sql::PRUNE_EMAIL_SIGNINS
             .bind(now)
             .execute(self.db())
             .await?;
-        let passkey_only = self.account_hold(&email).await?.as_deref() == Some(reason::REVIEW)
+        sql::INSERT_EMAIL_SIGNIN
+            .bind(secret::hash_token(browser))
+            .bind(secret::random_bytes(32))
+            .bind(secret::random_bytes(32))
+            .bind(&email)
+            .bind(now.plus_minutes(EMAIL_MINUTES))
+            .execute(self.db())
+            .await?;
+        let (auth, browser) = (self.clone(), browser.to_string());
+        self.later("the sign-in code", async move {
+            auth.send_email_signin(&email, &browser).await
+        })
+        .await;
+        Ok(())
+    }
+
+    /// The follow-up of [`Self::request_email_signin`]: give the stored
+    /// sign-in the account's link and code, and mail them. Nothing without
+    /// an (active) account.
+    async fn send_email_signin(&self, email: &str, browser: &str) -> anyhow::Result<()> {
+        let Some(user) = self.user_by_email(email).await?.filter(|u| u.active) else {
+            return Ok(());
+        };
+        let passkey_only = self.account_hold(email).await?.as_deref() == Some(reason::REVIEW)
             || self.email_code_refused(&user).await?;
         let data = if passkey_only {
             json!({ "passkey_only": true, "link": format!("{}/account/login/", self.public_url()) })
         } else {
             let (link, code) = (secret::token(), six_digits());
-            sql::INSERT_EMAIL_SIGNIN
+            let armed = sql::ARM_EMAIL_SIGNIN
                 .bind(secret::hash_token(browser))
                 .bind(secret::hash_token(&link))
                 .bind(code_hash(browser, &code))
                 .bind(user.id)
-                .bind(now.plus_minutes(EMAIL_MINUTES))
+                .bind(CODE_TRIES)
                 .execute(self.db())
                 .await?;
+            // Voided by wrong codes before it was armed.
+            if armed != 1 {
+                return Ok(());
+            }
             json!({
                 "passkey_only": false,
                 "code": code,
@@ -280,14 +314,12 @@ impl Auth {
             template: "sign_in_code".into(),
             data,
         };
-        if let Err(e) = self.notifier().send(msg).await {
-            eprintln!("auth: could not send the sign-in code: {e:#}");
-        }
-        Ok(())
+        self.notifier().send(msg).await
     }
 
     /// Sign in with the code typed in the browser that asked. Wrong codes
-    /// count as failed sign-ins of the account and the network; after
+    /// count as failed sign-ins of the address asked for (with an account
+    /// or not) and the network; after
     /// [`CODE_TRIES`] the emailed sign-in is void. An account hold does
     /// not stop it (this is the step up), a network hold or a hold for
     /// review does.
@@ -308,7 +340,7 @@ impl Auth {
             return Ok(LoginResult::Limited);
         }
         let bh = secret::hash_token(browser);
-        let row: Option<(i64, Vec<u8>, i32)> = sql::TRY_EMAIL_CODE
+        let row: Option<(String, Vec<u8>, i32)> = sql::TRY_EMAIL_CODE
             .bind(&bh)
             .bind(Timestamp::now())
             .bind(CODE_TRIES)
@@ -316,7 +348,7 @@ impl Auth {
             .await?;
         // No try left (guesses racing past the limit each took one before
         // any was counted back): the code is not compared, the sign-in is void.
-        let Some((user_id, stored, attempts)) = row else {
+        let Some((email, stored, attempts)) = row else {
             sql::DROP_EMAIL_SIGNIN.bind(&bh).execute(self.db()).await?;
             return Ok(LoginResult::Invalid);
         };
@@ -337,9 +369,7 @@ impl Auth {
                 if attempts >= CODE_TRIES {
                     sql::DROP_EMAIL_SIGNIN.bind(&bh).execute(self.db()).await?;
                 }
-                if let Some(u) = self.user(user_id).await? {
-                    self.record_failure(&u.email, ip).await?;
-                }
+                self.record_failure(&email, ip).await?;
                 Ok(LoginResult::Invalid)
             }
         }

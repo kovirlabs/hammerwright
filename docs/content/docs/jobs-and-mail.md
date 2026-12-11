@@ -90,6 +90,7 @@ thank you for your order.
 | --- | --- |
 | `password_reset` | someone asks for a reset link |
 | `welcome` | an account is registered |
+| `already_registered` | someone registers with the address of an account (`[auth] verify_email` on) |
 | `form_receipt` / `form_notification` | a form with `[receipt]` / `[notify]` is sent |
 | `workflow_review` / `workflow_decision` | a draft is sent for review / approved or sent back |
 

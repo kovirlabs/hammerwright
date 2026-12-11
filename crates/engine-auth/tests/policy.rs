@@ -9,7 +9,7 @@ use std::sync::Arc;
 use engine_auth::notify::MemoryNotifier;
 use engine_auth::policy::TurnOn;
 use engine_auth::webauthn::softkey::SoftKey;
-use engine_auth::{Auth, AuthConfig, AuthError, LoginResult, Registration, Stage};
+use engine_auth::{Auth, AuthConfig, AuthError, LoginResult, Registered, Registration, Stage};
 use engine_db::migrate;
 use engine_db::testing::{TestDb, query_i64, query_text};
 use engine_lifecycle::Actor;
@@ -93,6 +93,9 @@ async fn passwords_are_off_until_acknowledged_and_never_for_admins() {
         .register("reg@example.org", "Reg", None, Some("192.0.2.9"))
         .await
         .unwrap();
+    let Registered::Account(reg) = reg else {
+        panic!("made at once")
+    };
     assert!(!auth.has_password(reg.id).await.unwrap());
     assert!(
         auth.setup_path(reg.id)
@@ -162,11 +165,17 @@ async fn passwords_are_off_until_acknowledged_and_never_for_admins() {
         .register("reg3@example.org", "Reg", None, None)
         .await
         .unwrap();
+    let Registered::Account(reg3) = reg3 else {
+        panic!("made at once")
+    };
     assert!(!auth.has_password(reg3.id).await.unwrap());
     let reg4 = auth
         .register("reg4@example.org", "Reg", Some(PW), None)
         .await
         .unwrap();
+    let Registered::Account(reg4) = reg4 else {
+        panic!("made at once")
+    };
     assert!(auth.has_password(reg4.id).await.unwrap());
     // TOTP follows the switch: editors may, administrators never.
     assert!(auth.may_use_totp(&ed).await.unwrap());
