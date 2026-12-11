@@ -516,7 +516,8 @@ and README at the start of v0.2.
   `default_roles` (never `admin`), has a honeypot, is limited per address
   (`max_registrations_per_address`, 5/hour) and sends a `welcome` mail. It
   says when an address is taken (account enumeration is inherent to open
-  registration). No email verification yet (noted for later).
+  registration; since v0.1 only with `verify_email = false`, see "Uniform
+  refusals on account pages"). No email verification yet (noted for later).
 - `/account/profile/` lets any signed-in user change name and password.
   Members without admin rights land on the site after sign-in, not on a 403
   in the admin.
@@ -7360,3 +7361,33 @@ The first full run of `scripts/check-slice.sh` with no swap showed the kernel ki
   The throttled network decides these times, not the machine, so about 20% headroom is enough and the uncompressed files would have failed every page.
 - **Tap targets:** 44 px now holds for width as well as height, in the kit: checkbox labels, buttons, selects and links that stand alone.
 - **By hand:** one cheap real Android phone is a step in the release checklist (docs, "How releases are made"), not a CI gate (D034).
+
+### Uniform refusals on account pages (v0.1, 2026-12-11)
+
+An outsider must not learn from an answer's status, headers, body, size or time whether an account, a token or a private page exists. Uniform timing means equal work, never a random sleep (security notes, section 6).
+
+| Refusal | What differed | Now |
+| --- | --- | --- |
+| Password sign-in | Accounts with no usable password (passkey only, the usual kind) skipped the hash: about 30 ms faster than an unknown address. The right password of a privileged account did more queries and cleared the failure count. | `password::verify_account` always computes one hash, and the privilege is read by one query for every address before it. |
+| Sign-in over a limit | Refused before the hash, for every address alike (limits are kept per address, with or without an account). The new hold's notice was sent before the answer, only for accounts. | No hash there on purpose: a limit that still costs 19 MiB a try is none. The notice goes out after the answer. |
+| Emailed code or link, asking | Only accounts got a stored row and a queued mail. | Every address gets the row (random hashes, no account); the account is looked up after the answer. |
+| Emailed code, typing it | Without an account (or for a passkey-only one) wrong codes were not counted, so after five of them the password page said "on hold" only for real accounts. | The row holds the address asked for; wrong codes count against it either way. |
+| Emailed link | Unknown, used and expired were already one answer. "Opened in another browser" needs the live link. | No change. |
+| Password reset, asking | Only accounts got a token and a mail. | After the answer. |
+| Reset, confirm, setup and invitation links | Unknown, used and expired were already one answer (lookup by SHA-256 of a 256-bit token). | No change; now tested. |
+| Registration, taken address | `verify_email = true`: "already used". | The same "check your email" page. The account is made after the answer; the owner of a taken address gets `already_registered`. |
+| Registration, taken address | `verify_email = false`: "already used". | No change: the visitor is signed in at once, so the two cases can't look alike. Documented. |
+| Recovery code | One query for any wrong code; same answer. | No change; now tested. |
+| Passkey options | No account is asked for and `allowCredentials` is empty. | No change; now tested. |
+| Passkey sign-in | A passkey not on file was refused before the signature check. | Checked against a key nobody holds, then refused. |
+| Admin gate | The session is checked before anything is looked up. | No change; now tested for an item that exists and one that doesn't. |
+| Draft page | The same 404 as any miss. | No change; now tested. |
+
+- **Account mail was queued, not sent inline** (`MailNotifier` writes a job), but looking the account up, storing the token, rendering and the insert were all in the request, and only for accounts.
+- **`Auth::later` runs that work after the answer,** in the same process: at most 256 pieces waiting (a full queue makes every request wait alike), two at a time so they don't take the request path's connections, and 50 ms after the request. The delay is fixed and is not in the answer: without it the follow-up shared the CPU with the page being rendered, and registering a new address measured 1 to 2 ms slower. It keeps the request's language. `engine serve` waits up to 10 s for it when stopping.
+- **Rejected: a durable job for every address.** It would put the browser's secret or the password hash in the jobs table and write a job for every address anyone types. The price of the choice: a crash within that moment loses a mail, and the visitor asks again.
+- **No mail and no usable token for an address without an account.** The stored row of an emailed sign-in has no account and two random hashes, and the statements that use it up ask for an account too.
+- **Comparisons:** tokens are found by the SHA-256 of what was sent; emailed codes, CSRF tokens and door MACs are compared with `subtle`.
+- **Compression (BREACH):** the engine never compresses a page per request, but the shipped Caddyfile did (`encode zstd gzip` for everything passed to the engine). Every personal answer is now `private, no-store, no-transform`, which Caddy's `encode` respects, and the Caddyfile leaves `/admin` and `/account` out as well. Public pages the engine renders (search, misses, links with a query string) are still compressed, and published files keep their stored copies.
+- **Tests:** `crates/engine-cli/tests/refusals.rs` compares status, headers and body for four kinds of account (password, passkey only, switched off, administrator) with none. The timing half is ignored in the suite and runs from `scripts/check-refusals.sh` in host CI, pinned to two CPUs: 60 rounds in random order, medians, and a tolerance of five standard errors plus what two sets of unknown addresses differ by plus 0.25 ms. It waits for no disk (`synchronous_commit = off`), or the disk's noise would hide an extra statement. Measured on the development machine (debug build): differences up to 0.9 ms for pages that hash a password (tolerance 3 to 5 ms) and up to 0.45 ms for the rest (1 to 3 ms). With the dummy hash removed the password page differs by 32 ms and the test fails.
+- **Left:** the follow-up itself is more work for an account than without one. Someone who sends many requests of their own in the 50 ms after asking might see it as load on a very small, idle machine. An invitation's page says whether the invited address has an account, but only to whoever holds the link. The first use of a passkey's key type other than P-256 takes some microseconds more or less than the dummy; finding it needs a random credential id of at least 16 bytes.

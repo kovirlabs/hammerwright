@@ -71,6 +71,17 @@ change are in [DECISIONS.md](DECISIONS.md).
 ### Security
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.
+- **Uniform refusals**: sign-in, emailed codes, password reset, recovery
+  codes and registration answer the same, in the same time, whether or not
+  an address has an account. Accounts with only a passkey no longer answer
+  a password faster, wrong emailed codes count for every address, and
+  account mail is prepared after the answer. With `[auth] verify_email` on,
+  registering a taken address no longer says so: its owner gets the new
+  `already_registered` message. Adds a migration
+  (`auth/0012_uniform_signin`).
+- Pages with a form token are sent as `private, no-store, no-transform` and
+  the shipped Caddyfile does not compress them (BREACH). Existing hosts:
+  install the new `deploy/hammerwright-site.caddy`.
 
 ## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
 

@@ -63,6 +63,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test                      # the default (static) engine; no database
 scripts/test-postgres.sh        # every crate and feature on PostgreSQL, with Mailpit (Docker)
 scripts/check-queries.sh        # every statement prepares on PostgreSQL
+scripts/check-refusals.sh       # account pages take the same time with and without an account (run it on a quiet machine)
 scripts/check-features.sh       # every allowed feature combination compiles
 scripts/check-a11y.sh           # TagCheck and axe-core over the built pages (Node.js)
 scripts/check-phone.sh          # every admin page on a phone: tap targets, page size, slow 3G, Arabic (after check-a11y)

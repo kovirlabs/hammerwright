@@ -379,3 +379,7 @@ jobs:
         with:
           cache-key: host-test-all
       - run: scripts/check-queries.sh
+      # Alone and pinned to two CPUs, after the build: the timing half of
+      # crates/engine-cli/tests/refusals.rs. The suite above skips it.
+      - name: Uniform refusals take the same time
+        run: scripts/check-refusals.sh
