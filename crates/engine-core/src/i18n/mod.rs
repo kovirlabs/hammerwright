@@ -1551,19 +1551,19 @@ mod tests {
     #[test]
     fn unknown_locales_and_missing_messages_fall_back_to_english() {
         // A site language with no catalogue, no formatting data and no
-        // plural rules of its own (Swahili), and a tag the site does not
+        // plural rules of its own (Yoruba), and a tag the site does not
         // have at all.
         let i = I18n::new(
-            Locales::from_config("en", &cfg("locales = ['en', 'sw']")).unwrap(),
+            Locales::from_config("en", &cfg("locales = ['en', 'yo']")).unwrap(),
             None,
         );
-        assert_eq!(i.translate("sw", "sign-in", &[]), "Sign in");
+        assert_eq!(i.translate("yo", "sign-in", &[]), "Sign in");
         assert_eq!(i.translate("zh-Hant", "sign-in", &[]), "Sign in");
-        assert_eq!(i.translate("sw", "no-such-message", &[]), "no-such-message");
+        assert_eq!(i.translate("yo", "no-such-message", &[]), "no-such-message");
         let n = [("count", Arg::Num(1.0)), ("query", Arg::Str("x".into()))];
-        assert_eq!(i.translate("sw", "search-results", &n), "1 result for “x”");
-        assert_eq!(i.catalog("sw").data.tag, "en");
-        assert!(i.missing("sw").contains(&"sign-in".to_string()));
+        assert_eq!(i.translate("yo", "search-results", &n), "1 result for “x”");
+        assert_eq!(i.catalog("yo").data.tag, "en");
+        assert!(i.missing("yo").contains(&"sign-in".to_string()));
     }
 
     /// Every English message is in each shipped catalogue, or listed as
