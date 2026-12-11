@@ -8,6 +8,10 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+### Security
+- lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
+  other than `tls`, or with a `#` fragment, is now refused at start-up.
+
 ## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
 
 The v0.9 stack in one release: roles with confirmed privileged changes,
