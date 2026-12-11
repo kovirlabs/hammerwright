@@ -146,8 +146,8 @@ with `503` and `Retry-After` when the database was unavailable.
 `engine serve` mounts the handlers next to the engine's own routes, on the
 same router, tried before published files. The paths of the engine's
 routes are refused: `/_engine/`, `/admin`, `/account`, `/api/v1/`,
-`/media/`. Responses that set no `Cache-Control` get `private, no-store`,
-like every engine response. A handler that changes data on a `POST` and
+`/media/`. Responses that set no `Cache-Control` get `private, no-store,
+no-transform`, like every engine response. A handler that changes data on a `POST` and
 trusts the session cookie must check the request's origin
 (`engine_core::serve::same_origin`) or a CSRF token, as the engine's forms
 do. Behind the front door ([deployment](/docs/deployment/)), a handler's

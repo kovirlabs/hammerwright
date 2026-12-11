@@ -286,7 +286,13 @@ the same rules:
 | Media (`/media/<id>/...`) | `public, max-age=31536000, immutable` | never: a new upload gets a new id |
 | Published pages, feeds, sitemaps, files linked by a plain path | `no-cache` | every use; `304` from a strong `ETag` (one per pre-compressed encoding, with `Vary: Accept-Encoding`) |
 | Pages rendered per request, the same for every visitor (signed out, no form) | `no-cache` with `Vary: Cookie` | every use; `304` without rendering while nothing the page read has changed |
-| Signed-in visitors, pages with a form token, admin, account, anything that sets a cookie or names no policy | `private, no-store` | never stored by a shared cache |
+| Signed-in visitors, pages with a form token, admin, account, anything that sets a cookie or names no policy | `private, no-store, no-transform` | never stored by a shared cache, never compressed on the way (below) |
+
+Pages with a form token are not compressed, because the length of a
+compressed page can give the token away (BREACH). Caddy's `encode` and CDNs
+leave `no-transform` answers as they are, and the shipped Caddyfile never
+compresses `/admin/` and `/account/`. nginx ignores `no-transform`: there,
+leave `gzip` off for what is passed to the engine.
 
 **Why `no-cache` and not a short `max-age`.** `no-cache` lets every cache
 keep the page but makes it ask before each use; the answer is a `304` of a
@@ -338,7 +344,7 @@ every page that is the same for every visitor (published pages, and
 
 Nothing personal ever carries these headers: signed-in visitors, pages
 with a form token, the admin and account pages and anything that sets a
-cookie stay `private, no-store`. Make the CDN pass requests with the
+cookie stay `private, no-store, no-transform`. Make the CDN pass requests with the
 `__Host-hammerwright_session` cookie to the origin uncached, as for
 `/admin/*` and `/account/*`.
 

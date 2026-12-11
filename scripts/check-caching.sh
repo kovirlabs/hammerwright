@@ -134,7 +134,7 @@ headers() {
   [ "$(status -H "If-None-Match: $et" "$q")" = 304 ] || fail "$2: no 304 for the search page"
   for p in /account/login/ /admin/; do
     cc=$(curl -sS -o /dev/null -D - "$B$p" | tr -d '\r' | awk '!f && tolower($0) ~ /^cache-control: / { sub(/^[^:]*: /, ""); print; f = 1 }')
-    [ "$cc" = "private, no-store" ] || fail "$2: $p is \"$cc\""
+    [ "$cc" = "private, no-store, no-transform" ] || fail "$2: $p is \"$cc\""
   done
   # `[cache.cdn]` is off: nothing for CDNs.
   for u in "$B$ART" "$q"; do

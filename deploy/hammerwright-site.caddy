@@ -112,8 +112,13 @@
 	# visitors and URLs with a query string go to the engine even when a
 	# file exists.
 	@engine expression `{http.request.uri.query} != "" || ({http.request.method} != "GET" && {http.request.method} != "HEAD") || {http.request.cookie.__Host-hammerwright_session} != "" || path('/admin', '/admin/*', '/account', '/account/*', '/_engine/ui/*')`
+	# The admin and account pages are never compressed: they carry CSRF
+	# tokens, sometimes next to what the visitor sent, and a compressed
+	# length gives them away (BREACH). The engine marks every other page
+	# with a token `no-transform`, which `encode` respects.
 	handle @engine {
-		encode zstd gzip
+		@compressible not path /admin /admin/* /account /account/*
+		encode @compressible zstd gzip
 		# X-Forwarded-Proto/-For/-Host are passed by default.
 		reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400}
 	}

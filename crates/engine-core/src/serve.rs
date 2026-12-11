@@ -301,7 +301,14 @@ pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
     Ok(app)
 }
 
-/// `Cache-Control: private, no-store` for every response that is personal
+/// `Cache-Control` of a personal answer: never stored by a cache, and not
+/// compressed on the way. Such a page carries a CSRF token or other
+/// secrets, often next to what the visitor sent, and a compressed length
+/// gives them away (BREACH); `no-transform` stops Caddy's `encode` and
+/// CDNs. Published files have their compressed copies and keep them.
+pub const PRIVATE: &str = "private, no-store, no-transform";
+
+/// [`PRIVATE`] for every response that is personal
 /// or says nothing about caching: anything that sets a cookie, the admin
 /// and account pages (except content-hashed files), and any response
 /// without a `Cache-Control` of its own (engine pages, redirects, errors).
@@ -319,10 +326,7 @@ async fn cache_safety(req: Request, next: axum::middleware::Next) -> Response {
     let h = resp.headers_mut();
     if private_area || h.contains_key(header::SET_COOKIE) || !h.contains_key(header::CACHE_CONTROL)
     {
-        h.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static(PRIVATE));
         // Nothing personal tells a CDN what it is or how long to keep it.
         for name in crate::cdn::HEADERS {
             h.remove(name);
@@ -1335,13 +1339,9 @@ mod tests {
         assert_eq!(cc(&r[1]), "no-cache", "a hand-linked file revalidates");
         assert_eq!(cc(&r[2]), "no-cache", "pages revalidate");
         assert!(r[2].contains("etag: \""), "{}", r[2]);
-        assert_eq!(cc(&r[3]), "private, no-store", "admin is never shared");
-        assert_eq!(cc(&r[4]), "private, no-store", "a cookie makes it personal");
-        assert_eq!(
-            cc(&r[5]),
-            "private, no-store",
-            "no policy given: not stored"
-        );
+        assert_eq!(cc(&r[3]), PRIVATE, "admin is never shared");
+        assert_eq!(cc(&r[4]), PRIVATE, "a cookie makes it personal");
+        assert_eq!(cc(&r[5]), PRIVATE, "no policy given: not stored");
         assert_eq!(cc(&r[6]), "no-cache", "the 404 page");
     }
 
@@ -1400,7 +1400,7 @@ mod tests {
             }
         }
         assert!(
-            r[1].contains("cache-control: private, no-store"),
+            r[1].contains("cache-control: private, no-store, no-transform"),
             "{}",
             r[1]
         );

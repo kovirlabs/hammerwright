@@ -623,7 +623,7 @@ fn not_modified(etag: &str, keys: Option<&engine_core::cdn::KeyHeaders>) -> Resp
 /// A rendered page as a response. Pages the same for every visitor are
 /// `no-cache` with an ETag (kept, revalidated on every use; a CDN may keep
 /// them too, as `Vary: Cookie` separates signed-in visitors); personal
-/// pages and pages with a visitor's form token are `private, no-store`.
+/// pages and pages with a visitor's form token are `private, no-store, no-transform`.
 pub fn page_response(status: StatusCode, p: Rendered, needs_user: bool) -> Response {
     let mut resp = (status, p.html).into_response();
     let h = resp.headers_mut();
@@ -637,7 +637,7 @@ pub fn page_response(status: StatusCode, p: Rendered, needs_user: bool) -> Respo
         HeaderValue::from_static(if shared {
             "no-cache"
         } else {
-            "private, no-store"
+            engine_core::serve::PRIVATE
         }),
     );
     if shared

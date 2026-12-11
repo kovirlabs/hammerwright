@@ -167,9 +167,17 @@ printf '%s' "$csp" | grep -q "frame-ancestors 'none'" || fail "sign-in CSP repla
 [ "$(printf '%s\n' "$login" | grep -ci '^content-security-policy:')" = 1 ] || fail "two CSP headers on sign-in"
 [ "$(hv "$login" x-frame-options)" = DENY ] || fail "sign-in X-Frame-Options: $(hv "$login" x-frame-options)"
 [ "$(hv "$login" referrer-policy)" = same-origin ] || fail "sign-in Referrer-Policy: $(hv "$login" referrer-policy)"
-[ "$(hv "$login" cache-control)" = "private, no-store" ] || fail "sign-in Cache-Control: $(hv "$login" cache-control)"
+[ "$(hv "$login" cache-control)" = "private, no-store, no-transform" ] || fail "sign-in Cache-Control: $(hv "$login" cache-control)"
 [ "$(hv "$login" strict-transport-security)" = "max-age=31536000" ] || fail "no HSTS on engine pages"
 ok "the engine's stricter headers on its own pages are kept (CSP, frame, referrer)"
+# Pages with a form token are not compressed, whoever asks; others are.
+enc() { hv "$(curl -sk -o /dev/null -D - -H 'Accept-Encoding: zstd, gzip, br' "$@")" content-encoding; }
+for p in /account/login/ "/account/login/?next=/x/" /account/reset/ /admin/; do
+  [ -z "$(enc "$B$p")" ] || fail "$p is compressed ($(enc "$B$p"))"
+done
+[ -n "$(enc "$B/search/?q=plane")" ] || fail "the search page is not compressed"
+[ -n "$(enc "$B/articles/")" ] || fail "a published page is not compressed"
+ok "account and admin pages are not compressed; search and published pages are"
 # The closed world (DECISIONS.md, "Closed-world routing"). A probe for a
 # hidden file gets the same 404 as any other miss (this machine is never
 # marked, so it can ask), and hidden files stay hidden.

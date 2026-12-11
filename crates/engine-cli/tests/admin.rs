@@ -165,7 +165,10 @@ fn scenario(db: &str) {
         assert!(r.header(h).is_some(), "{h}");
     }
     // Admin pages are never stored, by shared caches above all.
-    assert_eq!(r.header("cache-control"), Some("private, no-store"));
+    assert_eq!(
+        r.header("cache-control"),
+        Some("private, no-store, no-transform")
+    );
     assert!(
         r.body.contains("/_engine/ui/htmx-2.0.11.min.js"),
         "htmx is served locally"
@@ -177,7 +180,10 @@ fn scenario(db: &str) {
     // Signed in, a published page is rendered for the request (personal).
     let r = admin.get("/articles/");
     assert_eq!(r.status, 200);
-    assert_eq!(r.header("cache-control"), Some("private, no-store"));
+    assert_eq!(
+        r.header("cache-control"),
+        Some("private, no-store, no-transform")
+    );
     let r = admin.get("/account/");
     assert_eq!(r.status, 200);
     assert!(r.body.contains("admin@example.org"), "{}", r.body);
@@ -451,7 +457,10 @@ fn scenario(db: &str) {
             "{csp}"
         );
         assert_eq!(frame.header("x-frame-options"), Some("SAMEORIGIN"));
-        assert_eq!(frame.header("cache-control"), Some("private, no-store"));
+        assert_eq!(
+            frame.header("cache-control"),
+            Some("private, no-store, no-transform")
+        );
         // Another tab (or user) does not see this draft.
         let other = ed1.get(&format!("{}2", out["frame"].as_str().unwrap()));
         assert!(!other.body.contains("hammerwright-block:p1"));

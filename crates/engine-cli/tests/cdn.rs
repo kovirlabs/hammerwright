@@ -121,7 +121,7 @@ fn assert_no_cdn_headers(r: &TestResponse, what: &str) {
     }
     assert_eq!(
         r.header("cache-control"),
-        Some("private, no-store"),
+        Some("private, no-store, no-transform"),
         "{what}"
     );
 }
