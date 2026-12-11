@@ -353,7 +353,7 @@ mod draw {
     use std::ops::Range;
     use std::sync::OnceLock;
 
-    use ab_glyph_rasterizer::{Rasterizer, point};
+    use ab_glyph_rasterizer::{Point, Rasterizer, point};
     use harfrust::unicode::{Decomposed, decompose, script};
     use harfrust::{Buffer, Direction, Script, ShapeOptions, ShaperFont};
     use skrifa::font::glyph::outline::{PathElement, PathSink};
@@ -363,6 +363,10 @@ mod draw {
 
     /// The longest text a box lays out, in grapheme clusters.
     const MAX_CLUSTERS: usize = 300;
+    /// The code points kept of one grapheme cluster. Any number of
+    /// combining marks is one cluster; real writing and emoji stay far
+    /// below this.
+    const MAX_CLUSTER_CHARS: usize = 32;
 
     /// The fonts cards draw with, all built into the binary. No card
     /// setting, template, content or upload can name another font file;
@@ -700,6 +704,22 @@ mod draw {
         at(r.start)..at(r.end)
     }
 
+    /// The text a box lays out: at most [`MAX_CLUSTERS`] grapheme clusters
+    /// (then `…`) of at most [`MAX_CLUSTER_CHARS`] code points.
+    fn bounded(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + '…'.len_utf8());
+        for (n, g) in text.graphemes(true).enumerate() {
+            if n == MAX_CLUSTERS {
+                out.truncate(out.trim_end().len());
+                out.push('…');
+                break;
+            }
+            let end = g.char_indices().nth(MAX_CLUSTER_CHARS);
+            out.push_str(&g[..end.map_or(g.len(), |(i, _)| i)]);
+        }
+        out
+    }
+
     /// A text box laid out: its size, the text as shown and its lines.
     pub(super) struct Layout {
         pub(super) size: f32,
@@ -711,10 +731,7 @@ mod draw {
     /// that fits; at the smallest, the last line ends in `…`.
     pub(super) fn layout(t: &Text, width: f32) -> Result<Layout, String> {
         let max = t.max_lines as usize;
-        let text = match t.text.grapheme_indices(true).nth(MAX_CLUSTERS) {
-            Some((cut, _)) => format!("{}…", t.text[..cut].trim_end()),
-            None => t.text.clone(),
-        };
+        let text = bounded(&t.text);
         let para = Paragraph::new(&text)?;
         let pieces = para.pieces()?;
         let mut size = t.size;
@@ -865,16 +882,11 @@ mod draw {
 
         /// Fill a line's outlines.
         fn paint(&mut self, o: &Outlines, c: Rgb) {
-            if o.path.is_empty() {
+            let Some(area) = Area::of(o, self.w, self.h) else {
                 return;
-            }
-            // A pixel of room on every side: the rasteriser wants every
-            // point inside its area.
-            let (left, top) = (o.min.0.floor() - 1.0, o.min.1.floor() - 1.0);
-            let w = (o.max.0.ceil() - left) as usize + 2;
-            let h = (o.max.1.ceil() - top) as usize + 2;
-            let mut r = Rasterizer::new(w, h);
-            let p = |x: f32, y: f32| point(x - left, y - top);
+            };
+            let mut r = Rasterizer::new(area.w, area.h);
+            let p = |x: f32, y: f32| point(x - area.left, y - area.top);
             let (mut first, mut pen) = (point(0.0, 0.0), point(0.0, 0.0));
             for e in &o.path {
                 match *e {
@@ -883,11 +895,11 @@ mod draw {
                         pen = first;
                     }
                     PathElement::LineTo { x, y } => {
-                        r.draw_line(pen, p(x, y));
+                        area.line(&mut r, pen, p(x, y));
                         pen = p(x, y);
                     }
                     PathElement::QuadTo { cx0, cy0, x, y } => {
-                        r.draw_quad(pen, p(cx0, cy0), p(x, y));
+                        area.quad(&mut r, pen, p(cx0, cy0), p(x, y));
                         pen = p(x, y);
                     }
                     PathElement::CurveTo {
@@ -898,11 +910,11 @@ mod draw {
                         x,
                         y,
                     } => {
-                        r.draw_cubic(pen, p(cx0, cy0), p(cx1, cy1), p(x, y));
+                        area.cubic(&mut r, [pen, p(cx0, cy0), p(cx1, cy1), p(x, y)]);
                         pen = p(x, y);
                     }
                     PathElement::Close => {
-                        r.draw_line(pen, first);
+                        area.line(&mut r, pen, first);
                         pen = first;
                     }
                 }
@@ -910,13 +922,136 @@ mod draw {
             r.for_each_pixel_2d(|x, y, a| {
                 let cover = (a.min(1.0) * 255.0 + 0.5) as u8;
                 self.blend(
-                    left as i64 + i64::from(x),
-                    top as i64 + i64::from(y),
+                    area.left as i64 + i64::from(x),
+                    area.top as i64 + i64::from(y),
                     cover,
                     c,
                 );
             });
         }
+    }
+
+    /// The part of the canvas a line's outlines are rasterised on, in whole
+    /// pixels: their bounds, never more than the canvas and the margin. The
+    /// text sets the bounds (stacked marks can be many times the card's
+    /// height), so they must not set the allocation.
+    struct Area {
+        left: f32,
+        top: f32,
+        w: usize,
+        h: usize,
+        /// The largest x and y, from the corner, that the rasteriser gets.
+        max: Point,
+    }
+
+    impl Area {
+        /// `None` when nothing of the outlines is on the canvas.
+        fn of(o: &Outlines, w: usize, h: usize) -> Option<Area> {
+            let (w, h) = (w as f32, h as f32);
+            let on = o.max.0 > 0.0 && o.max.1 > 0.0 && o.min.0 < w && o.min.1 < h;
+            if o.path.is_empty() || !on {
+                return None;
+            }
+            // A pixel of room on every side: the rasteriser wants every
+            // point inside its area.
+            let left = (o.min.0.floor() - 1.0).max(-1.0);
+            let top = (o.min.1.floor() - 1.0).max(-1.0);
+            let max = point(o.max.0.ceil().min(w) - left, o.max.1.ceil().min(h) - top);
+            Some(Area {
+                left,
+                top,
+                w: max.x as usize + 2,
+                h: max.y as usize + 2,
+                max,
+            })
+        }
+
+        fn holds(&self, p: Point) -> bool {
+            (0.0..=self.max.x).contains(&p.x) && (0.0..=self.max.y).contains(&p.y)
+        }
+
+        fn clamp(&self, p: Point) -> Point {
+            point(p.x.clamp(0.0, self.max.x), p.y.clamp(0.0, self.max.y))
+        }
+
+        /// A line, with what lies outside moved to the nearest edge: a
+        /// shape cut off at the left still fills the pixels to its right.
+        fn line(&self, r: &mut Rasterizer, a: Point, b: Point) {
+            if self.holds(a) && self.holds(b) {
+                r.draw_line(a, b);
+                return;
+            }
+            // Where the line crosses an edge, as parts of its length. The
+            // rest (no crossing, or a line along the edge) sorts to an end.
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let mut cuts = [
+                -a.x / dx,
+                (self.max.x - a.x) / dx,
+                -a.y / dy,
+                (self.max.y - a.y) / dy,
+                1.0,
+            ]
+            .map(|t| if t > 0.0 && t < 1.0 { t } else { 1.0 });
+            cuts.sort_by(f32::total_cmp);
+            let mut from = self.clamp(a);
+            for t in cuts {
+                let to = if t < 1.0 {
+                    point(a.x + dx * t, a.y + dy * t)
+                } else {
+                    b
+                };
+                let to = self.clamp(to);
+                r.draw_line(from, to);
+                from = to;
+            }
+        }
+
+        fn quad(&self, r: &mut Rasterizer, a: Point, c: Point, b: Point) {
+            if [a, c, b].into_iter().all(|p| self.holds(p)) {
+                r.draw_quad(a, c, b);
+                return;
+            }
+            let bend = (a.x - 2.0 * c.x + b.x).hypot(a.y - 2.0 * c.y + b.y);
+            self.curve(r, bend, a, b, |t| lerp(t, lerp(t, a, c), lerp(t, c, b)));
+        }
+
+        fn cubic(&self, r: &mut Rasterizer, [a, c, d, b]: [Point; 4]) {
+            if [a, c, d, b].into_iter().all(|p| self.holds(p)) {
+                r.draw_cubic(a, c, d, b);
+                return;
+            }
+            let bend =
+                |a: Point, c: Point, b: Point| (a.x - 2.0 * c.x + b.x).hypot(a.y - 2.0 * c.y + b.y);
+            let most = 3.0 * bend(a, c, d).max(bend(c, d, b));
+            self.curve(r, most, a, b, |t| {
+                let mid = lerp(t, c, d);
+                lerp(t, lerp(t, lerp(t, a, c), mid), lerp(t, mid, lerp(t, d, b)))
+            });
+        }
+
+        /// A curve that leaves the area, as lines: as many as the
+        /// rasteriser itself takes for a curve that bends this much.
+        fn curve(
+            &self,
+            r: &mut Rasterizer,
+            bend: f32,
+            a: Point,
+            b: Point,
+            at: impl Fn(f32) -> Point,
+        ) {
+            let n = 1 + (3.0 * bend * bend).sqrt().sqrt() as usize;
+            let mut from = a;
+            for i in 1..n {
+                let to = at(i as f32 / n as f32);
+                self.line(r, from, to);
+                from = to;
+            }
+            self.line(r, from, b);
+        }
+    }
+
+    fn lerp(t: f32, a: Point, b: Point) -> Point {
+        point(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
     }
 
     /// Draw one text box.
@@ -1245,6 +1380,84 @@ mod draw {
                     pixels(&spec).unwrap();
                 }
             }
+        }
+
+        /// A line of text as outlines, its pen at `x`, `y`.
+        fn outlines(s: &str, size: f32, x: f32, y: f32) -> Outlines {
+            let mut o = Outlines::default();
+            let mut pen = x;
+            for g in shaped(s) {
+                let f = ScalerFont::unhinted(font(g.font.unwrap()).unwrap().clone(), Some(size));
+                (o.x, o.y) = (pen + g.dx * size, y - g.dy * size);
+                if let Some(outline) = f.outline(g.id) {
+                    outline.draw(DrawMemory::Scratch, &mut o).unwrap();
+                }
+                pen += g.advance * size;
+            }
+            o
+        }
+
+        fn painted(o: &Outlines, w: usize, h: usize) -> Vec<u8> {
+            let px = vec![0; w * h * 3];
+            let mut c = Canvas { w, h, px };
+            c.paint(o, Rgb(255, 255, 255));
+            c.px
+        }
+
+        #[test]
+        fn text_cut_off_by_the_card_is_drawn_as_the_part_that_shows() {
+            // Each side, two corners, and every side at once. The whole
+            // text is drawn on a canvas with room for it.
+            const ROOM: usize = 400;
+            for (x, y) in [
+                (-60.0, 90.0),
+                (70.0, 90.0),
+                (10.3, 30.0),
+                (10.3, 130.0),
+                (-60.5, 25.5),
+                (80.0, 140.0),
+                (-150.0, 160.0),
+            ] {
+                for (s, size) in [("Sg&8", 90.0), ("سلام", 90.0), ("क्षि", 90.0), ("S8", 240.0)]
+                {
+                    let (w, h) = (120, 100);
+                    let got = painted(&outlines(s, size, x, y), w, h);
+                    let room = ROOM as f32;
+                    let (bw, bh) = (w + 3 * ROOM, h + 2 * ROOM);
+                    let whole = painted(&outlines(s, size, x + room, y + room), bw, bh);
+                    for (i, p) in got.iter().step_by(3).enumerate() {
+                        let at = ((i / w + ROOM) * bw + i % w + ROOM) * 3;
+                        let off = p.abs_diff(whole[at]);
+                        assert!(off <= 4, "{s} at {x},{y}: pixel {i} is off by {off}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_raster_area_never_outgrows_the_card() {
+            // Nothing to draw, so nothing to allocate.
+            for (x, y) in [(-900.0, 50.0), (900.0, 50.0), (9.0, -500.0), (9.0, 900.0)] {
+                assert!(Area::of(&outlines("Iron", 40.0, x, y), 200, 100).is_none());
+            }
+            assert!(Area::of(&Outlines::default(), 200, 100).is_none());
+            let mut far = Outlines::default();
+            far.rect(-1e9, -1e9, 1e9, 1e9);
+            let a = Area::of(&far, 200, 100).unwrap();
+            assert!(a.w <= 203 && a.h <= 103, "{} x {}", a.w, a.h);
+            assert!(painted(&far, 200, 100).iter().all(|v| *v == 255));
+        }
+
+        #[test]
+        fn a_cluster_keeps_a_fixed_number_of_marks() {
+            let marks = "\u{0301}".repeat(1999);
+            let l = layout(&boxed(&format!("a{marks}"), 600, 400.0, 400.0, 1), 600.0).unwrap();
+            assert_eq!(l.text.chars().count(), MAX_CLUSTER_CHARS);
+            // The text after the cluster is still there.
+            let l = layout(&boxed(&format!("a{marks}b"), 600, 40.0, 40.0, 1), 600.0).unwrap();
+            assert!(l.text.ends_with("\u{0301}b"));
+            let family = "👩🏽\u{200D}👩🏽\u{200D}👧🏽\u{200D}👦🏽";
+            assert_eq!(bounded(family), family);
         }
 
         /// `CARD_SAMPLES=<folder> cargo test -p engine-core --features

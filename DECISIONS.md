@@ -7151,6 +7151,11 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   box never reaches past the card.
 - **One fill per line:** a line's outlines are rasterised together, so
   joined letters and the Devanagari headline show no seams.
+- **The card bounds the work, not the text:** outlines are cut to the card
+  before rasterising, so the raster area is at most the card and a pixel or
+  two around it, and text wholly off the card allocates none. A grapheme
+  cluster keeps its first 32 code points (a thousand combining marks are one
+  cluster). Cards without such text are unchanged, byte for byte.
 - **`DRAWING_VERSION` 2:** each existing card is drawn again once.
 - **Cost** (x86-64, release): the app binary grows from 43,877,848 to
   45,610,456 bytes (+1.7 MB: 0.2 MB of fonts, the rest shaping and font

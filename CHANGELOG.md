@@ -17,6 +17,8 @@ change are in [DECISIONS.md](DECISIONS.md).
   once, at its page's next publish.
 
 ### Security
+- The memory a social card takes is bounded by the card's size: a title of
+  stacked combining marks no longer makes the drawing area grow with it.
 - The unmaintained `ttf-parser` (RUSTSEC-2026-0192) is out of the
   dependency tree: social cards use `skrifa` and `harfrust` instead of
   `fontdue`.
