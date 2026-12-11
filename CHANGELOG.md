@@ -8,6 +8,19 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+### Added
+- `scripts/check-memory.sh PATH` checks an `engine` binary already built, and
+  host CI runs it on the static musl release binary.
+
+### Changed
+- **Release binaries are static** (docs: "Releases"): x86-64 and ARM64 Linux,
+  musl, no C library or other package needed, and reproducible byte for byte.
+- **The static binaries use mimalloc**: about a third more requests a second
+  than with musl's allocator, and 10 MiB instead of 26 MiB kept after a heavy
+  load (DECISIONS.md, "Allocator of the musl release binaries"). `engine
+  doctor`'s "allocator arenas" line says which allocator is in use. Builds
+  for glibc are unchanged.
+
 ### Security
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.

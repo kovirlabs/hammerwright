@@ -23,6 +23,14 @@ dynamic loader and no other package, and run on any 64-bit Linux kernel
 for their processor, whatever the distribution. For another feature set,
 build from source (`cargo build --release --features ...`).
 
+Their memory allocator is mimalloc: under load it is about a third faster
+than musl's own and keeps less memory afterwards. It has defaults for a
+small server, so there is nothing to set; mimalloc's `MIMALLOC_*`
+environment variables still work, and `engine doctor` names the allocator
+in use. A build from source for glibc uses glibc's. The ARM64 binaries are
+built for kernels with 4 KiB and 16 KiB pages (Raspberry Pi 5), but have not
+been run on 16 KiB ones yet.
+
 ## Verifying a download
 
 Releases are signed with an SSH key (`ssh-keygen -Y sign`), so checking

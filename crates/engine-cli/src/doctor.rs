@@ -525,10 +525,10 @@ fn report(
         };
         out.push_str(&format!("  {:<54} {:>12}   {why}\n", e.name, e.value));
     }
+    let (arenas, why) = engine_core::memory::describe(8 * engine_core::resources::get().cpus);
     out.push_str(&format!(
-        "  {:<54} {:>12}   auto: eight per CPU (glibc's rule, on the CPUs this process may use)\n",
-        "allocator arenas",
-        8 * engine_core::resources::get().cpus
+        "  {:<54} {arenas:>12}   {why}\n",
+        "allocator arenas"
     ));
     out.push_str(
         "\nBackground work (image variants, compressing a bulk publish) runs at nice \
