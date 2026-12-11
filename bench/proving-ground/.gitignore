@@ -1,0 +1,4 @@
+# Runs name private hosts: they stay out of git.
+/results/
+/targets.json
+__pycache__/
