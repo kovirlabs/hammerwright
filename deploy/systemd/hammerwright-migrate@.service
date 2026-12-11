@@ -1,0 +1,30 @@
+# Apply the migrations of site %i as its owner login, once, at an upgrade:
+#   systemctl start hammerwright-migrate@blog.service
+# The owner's URL (ENGINE_DATABASE_OWNER_URL) is only in
+# /etc/hammerwright/sites/%i.owner.env, which the site's engine never reads:
+# a request runs as <site>_app, which may read and write rows and no more.
+# See docs/content/docs/databases.md, "Two logins".
+[Unit]
+Description=Migrate the database of Hammerwright site %i
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=hammerwright-%i
+Group=hammerwright-%i
+WorkingDirectory=/srv/hammerwright/%i
+EnvironmentFile=/etc/hammerwright/sites/%i.env
+EnvironmentFile=/etc/hammerwright/sites/%i.owner.env
+Environment=ENGINE_SITE_ID=%i
+ExecStart=/usr/local/bin/engine migrate --site /srv/hammerwright/%i
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/hammerwright/%i
+TemporaryFileSystem=/srv/hammerwright:ro
+BindPaths=/srv/hammerwright/%i
+InaccessiblePaths=-/etc/hammerwright/sites
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

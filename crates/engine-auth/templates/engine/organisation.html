@@ -1,0 +1,98 @@
+{% extends "engine/base.html" %}
+{% block main %}
+{% macro role_label(r) %}{% if r in ["owner", "admin", "member"] %}{{ t("org-role-" ~ r) }}{% else %}{{ r }}{% endif %}{% endmacro %}
+<h1>{{ org.name }}</h1>
+<p>{{ t("org-your-role") }} <strong>{{ role_label(role) }}</strong></p>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+{% if errors %}<div role="alert">{% for field, msg in errors|items %}<p><strong>{{ field }} {{ msg }}.</strong></p>{% endfor %}</div>{% endif %}
+{% if offered_to_me %}
+<section aria-labelledby="handover-heading">
+<h2 id="handover-heading">{{ t("org-handover-offered") }}</h2>
+<p>{{ t("org-handover-offered-text", organisation=org.name) }}</p>
+<form id="org-accept-handover" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="accept-handover"><button type="submit">{{ t("org-handover-accept") }}</button></form>
+<form id="org-decline-handover" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="cancel-handover"><button type="submit">{{ t("org-handover-decline") }}</button></form>
+</section>
+{% endif %}
+<section aria-labelledby="members-heading">
+<h2 id="members-heading">{{ t("org-members") }}</h2>
+<ul>
+{% for m in members %}<li>
+<span>{{ m.name or m.email }}</span>{% if m.name %} <small>{{ m.email }}</small>{% endif %}
+<small>{{ role_label(m.role) }}</small>
+{% if manager and m.role != "owner" and m.user_id != me and (owner or m.role != "admin") %}
+<form id="org-role-{{ m.user_id }}" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="role">
+<input type="hidden" name="member" value="{{ m.user_id }}">
+<label for="role-{{ m.user_id }}">{{ t("org-role") }}</label>
+<select id="role-{{ m.user_id }}" name="role">{% for r in assignable %}<option value="{{ r }}"{% if r == m.role %} selected{% endif %}>{{ role_label(r) }}</option>{% endfor %}</select>
+<button type="submit">{{ t("org-change-role") }}</button>
+</form>
+<form id="org-remove-{{ m.user_id }}" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="remove">
+<input type="hidden" name="member" value="{{ m.user_id }}">
+<button type="submit">{{ t("org-remove") }}</button>
+</form>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+</section>
+{% if manager %}
+<section aria-labelledby="invite-heading">
+<h2 id="invite-heading">{{ t("org-invite") }}</h2>
+<form id="org-invite" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="invite">
+<p>
+<label for="invite-email">{{ t("email-address") }}</label>
+<input id="invite-email" name="email" type="email" autocomplete="off" required>
+</p>
+<p>
+<label for="invite-role">{{ t("org-role") }}</label>
+<select id="invite-role" name="role">{% for r in assignable %}<option value="{{ r }}"{% if r == default_role %} selected{% endif %}>{{ role_label(r) }}</option>{% endfor %}</select>
+</p>
+<p><button type="submit">{{ t("org-invite-button") }}</button></p>
+</form>
+{% if invitations %}
+<h3>{{ t("org-invitations") }}</h3>
+<ul>
+{% for i in invitations %}<li>{{ i.email }} <small>{{ role_label(i.role) }}</small>
+{% if i.expired %}<small>{{ t("org-invitation-expired") }}</small>{% else %}<small>{{ t("org-invitation-until") }} {{ i.expires_at|date }}</small>{% endif %}
+<form id="org-revoke-{{ i.id }}" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="invitation" value="{{ i.id }}"><button type="submit">{{ t("org-revoke") }}</button></form>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+<h2>{{ t("org-rename") }}</h2>
+<form id="org-rename" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="rename">
+<p><label for="org-name">{{ t("org-name") }}</label>
+<input id="org-name" name="name" maxlength="100" required value="{{ org.name }}"></p>
+<p><button type="submit">{{ t("org-rename-button") }}</button></p>
+</form>
+{% endif %}
+{% if owner %}
+<section aria-labelledby="owner-heading">
+<h2 id="owner-heading">{{ t("org-handover") }}</h2>
+{% if handover_name %}
+<p>{{ t("org-handover-pending", name=handover_name) }}</p>
+<form id="org-cancel-handover" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="cancel-handover"><button type="submit">{{ t("org-handover-cancel") }}</button></form>
+{% elif members|length > 1 %}
+<p>{{ t("org-handover-help") }}</p>
+<form id="org-handover" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="handover">
+<p><label for="handover-to">{{ t("org-handover-to") }}</label>
+<select id="handover-to" name="member">{% for m in members %}{% if m.user_id != me %}<option value="{{ m.user_id }}">{{ m.name or m.email }}</option>{% endif %}{% endfor %}</select></p>
+<p><button type="submit">{{ t("org-handover-button") }}</button></p>
+</form>
+{% endif %}
+</section>
+{% else %}
+<form id="org-leave" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="leave"><button type="submit">{{ t("org-leave") }}</button></form>
+{% endif %}
+<p><a href="/account/organisations/">{{ t("organisations") }}</a></p>
+{% endblock %}

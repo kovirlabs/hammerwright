@@ -3,12 +3,12 @@
     or a list of numbers), kind ("bar" | "line"), title, caption, width,
     height. -#}
 <figure>
-{{ chart_svg(labels, series, kind=kind or "bar", title=title or caption or "Chart", width=width or 640, height=height or 240) }}
+{{ chart_svg(labels, series, kind=kind or "bar", title=title or caption or t("chart"), width=width or 640, height=height or 240) }}
 {% if caption %}<figcaption>{{ caption }}</figcaption>{% endif %}
 <details>
-<summary>Data</summary>
+<summary>{{ t("data") }}</summary>
 <table tabindex="0">
-<thead><tr><th scope="col">{{ label_name or "Label" }}</th>{% if series and series[0].values is defined %}{% for s in series %}<th scope="col">{{ s.name }}</th>{% endfor %}{% else %}<th scope="col">{{ value_name or "Value" }}</th>{% endif %}</tr></thead>
+<thead><tr><th scope="col">{{ label_name or t("label") }}</th>{% if series and series[0].values is defined %}{% for s in series %}<th scope="col">{{ s.name }}</th>{% endfor %}{% else %}<th scope="col">{{ value_name or t("value") }}</th>{% endif %}</tr></thead>
 <tbody>
 {% for l in labels %}
 {% set i = loop.index0 %}

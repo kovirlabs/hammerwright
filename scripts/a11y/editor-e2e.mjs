@@ -7,11 +7,15 @@
 // cms example on PostgreSQL and serves it); needs `playwright` from
 // target/a11y-tools.
 //
-//   node editor-e2e.mjs --base http://127.0.0.1:59420 --type article --id 1 \
-//        --login a@x --password-env PW --login2 b@x --password2-env PW2
+//   node editor-e2e.mjs --base http://localhost:59420 --type article --id 1 \
+//        --login a@x --setup-link URL --login2 b@x --setup-link2 URL2
+//
+// Both editors sign in with a passkey through their setup links
+// (passkey.mjs: Chromium's virtual authenticator).
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
+import { passkeySignIn } from "./passkey.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (n) => {
@@ -33,11 +37,12 @@ const expect = (cond, msg) => (cond ? ok(msg) : fail(msg));
 
 const browser = await chromium.launch();
 
-async function signIn(email, pwEnv) {
+async function signIn(email, setupLink) {
   // Reduced motion: TagBrush turns on cross-document view transitions
   // otherwise, and headless Chromium stops painting after a same-origin
   // navigation with one (no animation frames, so no clicks).
   const context = await browser.newContext({ viewport: { width: 1400, height: 1000 }, reducedMotion: "reduce" });
+  await passkeySignIn(context, base, { setupLink, label: email });
   const page = await context.newPage();
   // HAMMERWRIGHT_E2E_CPU_THROTTLE=6 slows the page's CPU six times (Chromium
   // DevTools throttling), to shake out races a slow CI runner would hit.
@@ -46,10 +51,6 @@ async function signIn(email, pwEnv) {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: throttle });
   }
-  await page.goto(new URL("/account/login/", base).href);
-  await page.fill('input[name="email"]', email);
-  await page.fill('input[name="password"]', process.env[pwEnv] ?? "");
-  await Promise.all([page.waitForLoadState("load"), page.click('button[type="submit"]')]);
   return page;
 }
 
@@ -93,7 +94,7 @@ const frameHtml = (page) =>
   page.evaluate(() => document.querySelector(".preview iframe:not(.standby)").contentDocument.body.innerHTML);
 
 try {
-  const a = await signIn(opt("--login"), opt("--password-env"));
+  const a = await signIn(opt("--login"), opt("--setup-link"));
   await openEditor(a);
   const before = await listOrder(a);
   expect(before.length >= 1, `editor loaded with ${before.length} block(s)`);
@@ -192,7 +193,7 @@ try {
   expect(JSON.stringify(await listOrder(a)) === JSON.stringify(savedOrder), "after a reload the blocks, ids and order are as saved");
 
   // A second editor saves first.
-  const b = await signIn(opt("--login2"), opt("--password2-env"));
+  const b = await signIn(opt("--login2"), opt("--setup-link2"));
   await openEditor(b, "?block=1");
   await b.locator(".panel [contenteditable='true'], .panel textarea").first().click();
   await b.keyboard.press("End");

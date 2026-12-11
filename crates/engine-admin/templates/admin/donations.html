@@ -1,0 +1,34 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-donations") }}</h1>
+<p>{{ t("admin-donations-intro") }}</p>
+<nav aria-label="{{ t('status') }}">
+<ul>
+{% for ty in tabs %}
+<li><a href="/admin/donations/?status={{ ty.status }}"{% if status == ty.status %} aria-current="page"{% endif %}>{{ ty.status | capitalize }} ({{ ty.n }})</a></li>
+{% endfor %}
+<li><a href="/admin/donations/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
+</ul>
+</nav>
+<p>{{ pager.total }} {% if status != "all" %}{{ status }} {% endif %}donation{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</p>
+<ul role="list">
+{% for d in donations %}
+<li><article aria-labelledby="donation-{{ d.id }}">
+<h2 id="donation-{{ d.id }}"><a href="/admin/donations/{{ d.id }}/">{{ d.amount_display }} <code>{{ d.public_id }}</code></a></h2>
+<p><span aria-hidden="true">{% if d.status == "paid" %}✓{% elif d.status == "flagged" %}⚠{% elif d.status in ["refunded", "returned"] %}↩{% else %}•{% endif %}</span> <strong>{{ d.status | capitalize }}</strong>{% if d.note %}: {{ d.note }}{% endif %}</p>
+<p>{{ d.giver.name or t("admin-giver-unnamed") }}{% if d.giver.employer %}, {{ d.giver.employer }}{% endif %}</p>
+<p>{{ d.created_at | date }}</p>
+</article></li>
+{% else %}
+<li>{{ t("admin-no-donations") }}</li>
+{% endfor %}
+</ul>
+{% if pager.pages > 1 %}
+<nav aria-label="{{ t('admin-pages') }}">
+<ul>
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
+</ul>
+</nav>
+{% endif %}
+{% endblock %}

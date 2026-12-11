@@ -12,6 +12,8 @@
 
 pub mod app;
 pub use app::App;
+/// Structured logs and the error-reporting hook (`log::add_reporter`).
+pub use engine_core::log;
 
 // The engine's crates and the libraries its API is made of, at the versions
 // this engine uses, for site crates.
@@ -23,12 +25,18 @@ pub use engine_db;
 pub use engine_forms;
 #[cfg(feature = "jobs")]
 pub use engine_jobs;
+/// Models, rules, hooks and the audit log (`App::model`, `App::validate`,
+/// `App::before`...).
+#[cfg(feature = "db-postgres")]
+pub use engine_lifecycle as lifecycle;
 #[cfg(feature = "mail")]
 pub use engine_mail;
 #[cfg(feature = "publish")]
 pub use engine_publish;
 #[cfg(feature = "realtime")]
 pub use engine_realtime;
+#[cfg(feature = "jobs")]
+pub use engine_webhooks;
 pub use {anyhow, axum, clap, engine_core, minijinja, serde_json, tokio};
 
 #[cfg(feature = "api")]
@@ -36,6 +44,18 @@ mod api;
 mod check;
 #[cfg(feature = "content")]
 mod cms;
+/// The compartments of a site's server (features that fail alone):
+/// `engine_core::compartments` wired to the site, its audit log and its
+/// health endpoint.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+pub mod compartments;
 mod components;
 #[cfg(any(
     feature = "content",
@@ -46,6 +66,12 @@ mod components;
     feature = "realtime"
 ))]
 mod console;
+#[cfg(feature = "content")]
+mod contrib;
+/// The control room (DECISIONS.md, "The control room"): the operators'
+/// panel, levers, `engine control` and break-glass.
+#[cfg(feature = "admin")]
+pub mod control;
 #[cfg(any(
     feature = "content",
     feature = "auth",
@@ -58,6 +84,8 @@ mod db;
 mod dev;
 mod devtools;
 mod doctor;
+#[cfg(feature = "auth")]
+mod door;
 /// Seeds and fixtures: data a site declares, loaded into its database
 /// (`engine db seed`, `engine db fixtures load`, [`fixtures::FixtureDb`]
 /// in tests).
@@ -73,11 +101,40 @@ pub mod fixtures;
 #[cfg(feature = "forms")]
 mod formhooks;
 mod generate;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod i18n;
 #[cfg(feature = "jobs")]
 mod jobs;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod life;
+#[cfg(feature = "mail")]
+mod mail;
 #[cfg(feature = "media")]
 mod media;
 mod new;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod ops;
 mod pagefind;
 #[cfg(feature = "payments")]
 mod payments;
@@ -193,11 +250,13 @@ use extras;
 /// Commands that need features this build may lack, with the feature.
 const FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("migrate", "db"),
+    ("audit", "db"),
     ("console", "db"),
     ("db", "db"),
     ("user", "auth"),
     ("types", "content"),
     ("content", "content"),
+    ("redirects", "content"),
     ("rebuild", "publish"),
     ("jobs", "jobs"),
     ("media", "media"),
@@ -364,12 +423,57 @@ enum Cmd {
         feature = "media",
         feature = "realtime"
     ))]
+    #[command(args_conflicts_with_subcommands = true)]
     Migrate {
         #[command(flatten)]
         site: SiteArg,
-        /// List migrations and whether they are applied; change nothing.
+        /// List migrations (schema and data), whether they are applied, and
+        /// which can be rolled back; change nothing.
         #[arg(long)]
         status: bool,
+        #[command(subcommand)]
+        cmd: Option<db::MigrateCmd>,
+    },
+    /// The audit log: who changed what (`list`), and its retention
+    /// (`prune`, also run by the hourly cleanup job with `jobs`).
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    Audit {
+        #[command(subcommand)]
+        cmd: db::AuditCmd,
+    },
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    /// The site's credentials (API keys, passwords for outside services),
+    /// encrypted with the site key: `edit`, `show`, `set`, `remove`.
+    Credentials {
+        #[command(subcommand)]
+        cmd: ops::CredentialsCmd,
+    },
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    /// Feature flags: `list`, `on`, `off`, `delete` (each change audited).
+    Flags {
+        #[command(subcommand)]
+        cmd: ops::FlagsCmd,
     },
     /// A SQL and content shell on the site's database: SQL with tables and
     /// timing, `\content` commands through the admin's store, an app
@@ -393,6 +497,11 @@ enum Cmd {
         /// transaction, content changes are refused.
         #[arg(long)]
         read_only: bool,
+        /// Act as this account (`roles`): every content command is checked
+        /// against its roles and object grants, and raw SQL and named
+        /// queries are refused (they would bypass both).
+        #[arg(long = "as", value_name = "EMAIL")]
+        as_user: Option<String>,
     },
     /// Development and test data: `seed`, `fixtures load|list`.
     #[cfg(any(
@@ -419,6 +528,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: cms::ContentCmd,
     },
+    /// The redirects manager: list, set, remove, export and import.
+    #[cfg(feature = "content")]
+    Redirects {
+        #[command(subcommand)]
+        cmd: contrib::RedirectsCmd,
+    },
     /// Re-render every page in place, or only pages carrying a cache tag.
     #[cfg(feature = "publish")]
     Rebuild {
@@ -435,11 +550,45 @@ enum Cmd {
         #[command(subcommand)]
         cmd: user::UserCmd,
     },
+    /// The separate admin origin's black-hole door: `engine door enrol`
+    /// prints a one-time enrolment link (break-glass), `list`, `revoke`.
+    #[cfg(feature = "auth")]
+    Door {
+        #[command(subcommand)]
+        cmd: door::DoorCmd,
+    },
+    /// The control room's levers from a shell on the host (works while
+    /// the database is down): `engine control status`, `engine control
+    /// mode files-only`, `engine control block 203.0.113.0/24`...
+    #[cfg(feature = "admin")]
+    Control {
+        /// Site folder (the one holding site.toml).
+        #[arg(short, long, default_value = ".", global = true)]
+        site: PathBuf,
+        /// Say what the lever would do; change nothing.
+        #[arg(long, global = true)]
+        preview: bool,
+        #[command(subcommand)]
+        lever: control::cli::LeverCmd,
+    },
+    /// Operator access: `engine admin break-glass` prints a one-time
+    /// sign-in link to the control room.
+    #[cfg(feature = "admin")]
+    Admin {
+        #[command(subcommand)]
+        cmd: control::cli::AdminCmd,
+    },
     /// Background jobs: list, retry dead ones, run workers.
     #[cfg(feature = "jobs")]
     Jobs {
         #[command(subcommand)]
         cmd: jobs::JobsCmd,
+    },
+    /// Mail: the suppression list.
+    #[cfg(feature = "mail")]
+    Mail {
+        #[command(subcommand)]
+        cmd: mail::MailCmd,
     },
     /// The media library: add files, list them.
     #[cfg(feature = "media")]
@@ -738,7 +887,38 @@ fn run(cli: Cli) -> Result<ExitCode> {
             feature = "media",
             feature = "realtime"
         ))]
-        Cmd::Migrate { site, status } => db::migrate_cmd(&site.site, status)?,
+        Cmd::Migrate { site, status, cmd } => match cmd {
+            None => db::migrate_cmd(&site.site, status)?,
+            Some(db::MigrateCmd::Rollback { site, to }) => db::rollback_cmd(&site.site, to)?,
+            Some(db::MigrateCmd::Roles { name }) => db::roles_cmd(&name)?,
+        },
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Credentials { cmd } => ops::credentials_cmd(cmd)?,
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Flags { cmd } => ops::flags_cmd(cmd)?,
+        #[cfg(any(
+            feature = "content",
+            feature = "auth",
+            feature = "forms",
+            feature = "jobs",
+            feature = "media",
+            feature = "realtime"
+        ))]
+        Cmd::Audit { cmd } => db::audit_cmd(cmd)?,
         #[cfg(any(
             feature = "content",
             feature = "auth",
@@ -751,12 +931,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             site,
             commands,
             read_only,
+            as_user,
         } => {
             return console::run(
                 &site.site,
                 console::ConsoleOptions {
                     commands,
                     read_only,
+                    as_user,
                 },
             );
         }
@@ -773,12 +955,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Types { cmd } => return cms::types_cmd(cmd),
         #[cfg(feature = "content")]
         Cmd::Content { cmd } => cms::content_cmd(cmd)?,
+        #[cfg(feature = "content")]
+        Cmd::Redirects { cmd } => contrib::redirects_cmd(cmd)?,
         #[cfg(feature = "publish")]
         Cmd::Rebuild { site, tags } => cms::rebuild(&site.site, &tags)?,
         #[cfg(feature = "auth")]
         Cmd::User { cmd } => user::user_cmd(cmd)?,
+        #[cfg(feature = "auth")]
+        Cmd::Door { cmd } => door::door_cmd(cmd)?,
+        #[cfg(feature = "admin")]
+        Cmd::Control {
+            site,
+            preview,
+            lever,
+        } => control::cli::control_cmd(&site, preview, lever)?,
+        #[cfg(feature = "admin")]
+        Cmd::Admin { cmd } => control::cli::admin_cmd(cmd)?,
         #[cfg(feature = "jobs")]
         Cmd::Jobs { cmd } => jobs::jobs_cmd(cmd)?,
+        #[cfg(feature = "mail")]
+        Cmd::Mail { cmd } => mail::mail_cmd(cmd)?,
         #[cfg(feature = "media")]
         Cmd::Media { cmd } => media::media_cmd(cmd)?,
         #[cfg(feature = "search")]

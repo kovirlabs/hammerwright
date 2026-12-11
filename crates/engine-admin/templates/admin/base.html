@@ -11,29 +11,38 @@
 {% block body_attrs %} hx-boost="true"{% endblock %}
 {% block header %}
 <header>
-<nav aria-label="Admin">
+<nav aria-label="{{ t('account-admin') }}">
 <ul>
-<li><a href="/admin/"><strong>{{ site_name }}</strong> admin</a></li>
-{% for t in nav.types %}
-<li><a href="/admin/content/{{ t.name }}/">{{ t.label }}</a></li>
+<li><a href="/admin/"><strong>{{ site_name }}</strong> {{ t("admin-admin") }}</a></li>
+{% for ty in nav.types %}
+<li><a href="/admin/content/{{ ty.name }}/">{{ ty.label }}</a></li>
 {% endfor %}
-{% if nav.taxonomy %}<li><a href="/admin/taxonomy/">Taxonomy</a></li>{% endif %}
-{% if nav.users %}<li><a href="/admin/users/">Accounts</a></li>{% endif %}
-{% if nav.roles %}<li><a href="/admin/roles/">Roles</a></li>{% endif %}
-{% if nav.review %}<li><a href="/admin/review/">Review</a></li>{% endif %}
-{% if nav.forms %}<li><a href="/admin/forms/">Forms</a></li>{% endif %}
-{% if nav.media %}<li><a href="/admin/media/">Media</a></li>{% endif %}
-{% if nav.jobs %}<li><a href="/admin/jobs/">Jobs</a></li>{% endif %}
-{% if nav.orders %}<li><a href="/admin/orders/">Orders</a></li>{% endif %}
-{% if nav.api %}<li><a href="/admin/api-tokens/">API tokens</a></li>{% endif %}
+{% if nav.taxonomy %}<li><a href="/admin/taxonomy/">{{ t("admin-taxonomy") }}</a></li>{% endif %}
+{% if nav.users %}<li><a href="/admin/users/">{{ t("admin-accounts") }}</a></li>{% endif %}
+{% if nav.roles %}<li><a href="/admin/roles/">{{ t("admin-roles") }}</a></li>{% endif %}
+{% if nav.role_requests %}<li><a href="/admin/role-requests/">{{ t("admin-role-requests") }}</a></li>{% endif %}
+{% if nav.security %}<li><a href="/admin/security/">{{ t("admin-security") }}</a></li>{% endif %}
+{% if nav.review %}<li><a href="/admin/review/">{{ t("admin-review") }}</a></li>{% endif %}
+{% if nav.forms %}<li><a href="/admin/forms/">{{ t("admin-forms") }}</a></li>{% endif %}
+{% if nav.moderation %}<li><a href="/admin/moderation/">{{ t("admin-moderation") }}</a></li>{% endif %}
+{% if nav.media %}<li><a href="/admin/media/">{{ t("admin-media") }}</a></li>{% endif %}
+{% if nav.jobs %}<li><a href="/admin/jobs/">{{ t("admin-jobs") }}</a></li>{% endif %}
+{% if nav.webhooks %}<li><a href="/admin/webhooks/">{{ t("admin-webhooks") }}</a></li>{% endif %}
+{% if nav.redirects %}<li><a href="/admin/redirects/">{{ t("admin-redirects") }}</a></li>{% endif %}
+{% if nav.models %}<li><a href="/admin/models/">{{ t("admin-app-models") }}</a></li>{% endif %}
+{% if nav.audit %}<li><a href="/admin/audit/">{{ t("admin-audit-log") }}</a></li>{% endif %}
+{% if nav.control %}<li><a href="/admin/control/" hx-boost="false">{{ t("admin-control-room") }}</a></li>{% endif %}
+{% if nav.orders %}<li><a href="/admin/orders/">{{ t("admin-orders") }}</a></li>
+<li><a href="/admin/donations/">{{ t("admin-donations") }}</a></li>{% endif %}
+{% if nav.api %}<li><a href="/admin/api-tokens/">{{ t("admin-api-tokens") }}</a></li>{% endif %}
 </ul>
 <ul>
-<li><a href="/">View site</a></li>
+<li><a href="/">{{ t("admin-view-site") }}</a></li>
 <li><a href="/admin/profile/">{{ user.name }}</a></li>
 <li>
 <form method="post" action="/account/logout/" hx-boost="false">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<button type="submit">Sign out</button>
+<button type="submit">{{ t("sign-out") }}</button>
 </form>
 </li>
 </ul>
@@ -42,27 +51,32 @@
 {% endblock %}
 {% block main %}
 {% set notices = {
-  "created": "Created.",
-  "saved": "Saved. The published pages are rewritten in a moment.",
-  "deleted": "Deleted.",
-  "restored": "Restored. This is now the current version.",
-  "renamed": "Term renamed.",
-  "invited": "Account created. A link to choose a password was sent by email (or to the server log when mail is not set up).",
-  "reset-sent": "A password-reset link was sent by email (or to the server log when mail is not set up).",
-  "password": "Your password was changed. Other sessions were signed out.",
-  "totp-on": "Two-factor sign-in is on.",
-  "totp-off": "Two-factor sign-in is off.",
-  "totp-required": "Administrators of this site must turn on two-factor sign-in before using the admin.",
-  "submitted": "Sent for review. The reviewers were notified.",
-  "approved": "Approved and published.",
-  "returned": "Sent back for changes. The author was notified.",
-  "withdrawn": "Review request withdrawn.",
-  "form-saved": "Form saved.",
-  "form-created": "Form created.",
-  "form-deleted": "Form deleted.",
-  "submission-deleted": "Submission deleted.",
-  "token-revoked": "Token revoked: requests with it are refused from now on.",
+  "created": t("admin-notice-created"),
+  "saved": t("admin-notice-saved"),
+  "deleted": t("admin-notice-deleted"),
+  "restored": t("admin-notice-restored"),
+  "renamed": t("admin-notice-renamed"),
+  "invited": t("admin-notice-invited"),
+  "reset-sent": t("admin-notice-reset-sent"),
+  "password": t("admin-notice-password"),
+  "totp-on": t("admin-notice-totp-on"),
+  "totp-off": t("admin-notice-totp-off"),
+  "submitted": t("admin-notice-submitted"),
+  "approved": t("admin-notice-approved"),
+  "returned": t("admin-notice-returned"),
+  "withdrawn": t("admin-notice-withdrawn"),
+  "form-saved": t("admin-notice-form-saved"),
+  "form-created": t("admin-notice-form-created"),
+  "form-deleted": t("admin-notice-form-deleted"),
+  "submission-deleted": t("admin-notice-submission-deleted"),
+  "token-revoked": t("admin-notice-token-revoked"),
 } %}
-{% if notice and notices[notice] %}<p role="status"><strong>{{ notices[notice] }}</strong></p>{% endif %}
+{#- Messages after an action: a polite live region (role="status") that is
+    always in the page, so a message swapped into it by htmx is read out
+    too; nothing moves the focus. -#}
+<div id="flash" role="status">
+{% if flash %}<p class="flash flash-{{ flash.kind }}"><strong>{{ t(flash.text) }}</strong></p>{% endif %}
+{% if notice and notices[notice] %}<p><strong>{{ notices[notice] }}</strong></p>{% endif %}
+</div>
 {% block content %}{% endblock %}
 {% endblock %}

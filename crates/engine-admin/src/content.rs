@@ -18,14 +18,6 @@ use serde_json::Value as Json;
 use crate::forms::{self, Parsed, Refused, Values};
 use crate::{Admin, PER_PAGE, Pager};
 
-#[derive(Deserialize, Default)]
-pub(crate) struct ListQ {
-    page: Option<i64>,
-    q: Option<String>,
-    status: Option<String>,
-    notice: Option<String>,
-}
-
 pub(crate) fn title_of(t: &TypeDef, item: &Item) -> String {
     t.title_field
         .as_ref()
@@ -36,7 +28,7 @@ pub(crate) fn title_of(t: &TypeDef, item: &Item) -> String {
         .unwrap_or_else(|| item.slug.clone())
 }
 
-fn edit_url(ty: &str, id: i64) -> String {
+pub(crate) fn edit_url(ty: &str, id: i64) -> String {
     format!("/admin/content/{ty}/{id}/")
 }
 
@@ -137,10 +129,36 @@ pub(crate) async fn dashboard(State(a): State<Admin>, headers: HeaderMap, uri: U
     )
 }
 
+/// The session with its rights on item `id` (its object grants added,
+/// `roles`), if it may see that item; else "not found".
+/// [`narrowed`], for the translations screens.
+pub(crate) async fn narrowed_pub(
+    a: &Admin,
+    s: Session,
+    t: &TypeDef,
+    id: i64,
+) -> Result<Session, Refusal> {
+    narrowed(a, s, t, id).await
+}
+
+async fn narrowed(a: &Admin, s: Session, t: &TypeDef, id: i64) -> Result<Session, Refusal> {
+    let s = match crate::contrib::narrow(a, s, &t.name, id).await {
+        Ok(s) => s,
+        Err(b) => {
+            let (s, e) = *b;
+            return Err(Box::new(a.error(&s, e)));
+        }
+    };
+    if !s.access.can(&t.name, Action::View) {
+        return Err(Box::new(a.not_found(&s)));
+    }
+    Ok(s)
+}
+
 /// The type named in the path, if the user may view it.
 fn viewable<'a>(a: &'a Admin, s: &Session, ty: &str) -> Result<&'a TypeDef, Refusal> {
     match a.store().registry().get(ty) {
-        Some(t) if s.access.can(&t.name, Action::View) => Ok(t),
+        Some(t) if s.access.can_some(&t.name, Action::View) => Ok(t),
         Some(_) => Err(Box::new(a.forbidden(s, &format!("see {ty} items")))),
         None => Err(Box::new(a.not_found(s))),
     }
@@ -151,7 +169,7 @@ pub(crate) async fn list(
     headers: HeaderMap,
     uri: Uri,
     Path(ty): Path<String>,
-    Query(q): Query<ListQ>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let s = match a.require(&headers, &uri).await {
         Ok(s) => s,
@@ -168,44 +186,83 @@ pub(crate) async fn list(
             Err(e) => a.error(&s, e),
         };
     }
-    let status = q.status.as_deref().and_then(Status::parse);
-    let search = q.q.clone().filter(|x| !x.trim().is_empty());
-    let mut lq = ListQuery {
-        status,
-        order: "updated".into(),
-        search: search.clone(),
-        ..Default::default()
-    };
+    let f = crate::contrib::ListFilters::from_pairs(&t, &pairs, &s.access);
+    let mut lq = f.query(&t, &s.access);
+    lq.order = "updated".into();
     let total = match a.store().count(&t.name, &lq).await {
         Ok(n) => n,
         Err(e) => return a.error(&s, e),
     };
-    let href = |p: i64| {
-        let mut h = format!("/admin/content/{ty}/?page={p}");
-        if let Some(st) = status {
-            h.push_str(&format!("&status={}", st.as_str()));
-        }
-        if let Some(x) = &search {
-            h.push_str(&format!("&q={}", url_encode(x)));
-        }
-        h
-    };
-    let pager = Pager::new(q.page.unwrap_or(1), total, href);
+    let href = |p: i64| format!("/admin/content/{ty}/?{}", f.query_string(Some(p)));
+    let pager = Pager::new(f.page, total, href);
     lq.limit = Some(PER_PAGE);
     lq.offset = pager.offset();
     let items = match a.store().list(&t.name, &lq).await {
         Ok(i) => i,
         Err(e) => return a.error(&s, e),
     };
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let grants = match crate::contrib::item_grants(&a, &s, &t.name, &ids).await {
+        Ok(g) => g,
+        Err(e) => return a.error(&s, e),
+    };
+    let back = format!("/admin/content/{ty}/?{}", f.query_string(None));
     let rows: Vec<Value> = items
         .iter()
         .map(|i| {
+            let acc = s
+                .access
+                .for_item(&t.name, grants.get(&i.id).copied().unwrap_or_default());
+            let values = forms::item_values(&t, i);
+            let cols: Vec<Value> = t
+                .admin_list
+                .iter()
+                .filter_map(|n| t.field(n))
+                .filter(|fd| crate::contrib::may_see(&t, &s.access, &fd.name))
+                .map(|fd| {
+                    // The roles decide the columns; a cell this item's
+                    // rights do not show stays empty.
+                    let v = if acc.field(&t.name, &fd.name, Action::View) == FieldAccess::None {
+                        &Json::Null
+                    } else {
+                        values.get(&fd.name).unwrap_or(&Json::Null)
+                    };
+                    let editable = acc.can(&t.name, Action::Edit)
+                        && acc.field(&t.name, &fd.name, Action::Edit) == FieldAccess::Write
+                        && crate::contrib::inline_kind(fd.kind);
+                    context! {
+                        name => fd.name, label => forms::label_of(fd),
+                        value => crate::contrib::cell_text(fd, v),
+                        editable,
+                        href => format!("/admin/content/{ty}/{}/field/{}/?back={}", i.id, fd.name, url_encode(&back)),
+                    }
+                })
+                .collect();
             context! {
                 id => i.id, title => title_of(&t, i), slug => i.slug, status => i.status.as_str(),
                 version => i.version, updated_at => i.updated_at, edit => edit_url(&ty, i.id),
-                url => a.site().item_path(i),
+                url => a.site().item_path(i), cols, locale => i.locale,
             }
         })
+        .collect();
+    let columns: Vec<Value> = t
+        .admin_list
+        .iter()
+        .filter_map(|n| t.field(n))
+        .filter(|fd| crate::contrib::may_see(&t, &s.access, &fd.name))
+        .map(|fd| context! { name => fd.name, label => forms::label_of(fd) })
+        .collect();
+    let authors = a.store().creators(&t.name).await.unwrap_or_default();
+    let filter_fields = crate::contrib::filter_fields(&a, &t, &s.access, &f).await;
+    let set_fields: Vec<Value> = t
+        .fields
+        .iter()
+        .filter(|fd| crate::contrib::inline_kind(fd.kind))
+        .filter(|fd| {
+            s.access.field(&t.name, &fd.name, Action::Edit) == FieldAccess::Write
+                || !s.access.objects.is_empty()
+        })
+        .map(|fd| context! { name => fd.name, label => forms::label_of(fd) })
         .collect();
     a.page(
         StatusCode::OK,
@@ -213,10 +270,25 @@ pub(crate) async fn list(
         a.base(&s, &t.label),
         context! {
             ty => context! { name => t.name, label => t.label },
-            rows, pager, q => search.unwrap_or_default(),
-            status => status.map(|x| x.as_str()),
+            rows, pager, columns,
+            q => f.search.clone().unwrap_or_default(),
+            status => f.status.map(|x| x.as_str()),
+            author => f.author.clone().unwrap_or_default(),
+            authors, filter_fields, set_fields,
+            filtered => f.is_filtered(),
+            // A translatable type: its items' languages, and the filter.
+            locales => t.translatable.then(|| a.store().registry().locales().list().iter()
+                .map(|l| context! { tag => l.tag.as_ref(), name => l.name.clone() })
+                .collect::<Vec<_>>()),
+            locale => f.locale.clone(),
+            back,
+            export => format!("/admin/content/{ty}/export.csv?{}", f.query_string(None)),
             can_create => s.access.can(&t.name, Action::Create),
-            notice => q.notice,
+            can_bulk => s.access.can_some(&t.name, Action::Edit)
+                || s.access.can_some(&t.name, Action::Publish)
+                || s.access.can_some(&t.name, Action::Delete),
+            can_import => s.access.can(&t.name, Action::Create) || s.access.can(&t.name, Action::Edit),
+            notice => pairs.iter().find(|(k, _)| k == "notice").map(|(_, v)| v.clone()),
         },
     )
 }
@@ -272,12 +344,16 @@ async fn form_page(
     };
     #[cfg(not(feature = "workflow"))]
     let workflow: Option<Value> = None;
+    let translations = item.and_then(|i| crate::translations::panel(a, s, t, i));
     let ctx = context! {
         ty => context! { name => t.name, label => t.label, singleton => t.singleton },
         item => item.map(|i| context! {
             id => i.id, slug => i.slug, status => i.status.as_str(), version => i.version,
             updated_at => i.updated_at, url => a.site().item_path(i),
+            locale => i.locale,
+            locale_dir => i.locale.as_deref().map(|l| if engine_core::i18n::data::is_rtl(l) { "rtl" } else { "ltr" }),
         }),
+        translations,
         fields,
         version,
         slug => values.get("_slug").and_then(Json::as_str).map(str::to_string)
@@ -393,6 +469,13 @@ pub(crate) async fn create(
         Ok(p) => p,
         Err(r) => return refused(&a, &s, r),
     };
+    if p.changes.status == Some(Status::Published)
+        && let Some(r) = a
+            .publish_recheck(&s, &format!("/admin/content/{}/new/", t.name))
+            .await
+    {
+        return r;
+    }
     if let Some(st) = form.get("_status") {
         p.values.insert("_status".into(), Json::String(st.into()));
     }
@@ -430,10 +513,13 @@ pub(crate) async fn create(
     }
     match a
         .store()
-        .create(&t.name, &p.changes, Some(&Admin::author(&s)))
+        .create(&t.name, &p.changes, &Admin::actor(&s, &headers))
         .await
     {
-        Ok(item) => see_other(&format!("{}?notice=created", edit_url(&ty, item.id))),
+        Ok(item) => a.flash_to(
+            &edit_url(&ty, item.id),
+            engine_core::flash::Flash::success("Created."),
+        ),
         Err(SaveError::Invalid(e)) => {
             form_page(
                 &a,
@@ -481,6 +567,11 @@ pub(crate) async fn edit_form(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     let item = match load_item(&a, &s, &t, id).await {
         Ok(i) => i,
         Err(r) => return *r,
@@ -525,6 +616,11 @@ pub(crate) async fn save(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     if !s.access.can(&t.name, Action::Edit) {
         return a.forbidden(&s, &format!("edit {} items", t.name));
     }
@@ -552,12 +648,24 @@ pub(crate) async fn save(
             "This form did not say which version it edited, so it was not saved. Reload the page and try again.",
         );
     };
+    // "Up to date with the source": the source's version this translation
+    // now matches (DECISIONS.md, "Internationalisation").
+    if t.translatable
+        && let Some(v) = form.get("_up_to_date").and_then(|v| v.parse::<i32>().ok())
+    {
+        p.changes.source_version = Some(v);
+    }
     // A slug the user did not change is not a change.
     if p.changes.slug.as_deref() == Some(current.slug.as_str()) {
         p.changes.slug = None;
     }
     if p.changes.status == Some(current.status) {
         p.changes.status = None;
+    }
+    if p.changes.status == Some(Status::Published)
+        && let Some(r) = a.publish_recheck(&s, uri.path()).await
+    {
+        return r;
     }
     if p.action.is_some() {
         forms::apply_block_action(reg, &t, &s.access, Action::Edit, &mut p, &form);
@@ -590,10 +698,15 @@ pub(crate) async fn save(
     }
     match a
         .store()
-        .update(&t.name, id, version, &p.changes, Some(&Admin::author(&s)))
+        .update(&t.name, id, version, &p.changes, &Admin::actor(&s, &headers))
         .await
     {
-        Ok(_) => see_other(&format!("{}?notice=saved", edit_url(&ty, id))),
+        Ok(_) => a.flash_to(
+            &edit_url(&ty, id),
+            engine_core::flash::Flash::success(
+                "Saved. The published pages are rewritten in a moment.",
+            ),
+        ),
         Err(SaveError::Conflict {
             expected, current: now, ..
         }) => conflict(&a, &s, &t, id, expected, now, &p).await,
@@ -712,6 +825,11 @@ pub(crate) async fn delete_form(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     if !s.access.can(&t.name, Action::Delete) {
         return a.forbidden(&s, &format!("delete {} items", t.name));
     }
@@ -746,6 +864,11 @@ pub(crate) async fn delete(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     if !s.access.can(&t.name, Action::Delete) {
         return a.forbidden(&s, &format!("delete {} items", t.name));
     }
@@ -759,11 +882,15 @@ pub(crate) async fn delete(
     };
     match a
         .store()
-        .delete(&t.name, id, Some(version), Some(&Admin::author(&s)))
+        .delete(&t.name, id, Some(version), &Admin::actor(&s, &headers))
         .await
     {
         Ok(()) | Err(SaveError::NotFound { .. }) => {
-            see_other(&format!("/admin/content/{ty}/?notice=deleted"))
+            crate::contrib::forget_grants(&a, &t.name, id).await;
+            a.flash_to(
+                &format!("/admin/content/{ty}/"),
+                engine_core::flash::Flash::success("Deleted."),
+            )
         }
         Err(SaveError::Conflict { current, .. }) => a.page(
             StatusCode::CONFLICT,
@@ -806,6 +933,11 @@ pub(crate) async fn revisions(
     };
     let t = match viewable(&a, &s, &ty) {
         Ok(t) => t.clone(),
+        Err(r) => return *r,
+    };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
         Err(r) => return *r,
     };
     let revs = match a.store().revisions(&t.name, id).await {
@@ -860,6 +992,11 @@ pub(crate) async fn revision(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     let rev = match a.store().revision(&t.name, id, version).await {
         Ok(Some(r)) => r,
         Ok(None) => return a.not_found(&s),
@@ -908,6 +1045,11 @@ pub(crate) async fn restore(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // The item's own object grants (roles) join the roles' rights.
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     if !s.access.can(&t.name, Action::Edit) {
         return a.forbidden(&s, &format!("edit {} items", t.name));
     }
@@ -919,30 +1061,24 @@ pub(crate) async fn restore(
             "The form did not say which version it replaces.",
         );
     };
-    let rev = match a.store().revision(&t.name, id, version).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return a.not_found(&s),
-        Err(e) => return a.error(&s, e),
-    };
-    let Ok(old) = serde_json::from_value::<Item>(rev.data) else {
-        return a.error(
-            &s,
-            anyhow::anyhow!("revision data does not match the item format"),
-        );
-    };
     // Only fields the user may write come back; the rest stay as they are.
-    let mut ch = engine_content::store::Changes::default();
-    for (name, v) in old.input_fields(&t) {
-        if s.access.field(&t.name, &name, Action::Edit) == FieldAccess::Write {
-            ch.fields.push((name, v));
-        }
-    }
+    let access = &s.access;
     match a
         .store()
-        .update(&t.name, id, expected, &ch, Some(&Admin::author(&s)))
+        .restore(
+            &t.name,
+            id,
+            version,
+            expected,
+            |name| access.field(&t.name, name, Action::Edit) == FieldAccess::Write,
+            &Admin::actor(&s, &headers),
+        )
         .await
     {
-        Ok(_) => see_other(&format!("{}?notice=restored", edit_url(&ty, id))),
+        Ok(_) => a.flash_to(
+            &edit_url(&ty, id),
+            engine_core::flash::Flash::success("Restored. This is now the current version."),
+        ),
         Err(SaveError::Conflict { current, .. }) => a.page(
             StatusCode::CONFLICT,
             "admin/message.html",
@@ -958,6 +1094,7 @@ pub(crate) async fn restore(
             "Not restored",
             &format!("Version {version} is no longer valid for this type: {e}"),
         ),
+        Err(SaveError::NotFound { .. }) => a.not_found(&s),
         Err(e) => a.error(&s, e),
     }
 }

@@ -1,0 +1,31 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-role-requests") }}</h1>
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<p>{{ t("admin-role-requests-intro") }}</p>
+{% if requests %}
+<ul>
+{% for r in requests %}
+<li>
+<p>{{ t("admin-role-request-row", who=r.requested_by, account=r.email, roles=(r.roles | join(", ")) or "—") }}</p>
+{% if r.requested_by == me %}
+<p><a href="/admin/role-requests/{{ r.user_id }}/confirm/" hx-boost="false">{{ t("admin-role-confirm") }}</a></p>
+{% else %}
+<form method="post" action="/admin/role-requests/{{ r.user_id }}/approve/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% for role in r.roles %}<input type="hidden" name="roles" value="{{ role }}">
+{% endfor %}<button type="submit">{{ t("admin-role-approve") }}</button>
+</form>
+{% endif %}
+<form method="post" action="/admin/role-requests/{{ r.user_id }}/cancel/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit">{{ t("admin-role-decline") }}</button>
+</form>
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("admin-role-requests-none") }}</p>
+{% endif %}
+{% endblock %}

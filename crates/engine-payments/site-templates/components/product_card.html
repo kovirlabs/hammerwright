@@ -17,7 +17,7 @@
 <p><strong><data value="{{ product.price }}">{{ product.price_display }}</data></strong></p>
 {% if buy is not defined or buy %}
 {% if not product.available %}
-<p>Not available at the moment.</p>
+<p>{{ t("product-unavailable") }}</p>
 {% elif user and csrf %}
 <form method="post" action="{{ shop.cart_action }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -25,13 +25,13 @@
 <input type="hidden" name="action" value="add">
 <input type="hidden" name="product" value="{{ product.id }}">
 <p>
-<label for="{{ hid }}-qty">Quantity</label>
+<label for="{{ hid }}-qty">{{ t("quantity") }}</label>
 <input id="{{ hid }}-qty" name="quantity" type="number" min="1" max="99" value="1" inputmode="numeric" required>
-<button type="submit" aria-describedby="{{ hid }}">Add to cart</button>
+<button type="submit" aria-describedby="{{ hid }}">{{ t("add-to-cart") }}</button>
 </p>
 </form>
 {% else %}
-<p><a href="{{ accounts.login_url or '/account/login/' }}?next={{ back | urlencode }}">Sign in to buy</a></p>
+<p><a href="{{ accounts.login_url or '/account/login/' }}?next={{ back | urlencode }}">{{ t("sign-in-to-buy") }}</a></p>
 {% endif %}
 {% endif %}
 </article>

@@ -1,0 +1,20 @@
+{% extends "engine/base.html" %}
+{% block head %}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
+{% block main %}
+<h1>{{ t("passkey-prompt-title") }}</h1>
+<p>{{ t("passkey-prompt-intro") }}</p>
+<form method="post" action="/account/passkeys/" data-passkey="register">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="add">
+<input type="hidden" name="next" value="{{ next }}">
+<input type="hidden" name="credential" value="">
+<p>
+<label for="name">{{ t("passkey-name") }}</label>
+<input id="name" name="name" maxlength="60" autocomplete="off">
+</p>
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p><button type="submit">{{ t("add-passkey") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+<p><a href="{{ next }}">{{ t("passkey-prompt-later") }}</a></p>
+{% endblock %}

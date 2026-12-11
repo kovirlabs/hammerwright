@@ -1,6 +1,7 @@
 //! Store tests against the test database (ENGINE_TEST_DATABASE_URL;
 //! skipped when unset, see engine_db::testing).
 
+use engine_content::store::Actor;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -96,7 +97,7 @@ async fn create_update_conflict_revisions_terms() {
         .create(
             "person",
             &Changes::default().set("name", "Ada"),
-            Some("seed"),
+            &Actor::system("seed"),
         )
         .await
         .unwrap();
@@ -117,7 +118,7 @@ async fn create_update_conflict_revisions_terms() {
                     json!([{"type": "callout", "text": "*x*", "href": "javascript:evil()"}]),
                 )
                 .status(Status::Published),
-            Some("alice"),
+            &Actor::system("alice"),
         )
         .await;
     // The callout's javascript: link is refused at save time.
@@ -137,7 +138,7 @@ async fn create_update_conflict_revisions_terms() {
                 .set("topics", json!(["Rust", "Web"]))
                 .set("parts", json!([{"type": "callout", "text": "*x*"}]))
                 .status(Status::Published),
-            Some("alice"),
+            &Actor::system("alice"),
         )
         .await
         .unwrap();
@@ -154,7 +155,7 @@ async fn create_update_conflict_revisions_terms() {
         .create(
             "post",
             &Changes::default().set("title", "Hello world"),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();
@@ -166,7 +167,7 @@ async fn create_update_conflict_revisions_terms() {
         .create(
             "post",
             &Changes::default().set("nope", 1).set("by", "nobody"),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap_err()
@@ -179,7 +180,7 @@ async fn create_update_conflict_revisions_terms() {
         .create(
             "post",
             &Changes::default().set("title", "x").set("by", "nobody"),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap_err()
@@ -193,7 +194,7 @@ async fn create_update_conflict_revisions_terms() {
             post.id,
             1,
             &Changes::default().set("title", "Hello again"),
-            Some("bob"),
+            &Actor::system("bob"),
         )
         .await
         .unwrap();
@@ -205,7 +206,7 @@ async fn create_update_conflict_revisions_terms() {
             post.id,
             1,
             &Changes::default().set("title", "Lost update"),
-            Some("carol"),
+            &Actor::system("carol"),
         )
         .await
         .unwrap_err();
@@ -233,7 +234,10 @@ async fn create_update_conflict_revisions_terms() {
         .collect();
     assert_eq!(
         vs,
-        [(2, "update", Some("bob")), (1, "create", Some("alice"))]
+        [
+            (2, "update", Some("bob (system)")),
+            (1, "create", Some("alice (system)"))
+        ]
     );
     assert_eq!(revs[0].data["fields"]["title"], "Hello again");
 
@@ -254,7 +258,7 @@ async fn create_update_conflict_revisions_terms() {
                 post.id,
                 2,
                 &Changes::default().set("title", "Doomed"),
-                None
+                &Actor::system("test")
             )
             .await
             .is_err()
@@ -334,12 +338,16 @@ async fn create_update_conflict_revisions_terms() {
 
     // Singletons.
     store
-        .create("settings", &Changes::default().set("tagline", "Hi"), None)
+        .create(
+            "settings",
+            &Changes::default().set("tagline", "Hi"),
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     assert!(
         store
-            .create("settings", &Changes::default(), None)
+            .create("settings", &Changes::default(), &Actor::system("test"))
             .await
             .is_err()
     );
@@ -350,11 +358,13 @@ async fn create_update_conflict_revisions_terms() {
 
     // Deleting checks the version and keeps a final revision.
     assert!(matches!(
-        store.delete("post", twin.id, Some(7), None).await,
+        store
+            .delete("post", twin.id, Some(7), &Actor::system("test"))
+            .await,
         Err(SaveError::Conflict { .. })
     ));
     store
-        .delete("post", twin.id, Some(1), Some("dan"))
+        .delete("post", twin.id, Some(1), &Actor::system("dan"))
         .await
         .unwrap();
     assert!(
@@ -410,7 +420,7 @@ async fn template_values_are_sanitised_even_after_raw_sql_edits() {
                 .set("parts", json!([{"type": "callout", "text": "fine"}]))
                 .set("topics", "Rust")
                 .status(Status::Published),
-            None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();

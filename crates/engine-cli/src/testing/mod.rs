@@ -120,6 +120,9 @@ pub struct TestApp {
 
 struct Shared {
     router: axum::Router,
+    compartments: Arc<engine_core::compartments::Registry>,
+    #[cfg(feature = "admin")]
+    control: Option<Arc<crate::control::ControlRoom>>,
     /// `http://localhost` or the site's `base_url`.
     origin: String,
     host: String,
@@ -137,6 +140,9 @@ struct Shared {
     seqs: Mutex<HashMap<String, u64>>,
     #[cfg(feature = "auth")]
     users: AtomicU64,
+    /// The software passkeys of accounts [`TestApp::create_user`] made.
+    #[cfg(feature = "auth")]
+    keys: Mutex<HashMap<String, engine_auth::webauthn::softkey::SoftKey>>,
 }
 
 impl Drop for TestApp {
@@ -235,6 +241,10 @@ impl TestApp {
         #[allow(unused_mut)]
         let mut tasks: Vec<tokio::task::AbortHandle> =
             background.iter().map(|t| t.abort_handle()).collect();
+        // Compartments that could not start are tried again, as by
+        // `serve` (the shedding monitor is left out: a test machine's load
+        // is not the app's).
+        tasks.push(s.compartments.spawn_supervisor().abort_handle());
         // What `serve` runs beside the publish path: the batch reports'
         // evictions and live events, and the site's publish hooks.
         #[cfg(feature = "publish")]
@@ -249,6 +259,7 @@ impl TestApp {
             };
             let h = crate::server::spawn_reports(
                 p,
+                s.compartments.clone(),
                 current,
                 #[cfg(feature = "search")]
                 None,
@@ -275,7 +286,28 @@ impl TestApp {
         }
     }
 
+    /// The control room (with the admin): its levers, readings and
+    /// sessions (DECISIONS.md, "The control room").
+    #[cfg(feature = "admin")]
+    pub fn control(&self) -> Option<&Arc<crate::control::ControlRoom>> {
+        self.s.control.as_ref()
+    }
+
+    /// The server's compartments (DECISIONS.md, "Compartments: the
+    /// core"): their states, and with the `fault-injection` feature the
+    /// faults to put into them.
+    pub fn compartments(&self) -> &Arc<engine_core::compartments::Registry> {
+        &self.s.compartments
+    }
+
     /// The test database (migrations applied, fixture loaded).
+    /// The site's content store (`content` feature): for tests that save
+    /// as the admin does (translations, revisions).
+    #[cfg(feature = "content")]
+    pub fn store(&self) -> Option<&engine_content::store::Store> {
+        self.s.store.as_ref()
+    }
+
     pub fn db(&self) -> &Db {
         &self.s.db
     }
@@ -351,17 +383,41 @@ impl TestApp {
         self.s.mail.clear();
     }
 
+    /// Turn password sign-in on (off by default; never for
+    /// administrators), as `engine user passwords on --accept-risk` does.
+    #[cfg(feature = "auth")]
+    pub async fn passwords_on(&self) {
+        self.s
+            .cx
+            .auth()
+            .set_passwords(
+                true,
+                true,
+                &engine_lifecycle::Actor::cli(Some("engine test".into())),
+            )
+            .await
+            .expect("turning passwords on");
+    }
+
     /// An account with `roles` (`roles` feature; none without it) and
     /// [`PASSWORD`], made through the same code as `engine user create`.
     #[cfg(feature = "auth")]
     pub async fn create_user(&self, email: &str, roles: &[&str]) -> engine_auth::User {
         let roles: Vec<String> = roles.iter().map(|r| r.to_string()).collect();
-        self.s
+        let user = self
+            .s
             .cx
             .auth()
             .create_user(email, "Test User", Some(PASSWORD), &roles)
             .await
-            .unwrap_or_else(|e| panic!("creating {email}: {e}"))
+            .unwrap_or_else(|e| panic!("creating {email}: {e}"));
+        let (user, mut keys) = enrol_passkeys(self.s.cx.auth(), user, 1).await;
+        self.s
+            .keys
+            .lock()
+            .unwrap()
+            .insert(user.email.clone(), keys.remove(0));
+        user
     }
 
     /// A factory for `name`: the site's own (`App::factory`), else a
@@ -452,11 +508,15 @@ fn wire(
         #[cfg(feature = "forms")]
         offline_forms: None,
     })?;
+    let compartments = w.compartments.clone();
+    #[cfg(feature = "admin")]
+    let control = w.control.clone();
     let router = engine_core::serve::router(w.config)?;
     #[cfg(feature = "jobs")]
     let jobs = match w.jobs_parts {
         Some(p) => {
-            let opts = engine_jobs::WorkerOptions::from_config(&p.config)?;
+            let mut opts = engine_jobs::WorkerOptions::from_config(&p.config)?;
+            opts.compartments = Some(w.compartments.clone());
             Some((p.handlers, opts))
         }
         None => None,
@@ -470,6 +530,9 @@ fn wire(
     };
     let s = Shared {
         router,
+        compartments,
+        #[cfg(feature = "admin")]
+        control,
         origin,
         host,
         db,
@@ -486,6 +549,8 @@ fn wire(
         seqs: Mutex::default(),
         #[cfg(feature = "auth")]
         users: AtomicU64::new(0),
+        #[cfg(feature = "auth")]
+        keys: Mutex::default(),
     };
     Ok((Arc::new(s), w.background))
 }
@@ -656,8 +721,110 @@ impl Client {
             .create_user(&email, &format!("User {n}"), Some(PASSWORD), &roles_v)
             .await
             .unwrap_or_else(|e| panic!("creating {email}: {e}"));
-        self.login(&email, PASSWORD).await;
+        // Passwords are off by default (and never for administrators):
+        // sign in with a software passkey, as a phone would.
+        let (user, mut keys) = enrol_passkeys(self.s.cx.auth(), user, 1).await;
+        self.passkey_login("/account/login/", &email, &mut keys[0])
+            .await;
         user
+    }
+
+    /// Sign in as an account [`TestApp::create_user`] made, with its
+    /// software passkey (passwords are off by default).
+    #[cfg(feature = "auth")]
+    pub async fn sign_in(&self, email: &str) -> TestResponse {
+        self.sign_in_at("/account/login/", email).await
+    }
+
+    /// [`Client::sign_in`] from the login page at `login_path`, such as a
+    /// sign-in link carrying `?next=`: its hidden fields are kept, so the
+    /// response is the page the link returns to.
+    #[cfg(feature = "auth")]
+    pub async fn sign_in_at(&self, login_path: &str, email: &str) -> TestResponse {
+        let mut key = self
+            .s
+            .keys
+            .lock()
+            .unwrap()
+            .remove(email)
+            .unwrap_or_else(|| panic!("{email} was not made by create_user"));
+        let r = self.passkey_login(login_path, email, &mut key).await;
+        self.s.keys.lock().unwrap().insert(email.to_string(), key);
+        r
+    }
+
+    /// The software passkey of `email` (an account [`TestApp::create_user`]
+    /// made) answering `options` (the JSON a passkey options endpoint
+    /// sent, such as the control room's door or its lever re-check).
+    #[cfg(feature = "auth")]
+    pub fn passkey_answer(&self, email: &str, options: &Json) -> String {
+        let origin = self.passkey_origin();
+        let mut keys = self.s.keys.lock().unwrap();
+        let key = keys
+            .get_mut(email)
+            .unwrap_or_else(|| panic!("{email} was not made by create_user"));
+        key.get(options, &origin)
+    }
+
+    /// The answer of a passkey no account has registered.
+    #[cfg(feature = "auth")]
+    pub fn stranger_passkey_answer(&self, options: &Json) -> String {
+        engine_auth::webauthn::softkey::SoftKey::new().get(options, &self.passkey_origin())
+    }
+
+    #[cfg(feature = "auth")]
+    fn passkey_origin(&self) -> String {
+        self.s
+            .cx
+            .auth()
+            .relying_party()
+            .expect("relying party")
+            .origin
+    }
+
+    /// Sign in with `key` through the passkey form of the login page at
+    /// `login_path` (its
+    /// options request, the signed answer, the session cookie into this
+    /// client's jar). Panics when the site refuses.
+    #[cfg(feature = "auth")]
+    async fn passkey_login(
+        &self,
+        login_path: &str,
+        email: &str,
+        key: &mut engine_auth::webauthn::softkey::SoftKey,
+    ) -> TestResponse {
+        let page = self.get(login_path).await;
+        page.assert_status(200);
+        let form = page.form_with("credential");
+        let csrf = form.get("_csrf").unwrap_or_default().to_string();
+        let opts: Json = self
+            .post("/account/passkey/options/")
+            .form(&[("_csrf", &csrf), ("purpose", "login")])
+            .send()
+            .await
+            .json();
+        let origin = self
+            .s
+            .cx
+            .auth()
+            .relying_party()
+            .expect("relying party")
+            .origin;
+        let answer = key.get(&opts, &origin);
+        let r = form
+            .set("credential", &answer)
+            .request()
+            .no_redirects()
+            .await;
+        let to = r.header("location").and_then(|l| self.local(l));
+        assert!(
+            r.status() == StatusCode::SEE_OTHER && r.headers().contains_key(header::SET_COOKIE),
+            "signing in as {email} with a passkey failed: {} at {}\n{}",
+            r.status(),
+            r.url,
+            excerpt(&r.text)
+        );
+        self.get(&to.unwrap_or_else(|| "/".into())).await
     }
 
     /// Follow `tags` at the engine's live endpoint (`/_engine/live`), as a
@@ -1565,10 +1732,52 @@ async fn content_item(
         }
     }
     let item = store
-        .create(ty, &ch, Some("factory"))
+        .create(ty, &ch, &engine_content::store::Actor::system("factory"))
         .await
         .map_err(|e| anyhow::anyhow!("{ty}: {e}"))?;
     Ok(serde_json::to_value(item)?)
+}
+
+/// Register the software passkeys `[auth] admin_passkeys` asks of
+/// `user` (none unless they are an administrator), and at least `min`,
+/// then confirm a recovery code set when the backup step is due (D008),
+/// so test accounts pass the admin's gate and sign in like real ones.
+#[cfg(feature = "auth")]
+async fn enrol_passkeys(
+    auth: &engine_auth::Auth,
+    user: engine_auth::User,
+    min: i64,
+) -> (
+    engine_auth::User,
+    Vec<engine_auth::webauthn::softkey::SoftKey>,
+) {
+    let access = auth.access(&user).await.expect("access");
+    let need = auth.passkeys_required(access.is_privileged()).max(min);
+    if need == 0 {
+        return (user, Vec::new());
+    }
+    let origin = auth.relying_party().expect("relying party").origin;
+    let mut keys = Vec::new();
+    for _ in 0..need {
+        let opts = auth.passkey_creation_options(&user).await.expect("options");
+        let mut key = engine_auth::webauthn::softkey::SoftKey::new();
+        let answer = key.create(&opts, &origin);
+        auth.add_passkey(&user, &answer, "Test passkey")
+            .await
+            .unwrap_or_else(|e| panic!("passkey for {}: {e}", user.email));
+        keys.push(key);
+    }
+    let user = auth.user(user.id).await.expect("user").expect("user");
+    if !auth.backup_step_due(&user, access.is_admin()) {
+        return (user, keys);
+    }
+    let codes = auth.new_recovery_codes(user.id).await.expect("codes");
+    assert!(
+        auth.confirm_recovery_code(user.id, &codes[0])
+            .await
+            .expect("confirm")
+    );
+    (auth.user(user.id).await.expect("user").expect("user"), keys)
 }
 
 #[cfg(test)]

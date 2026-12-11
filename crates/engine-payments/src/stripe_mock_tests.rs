@@ -197,7 +197,7 @@ fn webhook_fixtures_parse() {
     let now = crate::now();
     let body = include_bytes!("../tests/fixtures/checkout_session_completed.json");
     let ev = s
-        .parse_webhook(&signed(body, now), body, now, 300)
+        .verify_webhook(&signed(body, now), body, now, 300)
         .unwrap()
         .unwrap();
     assert_eq!(ev.id, "evt_1QfixtureCompleted");
@@ -210,7 +210,7 @@ fn webhook_fixtures_parse() {
 
     let body = include_bytes!("../tests/fixtures/charge_refunded.json");
     let ev = s
-        .parse_webhook(&signed(body, now), body, now, 300)
+        .verify_webhook(&signed(body, now), body, now, 300)
         .unwrap()
         .unwrap();
     assert_eq!(ev.kind, EventKind::Refunded);
@@ -221,7 +221,7 @@ fn webhook_fixtures_parse() {
     // until the async event says it settled or failed.
     let body = include_bytes!("../tests/fixtures/checkout_session_unpaid.json");
     let ev = s
-        .parse_webhook(&signed(body, now), body, now, 300)
+        .verify_webhook(&signed(body, now), body, now, 300)
         .unwrap()
         .unwrap();
     assert_eq!(ev.kind, EventKind::Processing);
@@ -235,7 +235,7 @@ fn forged_and_stale_webhooks_are_refused() {
     // Changed body, same signature.
     let forged = String::from_utf8_lossy(body).replace("3400", "1");
     assert!(
-        s.parse_webhook(&signed(body, now), forged.as_bytes(), now, 300)
+        s.verify_webhook(&signed(body, now), forged.as_bytes(), now, 300)
             .is_err()
     );
     // Signed with another secret.
@@ -244,12 +244,12 @@ fn forged_and_stale_webhooks_are_refused() {
         "stripe-signature",
         HeaderValue::from_str(&signature::header("whsec_other", now, body)).unwrap(),
     );
-    assert!(s.parse_webhook(&h, body, now, 300).is_err());
+    assert!(s.verify_webhook(&h, body, now, 300).is_err());
     // No header at all.
-    assert!(s.parse_webhook(&HeaderMap::new(), body, now, 300).is_err());
+    assert!(s.verify_webhook(&HeaderMap::new(), body, now, 300).is_err());
     // A genuine delivery replayed ten minutes later.
     assert!(
-        s.parse_webhook(&signed(body, now - 600), body, now, 300)
+        s.verify_webhook(&signed(body, now - 600), body, now, 300)
             .is_err()
     );
 }

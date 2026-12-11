@@ -7,7 +7,10 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+use engine_auth::webauthn::softkey::SoftKey;
 
 pub const ENGINE: &str = env!("CARGO_BIN_EXE_engine");
 
@@ -24,6 +27,18 @@ pub fn copy_dir(from: &Path, to: &Path) {
         }
         if e.file_type().unwrap().is_dir() {
             copy_dir(&e.path(), &to.join(&name));
+        } else if name == "site.toml" {
+            // These tests sign administrators in with passwords; the
+            // passkey and backup rule (D008) has its own tests (`passkeys`
+            // and `backup` in engine-auth). Administrators still never
+            // sign in by emailed code (D009).
+            let t = std::fs::read_to_string(e.path()).unwrap();
+            let t = if t.contains("[auth]\n") {
+                t.replacen("[auth]\n", "[auth]\nadmin_passkeys = 0\n", 1)
+            } else {
+                format!("{t}\n[auth]\nadmin_passkeys = 0\n")
+            };
+            std::fs::write(to.join(&name), t).unwrap();
         } else {
             std::fs::copy(e.path(), to.join(&name)).unwrap();
         }
@@ -42,14 +57,15 @@ pub fn engine_env(
     env: &[(&str, &str)],
 ) -> String {
     let mut c = Command::new(ENGINE);
+    c.env("ENGINE_DATABASE_URL", db_url)
+        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
+        .env("ENGINE_SECRET_KEY", SITE_KEY);
+    // The caller's variables win (a site key of its own, for one).
     for (k, v) in env {
         c.env(k, v);
     }
     let mut c = c
         .args(args)
-        .env("ENGINE_DATABASE_URL", db_url)
-        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
-        .env("ENGINE_SECRET_KEY", SITE_KEY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -355,6 +371,8 @@ impl Browser {
     }
 
     /// Sign in; returns the final response of the sign-in POST.
+    /// Sign in with a password (only for accounts that may use one:
+    /// passwords on, not an administrator).
     pub fn login(&mut self, email: &str, password: &str) -> Resp {
         let page = self.get("/account/login/");
         let csrf = hidden(&page.body, "_csrf");
@@ -368,7 +386,176 @@ impl Browser {
             ],
         )
     }
+
+    /// Sign `email` in with a software passkey, going to `/admin/` (a 303
+    /// on success). The first time on this server, a setup link from
+    /// `engine user setup-link` enrols the passkey.
+    pub fn sign_in(&mut self, email: &str) -> Resp {
+        let origin = format!("http://localhost:{}", self.port);
+        let id = (self.port, email.to_string());
+        let mut key = KEYS.lock().unwrap().remove(&id);
+        if key.is_none() {
+            key = Some(self.enrol(email));
+            // The setup link signed in; start again signed out.
+            self.jar.clear();
+        }
+        let mut key = key.unwrap();
+        let page = self.get("/account/login/");
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "login")],
+        );
+        assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let credential = key.get(&opts, &origin);
+        let r = self.post(
+            "/account/passkey/login/",
+            &[
+                ("_csrf", &csrf),
+                ("credential", &credential),
+                ("next", "/admin/"),
+            ],
+        );
+        KEYS.lock().unwrap().insert(id, key);
+        r
+    }
+
+    /// A fresh passkey assertion from `email`'s software passkey (enrolled
+    /// by [`Self::sign_in`]) answering a `confirm` challenge: a step-up
+    /// check such as turning passwords on. `csrf`: the session's token.
+    #[allow(dead_code)]
+    pub fn confirm(&mut self, email: &str, csrf: &str) -> String {
+        let origin = format!("http://localhost:{}", self.port);
+        let id = (self.port, email.to_string());
+        let mut key = KEYS
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .expect("sign in with `sign_in` first");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", csrf), ("purpose", "confirm")],
+        );
+        assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let credential = key.get(&opts, &origin);
+        KEYS.lock().unwrap().insert(id, key);
+        credential
+    }
+
+    /// A passkey sign-in on this server with the software passkey `email`
+    /// enrolled on the server at port `key_of` (by [`Self::sign_in`]): a
+    /// containment check presents another site's passkey. The assertion
+    /// answers this server's own challenge, from this server's origin, so
+    /// only the credential itself is foreign. Returns the answer and the
+    /// assertion sent.
+    #[allow(dead_code)]
+    pub fn sign_in_with_key_of(&mut self, key_of: u16, email: &str) -> (Resp, String) {
+        let origin = format!("http://localhost:{}", self.port);
+        let id = (key_of, email.to_string());
+        let mut key = KEYS
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .expect("sign in on that server with `sign_in` first");
+        let page = self.get("/account/login/");
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "login")],
+        );
+        assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let credential = key.get(&opts, &origin);
+        KEYS.lock().unwrap().insert(id, key);
+        let r = self.post(
+            "/account/passkey/login/",
+            &[
+                ("_csrf", &csrf),
+                ("credential", &credential),
+                ("next", "/admin/"),
+            ],
+        );
+        (r, credential)
+    }
+
+    /// The setup token in `engine user setup-link`'s output. With the
+    /// admin door on, the link enrols this browser at the door first (on
+    /// the admin name, through this server) and redirects to the setup page.
+    pub fn setup_token(&mut self, out: &str) -> String {
+        let from = |s: &str| {
+            s.split("token=")
+                .nth(1)
+                .and_then(|t| t.split(['&', ' ', '\n']).next())
+                .map(str::to_string)
+        };
+        if let Some(t) = from(out) {
+            return t;
+        }
+        let link = out
+            .split_whitespace()
+            .find(|w| w.contains("/_engine/door/"))
+            .unwrap_or_else(|| panic!("no setup link in: {out}"));
+        let rest = link.split_once("://").map(|(_, r)| r).unwrap_or(link);
+        let (host, path) = rest.split_at(rest.find('/').unwrap());
+        let r = self.request("GET", path, None, &[("Host", host)]);
+        from(r.location()).unwrap_or_else(|| panic!("the door link led to {r:?}"))
+    }
+
+    /// Register a software passkey for `email` through a setup link.
+    fn enrol(&mut self, email: &str) -> SoftKey {
+        let (db, site, key) = SITES
+            .lock()
+            .unwrap()
+            .get(&self.port)
+            .cloned()
+            .expect("sign_in needs a server started by `serve`");
+        let out = engine_env(
+            &db,
+            &[
+                "user",
+                "setup-link",
+                "--site",
+                site.to_str().unwrap(),
+                "--email",
+                email,
+            ],
+            None,
+            &[("ENGINE_SECRET_KEY", &key)],
+        );
+        let token = self.setup_token(&out);
+        let page = self.get(&format!("/account/setup/?token={token}"));
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "setup"), ("token", &token)],
+        );
+        assert_eq!(opts.status, 200, "setup options: {}", opts.body);
+        let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();
+        let mut key = SoftKey::new();
+        let credential = key.create(&opts, &format!("http://localhost:{}", self.port));
+        let r = self.post(
+            "/account/setup/",
+            &[
+                ("_csrf", &csrf),
+                ("token", &token),
+                ("credential", &credential),
+                ("name", "test key"),
+            ],
+        );
+        assert!(r.status < 400, "setup for {email}: {} {}", r.status, r.body);
+        key
+    }
 }
+
+/// Software passkeys of test accounts, by server port and address.
+static KEYS: LazyLock<Mutex<BTreeMap<(u16, String), SoftKey>>> = LazyLock::new(Default::default);
+/// The database, site and site key of each server [`serve_on`] started,
+/// by port.
+static SITES: LazyLock<Mutex<BTreeMap<u16, Served>>> = LazyLock::new(Default::default);
+/// A served site: its database URL, folder and site key.
+type Served = (String, PathBuf, String);
 
 /// Value of a hidden input `name` in a page.
 pub fn hidden(html: &str, name: &str) -> String {
@@ -470,6 +657,13 @@ pub fn serve_on(
         cmd.env(k, v);
     }
     let child = cmd.spawn().unwrap();
+    served(port, db, site);
+    // A site key of the caller's (sites side by side) signs its links too.
+    if let Some((_, k)) = env.iter().find(|(k, _)| *k == "ENGINE_SECRET_KEY")
+        && let Some(e) = SITES.lock().unwrap().get_mut(&port)
+    {
+        e.2 = k.to_string();
+    }
     let server = Server {
         child,
         log: log.to_path_buf(),
@@ -488,4 +682,32 @@ pub fn serve_on(
     // waits for the start, so it is done when this returns.
     let _ = Browser::new(port).get("/_engine/health");
     (server, port)
+}
+
+/// Turn password sign-in on for a site (off by default; never for
+/// administrators), for tests whose other accounts sign in with one.
+pub fn passwords_on(db: &str, site: &Path) {
+    engine(
+        db,
+        &[
+            "user",
+            "passwords",
+            "--site",
+            site.to_str().unwrap(),
+            "on",
+            "--accept-risk",
+        ],
+        None,
+    );
+}
+
+/// Note a server a test started itself, so [`Browser::sign_in`] can make
+/// setup links for it ([`serve_on`] does this).
+pub fn served(port: u16, db: &str, site: &Path) {
+    SITES
+        .lock()
+        .unwrap()
+        .insert(port, (db.to_string(), site.to_path_buf(), SITE_KEY.into()));
+    // A new server on this port has new accounts.
+    KEYS.lock().unwrap().retain(|(p, _), _| *p != port);
 }

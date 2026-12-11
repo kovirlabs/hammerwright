@@ -26,9 +26,35 @@ Then run `engine serve` and open `/admin/`.
 
 ## Signing in
 
-`/account/login/` asks for email and password. Passwords are hashed with
-Argon2id and need at least 12 characters (length, not symbols, makes them
-strong). Sessions are stored in the database; the browser only holds a
+`/account/login/` offers a passkey, the site's sign-in providers and an
+emailed code. **Passwords and two-factor codes (TOTP) are one policy, off
+by default.** The site's administrators (or a super-admin) can turn it on
+at `/admin/security/`, in one step: acknowledge the disclosure, type the
+confirmation phrase (the site's domain) and confirm with one of their
+passkeys (a fresh check, not the session's). Turning it off needs none of
+that. Both are written to the [audit log](#audit-log-and-webhooks); the
+host shell can also use `engine user passwords on --accept-risk`. The
+hosting admin can forbid passwords for every site on the host with
+`[auth] passwords = "forbid"` in `/etc/hammerwright/host.toml`: the switch
+is then shown read-only and refused, and a site is never looser than its
+host. Super-admins, administrators and developers never sign in with a
+password or a two-factor code, whatever the setting; they use a passkey or
+a recovery code, and so does the [control room](/docs/control-room/).
+
+`/account/register/` (with `[auth] registration = "open"`) always leads
+with a passkey and the site's sign-in providers; with passwords on, a
+password is offered after them. A passkey sign-up goes straight to adding
+the passkey, or, when the address must be confirmed, the welcome email
+carries the link that does (valid one hour). Accounts signed in with a
+password or an emailed code and no passkey yet are offered one first (a
+page they may skip).
+
+A known limit: a person who uses the same password on two sites can be
+caught on the second when the first leaks. The breached-password list and
+the sign-in limits below reduce it; sites with passwords off are immune.
+With passwords on,
+they are hashed with Argon2id and need at least 12 characters (length,
+not symbols, makes them strong). Sessions are stored in the database; the browser only holds a
 random token in a cookie that is `Secure`, `HttpOnly`, `SameSite=Lax` and
 `__Host-` prefixed. Sessions end after `[auth] session_hours` (12) or
 `idle_minutes` (120) without a request, and on sign-out.
@@ -51,12 +77,32 @@ new password signs the account out everywhere. Administrators can also send
 a link from the account's admin page, and `engine user reset-link` prints
 one.
 
+### Breached passwords
+
+New passwords are refused if they are on a list of passwords exposed in
+data breaches. The list is kept on the server: no password, hash or hash
+prefix is ever sent anywhere. To set it up, download the Pwned Passwords
+list with its official downloader (an open-source .NET tool from the
+`HaveIBeenPwned/PwnedPasswordsDownloader` project; it writes
+`SHA1HEX:COUNT` lines sorted by hash, about 40 GB), then convert it:
+
+```sh
+haveibeenpwned-downloader pwnedpasswords            # writes pwnedpasswords.txt
+engine user breached-import pwnedpasswords.txt /var/lib/hammerwright/breached.bin --min-count 10
+```
+
+and point `[auth] breached_passwords` at the result. The file keeps the
+first 8 bytes of each SHA-1 (8 bytes per password; `--min-count` leaves out
+rarely seen ones for a smaller file) and is searched with a few positioned
+reads, never loaded into memory. Refresh it now and then the same way.
+`/admin/security/` shows how many passwords the list holds.
+
 ### Registration and the profile page
 
 With `[auth] registration = "open"` (and the `roles` feature) visitors
 create accounts at `/account/register/`, or through the `register_form`
-component on a page of your own. New accounts get `[auth] default_roles`
-(none by default, so no admin access) and get a `welcome` email with a
+component on a page of your own. New accounts get the one role in `[auth] default_roles`
+(none by default, so no admin access; never a privileged role) and get a `welcome` email with a
 link to confirm their address (valid 48 hours); they can sign in once they
 have followed it. Signing in before that sends a fresh link (at most three
 an hour). `[auth] verify_email = false` turns confirmation off; accounts made
@@ -69,21 +115,23 @@ not the admin, after signing in.
 
 ### Two-factor sign-in
 
-Every account can turn on two-factor sign-in: people with admin access on
-their admin profile page (`/admin/profile/`), members on the site's
-`/account/profile/` page (or the `profile_form` component). Scan the QR code (drawn by the server; the secret
+While passwords are on, every account that may use one (not super-admins,
+administrators or developers) can turn on two-factor sign-in: editors and
+contributors on their admin profile page (`/admin/profile/`), members on
+the site's `/account/profile/` page (or the `profile_form` component). With
+passwords off, enrolment is hidden and sign-in asks for no code; stored
+secrets are kept for when the policy comes back on. Scan the QR code (drawn by the server; the secret
 goes to no one else) or type the key into an authenticator app, and enter
 the code it shows. From then on, signing in also asks for the current code;
-codes cannot be reused. `[auth] require_totp_for_admins = true` makes it
-compulsory for administrators. A lost device: `engine user totp-off --email
+codes cannot be reused. (`[auth] require_totp_for_admins` is retired:
+`true` is a config error, since administrators never use TOTP.) A lost device: `engine user totp-off --email
 ...` or the account's admin page.
 
 Two-factor secrets are stored encrypted (ChaCha20-Poly1305) with a site key
 that is not in the database: set `ENGINE_SECRET_KEY` to 32 or more random
 characters (`openssl rand -base64 48`), or point `[auth] secret_key_file` at
 a file holding it. Without a key, two-factor sign-in cannot be turned on
-(the profile page says so), `require_totp_for_admins` is refused, and
-`engine serve` will not start while any account uses it. Secrets stored by
+(the profile page says so), and `engine serve` will not start while any account uses it. Secrets stored by
 0.3 are encrypted the first time the server starts with a key. Keep the key
 with your other secrets: losing it means turning two-factor sign-in off and
 on again for every account.
@@ -121,7 +169,16 @@ keep theirs. Deleting and restoring check versions the same way.
 Every save writes a revision with the whole item, who saved it and when.
 The item's **History** page lists them; open one to see its values and
 **Restore** it, which saves those values as a new version (slug and status
-stay as they are).
+stay as they are). Administrators also get the item's entries in the
+**Audit log**.
+
+### Validation
+
+A save that breaks a rule of the type file, a check across fields or one of
+the site crate's validators is not saved: each error is shown under its
+field (`aria-invalid` on the input, the message tied to it with
+`aria-describedby`), with a summary at the top. See
+[Model lifecycle](/docs/model-lifecycle/#validation-rules).
 
 ### Review before publishing
 
@@ -153,13 +210,32 @@ Administrators manage accounts under **Accounts**: create one (with a
 password, or without and the owner gets a link), block it, change its roles,
 send a reset link, turn off two-factor sign-in.
 
-A user can do what their roles allow together. Two roles exist from the
-start:
+Each account holds **one role**. A person who needs two (say, developer
+and editor) gets two accounts, each with its own email address and its own
+passkeys, so handing one to someone else never exposes the other. The
+admin refuses any second role with "each role needs its own account with
+its own email address and passkeys". A role's own rights include the ones
+below it (an editor can do what a contributor can); that is still one role.
 
 | Role | Can |
 | --- | --- |
-| `admin` | everything; cannot be edited or deleted |
+| `super_admin` | everything an administrator can, plus security policy, the control room and administrator roles |
+| `admin` | keeps the site in trust: settings, accounts and roles below administrator, `/admin/security/`, the audit log, jobs, webhooks, redirects, form submissions and moderation, and everything a developer can |
+| `developer` | build work that can be handed to a third party: components, themes, styles, content models, form definitions and embeds; never jobs, webhooks, redirects, submissions, settings, accounts or security |
 | `editor` | view, create, edit, delete and publish every type; manage terms |
+| `contributor` | view, create and edit every type; no publishing |
+| `member` | no admin access (an end user of the site) |
+
+Super-admins, administrators and developers never edit content: content
+work is done from an editor or contributor account. Every admin page
+checks the account's role on the server, whatever its menu shows. A
+developer can build and change forms made in the admin but never sees
+their submissions, which hold personal data.
+
+Accounts from before this rule that hold several roles are asked to choose
+one on their next admin visit, after a fresh passkey check. Until they
+choose they have only the rights of their lowest role. The choice is
+written to the audit log and the site's administrators are alerted.
 
 **Roles** makes more. A role grants, per content type (or for "every other
 type"): view, create, edit, delete and publish; and per field: read and
@@ -196,6 +272,16 @@ status, the queue filtered by status (dead jobs first), each job's attempts
 and last error, and buttons to *retry* a dead job (with a fresh set of
 attempts) or *delete* one that is not running. Payloads are not shown: a
 queued email holds a whole message, reset links included.
+
+## Audit log and webhooks
+
+Administrators get the **Audit log**: every change to content and to the
+site's own records, who made it and from where (the admin, the API, the
+console, the site's code, a job), the fields it changed (secrets as
+`[redacted]`), filtered by person, origin, action, type, id, request and
+dates. With `jobs`, **Webhooks** lists the deliveries of outbound webhooks
+with their status, attempts and last answer. See
+[Model lifecycle](/docs/model-lifecycle/).
 
 ## API tokens
 

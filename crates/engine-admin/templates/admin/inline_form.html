@@ -1,0 +1,10 @@
+{#- One field of one item, edited in the list's cell (htmx). -#}
+<form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="this" hx-swap="outerHTML">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ item.version }}">
+<input type="hidden" name="back" value="{{ back }}">
+<label for="inline-{{ item.id }}-{{ field.name }}">{{ field.label }} of {{ item.title }}</label>
+{% include "admin/inline_input.html" %}
+<button type="submit">{{ t("admin-save") }}</button>
+<a href="{{ back }}">{{ t("admin-cancel") }}</a>
+</form>

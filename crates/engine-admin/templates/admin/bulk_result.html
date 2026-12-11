@@ -1,0 +1,28 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-bulk-action") }}</h1>
+<p role="status"><strong>{{ summary }}</strong></p>
+{% if failed %}
+<h2 id="failed">Not done ({{ failed | length }})</h2>
+<ul aria-labelledby="failed">
+{% for f in failed %}<li><strong>{{ f.title }}</strong>: {{ f.why }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if skipped %}
+<h2 id="skipped">Left as they were ({{ skipped | length }})</h2>
+<ul aria-labelledby="skipped">
+{% for f in skipped %}<li>{{ f.title }}: {{ f.why }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if done %}
+<h2 id="done">Done ({{ done | length }})</h2>
+<ul aria-labelledby="done">
+{% for d in done %}<li>{{ d.title }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+<p>{{ t("admin-every-item-was-saved-on-its-own-with") }} <code>{{ batch }}</code>.{% if nav.audit %} <a href="{{ audit }}">{{ t("admin-see-this-batch-in-the-audit-log") }}</a>.{% endif %}</p>
+<p><a href="{{ back }}">Back to {{ ty.label }}</a></p>
+{% endblock %}

@@ -43,6 +43,13 @@ pub trait PublishTarget: Send + Sync {
     /// Whether a file exists at `rel`.
     fn exists(&self, rel: &Path) -> bool;
 
+    /// The first `n` bytes of the file at `rel`, when the target can read
+    /// back cheaply (the disk; a social card's hash is in its first
+    /// bytes). `None` otherwise.
+    fn read_head(&self, _rel: &Path, _n: usize) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Whether a re-rendered page whose bytes equal its last published
     /// version (the tag index's `sha256`) is left alone: not written, not
     /// in the batch's changed paths. Remote targets say yes (an upload and
@@ -256,6 +263,16 @@ impl PublishTarget for DiskTarget {
 
     fn exists(&self, rel: &Path) -> bool {
         check_rel(rel).is_ok() && self.root.join(rel).is_file()
+    }
+
+    fn read_head(&self, rel: &Path, n: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        check_rel(rel).ok()?;
+        let mut f = std::fs::File::open(self.root.join(rel)).ok()?;
+        let mut buf = vec![0u8; n];
+        let got = f.read(&mut buf).ok()?;
+        buf.truncate(got);
+        Some(buf)
     }
 }
 

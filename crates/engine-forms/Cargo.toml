@@ -14,6 +14,7 @@ media = ["dep:engine-media"]
 [dependencies]
 engine-core = { workspace = true, features = ["forms"] }
 engine-db.workspace = true
+engine-lifecycle.workspace = true
 engine-media = { workspace = true, optional = true }
 anyhow.workspace = true
 axum = { workspace = true, features = ["form", "query"] }

@@ -4,26 +4,26 @@
 {% if rows %}
 <table tabindex="0">
 <caption>Terms of {{ vocab }}. Renaming keeps the address (slug).</caption>
-<thead><tr><th scope="col">Name</th><th scope="col">Slug</th><th scope="col">Rename</th><th scope="col">Delete</th></tr></thead>
+<thead><tr><th scope="col">{{ t("name") }}</th><th scope="col">{{ t("admin-slug") }}</th><th scope="col">{{ t("admin-rename") }}</th><th scope="col">{{ t("admin-delete") }}</th></tr></thead>
 <tbody>
-{% for t in rows %}
+{% for ty in rows %}
 <tr>
-<th scope="row">{% if t.url %}<a href="{{ t.url }}">{{ t.name }}</a>{% else %}{{ t.name }}{% endif %}</th>
-<td><code>{{ t.slug }}</code></td>
+<th scope="row">{% if ty.url %}<a href="{{ ty.url }}">{{ ty.name }}</a>{% else %}{{ ty.name }}{% endif %}</th>
+<td><code>{{ ty.slug }}</code></td>
 <td>
-<form method="post" action="/admin/taxonomy/{{ vocab }}/{{ t.id }}/">
+<form method="post" action="/admin/taxonomy/{{ vocab }}/{{ ty.id }}/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="_version" value="{{ t.version }}">
-<label for="term-{{ t.id }}">New name for {{ t.name }}</label>
-<input id="term-{{ t.id }}" name="name" type="text" value="{{ t.name }}" maxlength="100" required>
-<button type="submit">Rename</button>
+<input type="hidden" name="_version" value="{{ ty.version }}">
+<label for="term-{{ ty.id }}">New name for {{ ty.name }}</label>
+<input id="term-{{ ty.id }}" name="name" type="text" value="{{ ty.name }}" maxlength="100" required>
+<button type="submit">{{ t("admin-rename") }}</button>
 </form>
 </td>
 <td>
-<form method="post" action="/admin/taxonomy/{{ vocab }}/{{ t.id }}/delete/">
+<form method="post" action="/admin/taxonomy/{{ vocab }}/{{ ty.id }}/delete/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="_version" value="{{ t.version }}">
-<button type="submit" aria-label="Delete {{ t.name }}">Delete</button>
+<input type="hidden" name="_version" value="{{ ty.version }}">
+<button type="submit" aria-label="Delete {{ ty.name }}">{{ t("admin-delete") }}</button>
 </form>
 </td>
 </tr>
@@ -31,6 +31,6 @@
 </tbody>
 </table>
 {% else %}
-<p>No terms yet.</p>
+<p>{{ t("admin-no-terms-yet") }}</p>
 {% endif %}
 {% endblock %}

@@ -1,13 +1,13 @@
-{% block subject %}Review requested: {{ item_title }}{% endblock %}
+{% block subject %}{{ t("mail-review-subject", title=item_title) }}{% endblock %}
 {% block body %}
-Hello{% if to_name %} {{ to_name }}{% endif %},
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
 
-{{ submitted_by }} asks you to review the {{ type_label | lower }} "{{ item_title }}" before it is published.
+{{ t("mail-review-text", who=submitted_by, kind=type_label | lower, title="\"" ~ item_title ~ "\"") }}
 {% if note %}
 
-Their note: {{ note }}
+{{ t("mail-review-note", note=note) }}
 {% endif %}
 
-Preview: {{ preview_url }}
-Review it in the admin: {{ review_url }}
+{{ t("mail-preview") }}: {{ preview_url }}
+{{ t("mail-review-in-admin") }}: {{ review_url }}
 {% endblock %}

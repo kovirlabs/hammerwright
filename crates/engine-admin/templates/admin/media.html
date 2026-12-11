@@ -1,37 +1,37 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Media</h1>
-{% if notice == "uploaded" %}<p role="status"><strong>Uploaded.</strong></p>{% endif %}
-{% if notice == "deleted" %}<p role="status"><strong>Deleted.</strong></p>{% endif %}
+<h1>{{ t("admin-media") }}</h1>
+{% if notice == "uploaded" %}<p role="status"><strong>{{ t("admin-uploaded") }}</strong></p>{% endif %}
+{% if notice == "deleted" %}<p role="status"><strong>{{ t("admin-deleted") }}</strong></p>{% endif %}
 {% if error %}<p role="alert"><strong>Not uploaded: {{ error }}</strong></p>{% endif %}
 <section aria-labelledby="upload-heading">
-<h2 id="upload-heading">Upload</h2>
+<h2 id="upload-heading">{{ t("admin-upload") }}</h2>
 <form method="post" action="/admin/media/" enctype="multipart/form-data" hx-boost="false">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p>
-<label for="file">File</label>
+<label for="file">{{ t("admin-file") }}</label>
 <input id="file" name="file" type="file" required accept="image/jpeg,image/png,image/gif,image/webp,application/pdf" aria-describedby="file-help">
 <small id="file-help">JPEG, PNG, GIF, WebP or PDF, up to {{ max_mb }} MB (images up to {{ max_megapixels }} million pixels). Location and camera data are removed from photos.</small>
 </p>
 <p>
-<label for="alt">Description (alt text)</label>
+<label for="alt">{{ t("admin-description-alt-text") }}</label>
 <input id="alt" name="alt" maxlength="500" aria-describedby="alt-help">
-<small id="alt-help">What the image shows, for people who cannot see it. Leave empty for decoration.</small>
+<small id="alt-help">{{ t("admin-what-the-image-shows-for-people-who") }}</small>
 </p>
-<p><button type="submit">Upload</button></p>
+<p><button type="submit">{{ t("admin-upload") }}</button></p>
 </form>
 </section>
-<nav aria-label="Filter">
+<nav aria-label="{{ t('filter') }}">
 <ul>
-<li><a href="/admin/media/"{% if not kind and not private %} aria-current="page"{% endif %}>All</a></li>
-<li><a href="/admin/media/?kind=image"{% if kind == "image" %} aria-current="page"{% endif %}>Images</a></li>
-<li><a href="/admin/media/?kind=pdf"{% if kind == "pdf" %} aria-current="page"{% endif %}>PDFs</a></li>
-<li><a href="/admin/media/?private=1"{% if private %} aria-current="page"{% endif %}>Form attachments</a></li>
+<li><a href="/admin/media/"{% if not kind and not private %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
+<li><a href="/admin/media/?kind=image"{% if kind == "image" %} aria-current="page"{% endif %}>{{ t("admin-images") }}</a></li>
+<li><a href="/admin/media/?kind=pdf"{% if kind == "pdf" %} aria-current="page"{% endif %}>{{ t("admin-pdfs") }}</a></li>
+<li><a href="/admin/media/?private=1"{% if private %} aria-current="page"{% endif %}>{{ t("admin-form-attachments") }}</a></li>
 </ul>
 </nav>
 <table tabindex="0">
 <caption>{{ pager.total }} file{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">Preview</th><th scope="col">File</th><th scope="col">Description</th><th scope="col">Size</th><th scope="col">Uploaded</th></tr></thead>
+<thead><tr><th scope="col">{{ t("mail-preview") }}</th><th scope="col">{{ t("admin-file") }}</th><th scope="col">{{ t("admin-description") }}</th><th scope="col">{{ t("admin-size") }}</th><th scope="col">{{ t("admin-uploaded-2") }}</th></tr></thead>
 <tbody>
 {% for m in items %}
 <tr>
@@ -42,15 +42,15 @@
 <td><time datetime="{{ m.created_at }}">{{ m.created_at }}</time></td>
 </tr>
 {% else %}
-<tr><td colspan="5">No files yet.</td></tr>
+<tr><td colspan="5">{{ t("admin-no-files-yet") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 {% if pager.pages > 1 %}
-<nav aria-label="Pages">
+<nav aria-label="{{ t('admin-pages') }}">
 <ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Previous page</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Next page</a></li>{% endif %}
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}

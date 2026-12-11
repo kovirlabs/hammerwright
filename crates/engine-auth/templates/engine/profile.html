@@ -1,111 +1,139 @@
 {% extends "engine/base.html" %}
 {% block main %}
-<h1>Your profile</h1>
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+<h1>{{ t("your-profile") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
 <p>{{ account.email }}</p>
 <section aria-labelledby="name-heading">
-<h2 id="name-heading">Name</h2>
+<h2 id="name-heading">{{ t("name") }}</h2>
 <form method="post" action="/account/profile/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="action" value="name">
 <input type="hidden" name="next" value="{{ next }}">
 <p>
-<label for="name">Name</label>
+<label for="name">{{ t("name") }}</label>
 <input id="name" name="name" autocomplete="name" maxlength="100" value="{{ account.name }}"{% if errors.name %} aria-invalid="true" aria-describedby="name-error"{% endif %}>
-{% if errors.name %}<small id="name-error" role="alert"><strong>Name {{ errors.name }}.</strong></small>{% endif %}
+{% if errors.name %}<small id="name-error" role="alert"><strong>{{ t("name") }} {{ errors.name }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Save name</button></p>
+<p><button type="submit">{{ t("save-name") }}</button></p>
 </form>
 </section>
+<section aria-labelledby="lang-heading">
+<h2 id="lang-heading">{{ t("profile-language-heading") }}</h2>
+<p>{{ t("profile-language-help") }}</p>
+<form method="post" action="/account/profile/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="preferences">
+<input type="hidden" name="next" value="{{ next }}">
+<p>
+<label for="locale">{{ t("profile-language") }}</label>
+<select id="locale" name="locale">
+<option value="">{{ t("profile-site-default") }}</option>
+{% for l in languages %}<option value="{{ l.tag }}" lang="{{ l.tag }}"{% if l.tag == prefs.locale %} selected{% endif %}>{{ l.name }}</option>
+{% endfor %}
+</select>
+</p>
+<p>
+<label for="time_zone">{{ t("profile-time-zone") }}</label>
+<input id="time_zone" name="time_zone" maxlength="64" value="{{ prefs.time_zone or '' }}" placeholder="Europe/Warsaw" aria-describedby="tz-help{% if errors.time_zone %} tz-error{% endif %}"{% if errors.time_zone %} aria-invalid="true"{% endif %}>
+<small id="tz-help">{{ t("profile-time-zone-help") }}</small>
+{% if errors.time_zone %}<small id="tz-error" role="alert"><strong>{{ t("profile-time-zone-unknown") }}</strong></small>{% endif %}
+</p>
+<p><button type="submit">{{ t("profile-save-language") }}</button></p>
+</form>
+</section>
+{% if passwords %}
 <section aria-labelledby="pw-heading">
-<h2 id="pw-heading">Change your password</h2>
+<h2 id="pw-heading">{{ t("change-your-password") }}</h2>
 <form method="post" action="/account/profile/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="action" value="password">
 <input type="hidden" name="next" value="{{ next }}">
 <p>
-<label for="current">Current password</label>
+<label for="current">{{ t("current-password") }}</label>
 <input id="current" name="current" type="password" autocomplete="current-password" required{% if errors.current %} aria-invalid="true" aria-describedby="current-error"{% endif %}>
-{% if errors.current %}<small id="current-error" role="alert"><strong>Current password {{ errors.current }}.</strong></small>{% endif %}
+{% if errors.current %}<small id="current-error" role="alert"><strong>{{ t("current-password") }} {{ errors.current }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="password">New password</label>
+<label for="password">{{ t("new-password") }}</label>
 <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="new-help{% if errors.password %} new-error{% endif %}">
-<small id="new-help">At least 12 characters.</small>
-{% if errors.password %}<small id="new-error" role="alert"><strong>New password {{ errors.password }}.</strong></small>{% endif %}
+<small id="new-help">{{ t("password-length-help") }}</small>
+{% if errors.password %}<small id="new-error" role="alert"><strong>{{ t("new-password") }} {{ errors.password }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="password_again">New password again</label>
+<label for="password_again">{{ t("new-password-again") }}</label>
 <input id="password_again" name="password_again" type="password" autocomplete="new-password" required{% if errors.password_again %} aria-describedby="again-error"{% endif %}>
-{% if errors.password_again %}<small id="again-error" role="alert"><strong>This {{ errors.password_again }}.</strong></small>{% endif %}
+{% if errors.password_again %}<small id="again-error" role="alert"><strong>{{ t("profile-this") }} {{ errors.password_again }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Change password</button></p>
+<p><button type="submit">{{ t("change-password") }}</button></p>
 </form>
 </section>
+{% endif %}
+{% if passwords %}
 <section aria-labelledby="totp-heading">
-<h2 id="totp-heading">Two-factor sign-in</h2>
+<h2 id="totp-heading">{{ t("totp-heading") }}</h2>
 {% if account.totp_enabled %}
-<p>On. Signing in asks for a code from your authenticator app.</p>
+<p>{{ t("totp-on-text") }}</p>
 <form method="post" action="/account/profile/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="action" value="totp_off">
 <input type="hidden" name="next" value="{{ next }}">
 <p>
-<label for="totp_current">Your password, to turn it off</label>
+<label for="totp_current">{{ t("totp-password-to-off") }}</label>
 <input id="totp_current" name="current" type="password" autocomplete="current-password" required{% if errors.totp_current %} aria-invalid="true" aria-describedby="totp-current-error"{% endif %}>
-{% if errors.totp_current %}<small id="totp-current-error" role="alert"><strong>Password {{ errors.totp_current }}.</strong></small>{% endif %}
+{% if errors.totp_current %}<small id="totp-current-error" role="alert"><strong>{{ t("password") }} {{ errors.totp_current }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Turn off two-factor sign-in</button></p>
+<p><button type="submit">{{ t("totp-turn-off") }}</button></p>
 </form>
 {% elif not totp_available %}
-<p>Off. Two-factor sign-in is not available on this site yet.</p>
+<p>{{ t("totp-unavailable") }}</p>
 {% else %}
-<p>Off. To turn it on, scan this code with an authenticator app (or add the key by hand, time-based), then enter the code it shows.</p>
-{% if totp_qr %}<figure>{{ totp_qr }}<figcaption>QR code with your two-factor key</figcaption></figure>{% endif %}
-<p>Key: <code>{{ totp_secret }}</code></p>
+<p>{{ t("totp-off-text") }}</p>
+{% if totp_qr %}<figure>{{ totp_qr }}<figcaption>{{ t("totp-qr-caption") }}</figcaption></figure>{% endif %}
+<p>{{ t("totp-key") }} <code>{{ totp_secret }}</code></p>
 <form method="post" action="/account/profile/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="action" value="totp_on">
 <input type="hidden" name="next" value="{{ next }}">
 <input type="hidden" name="secret" value="{{ totp_secret }}">
 <p>
-<label for="code">Code from the app</label>
+<label for="code">{{ t("totp-code") }}</label>
 <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required{% if errors.code %} aria-invalid="true" aria-describedby="code-error"{% endif %}>
-{% if errors.code %}<small id="code-error" role="alert"><strong>The code {{ errors.code }}.</strong></small>{% endif %}
+{% if errors.code %}<small id="code-error" role="alert"><strong>{{ t("totp-the-code") }} {{ errors.code }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Turn on two-factor sign-in</button></p>
+<p><button type="submit">{{ t("totp-turn-on") }}</button></p>
 </form>
 {% endif %}
 </section>
+{% endif %}
 {% if sso %}
 <section aria-labelledby="sso-heading">
-<h2 id="sso-heading">Sign-in providers</h2>
-<p>Sign in with another account you have, without your password here.</p>
+<h2 id="sso-heading">{{ t("sso-heading") }}</h2>
+<p>{{ t("sso-text") }}</p>
 <ul>
 {% for p in sso %}
 <li>
 {% if p.linked %}
-<strong>{{ p.label }}</strong>: linked{% if p.linked.email %} ({{ p.linked.email }}){% endif %}{% if not p.configured %}, no longer offered by this site{% endif %}.
+<strong>{{ p.label }}</strong>: {{ t("sso-linked") }}{% if p.linked.email %} ({{ p.linked.email }}){% endif %}{% if not p.configured %}, {{ t("sso-no-longer-offered") }}{% endif %}.
 <form method="post" action="/account/oidc/unlink/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="issuer" value="{{ p.issuer }}">
-<button type="submit"{% if not has_password and loop.length == 1 %} disabled aria-describedby="sso-last"{% endif %}>Unlink {{ p.label }}</button>
+<button type="submit"{% if not has_password and loop.length == 1 %} disabled aria-describedby="sso-last"{% endif %}>{{ t("sso-unlink", provider=p.label) }}</button>
 </form>
 {% else %}
-<strong>{{ p.label }}</strong>: not linked.
+<strong>{{ p.label }}</strong>: {{ t("sso-not-linked") }}
 <form method="post" action="/account/oidc/{{ p.name }}/link/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<button type="submit">Link {{ p.label }}</button>
+<button type="submit">{{ t("sso-link", provider=p.label) }}</button>
 </form>
 {% endif %}
 </li>
 {% endfor %}
 </ul>
-{% if not has_password %}<p id="sso-last"><small>Your account has no password: keep at least one provider linked, or set a password with "Forgot your password?" on the sign-in page.</small></p>{% endif %}
+{% if not has_password %}<p id="sso-last"><small>{{ t("sso-last") }}</small></p>{% endif %}
 </section>
 {% endif %}
 <form method="post" action="/account/logout/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<p><button type="submit">Sign out</button></p>
+<p><button type="submit">{{ t("sign-out") }}</button></p>
 </form>
 {% endblock %}

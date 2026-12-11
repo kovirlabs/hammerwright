@@ -189,14 +189,16 @@ async fn spool_keys_are_used_once() {
     let store = FormStore::new(t.db.clone());
     let data = serde_json::json!({"message": "hello"});
     let key = engine_forms::spool::new_key();
-    let first = FormStore::insert_keyed(&t.db, &key, "contact", &data, None, None, None, "ua")
-        .await
-        .unwrap();
+    let first =
+        FormStore::insert_keyed(&t.db, &key, "contact", &data, None, None, None, "ua", None)
+            .await
+            .unwrap();
     assert!(first.is_some());
     // The same key again (a replay of a post whose first insert committed).
-    let again = FormStore::insert_keyed(&t.db, &key, "contact", &data, None, None, None, "ua")
-        .await
-        .unwrap();
+    let again =
+        FormStore::insert_keyed(&t.db, &key, "contact", &data, None, None, None, "ua", None)
+            .await
+            .unwrap();
     assert_eq!(again, None);
     assert_eq!(
         FormStore::submission_by_key(&t.db, &key).await.unwrap(),
@@ -223,4 +225,89 @@ async fn spool_keys_are_used_once() {
         3
     );
     t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_accounts_first_posts_wait_in_the_queue() {
+    use engine_forms::{FIRST_POSTS, Moderation, hold_reason};
+    let Some(t) = TestDb::create("forms_moderation_queue").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_forms::migrations())
+        .await
+        .unwrap();
+    let store = FormStore::new(t.db.clone());
+    let data = serde_json::json!({"message": "hello"});
+
+    // Anonymous posts and `none` forms are never held; `all` holds all.
+    assert_eq!(
+        hold_reason(&t.db, Moderation::FirstPosts, None)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        hold_reason(&t.db, Moderation::None, Some(5)).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        hold_reason(&t.db, Moderation::All, Some(5)).await.unwrap(),
+        Some("form")
+    );
+
+    // A new account's first posts wait until FIRST_POSTS are published.
+    let mut published = 0;
+    let mut n = 0;
+    while published < FIRST_POSTS {
+        let held = hold_reason(&t.db, Moderation::FirstPosts, Some(5))
+            .await
+            .unwrap();
+        assert_eq!(held, Some("first_posts"));
+        n += 1;
+        let id = FormStore::insert_keyed(
+            &t.db,
+            &format!("k{n}"),
+            "comment",
+            &data,
+            None,
+            Some(5),
+            None,
+            "ua",
+            held,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let s = store.submission(id).await.unwrap().unwrap();
+        assert_eq!(s.status, "held");
+        assert_eq!(store.held_count().await.unwrap(), 1);
+        assert_eq!(store.held(10).await.unwrap()[0].id, id);
+        // Rejected posts do not count towards trust.
+        if n == 1 {
+            let d = store.decide(id, false, Some(1)).await.unwrap().unwrap();
+            assert_eq!(d.status, "rejected");
+            continue;
+        }
+        let d = store.decide(id, true, Some(1)).await.unwrap().unwrap();
+        assert_eq!(d.status, "published");
+        assert!(
+            store.decide(id, true, Some(1)).await.unwrap().is_none(),
+            "once"
+        );
+        published += 1;
+    }
+    assert_eq!(store.held_count().await.unwrap(), 0);
+    assert_eq!(
+        hold_reason(&t.db, Moderation::FirstPosts, Some(5))
+            .await
+            .unwrap(),
+        None
+    );
+    // Another account is still new.
+    assert!(
+        hold_reason(&t.db, Moderation::FirstPosts, Some(6))
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

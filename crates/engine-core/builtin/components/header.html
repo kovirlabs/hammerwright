@@ -5,7 +5,7 @@
     end (HTML at the end of the navigation, e.g. component("account_menu")),
     menu_label (the phone menu button's text, "Menu"). -#}
 <header{% if sticky %} data-layout="sticky"{% endif %}>
-<nav aria-label="Main">
+<nav aria-label="{{ t('nav-main') }}">
 <a href="/"><strong>{{ site.name }}</strong></a>
 {{ component("mobile_menu", label=menu_label) }}
 </nav>

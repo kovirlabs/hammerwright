@@ -159,6 +159,25 @@ makes that possible, so it works from the second start on; on the very
 first start, and for a signed-in visitor (whose session is in the
 database), such a post gets `503` with `Retry-After`.
 
+## Moderation
+
+Posts can wait in a moderation queue (`/admin/moderation/`) before they
+have any effect: no receipt, no notification and no app hook runs until a
+moderator publishes the post; a rejected post never has them. A form says
+which posts wait:
+
+```toml
+moderation = "first_posts"   # the default
+```
+
+- `first_posts`: a signed-in account's first three published posts (on any
+  form) wait; anonymous posts and trusted accounts do not.
+- `all`: every post waits. Use it for comments, reviews and anything else
+  other visitors will see.
+- `none`: nothing waits.
+
+Only stored posts can wait (`store = true`, the default).
+
 ## The spam guard
 
 No captcha, no outside service:

@@ -4,6 +4,8 @@
 //! * [`password`]: Argon2id hashing and the password policy;
 //! * [`secret`]: random tokens, token hashing, constant-time comparison;
 //! * [`totp`]: optional two-factor sign-in (RFC 6238);
+//! * [`webauthn`]: passkey checks; `passkeys`: their storage, recovery
+//!   codes and single-use setup links (passwordless sign-in);
 //! * [`access`]: what a user may do ([`Access`]), always compiled;
 //! * `roles` (feature `roles`): roles stored in the database;
 //! * [`notify`]: how password-reset links reach people ([`AccountNotifier`];
@@ -23,38 +25,55 @@
 //! idle_minutes = 120          # sign out after this long without a request
 //! behind_proxy = false        # trust X-Forwarded-For (only behind Caddy/nginx)
 //! public_url = "https://example.org"   # for links in messages
-//! require_totp_for_admins = false
+//! admin_passkeys = 1         # passkeys an administrator must have, plus a backup (0: no rule)
+//! breached_passwords = "/var/lib/hammerwright/breached.bin"  # refuse listed passwords
 //! cookie_secure = true        # false only for plain-http development off localhost
 //! secret_key_file = "/run/secrets/hammerwright_key"   # or ENGINE_SECRET_KEY
 //! registration = "closed"     # "open": anyone may create an account (needs `roles`)
-//! default_roles = []          # roles of accounts made by registration
+//! default_roles = []          # the one role of accounts made by registration (D039)
 //! verify_email = true         # registered accounts confirm their address before signing in
 //!
 //! [[auth.oidc]]               # single sign-on providers (`oidc` feature, see [`oidc`])
+//! [auth.organisations]         # organisations and teams (`organisations` feature, see `orgs`)
 //! ```
 
 pub mod access;
 mod accounts;
+pub mod alerts;
+pub mod breached;
+pub mod devices;
+pub mod door;
 pub mod notify;
+#[cfg(feature = "roles")]
+pub mod objects;
 pub mod oidc;
+#[cfg(feature = "organisations")]
+pub mod orgs;
+mod passkeys;
 pub mod password;
+pub mod policy;
+pub mod recheck;
 #[cfg(feature = "roles")]
 pub mod roles;
 pub mod secret;
+pub mod signin;
 pub mod site;
-pub mod sitekey;
+pub use engine_lifecycle::sitekey;
 pub mod sql;
 pub mod totp;
 pub mod web;
+pub mod webauthn;
 
 use std::sync::Arc;
 
 use engine_db::{Db, Migration};
 use serde::Deserialize;
 
-pub use access::{Access, Action, FieldAccess, Grants, TypeGrant};
+pub use access::{Access, Action, FieldAccess, Grants, Privilege, TypeGrant};
 pub use accounts::{LoginResult, Session, Stage, User, UserChanges};
 pub use notify::{AccountNotifier, LogNotifier, Message};
+pub use passkeys::Passkey;
+pub use recheck::Proof;
 
 /// The `auth` (and `roles`) features' own schema.
 pub fn migrations() -> Vec<Migration> {
@@ -68,8 +87,39 @@ pub fn migrations() -> Vec<Migration> {
     #[cfg(feature = "roles")]
     v.push(m!("roles/0001_roles", "roles_0001_roles.sql"));
     v.push(m!("auth/0002_verification", "0002_verification.sql"));
+    v.push(m!("auth/0003_preferences", "0003_preferences.sql"));
+    v.push(m!("auth/0004_passkeys", "0004_passkeys.sql"));
+    v.push(m!("auth/0005_signin", "0005_signin.sql"));
+    v.push(m!("auth/0006_policy", "0006_policy.sql"));
+    v.push(m!(
+        "auth/0007_control_challenges",
+        "0007_control_challenges.sql"
+    ));
+    v.push(m!("auth/0008_recovery_backup", "0008_recovery_backup.sql"));
+    v.push(m!("auth/0009_recheck", "0009_recheck.sql"));
+    v.push(m!("auth/0010_door", "0010_door.sql"));
+    v.push(m!("auth/0011_notify", "0011_notify.sql"));
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
+    #[cfg(feature = "roles")]
+    v.push(m!(
+        "roles/0002_object_grants",
+        "roles_0002_object_grants.sql"
+    ));
+    #[cfg(feature = "organisations")]
+    v.push(m!(
+        "organisations/0001_organisations",
+        "orgs_0001_organisations.sql"
+    ));
+    #[cfg(feature = "organisations")]
+    v.push(m!(
+        "organisations/0002_row_security",
+        "orgs_0002_row_security.sql"
+    ));
+    #[cfg(feature = "roles")]
+    v.push(m!("roles/0003_role_set", "roles_0003_role_set.sql"));
+    #[cfg(feature = "roles")]
+    v.push(m!("roles/0004_one_role", "roles_0004_one_role.sql"));
     v
 }
 
@@ -83,18 +133,45 @@ pub struct AuthConfig {
     /// Idle timeout.
     #[serde(default = "default_idle_minutes")]
     pub idle_minutes: u32,
-    /// Use the last `X-Forwarded-For` address as the client's (rate
-    /// limits). Only behind a proxy that sets it.
+    /// Trust `X-Forwarded-For` from a proxy on this machine (127.0.0.0/8,
+    /// ::1): the entry it added is the client's address for every rate
+    /// limit (`Trust::client`). Only behind a proxy that sets it.
     #[serde(default)]
     pub behind_proxy: bool,
     /// Base URL for links in messages (password reset). Default: `[site]
     /// base_url`, else the address `engine serve` listens on.
     #[serde(default)]
     pub public_url: Option<String>,
-    /// Accounts with administrator rights must turn on two-factor sign-in
-    /// before they can use the admin.
+    /// The admin's own origin (`https://admin.example.org`): the admin is
+    /// served only there, the public origin refuses its paths, and every
+    /// other name gets the black hole (`engine_core::door`). Unset: the
+    /// admin shares the public origin. The host must be the passkey domain
+    /// (the public URL's host) or a name under it.
+    #[serde(default)]
+    pub admin_url: Option<String>,
+    /// With `admin_url`: the admin origin answers only devices enrolled
+    /// through the black-hole door (a door cookie); everything else gets
+    /// the same answer as an unknown host name. Needs the site key.
+    #[serde(default = "yes")]
+    pub door: bool,
+    /// Retired (D012): privileged accounts never use TOTP, which follows
+    /// the password policy. `false` is still accepted so older `site.toml`
+    /// files load; `true` is a config error.
     #[serde(default)]
     pub require_totp_for_admins: bool,
+    /// Set from the host file (`[auth] passwords = "forbid"`, see
+    /// `engine_core::host`), never from `site.toml`: no password or TOTP
+    /// on this site, whatever its own policy says (D012).
+    #[serde(skip)]
+    pub host_forbids_passwords: bool,
+    /// Passkeys an account with administrator rights must have registered
+    /// before it can use the admin, plus a confirmed backup (one passkey
+    /// more, or a recovery code set confirmed by typing one code back), so
+    /// losing one device never locks the site's administrators out
+    /// (DECISIONS.md D008). One by default; 0 turns off both the rule and
+    /// the backup step.
+    #[serde(default = "default_admin_passkeys")]
+    pub admin_passkeys: i64,
     /// `Secure` cookies (and the `__Host-` prefix). Browsers and curl treat
     /// `http://localhost` as secure, so leave this on; turn it off only for
     /// plain-http development on another host name.
@@ -124,12 +201,24 @@ pub struct AuthConfig {
     /// in. Accounts made by administrators or the CLI are trusted.
     #[serde(default = "yes")]
     pub verify_email: bool,
+    /// A breached-password list made by `engine user breached-import`
+    /// (see [`breached`]): new passwords on it are refused.
+    #[serde(default)]
+    pub breached_passwords: Option<String>,
     /// Single sign-on providers (`[[auth.oidc]]`, `oidc` feature).
     #[serde(default)]
     pub oidc: Vec<oidc::ProviderConfig>,
+    /// Organisations and teams (`[auth.organisations]`, `organisations`
+    /// feature).
+    #[cfg(feature = "organisations")]
+    #[serde(default)]
+    pub organisations: orgs::OrgConfig,
     /// The loaded site key (from the environment or `secret_key_file`).
     #[serde(skip)]
     pub site_key: Option<sitekey::SiteKey>,
+    /// The opened `breached_passwords` list.
+    #[serde(skip)]
+    pub breached: Option<Arc<breached::BreachedList>>,
 }
 
 /// Who may create accounts.
@@ -145,6 +234,9 @@ fn default_registrations() -> i64 {
     5
 }
 
+fn default_admin_passkeys() -> i64 {
+    1
+}
 fn default_session_hours() -> u32 {
     12
 }
@@ -197,19 +289,52 @@ impl AuthConfig {
         if !cfg.default_roles.is_empty() && !cfg!(feature = "roles") {
             anyhow::bail!("[auth] default_roles needs the `roles` feature");
         }
-        if cfg.default_roles.iter().any(|r| r == "admin") {
-            anyhow::bail!("[auth] default_roles must not include `admin`");
+        if cfg
+            .default_roles
+            .iter()
+            .any(|r| matches!(r.as_str(), "super_admin" | "admin" | "developer"))
+        {
+            anyhow::bail!("[auth] default_roles must not include a privileged role");
+        }
+        // One role per account (D039).
+        if cfg.default_roles.len() > 1 {
+            anyhow::bail!(
+                "[auth] default_roles holds at most one role: each role needs its own account \
+                 with its own email address and passkeys"
+            );
         }
         let open = cfg.registration == Registration::Open;
         oidc::check_providers(&mut cfg.oidc, open)?;
+        #[cfg(feature = "organisations")]
+        cfg.organisations.check()?;
         cfg.site_key = sitekey::SiteKey::load(cfg.secret_key_file.as_deref())?;
-        if cfg.require_totp_for_admins && cfg.site_key.is_none() {
+        if let Some(u) = &cfg.admin_url {
+            if engine_core::door::authority(u).is_none()
+                || u.trim_end_matches('/').contains(['?', '#'])
+            {
+                anyhow::bail!("[auth] admin_url must be an origin: https://admin.example.org");
+            }
+            if cfg.door && cfg.site_key.is_none() {
+                anyhow::bail!(
+                    "[auth] admin_url with the black-hole door needs the site key \
+                     (ENGINE_SECRET_KEY or [auth] secret_key_file), which keys the door's \
+                     tokens; or set door = false"
+                );
+            }
+        }
+        if let Some(p) = &cfg.breached_passwords {
+            let list = breached::BreachedList::open(std::path::Path::new(p))
+                .map_err(|e| anyhow::anyhow!("[auth] breached_passwords: {e:#}"))?;
+            cfg.breached = Some(Arc::new(list));
+        }
+        if cfg.require_totp_for_admins {
             anyhow::bail!(
-                "[auth] require_totp_for_admins needs a site key to encrypt two-factor secrets: \
-                 set {} (32+ random characters) or [auth] secret_key_file",
-                sitekey::KEY_ENV
+                "[auth] require_totp_for_admins is retired: administrators sign in with a \
+                 passkey only, and two-factor codes follow the site's password policy \
+                 (DECISIONS.md D012); remove the line"
             );
         }
+        cfg.host_forbids_passwords = engine_core::host::passwords_forbidden()?;
         Ok(cfg)
     }
 
@@ -285,6 +410,8 @@ struct Inner {
     site_name: String,
     public_url: String,
     notifier: Arc<dyn AccountNotifier>,
+    policy: policy::Cache,
+    door: Option<Arc<engine_core::door::Door>>,
 }
 
 impl Auth {
@@ -303,13 +430,25 @@ impl Auth {
             .unwrap_or_else(|| public_url.to_string())
             .trim_end_matches('/')
             .to_string();
+        // The door's key comes from the site key under its own label; with
+        // `door = false` the admin origin is still separate, without proof.
+        let door = cfg.admin_url.as_deref().and_then(|admin| {
+            let key = cfg
+                .site_key
+                .as_ref()
+                .map(|k| k.derive(b"hammerwright door v1"))
+                .unwrap_or([0; 32]);
+            engine_core::door::Door::new(&public_url, admin, key, cfg.cookie_secure, cfg.door)
+        });
         Auth {
             inner: Arc::new(Inner {
+                door,
                 db,
                 cfg,
                 site_name: site_name.to_string(),
                 public_url,
                 notifier,
+                policy: policy::Cache::default(),
             }),
         }
     }
@@ -325,6 +464,10 @@ impl Auth {
 
     pub fn db(&self) -> &Db {
         &self.inner.db
+    }
+
+    pub(crate) fn policy_cache(&self) -> &policy::Cache {
+        &self.inner.policy
     }
 
     pub fn site_name(&self) -> &str {
@@ -376,6 +519,23 @@ mod tests {
         assert_eq!(c.session_cookie(), "hammerwright_session");
         let t: toml::Table = toml::from_str("sesion_hours = 1").unwrap();
         assert!(AuthConfig::from_site(Some(&t)).is_err());
+    }
+
+    /// One role per account (D039): registration gives at most one role,
+    /// never a privileged one.
+    #[cfg(feature = "roles")]
+    #[test]
+    fn default_roles_hold_one_content_role() {
+        let ok: toml::Table = toml::from_str(r#"default_roles = ["member"]"#).unwrap();
+        assert!(AuthConfig::from_site(Some(&ok)).is_ok());
+        for bad in [
+            r#"["member", "contributor"]"#,
+            r#"["developer"]"#,
+            r#"["super_admin"]"#,
+        ] {
+            let t: toml::Table = toml::from_str(&format!("default_roles = {bad}")).unwrap();
+            assert!(AuthConfig::from_site(Some(&t)).is_err(), "{bad}");
+        }
     }
 
     #[test]

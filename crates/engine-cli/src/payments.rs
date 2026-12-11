@@ -15,6 +15,9 @@ use engine_payments::{Catalogue, FileCatalogue, PaymentsConfig};
 pub struct Shop {
     pub config: PaymentsConfig,
     pub catalogue: Arc<dyn Catalogue>,
+    /// The running shop, once its compartment has started (the admin's
+    /// refunds go through its provider).
+    pub running: engine_payments::Slot,
 }
 
 /// `[payments]` of a site, with its catalogue. `None` without the section.
@@ -33,6 +36,7 @@ pub fn shop(site: &Path, cfg: &SiteConfig, db: Option<&Db>) -> Result<Option<Sho
     Ok(Some(Shop {
         config: pc,
         catalogue,
+        running: engine_payments::Slot::default(),
     }))
 }
 

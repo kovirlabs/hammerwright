@@ -184,6 +184,47 @@ fn scenario(db: &str) {
     let (ok, out) = try_engine(db, &["console", "--site", s, "-c", "\\nonsense"], None);
     assert!(!ok && out.contains("no command \\nonsense"), "{out}");
 
+    // `--as`: seeding and importing content are content work, an editor's;
+    // privileged roles have none (R14).
+    #[cfg(feature = "roles")]
+    {
+        for (email, role) in [
+            ("first@example.org", "editor"),
+            ("ad@example.org", "admin"),
+            ("ed@example.org", "editor"),
+        ] {
+            engine(
+                db,
+                &[
+                    "user", "create", "--site", s, "--email", email, "--role", role,
+                ],
+                None,
+            );
+        }
+        let csv = dir.path().join("updates.csv");
+        std::fs::write(&csv, "title,body\nImported,Hi.\n").unwrap();
+        let import = format!("\\content import update {} --dry-run", csv.display());
+        let as_ = |email: &str, input: &str| {
+            try_engine(
+                db,
+                &["console", "--site", s, "--as", email, "-c", input],
+                None,
+            )
+        };
+        let (ok, out) = as_("ad@example.org", &import);
+        assert!(
+            !ok && out.contains("ad@example.org may not import update items"),
+            "{out}"
+        );
+        let (ok, out) = as_("ad@example.org", "\\content seed");
+        assert!(
+            !ok && out.contains("ad@example.org may not seed content"),
+            "{out}"
+        );
+        let (ok, out) = as_("ed@example.org", &import);
+        assert!(ok, "an editor imports: {out}");
+    }
+
     // Read-only: no writes, one statement, no content changes.
     for (input, want) in [
         ("DELETE FROM demo_notes", "read-only transaction"),

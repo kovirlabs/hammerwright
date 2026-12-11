@@ -342,6 +342,13 @@ pub(crate) async fn review(
             if !s.access.can(&ty, Action::Publish) {
                 return a.forbidden(&s, &format!("publish {} items", ty));
             }
+            if action == "approve"
+                && let Some(r) = a
+                    .publish_recheck(&s, &format!("/admin/content/{ty}/{id}/"))
+                    .await
+            {
+                return r;
+            }
             let Some(w) = w else {
                 return a.message(
                     &s,
@@ -366,7 +373,7 @@ pub(crate) async fn review(
                         id,
                         version,
                         &Changes::default().status(Status::Published),
-                        Some(&Admin::author(&s)),
+                        &Admin::actor(&s, &headers),
                     )
                     .await
                 {

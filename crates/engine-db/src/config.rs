@@ -11,6 +11,12 @@
 //! `max_connections`. Unset, the pool has
 //! `engine_core::limits::db_connections` connections (CPUs + 4, 4 to 32).
 //!
+//! Migrations may run as a login of their own, the schema's owner:
+//! `ENGINE_DATABASE_OWNER_URL` (or `[database] owner_url`). Only `engine
+//! migrate` reads it ([`DbConfig::owner_from_site`]); the server, jobs and
+//! other commands use `url`, a role that may read and write rows and no
+//! more (see [`crate::roles`]).
+//!
 //! PostgreSQL is the only database. A `sqlite:` URL (accepted up to 0.7) is
 //! refused with a message saying what to do instead.
 
@@ -20,6 +26,9 @@ use serde::Deserialize;
 /// Environment variable that overrides `[database] url`.
 pub const URL_ENV: &str = "ENGINE_DATABASE_URL";
 
+/// Environment variable that overrides `[database] owner_url`.
+pub const OWNER_URL_ENV: &str = "ENGINE_DATABASE_OWNER_URL";
+
 /// Environment variable that overrides `max_connections`.
 pub const MAX_ENV: &str = engine_core::limits::DB_MAX_ENV;
 
@@ -27,6 +36,7 @@ pub const MAX_ENV: &str = engine_core::limits::DB_MAX_ENV;
 #[serde(deny_unknown_fields)]
 struct Section {
     url: Option<String>,
+    owner_url: Option<String>,
     max_connections: Option<u32>,
 }
 
@@ -66,6 +76,31 @@ impl DbConfig {
                 .ok_or_else(|| anyhow::anyhow!("{MAX_ENV} must be a whole number above 0"))?;
         }
         Ok(cfg)
+    }
+
+    /// The schema owner's login, for migrations: `ENGINE_DATABASE_OWNER_URL`
+    /// or `[database] owner_url`, else `url` (one login for everything).
+    /// `Ok(None)` when no database is named at all.
+    pub fn owner_from_site(section: Option<&toml::Table>) -> Result<Option<Self>> {
+        let Some(mut cfg) = Self::from_site(section)? else {
+            return Ok(None);
+        };
+        let s: Section = match section {
+            Some(t) => t
+                .clone()
+                .try_into()
+                .map_err(|e| anyhow::anyhow!("[database]: {e}"))?,
+            None => Section::default(),
+        };
+        let owner = std::env::var(OWNER_URL_ENV)
+            .ok()
+            .filter(|u| !u.trim().is_empty())
+            .or(s.owner_url);
+        if let Some(url) = owner {
+            cfg.url = url;
+            cfg.check_url()?;
+        }
+        Ok(Some(cfg))
     }
 
     fn from_parts(section: Option<&toml::Table>, env_url: Option<String>) -> Result<Option<Self>> {

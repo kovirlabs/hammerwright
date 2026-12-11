@@ -25,6 +25,11 @@
 //! timeout_seconds = 20
 //! ```
 //!
+//! Also: received mail routed to jobs ([`inbound`], `[mail.inbound]`), the
+//! provider's signed webhooks ([`web`]), the suppression list every
+//! delivery checks first ([`suppress`]) and the deliverability checks of
+//! `engine doctor` ([`dns`]).
+//!
 //! SMTP URLs: `smtp://host:25` (no TLS, local relays and test sinks only),
 //! `smtp://user:password@host:587?tls=required` (STARTTLS),
 //! `smtps://user:password@host:465` (TLS). `ENGINE_SMTP_URL` overrides
@@ -32,16 +37,22 @@
 
 pub mod capture;
 mod config;
+pub mod dns;
+pub mod inbound;
 #[cfg(feature = "auth")]
 mod notifier;
+pub mod sql;
+pub mod suppress;
 mod templates;
 pub mod testing;
+pub mod web;
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use engine_db::Migration;
 use engine_jobs::{Enqueue, Handlers, JobContext, Jobs};
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -49,10 +60,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 pub use capture::{Capture, Captured};
-pub use config::{MailConfig, SMTP_URL_ENV, redact_url};
+pub use config::{InboundConfig, MailConfig, Route, SMTP_URL_ENV, redact_url};
 #[cfg(feature = "auth")]
 pub use notifier::MailNotifier;
 pub use templates::{MailTemplates, Rendered};
+
+/// The `mail` feature's schema: the suppression list and received mail.
+pub fn migrations() -> Vec<Migration> {
+    vec![Migration::new(
+        "mail/0001_mail",
+        include_str!("../migrations/postgres/0001_mail.sql"),
+    )]
+}
 
 /// The job kind that sends one message.
 pub const SEND_JOB: &str = "mail.send";
@@ -160,6 +179,11 @@ impl Mailer {
         self.inner.capture.get()
     }
 
+    /// The queue messages go through.
+    pub fn jobs(&self) -> &Jobs {
+        &self.inner.jobs
+    }
+
     pub fn config(&self) -> &MailConfig {
         &self.inner.cfg
     }
@@ -249,6 +273,16 @@ impl Mailer {
     async fn deliver(&self, ctx: &JobContext) -> Result<()> {
         let out: Outgoing =
             serde_json::from_value(ctx.payload.clone()).context("bad mail.send payload")?;
+        // The suppression list first: a hard bounce or a complaint means
+        // this address is never mailed again (until an admin clears it).
+        if let Some(reason) = suppress::check(self.inner.jobs.db(), &out.to).await? {
+            println!(
+                "Mail not sent: {} is on the suppression list ({reason}); \"{}\" dropped",
+                out.to, out.subject
+            );
+            ctx.scrub_payload_on_success();
+            return Ok(());
+        }
         if let Some(c) = self.inner.capture.get() {
             let fallback: Mailbox = "Hammerwright dev <dev@localhost>".parse()?;
             let from = self.inner.from.clone().unwrap_or(fallback);

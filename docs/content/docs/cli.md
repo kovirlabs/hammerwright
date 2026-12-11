@@ -1,6 +1,6 @@
 +++
 title = "Command line"
-description = "engine new, build, dev, serve, check, and the database commands: migrate, types, content, rebuild, user, jobs, media, search and api."
+description = "engine new, build, dev, serve, check, and the database commands: migrate, audit, types, content, rebuild, user, jobs, media, search and api."
 weight = 10
 +++
 
@@ -197,7 +197,13 @@ feature it needs). See [content types](/docs/content-types/),
 | --- | --- |
 | `engine types sync [--check] [--allow-drop] [--snapshot-only]` | write a migration (one per backend) for changes to `types/*.toml` |
 | `engine types list` | show types, fields, blocks and vocabularies |
-| `engine migrate [--status]` | apply pending engine and site migrations |
+| `engine migrate [--status]` | apply pending engine and site migrations, schema and data |
+| `engine migrate rollback [--to <name>]` | undo the last migration, or those after `<name>` ([rollback](/docs/model-lifecycle/#rollback)) |
+| `engine migrate roles --name <site>` | print the SQL that gives a site an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
+| `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
+| `engine audit prune` | remove entries older than `[audit] retention_days` |
+| `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
+| `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
 | `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
 | `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
@@ -209,13 +215,17 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item |
 | `engine content delete <type> <id or slug> [--expect-version n]` | delete an item |
 | `engine content revisions <type> [<id or slug>]` | list revisions |
+| `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version |
 | `engine content terms <vocabulary>` | list terms |
 | `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |
 | `engine user list` | list accounts, roles, two-factor state, last sign-in |
+| `engine user setup-link --email e` | print a single-use link (one hour) that adds a passkey and signs in |
 | `engine user reset-link --email e` | print a single-use link (one hour) to set the password |
 | `engine user set --email e [--role r]... [--no-roles] [--active true/false]` | change roles, block or unblock |
 | `engine user totp-off --email e` | turn off two-factor sign-in (lost authenticator) |
+| `engine user passwords [on\|off] [--accept-risk]` | show or change password sign-in (off by default, never for administrators; audited) |
+| `engine user breached-import <list> <out> [--min-count n]` | make the breached-password file `[auth] breached_passwords` reads |
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |
@@ -233,5 +243,12 @@ no default accounts: create the first administrator with
 engine user create --email you@example.org --name "You"
 ```
 
-which prints a link to choose the password (or pipe one in with
-`--password-stdin`).
+which prints a single-use setup link (valid one hour): open it on the
+phone or computer you will sign in with and add a passkey; no password is
+ever typed. The next page asks for a backup: add a second passkey or
+hardware key, or save the recovery codes it shows and type one back.
+Administrators cannot use the admin until one is done (`[auth]
+admin_passkeys`, one passkey by default; 0 turns the rule and the step
+off). Passkeys need https
+or `localhost`. `--password-stdin` stores a password, which only signs in
+while passwords are on and never for an administrator.

@@ -1,14 +1,14 @@
 {% extends "admin/base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
-{% if exists %}<p><a href="/admin/content/{{ ty.name }}/{{ id }}/">Back to the {{ ty.label | lower }}</a></p>{% else %}<p>This item was deleted. Its history is kept.</p>{% endif %}
+{% if exists %}<p><a href="/admin/content/{{ ty.name }}/{{ id }}/">Back to the {{ ty.label | lower }}</a></p>{% else %}<p>{{ t("admin-this-item-was-deleted-its-history-is") }}</p>{% endif %}
 <table tabindex="0">
-<caption>Every save, newest first</caption>
-<thead><tr><th scope="col">Version</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">When</th></tr></thead>
+<caption>{{ t("admin-every-save-newest-first") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-version") }}</th><th scope="col">{{ t("admin-change") }}</th><th scope="col">{{ t("admin-by") }}</th><th scope="col">{{ t("admin-when") }}</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
-<th scope="row"><a href="{{ r.href }}">Version {{ r.version }}</a>{% if r.current %} <small>(current)</small>{% endif %}</th>
+<th scope="row"><a href="{{ r.href }}">Version {{ r.version }}</a>{% if r.current %} <small>{{ t("admin-current") }}</small>{% endif %}</th>
 <td>{{ r.op }}</td>
 <td>{{ r.author or "unknown" }}</td>
 <td><time datetime="{{ r.created_at }}">{{ r.created_at | date }}</time></td>

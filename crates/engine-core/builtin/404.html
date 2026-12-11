@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Page not found · {{ site.name }}{% endblock %}
+{% block title %}{{ t("not-found-title") }} · {{ site.name }}{% endblock %}
 {% block main %}
 <article>
-<h1>Page not found</h1>
-<p>There is no page at this address. It may have moved, or the link may be mistyped.</p>
-<p><a class="button" href="/">Go to the home page</a></p>
+<h1>{{ t("not-found-title") }}</h1>
+<p>{{ t("not-found-text") }}</p>
+<p><a class="button" href="/">{{ t("not-found-home") }}</a></p>
 </article>
 {% endblock %}

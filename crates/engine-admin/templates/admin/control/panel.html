@@ -1,0 +1,212 @@
+{#- The instrument panel. Every reading is text (data-r), with a meter, a
+    light or a graph beside it where one helps; control-1.mjs swaps new
+    readings in from the live feed. Levers sit next to what they act on:
+    a lever that cuts service shows its preview first and asks for the
+    operator's password (or code) again. -#}
+{% extends "admin/control/base.html" %}
+{% macro lever(csrf, name, fields, label, go="preview") %}
+<form method="post" action="/admin/control/lever/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="lever" value="{{ name }}">
+{% for k, val in fields|items %}<input type="hidden" name="{{ k }}" value="{{ val }}">
+{% endfor %}
+<button type="submit" name="go" value="{{ go }}">{{ label }}</button>
+</form>
+{% endmacro %}
+{% block main %}
+<h1>{{ t("admin-control-room") }}</h1>
+{% if notice %}<p role="status"><strong>{{ notice }}</strong></p>{% endif %}
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+{% if break_glass %}<p role="note">{{ t("control-break-glass-session-confirm-each") }}</p>{% endif %}
+<p id="live-note"{% if live %} data-control-live="/admin/control/live" data-control-readings="/admin/control/readings.json"{% endif %}>{{ t("control-readings-as-of") }} <span data-r="at">{{ v.r.at }}</span>{{ t("control-reload-the-page-for-new-ones") }} <a href="/admin/control/readings.txt">{{ t("control-all-readings-as-plain-text") }}</a>.</p>
+
+<section aria-labelledby="h-site">
+<h2 id="h-site">{{ t("control-the-site") }}</h2>
+<dl class="readings">
+<dt>{{ t("control-mode") }}</dt>
+<dd><span data-r="mode">{{ v.r.mode }}</span>
+<form method="post" action="/admin/control/lever/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="lever" value="mode">
+<label for="mode">{{ t("control-change-to") }}</label>
+<select id="mode" name="mode">
+{% for m in modes %}<option value="{{ m }}"{% if m == mode %} selected{% endif %}>{{ m }}</option>
+{% endfor %}
+</select>
+<button type="submit" name="go" value="preview">{{ t("mail-preview") }}</button>
+</form>
+</dd>
+<dt>{{ t("control-turned-away-so-far") }}</dt>
+<dd data-r="turned">{{ v.r.turned }}</dd>
+<dt>{{ t("control-blocked") }}</dt>
+<dd>
+{% if blocks %}
+<ul>
+{% for b in blocks %}<li>{{ b }} {{ lever(csrf, "unblock", {"net": b}, "Unblock " ~ b, "apply") }}</li>
+{% endfor %}
+</ul>
+{% else %}<p>{{ t("control-nothing") }}</p>{% endif %}
+<form method="post" action="/admin/control/lever/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="lever" value="block">
+<label for="net">{{ t("control-block-an-address-or-network") }}</label>
+<input id="net" name="net" required placeholder="203.0.113.0/24" aria-describedby="net-help">
+<small id="net-help">{{ t("control-countries-need-a-geoip-database-not") }}</small>
+<button type="submit" name="go" value="preview">{{ t("mail-preview") }}</button>
+</form>
+</dd>
+<dt>{{ t("control-rate-limit") }}</dt>
+<dd><span data-r="rate">{{ v.r.rate }}</span>
+<form method="post" action="/admin/control/lever/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="lever" value="rate-limit">
+<label for="per-second">{{ t("control-requests-a-second-per-address") }}</label>
+<input id="per-second" name="per_second" type="number" min="0" inputmode="numeric" value="{{ rate or 20 }}">
+<button type="submit" name="go" value="preview">{{ t("mail-preview") }}</button>
+</form>
+{% if rate %}{{ lever(csrf, "rate-limit", {"per_second": 0}, "Remove the limit", "apply") }}{% endif %}
+</dd>
+<dt>{{ t("control-under-attack-check") }}</dt>
+<dd><span data-r="challenge">{{ v.r.challenge }}</span>
+{% if challenge %}{{ lever(csrf, "challenge", {"on": "off"}, "Turn the check off", "apply") }}{% else %}{{ lever(csrf, "challenge", {"on": "on"}, "Check every visitor") }}{% endif %}
+</dd>
+</dl>
+</section>
+
+<section aria-labelledby="h-comp">
+<h2 id="h-comp">{{ t("control-compartments") }}</h2>
+<p>{{ t("control-each-feature-that-can-fail-on-its") }}</p>
+<ul class="compartments">
+{% for c in items %}
+<li>
+<span class="light" data-l="{{ c.name }}" data-state="{{ c.state }}" aria-hidden="true"></span>
+<strong>{{ c.label }}</strong> <small>({{ c.name }}, priority {{ c.priority }})</small>:
+<span data-r="c.{{ c.name }}.state">{{ c.state }}</span>
+<span class="reason" data-r="c.{{ c.name }}.reason">{{ c.reason or "" }}</span>
+{% if c.state == "up" %}{{ lever(csrf, "switch-off", {"compartment": c.name}, "Switch " ~ c.name ~ " off") }}{% else %}{{ lever(csrf, "bring-back", {"compartment": c.name}, "Bring " ~ c.name ~ " back", "apply") }}{% endif %}
+</li>
+{% endfor %}
+</ul>
+<p>{{ t("control-automatic-recovery-hold") }} <span data-r="hold">{{ v.r.hold }}</span>.
+{% if hold %}{{ lever(csrf, "hold", {"on": "off"}, "Release the hold", "apply") }}{% else %}{{ lever(csrf, "hold", {"on": "on"}, "Hold automatic recovery", "apply") }}{% endif %}</p>
+</section>
+
+<section aria-labelledby="h-flags">
+<h2 id="h-flags">{{ t("control-feature-flags") }}</h2>
+<p>{{ t("control-feature-flags-help") }}</p>
+{% if flags %}<ul class="flags">
+{% for f in flags %}<li><strong>{{ f.name }}</strong>: {% if f.on %}{{ t("control-flag-is-on") }}{% else %}{{ t("control-flag-is-off") }}{% endif %}
+<form method="post" action="/admin/control/flag/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="name" value="{{ f.name }}">
+<input type="hidden" name="on" value="{% if f.on %}off{% else %}on{% endif %}">
+<button>{% if f.on %}{{ t("control-flag-turn-off") }}{% else %}{{ t("control-flag-turn-on") }}{% endif %}</button>
+</form></li>
+{% endfor %}</ul>
+{% else %}<p>{{ t("control-no-flags-yet") }}</p>{% endif %}
+<form method="post" action="/admin/control/flag/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="on" value="on">
+<label for="flag-name">{{ t("control-new-flag") }}</label>
+<input id="flag-name" name="name" required maxlength="64" pattern="[a-z0-9][a-z0-9_.\-]{0,63}" autocomplete="off">
+<button>{{ t("control-flag-turn-on") }}</button>
+</form>
+</section>
+
+<section aria-labelledby="h-gauges">
+<h2 id="h-gauges">{{ t("control-gauges") }}</h2>
+<dl class="readings">
+<dt id="g-db">{{ t("control-database") }}</dt>
+<dd><meter min="0" max="{{ db_max }}" value="{{ v.m.db }}" data-m="db" aria-labelledby="g-db"></meter>
+<span data-r="db.state">{{ v.r["db.state"] }}</span>; <span data-r="db.use">{{ v.r["db.use"] }}</span>
+<details><summary>{{ t("control-each-compartment-s-share-of-the-pool") }}</summary>
+<ul>
+{% for c in items %}<li>{{ c.name }}: <span data-r="share.{{ c.name }}">{{ v.r["share." ~ c.name] }}</span></li>
+{% endfor %}
+</ul>
+</details>
+</dd>
+<dt id="g-mem">{{ t("control-memory") }}</dt>
+<dd>{% if v.m.mem is defined %}<meter min="0" max="{{ mem_total }}" value="{{ v.m.mem }}" data-m="mem" aria-labelledby="g-mem"></meter> {% endif %}<span data-r="mem">{{ v.r.mem }}</span></dd>
+<dt id="g-disk">{{ t("control-disk") }}</dt>
+<dd>{% if disk_total %}<meter min="0" max="{{ disk_total }}" value="{{ v.m.disk }}" data-m="disk" aria-labelledby="g-disk"></meter> {% endif %}<span data-r="disk">{{ v.r.disk }}</span></dd>
+{% if has_jobs %}
+<dt>{{ t("control-job-queue") }}</dt>
+<dd><span data-r="jobs">{{ v.r.jobs }}</span>
+{{ lever(csrf, "pause", {"what": "jobs"}, "Pause the job queues") }}
+{{ lever(csrf, "resume", {"what": "jobs"}, "Resume the job queues", "apply") }}</dd>
+{% endif %}
+<dt id="g-shed">{{ t("control-shedding") }}</dt>
+<dd><meter min="0" max="4" value="{{ v.m.shed }}" data-m="shed" aria-labelledby="g-shed"></meter>
+{{ t("control-level") }} <span data-r="shed">{{ v.r.shed }}</span> (<span data-r="queue">{{ v.r.queue }}</span>)
+<form method="post" action="/admin/control/lever/" class="lever">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="lever" value="shed">
+<label for="shed">{{ t("control-set-by-hand-0-lets-the-engine-decide") }}</label>
+<select id="shed" name="level">
+{% for n in range(5) %}<option value="{{ n }}"{% if n == shed_floor %} selected{% endif %}>{{ n }}</option>
+{% endfor %}
+</select>
+<button type="submit" name="go" value="preview">{{ t("mail-preview") }}</button>
+</form>
+</dd>
+{% if publishing is not none %}
+<dt>{{ t("admin-publishing") }}</dt>
+<dd><span data-r="publishing">{{ v.r.publishing }}</span>
+{% if publishing %}{{ lever(csrf, "resume", {"what": "publishing"}, "Resume publishing", "apply") }}{% else %}{{ lever(csrf, "pause", {"what": "publishing"}, "Pause publishing") }}{% endif %}</dd>
+{% endif %}
+{% if has_editing %}
+<dt>{{ t("control-editing") }}</dt>
+<dd>{{ lever(csrf, "pause", {"what": "editing"}, "Pause editing") }} {{ lever(csrf, "resume", {"what": "editing"}, "Resume editing", "apply") }}</dd>
+{% endif %}
+</dl>
+</section>
+
+<section aria-labelledby="h-traffic">
+<h2 id="h-traffic">{{ t("control-traffic") }}</h2>
+<p>{{ t("control-the-last-five-minutes-one-point-a") }} <span data-r="lat.max">{{ v.r["lat.max"] }}</span>).</p>
+<div class="graphs">
+{% for g in [["rps", "Requests"], ["lat", "Latency"], ["eps", "Errors"]] %}
+<figure>
+<figcaption id="graph-{{ g[0] }}">{{ g[1] }}: <span data-r="g.{{ g[0] }}">{{ v.r["g." ~ g[0]] }}</span></figcaption>
+<svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-labelledby="graph-{{ g[0] }}"><polyline data-g="{{ g[0] }}" points="{{ v.g[g[0]] }}"></polyline></svg>
+</figure>
+{% endfor %}
+</div>
+</section>
+
+<section aria-labelledby="h-more">
+<h2 id="h-more">{{ t("control-other-levers") }}</h2>
+<ul class="levers">
+<li>{{ lever(csrf, "revoke-all", {}, "Revoke every session and token") }}{% if two_person %} <small>{{ t("control-needs-a-second-operator") }}</small>{% endif %}</li>
+<li>{{ lever(csrf, "rotate-secrets", {}, "Rotate the engine's secrets") }}</li>
+<li>{% if purge_ok %}{{ lever(csrf, "purge-cdn", {}, "Purge the CDN") }}{% else %}Purge the CDN: {{ purge_why }}{% endif %}</li>
+<li>Roll back to the previous release: {{ rollback_why }}</li>
+</ul>
+</section>
+
+{% if approvals %}
+<section aria-labelledby="h-approvals">
+<h2 id="h-approvals">{{ t("control-waiting-for-a-second-operator") }}</h2>
+<ul>
+{% for a in approvals %}
+<li>{{ a.what }}, asked by {{ a.asked_by }}
+<form method="post" action="/admin/control/approve/" class="lever"{% if not break_glass %} data-passkey="confirm" data-passkey-options="/admin/control/passkey/" data-passkey-field="confirm"{% endif %}>
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="id" value="{{ a.id }}">
+{% if break_glass %}
+<label for="approve-{{ a.id }}">{{ t("control-confirmation-code") }}</label>
+<input id="approve-{{ a.id }}" name="confirm" type="password" inputmode="numeric" autocomplete="off" required>
+{% else %}
+<input type="hidden" name="confirm" value="">
+<span data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</span>
+{% endif %}
+<button type="submit">{% if break_glass %}{{ t("control-approve") }}{% else %}{{ t("control-approve-with-your-passkey") }}{% endif %}</button>
+</form>
+</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+{% if break_glass_used %}<p>Break-glass sign-ins since the start: {{ break_glass_used }}.</p>{% endif %}
+{% endblock %}

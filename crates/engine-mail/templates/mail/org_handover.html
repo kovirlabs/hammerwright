@@ -1,0 +1,9 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-handover-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-handover-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-handover-text", owner=owner, organisation=organisation, days=valid_days) }}</p>
+<p><a href="{{ link }}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">{{ t("mail-handover-button") }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-copy-link", link=link) }}</p>
+{% endblock %}

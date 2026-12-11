@@ -1,0 +1,10 @@
+{% block subject %}{{ t("mail-invite-subject", inviter=inviter, organisation=organisation) }}{% endblock %}
+{% block body %}
+{{ t("mail-hello") }}
+
+{{ t("mail-invite-text", inviter=inviter, organisation=organisation, site=site_name, role=role) }} {{ t("mail-link-once-days", days=valid_days) }}:
+
+{{ link }}
+
+{{ t("mail-ignore") }}
+{% endblock %}

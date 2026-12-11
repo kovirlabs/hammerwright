@@ -104,6 +104,19 @@ impl PublishTarget for S3Target {
             && std::fs::read(self.mirror.root().join(rel)).is_ok_and(|old| old == body)
     }
 
+    /// From the local mirror of what was uploaded: a social card's hash is
+    /// in its first bytes, so an unchanged card is neither drawn nor
+    /// uploaded again.
+    fn read_head(&self, rel: &Path, n: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        check_rel(rel).ok()?;
+        let mut f = std::fs::File::open(self.mirror.root().join(rel)).ok()?;
+        let mut buf = vec![0u8; n];
+        let got = f.read(&mut buf).ok()?;
+        buf.truncate(got);
+        Some(buf)
+    }
+
     fn render_on_miss(&self) -> bool {
         false
     }

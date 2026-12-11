@@ -15,6 +15,10 @@
 //! db_sleep_command = ["/usr/local/lib/hammerwright/hammerwright-db-hook", "sleep", "systemd:hammerwright-pg@{site}.service"]
 //! live_keeps_awake = false          # open live-region streams count as use
 //!
+//! [auth]
+//! passwords = "allow"               # or "forbid": no site on this host
+//!                                   # may turn passwords + TOTP on (D012)
+//!
 //! [sites.blog]                      # by ENGINE_SITE_ID
 //! engine_idle_exit_seconds = 300
 //! db_sleep_seconds = 600
@@ -56,6 +60,8 @@ struct HostFile {
     #[serde(default)]
     defaults: Level,
     #[serde(default)]
+    auth: HostAuth,
+    #[serde(default)]
     sites: std::collections::BTreeMap<String, Level>,
 }
 
@@ -68,6 +74,39 @@ struct Level {
     db_sleep_command: Option<Vec<String>>,
     db_wake_timeout_seconds: Option<u64>,
     live_keeps_awake: Option<bool>,
+}
+
+/// `[auth]`: sign-in limits every site on the host keeps (D012).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostAuth {
+    #[serde(default)]
+    passwords: HostPasswords,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HostPasswords {
+    /// Each site decides (off by default, D012).
+    #[default]
+    Allow,
+    /// No site may turn passwords + TOTP on: a site is never looser than
+    /// its host.
+    Forbid,
+}
+
+/// Whether the hosting admin forbids passwords (and TOTP) for every site
+/// (`[auth] passwords = "forbid"` in the host file).
+pub fn passwords_forbidden() -> Result<bool> {
+    let Some((path, text)) = host_file()? else {
+        return Ok(false);
+    };
+    passwords_forbidden_from(&text).with_context(|| format!("in {}", path.display()))
+}
+
+fn passwords_forbidden_from(text: &str) -> Result<bool> {
+    let f: HostFile = toml::from_str(text)?;
+    Ok(f.auth.passwords == HostPasswords::Forbid)
 }
 
 /// A sleeping database, as the hosting admin set it for this site.
@@ -222,6 +261,15 @@ pub async fn idle(quiet: Duration, busy: Option<Arc<dyn Fn() -> bool + Send + Sy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_can_forbid_passwords() {
+        assert!(!passwords_forbidden_from("").unwrap());
+        assert!(!passwords_forbidden_from("[auth]\npasswords = \"allow\"\n").unwrap());
+        assert!(passwords_forbidden_from("[auth]\npasswords = \"forbid\"\n").unwrap());
+        assert!(passwords_forbidden_from("[auth]\npasswords = \"maybe\"\n").is_err());
+        assert!(passwords_forbidden_from("[auth]\ntotp = 1\n").is_err());
+    }
 
     #[test]
     fn site_level_wins_over_defaults() {

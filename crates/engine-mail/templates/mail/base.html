@@ -1,6 +1,6 @@
 {#- Built-in HTML layout for engine mail. Override with templates/mail/base.html. -#}
 <!doctype html>
-<html lang="en">
+<html lang="{{ page_lang() }}" dir="{{ page_dir() }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,6 +11,6 @@
 <p style="margin-top:0;font-weight:600">{{ site_name }}</p>
 {% block content %}{% endblock %}
 </main>
-<p style="max-width:560px;margin:16px auto 0;font-size:13px;color:#57534e">{% block footer %}Sent by {{ site_name }}{% if site_url %} · <a href="{{ site_url }}" style="color:#57534e">{{ site_url }}</a>{% endif %}{% endblock %}</p>
+<p style="max-width:560px;margin:16px auto 0;font-size:13px;color:#57534e">{% block footer %}{{ t("mail-sent-by", site=site_name) }}{% if site_url %} · <a href="{{ site_url }}" style="color:#57534e">{{ site_url }}</a>{% endif %}{% endblock %}</p>
 </body>
 </html>

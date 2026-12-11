@@ -1,0 +1,34 @@
+{#- What a page tells search engines and link previews (DECISIONS.md,
+    "Contrib set and SEO"): the canonical address, Open Graph and Twitter
+    cards (the image is the page's social card when [seo] cards is on),
+    hreflang alternates (a multilingual site's pages), the site's
+    feeds and structured data (JSON-LD). Included by the built-in layout; a
+    site's own layout can {% include "seo.html" %} in its <head>. -#}
+{% set seo_url = canonical_url(page) if site.base_url else none %}
+{% if seo_url %}
+<link rel="canonical" href="{{ seo_url }}">
+{% endif %}
+{% set seo_description = page.description or site.description %}
+<meta property="og:site_name" content="{{ site.name }}">
+<meta property="og:title" content="{{ page.title or site.name }}">
+<meta property="og:type" content="{{ 'article' if page.type and page.slug else 'website' }}">
+{% if seo_url %}<meta property="og:url" content="{{ seo_url }}">
+{% endif %}
+{% if seo_description %}<meta property="og:description" content="{{ seo_description }}">
+{% endif %}
+{% set seo_image = social_card(page) %}
+{% if seo_image %}
+<meta property="og:image" content="{{ seo_image }}">
+<meta name="twitter:card" content="summary_large_image">
+{% else %}
+<meta name="twitter:card" content="summary">
+{% endif %}
+{% if seo_twitter() %}<meta name="twitter:site" content="{{ seo_twitter() }}">
+{% endif %}
+{% for alt in alternates(page) %}
+<link rel="alternate" hreflang="{{ alt.lang }}" href="{{ alt.url }}">
+{% endfor %}
+{% for f in feeds() %}
+<link rel="alternate" type="{{ f.mime }}" title="{{ f.title }}" href="{{ f.url }}">
+{% endfor %}
+{{ jsonld(page) }}

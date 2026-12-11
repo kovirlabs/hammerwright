@@ -1,0 +1,49 @@
+{% extends "engine/base.html" %}
+{% block head %}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
+{% block main %}
+<h1>{{ t("passkeys") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+{% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
+<p>{{ t("passkeys-intro") }}</p>
+{% if missing %}<p role="alert"><strong>{{ t("passkeys-required", required=required, missing=missing) }}</strong></p>{% endif %}
+{% if backup_due %}<p role="alert"><strong>{{ t("backup-required") }}</strong> <a href="/account/backup/">{{ t("backup-title") }}</a></p>{% endif %}
+{% if passkeys %}
+<ul>
+{% for k in passkeys %}
+<li>
+<strong>{{ k.name }}</strong>
+({{ t("passkey-synced") if k.synced else t("passkey-device") }};
+{{ t("passkey-added-on", date=k.created_at[:10]) }}{% if k.last_used_at %}; {{ t("passkey-last-used", date=k.last_used_at[:10]) }}{% endif %})
+<form method="post" action="/account/passkeys/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="remove">
+<input type="hidden" name="id" value="{{ k.id }}">
+<button type="submit">{{ t("remove-passkey", name=k.name) }}</button>
+</form>
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("no-passkeys") }}</p>
+{% endif %}
+<h2>{{ t("add-passkey") }}</h2>
+<form method="post" action="/account/passkeys/" data-passkey="register">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="add">
+<input type="hidden" name="credential" value="">
+<p>
+<label for="name">{{ t("passkey-name") }}</label>
+<input id="name" name="name" maxlength="60" autocomplete="off">
+</p>
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p><button type="submit">{{ t("add-passkey") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+<h2>{{ t("recovery-codes") }}</h2>
+<p>{{ t("recovery-codes-left", count=codes_left) }}</p>
+<form method="post" action="/account/passkeys/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="codes">
+<p><button type="submit">{{ t("new-recovery-codes") }}</button></p>
+</form>
+{% endblock %}

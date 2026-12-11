@@ -172,22 +172,144 @@ impl Grants {
     }
 }
 
+/// Rights an object grant gives on one item (or, summed up, on some
+/// items of a type): a small set of [`Action`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ObjectActions(u8);
+
+impl ObjectActions {
+    pub const NONE: ObjectActions = ObjectActions(0);
+
+    fn bit(a: Action) -> u8 {
+        match a {
+            Action::View => 1,
+            Action::Edit => 2,
+            Action::Publish => 4,
+            Action::Delete => 8,
+            // Creating is a right on the type, never on one item.
+            Action::Create => 0,
+        }
+    }
+
+    /// From the four flags of a grant row; any right implies `view`.
+    pub fn from_flags(view: bool, edit: bool, publish: bool, delete: bool) -> ObjectActions {
+        let mut b = 0;
+        for (on, a) in [
+            (view, Action::View),
+            (edit, Action::Edit),
+            (publish, Action::Publish),
+            (delete, Action::Delete),
+        ] {
+            if on {
+                b |= Self::bit(a);
+            }
+        }
+        if b != 0 {
+            b |= 1;
+        }
+        ObjectActions(b)
+    }
+
+    pub fn has(self, a: Action) -> bool {
+        let b = Self::bit(a);
+        b != 0 && self.0 & b == b
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn union(self, other: ObjectActions) -> ObjectActions {
+        ObjectActions(self.0 | other.0)
+    }
+
+    /// The actions' names (`view`, `edit`...).
+    pub fn names(self) -> Vec<&'static str> {
+        [Action::View, Action::Edit, Action::Publish, Action::Delete]
+            .into_iter()
+            .filter(|a| self.has(*a))
+            .map(Action::as_str)
+            .collect()
+    }
+}
+
+/// How much of the back end a role administers (R14). Privileged roles
+/// never edit content: their accounts are separate from content accounts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Privilege {
+    /// Content roles (editor, contributor, member, made in the admin).
+    #[default]
+    None,
+    /// Components, templates, themes.
+    Developer,
+    /// Site settings, components, accounts below administrator.
+    Admin,
+    /// Also security policy, the control room, privileged roles.
+    SuperAdmin,
+}
+
+impl Privilege {
+    pub fn parse(s: Option<&str>) -> Privilege {
+        match s {
+            Some("super_admin") => Privilege::SuperAdmin,
+            Some("admin") => Privilege::Admin,
+            Some("developer") => Privilege::Developer,
+            _ => Privilege::None,
+        }
+    }
+
+    pub fn is_privileged(self) -> bool {
+        self != Privilege::None
+    }
+
+    /// Administers settings and accounts (`engine_roles.is_admin`).
+    pub fn is_admin(self) -> bool {
+        self >= Privilege::Admin
+    }
+}
+
 /// The effective rights of one user.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Access {
+    /// Administers settings and accounts (super-admin, admin; every
+    /// account without `roles`).
     admin: bool,
+    /// The highest privileged role held.
+    privilege: Privilege,
+    /// Every content action on every type: only without `roles`, where
+    /// one account does everything.
+    all_content: bool,
+    /// The account held the old all-powerful `admin` role before the
+    /// role set (R14) and must choose its role on its next admin visit.
+    pub role_choice_due: bool,
+    /// The roles it may choose from when `role_choice_due`: the roles it
+    /// held (D039), or the R14 choices for the old `admin`.
+    pub role_choices: Vec<String>,
     grants: Grants,
     /// Names of the roles this came from (for display).
     pub roles: Vec<String>,
+    /// The account (object grants name accounts as well as roles).
+    pub user_id: Option<i64>,
+    /// For each type, what object grants give this user on *some* of its
+    /// items (`roles` feature; see `engine_auth::objects`): which types
+    /// the admin shows them, and whether a list must be filtered.
+    pub objects: BTreeMap<String, ObjectActions>,
 }
 
 impl Access {
-    /// Everything (administrators; every account without `roles`).
+    /// Everything, content included (every account without `roles`).
     pub fn full() -> Self {
         Access {
             admin: true,
+            privilege: Privilege::SuperAdmin,
+            all_content: true,
             grants: Grants::default(),
             roles: vec!["admin".into()],
+            user_id: None,
+            objects: BTreeMap::new(),
+            role_choice_due: false,
+            role_choices: Vec::new(),
         }
     }
 
@@ -196,15 +318,20 @@ impl Access {
         Access::default()
     }
 
-    /// Combine roles: `(name, is_admin, grants)`.
-    pub fn from_roles<'a>(roles: impl IntoIterator<Item = (&'a str, bool, &'a Grants)>) -> Self {
+    /// Combine roles: `(name, privilege, grants)`. A privileged role takes
+    /// every content right away: privileged accounts administer the back
+    /// end and never edit content (R14).
+    pub fn from_roles<'a>(
+        roles: impl IntoIterator<Item = (&'a str, Privilege, &'a Grants)>,
+    ) -> Self {
         let mut acc = Access::none();
         let mut types: BTreeMap<String, TypeGrant> = BTreeMap::new();
         let mut wildcards: Vec<&Grants> = Vec::new();
         let mut all: Vec<&Grants> = Vec::new();
-        for (name, is_admin, g) in roles {
+        for (name, privilege, g) in roles {
             acc.roles.push(name.to_string());
-            acc.admin |= is_admin;
+            acc.admin |= privilege.is_admin();
+            acc.privilege = acc.privilege.max(privilege);
             acc.grants.taxonomy |= g.taxonomy;
             acc.grants.users |= g.users;
             acc.grants.forms |= g.forms;
@@ -244,11 +371,96 @@ impl Access {
             types.insert("*".into(), s);
         }
         acc.grants.types = types;
+        if acc.privilege.is_privileged() {
+            acc.grants = Grants {
+                users: acc.grants.users,
+                forms: acc.grants.forms,
+                ..Grants::default()
+            };
+        }
         acc
     }
 
+    /// Administers settings and accounts: super-admin or admin.
     pub fn is_admin(&self) -> bool {
         self.admin
+    }
+
+    pub fn privilege(&self) -> Privilege {
+        self.privilege
+    }
+
+    /// Super-admin, admin or developer: passkeys only, and role changes
+    /// need a second person or a second credential.
+    pub fn is_privileged(&self) -> bool {
+        self.privilege.is_privileged()
+    }
+
+    /// Security policy, the control room, granting privileged roles.
+    pub fn is_super_admin(&self) -> bool {
+        self.privilege == Privilege::SuperAdmin
+    }
+
+    /// Build work that can be handed to a third party (D039):
+    /// components, themes, styles, content models, form definitions and
+    /// embeds. Developer, admin and super-admin. Never the site's
+    /// operations or personal data: jobs, webhooks, redirects, form
+    /// submissions, settings, users, security and audit stay with
+    /// [`Access::can_operate`].
+    pub fn can_develop(&self) -> bool {
+        self.privilege.is_privileged()
+    }
+
+    /// Keep the site in trust (D039): the job queue, webhooks, redirects,
+    /// site settings. Admin and super-admin (and every account without
+    /// `roles`); never a developer.
+    pub fn can_operate(&self) -> bool {
+        self.admin
+    }
+
+    /// Every item of every type, no per-item filter.
+    pub fn sees_all_content(&self) -> bool {
+        self.all_content
+    }
+
+    /// Whether `a` is allowed on some item of the type: by a role, or by
+    /// an object grant on at least one item.
+    pub fn can_some(&self, type_name: &str, a: Action) -> bool {
+        self.can(type_name, a)
+            || self
+                .objects
+                .get(type_name)
+                .is_some_and(|o| o.has(a) && o.has(Action::View))
+    }
+
+    /// Whether `a` is allowed on one item that the user's object grants
+    /// give `item` on.
+    pub fn can_item(&self, type_name: &str, a: Action, item: ObjectActions) -> bool {
+        self.can(type_name, a) || (item.has(a) && item.has(Action::View))
+    }
+
+    /// Whether a list of the type must be limited to the items object
+    /// grants open (the roles do not let the user see the whole type).
+    pub fn needs_item_filter(&self, type_name: &str) -> bool {
+        !self.can(type_name, Action::View)
+    }
+
+    /// These rights for one item: the type's rights plus what the user's
+    /// object grants give on it (`item`). With a grant to edit, every
+    /// field the type's rights do not restrict is writable.
+    pub fn for_item(&self, type_name: &str, item: ObjectActions) -> Access {
+        if self.all_content || item.is_empty() {
+            return self.clone();
+        }
+        let mut acc = self.clone();
+        let mut g = self.grants.for_type(type_name).cloned().unwrap_or_default();
+        for a in [Action::View, Action::Edit, Action::Publish, Action::Delete] {
+            if item.has(a) {
+                g.set(a, true);
+            }
+        }
+        acc.grants.types.insert(type_name.to_string(), g);
+        acc
     }
 
     fn grant(&self, type_name: &str) -> Option<&TypeGrant> {
@@ -258,13 +470,13 @@ impl Access {
     /// Whether the user may do `a` on items of `type_name`. Every action
     /// needs `view`.
     pub fn can(&self, type_name: &str, a: Action) -> bool {
-        self.admin || self.grant(type_name).is_some_and(|g| g.view && g.allows(a))
+        self.all_content || self.grant(type_name).is_some_and(|g| g.view && g.allows(a))
     }
 
     /// Access to a field when doing `a` (`Create` or `Edit`; anything else
     /// is read-only at most).
     pub fn field(&self, type_name: &str, field: &str, a: Action) -> FieldAccess {
-        if self.admin {
+        if self.all_content {
             return FieldAccess::Write;
         }
         let Some(g) = self.grant(type_name).filter(|g| g.view) else {
@@ -280,22 +492,29 @@ impl Access {
     }
 
     pub fn can_manage_taxonomy(&self) -> bool {
-        self.admin || self.grants.taxonomy
+        self.all_content || self.grants.taxonomy
     }
 
     pub fn can_manage_users(&self) -> bool {
         self.admin || self.grants.users
     }
 
-    /// Manage forms and read submissions (which hold personal data).
+    /// Read and moderate submissions (which hold personal data). Never a
+    /// developer (D039).
     pub fn can_manage_forms(&self) -> bool {
         self.admin || self.grants.forms
+    }
+
+    /// Build and change form definitions: whoever reads submissions, and
+    /// developers (D039), who never see the submissions themselves.
+    pub fn can_edit_forms(&self) -> bool {
+        self.can_manage_forms() || self.can_develop()
     }
 
     /// Use the media library: upload, describe and delete files. Anyone who
     /// may create or edit some content type (pages need pictures).
     pub fn can_manage_media(&self) -> bool {
-        self.admin
+        self.all_content
             || self
                 .grants
                 .types
@@ -306,10 +525,12 @@ impl Access {
     /// Whether the admin has anything to show this user.
     pub fn can_use_admin(&self) -> bool {
         self.admin
+            || self.privilege.is_privileged()
             || self.grants.taxonomy
             || self.grants.users
             || self.grants.forms
             || self.grants.types.values().any(|g| g.view)
+            || self.objects.values().any(|o| o.has(Action::View))
     }
 }
 
@@ -340,7 +561,7 @@ mod tests {
             r#"{"types": {"article": {"view": true, "edit": true,
                  "fields": {"author": "read", "notes": "none"}}}}"#,
         );
-        let a = Access::from_roles([("contributor", false, &restricted)]);
+        let a = Access::from_roles([("contributor", Privilege::None, &restricted)]);
         assert!(a.can("article", Action::Edit));
         assert!(!a.can("article", Action::Publish));
         assert!(!a.can("author", Action::View));
@@ -360,8 +581,8 @@ mod tests {
         );
         // Union: the editor role leaves `author` writable.
         let both = Access::from_roles([
-            ("contributor", false, &restricted),
-            ("editor", false, &editor),
+            ("contributor", Privilege::None, &restricted),
+            ("editor", Privilege::None, &editor),
         ]);
         assert_eq!(
             both.field("article", "author", Action::Edit),
@@ -377,7 +598,7 @@ mod tests {
             r#"{"types": {"*": {"view": true, "edit": true},
                           "settings": {"view": true}}, "taxonomy": true}"#,
         );
-        let a = Access::from_roles([("r", false, &g)]);
+        let a = Access::from_roles([("r", Privilege::None, &g)]);
         assert!(a.can("article", Action::Edit));
         assert!(!a.can("settings", Action::Edit));
         assert_eq!(
@@ -386,5 +607,33 @@ mod tests {
         );
         assert!(a.can_manage_taxonomy() && !a.can_manage_users());
         assert!(serde_json::from_str::<Grants>(r#"{"typo": 1}"#).is_err());
+    }
+
+    #[test]
+    fn privileged_roles_never_edit_content() {
+        let editor = grants(r#"{"types": {"*": {"view": true, "edit": true}}, "taxonomy": true}"#);
+        let none = Grants::default();
+        let admin = Access::from_roles([
+            ("admin", Privilege::Admin, &none),
+            ("editor", Privilege::None, &editor),
+        ]);
+        assert!(admin.is_admin() && admin.is_privileged() && !admin.is_super_admin());
+        assert!(admin.can_use_admin() && admin.can_manage_users());
+        assert!(!admin.can("article", Action::View));
+        assert!(!admin.can_manage_taxonomy() && !admin.can_manage_media());
+        assert!(!admin.sees_all_content());
+        let dev = Access::from_roles([("developer", Privilege::Developer, &none)]);
+        assert!(dev.can_use_admin() && dev.can_develop() && !dev.is_admin());
+        assert!(!dev.can_manage_users() && !dev.can("article", Action::View));
+        // D039: a developer builds (models, form definitions) but never
+        // operates the site or reads personal data.
+        assert!(dev.can_edit_forms() && !dev.can_manage_forms());
+        assert!(!dev.can_operate() && !dev.is_super_admin());
+        assert!(admin.can_operate() && admin.can_develop() && admin.can_edit_forms());
+        assert!(admin.can_manage_forms());
+        let sup = Access::from_roles([("super_admin", Privilege::SuperAdmin, &none)]);
+        assert!(sup.is_super_admin() && sup.is_admin());
+        // Without `roles`, the one kind of account does everything.
+        assert!(Access::full().can("article", Action::Publish) && Access::full().is_super_admin());
     }
 }

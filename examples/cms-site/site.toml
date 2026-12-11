@@ -55,6 +55,17 @@ path = "/articles/{slug}/"
 type = "article"
 template = "article.html"
 
+# The articles' Atom feed: a published file, rewritten whenever an article
+# it lists changes (it records the same cache tags as the list).
+[[routes]]
+path = "/articles/feed.xml"
+title = "CMS Site: articles"
+
+[routes.feed]
+type = "article"
+summary = "summary"
+content = "body"
+
 [[routes]]
 path = "/authors/{slug}/"
 type = "author"
@@ -109,6 +120,13 @@ language = "english"
 session_hours = 12
 idle_minutes = 120
 require_totp_for_admins = false
+
+# Link previews: a social card (a PNG drawn at publish from
+# templates/cards/default.toml, or the built-in one) for every page.
+[seo]
+cards = true
+card_background = "#12302d"
+card_accent = "#5eead4"
 
 [ui]
 css = "tagbrush"

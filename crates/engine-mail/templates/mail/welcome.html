@@ -1,14 +1,14 @@
 {% extends "mail/base.html" %}
 {% block content %}
-<h1 style="font-size:20px">Welcome</h1>
-<p>Hello{% if to_name %} {{ to_name }}{% endif %},</p>
+<h1 style="font-size:20px">{{ t("mail-welcome-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
 {% if verify_link %}
-<p>please confirm this email address to finish creating your account at {{ site_name }}. The link works once and expires in {{ valid_hours }} hours.</p>
-<p><a href="{{ verify_link }}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">Confirm my address</a></p>
-<p style="font-size:13px;color:#57534e">Or copy this address into your browser: {{ verify_link }}</p>
-<p>If you did not create it, ignore this message.</p>
+<p>{{ t("mail-welcome-confirm", site=site_name) }} {{ t("mail-link-once-hours", hours=valid_hours) }}.</p>
+<p><a href="{{ verify_link }}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#ffffff;border-radius:6px;text-decoration:none">{{ t("mail-verify-button") }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-copy-link", link=verify_link) }}</p>
+<p>{{ t("mail-welcome-ignore") }}</p>
 {% else %}
-<p>your account at {{ site_name }} is ready. <a href="{{ site_url }}/account/login/">Sign in</a> with this email address.</p>
-<p>If you did not create it, reply to this message and we will remove it.</p>
+<p>{{ t("mail-welcome-ready-html", site=site_name) }} <a href="{{ site_url }}/account/login/">{{ t("sign-in") }}</a> {{ t("mail-welcome-with-address") }}</p>
+<p>{{ t("mail-welcome-reply-remove") }}</p>
 {% endif %}
 {% endblock %}

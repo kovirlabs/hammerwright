@@ -1,0 +1,53 @@
+# The Hammerwright release set: each component with its version, licence and
+# release stage. Kept in step with Cargo.toml, editor/package.json and the
+# crates' manifests by scripts/check-manifest.py (the `manifest` job in
+# .github/workflows/ci.yml). Change a version or licence there and here
+# together.
+#
+# Versions are semver (Cargo and npm need it); release tags use the short
+# pre-release form: 0.0.9-alpha is tagged v0.0.9a (scripts/release.sh).
+# Stages: planned (not built yet), alpha, beta, rc, stable.
+
+[release]
+version = "0.0.9-alpha"
+tag = "v0.0.9a"
+stage = "alpha"
+
+# The engine: every crate under crates/ and the `engine` binary.
+[components.engine]
+path = "crates"
+version = "0.0.9-alpha"
+license = "AGPL-3.0-or-later"
+exception = "LICENSE-EXCEPTION.md"
+stage = "alpha"
+
+# The edge binary (TLS, static serving, rate limits, the control-room levers;
+# it later replaces Caddy as the front door). Not built yet.
+[components.edge]
+version = "0.0.9-alpha"
+license = "AGPL-3.0-or-later"
+exception = "LICENSE-EXCEPTION.md"
+stage = "planned"
+
+# The deployment stack (OpenTofu and Ansible templates), in its own
+# repository. Permissive, so the infrastructure files can be copied freely.
+[components.ingotyard]
+repository = "https://github.com/kovirlabs/ingotyard"
+version = "0.0.9-alpha"
+license = "MIT OR Apache-2.0"
+stage = "alpha"
+
+# The visual editor's sources (an npm package, built into
+# crates/engine-admin/editor-dist/).
+[components.editor]
+path = "editor"
+version = "0.0.9-alpha"
+license = "MIT OR Apache-2.0"
+stage = "alpha"
+
+# The bundled themes (site material, LICENSE-EXCEPTION.md (c)).
+[components.themes]
+path = "themes"
+version = "0.0.9-alpha"
+license = "MIT OR Apache-2.0"
+stage = "alpha"

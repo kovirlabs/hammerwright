@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# The fault-injection suite's hooks (engine-core's; debug builds only).
+fault-injection = ["engine-core/fault-injection"]
+
 [dependencies]
 engine-core.workspace = true
 engine-db.workspace = true

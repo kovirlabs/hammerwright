@@ -1,0 +1,11 @@
+{% block subject %}{{ t("mail-alert-subject", severity=severity, subject=subject) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-alert-text", site=site_name, at=at) }}
+{{ subject }}
+
+{{ admin_link }}
+
+{{ t("mail-alert-why", site=site_name) }}
+{% endblock %}

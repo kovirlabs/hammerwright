@@ -1,0 +1,18 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>These {{ rows | length }} {{ ty.label | lower }} items will be deleted. Each keeps its history, and each deletion is in the audit log.</p>
+{% if refused %}<p role="status">{{ refused }} other selected item{% if refused != 1 %}s are{% else %} is{% endif %} not permitted (or no longer there) and will be left alone.</p>{% endif %}
+<form method="post" action="/admin/content/{{ ty.name }}/bulk/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="delete">
+<input type="hidden" name="confirm" value="yes">
+<input type="hidden" name="back" value="{{ back }}">
+<ul>
+{% for r in rows %}
+<li>{{ r.title }} <small>({{ r.status }})</small><input type="hidden" name="ids" value="{{ r.id }}"></li>
+{% endfor %}
+</ul>
+<p><button type="submit">Delete {{ rows | length }} items</button> <a href="{{ back }}">{{ t("admin-keep-them") }}</a></p>
+</form>
+{% endblock %}

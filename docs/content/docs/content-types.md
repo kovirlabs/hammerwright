@@ -70,12 +70,12 @@ timestamps, so those names are reserved.
 
 | Field type | Holds | Options |
 | --- | --- | --- |
-| `text` | plain text | `max_length` |
-| `markdown` | Markdown, shown as sanitised HTML | `max_length` |
-| `integer` | a whole number | `min`, `max` |
+| `text` | plain text | `min_length`, `max_length`, `pattern`, `one_of`, `unique` |
+| `markdown` | Markdown, shown as sanitised HTML | `min_length`, `max_length` |
+| `integer` | a whole number | `min`, `max`, `one_of`, `unique` |
 | `boolean` | true or false | |
 | `date` | a date, `2026-11-20` | |
-| `url` | an `http(s)://` or `mailto:` link, or a path starting with `/` | `max_length` |
+| `url` | an `http(s)://` or `mailto:` link, or a path starting with `/` | `max_length`, `pattern`, `unique` |
 | `select` | one of a list | `options` |
 | `relation` | another item | `to` (the type) |
 | `terms` | taxonomy terms | `vocabulary` |
@@ -83,8 +83,11 @@ timestamps, so those names are reserved.
 | `media` | a file of the [media library](/docs/media/), by number | |
 | `token` | a design choice: the name of one of the site's [design tokens](/docs/visual-editor/#design-tokens-not-values) | `token` (the group: `color`, `background`, `font`, `spacing`), `options` |
 
-Every field takes `required`, `label` and `help` too. Validation runs on every
-save and reports every bad field at once.
+Every field takes `required`, `label`, `help` and `sensitive` too, and
+`[[checks]]` compare fields with each other. Validation runs on every save
+(the admin, the API, the console, seeds, factories) and reports every bad
+field at once; see [Model lifecycle](/docs/model-lifecycle/#validation-rules)
+for the rules, the site crate's own validators and hooks.
 
 A type with `singleton = true` has exactly one item, for site settings or a
 menu; templates read it with `get_singleton("settings")`.

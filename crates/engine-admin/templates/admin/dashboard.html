@@ -1,23 +1,23 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Admin</h1>
-<p>Signed in as {{ user.name }} ({{ user.email }}){% if user.roles %}, roles: {{ user.roles | join(", ") }}{% endif %}.</p>
+<h1>{{ t("account-admin") }}</h1>
+<p>{% if user.roles %}{{ t("admin-signed-in-roles", name=user.name, email=user.email, roles=user.roles | join(", ")) }}{% else %}{{ t("admin-signed-in-as", name=user.name, email=user.email) }}{% endif %}</p>
 {% if types %}
 <table tabindex="0">
-<caption>Content</caption>
-<thead><tr><th scope="col">Type</th><th scope="col">Items</th><th scope="col">Drafts</th><th scope="col"><span>Actions</span></th></tr></thead>
+<caption>{{ t("admin-content") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-type") }}</th><th scope="col">{{ t("items") }}</th><th scope="col">{{ t("admin-drafts") }}</th><th scope="col"><span>{{ t("admin-actions") }}</span></th></tr></thead>
 <tbody>
-{% for t in types %}
+{% for ty in types %}
 <tr>
-<th scope="row"><a href="/admin/content/{{ t.name }}/">{{ t.label }}</a></th>
-<td>{{ t.count }}</td>
-<td>{{ t.drafts }}</td>
-<td>{% if t.can_create and not (t.singleton and t.count) %}<a href="/admin/content/{{ t.name }}/new/">New {{ t.label | lower }}</a>{% endif %}</td>
+<th scope="row"><a href="/admin/content/{{ ty.name }}/">{{ ty.label }}</a></th>
+<td>{{ ty.count }}</td>
+<td>{{ ty.drafts }}</td>
+<td>{% if ty.can_create and not (ty.singleton and ty.count) %}<a href="/admin/content/{{ ty.name }}/new/">{{ t("admin-new-item", type=ty.label | lower) }}</a>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 {% else %}
-<p>Your roles do not show any content types.</p>
+<p>{{ t("admin-your-roles-do-not-show-any-content") }}</p>
 {% endif %}
 {% endblock %}

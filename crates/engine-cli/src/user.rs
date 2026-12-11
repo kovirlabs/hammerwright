@@ -15,9 +15,9 @@ use crate::db::connect;
 
 #[derive(Subcommand)]
 pub enum UserCmd {
-    /// Create an account. Without --password-stdin it gets no usable
-    /// password and a single-use link to choose one is printed. The first
-    /// account becomes an administrator.
+    /// Create an account. Without --password-stdin it gets no password: a
+    /// single-use setup link (valid one hour) is printed, which registers a
+    /// passkey and signs in. The first account becomes an administrator.
     Create {
         #[command(flatten)]
         site: SiteArg,
@@ -25,8 +25,9 @@ pub enum UserCmd {
         email: String,
         #[arg(long, default_value = "")]
         name: String,
-        /// Role to give (repeatable; `roles` feature). Default for the first
-        /// account: admin.
+        /// Role to give (`roles` feature): one per account (D039), so a
+        /// second `--role` is refused. Default for the first account:
+        /// super_admin.
         #[arg(long = "role", value_name = "ROLE")]
         roles: Vec<String>,
         /// Read the password from the first line of standard input.
@@ -45,13 +46,22 @@ pub enum UserCmd {
         #[arg(long)]
         email: String,
     },
+    /// Print a single-use setup link (valid one hour) that registers a
+    /// passkey for an account and signs in (a new device, lost passkeys).
+    SetupLink {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(long)]
+        email: String,
+    },
     /// Change an account's roles or turn it on or off.
     Set {
         #[command(flatten)]
         site: SiteArg,
         #[arg(long)]
         email: String,
-        /// Replace the account's roles (repeatable; `roles` feature).
+        /// Replace the account's role (`roles` feature; one per account,
+        /// D039).
         #[arg(long = "role", value_name = "ROLE")]
         roles: Vec<String>,
         /// Remove every role.
@@ -68,6 +78,31 @@ pub enum UserCmd {
         #[arg(long)]
         email: String,
     },
+    /// Show, or turn on or off, password sign-in (off by default; never
+    /// for administrators). Turning it on prints the disclosure and needs
+    /// --accept-risk; every change is written to the audit log.
+    Passwords {
+        #[command(flatten)]
+        site: SiteArg,
+        /// `on` or `off`; leave out to show the setting.
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+        /// You have read the disclosure (needed to turn passwords on).
+        #[arg(long)]
+        accept_risk: bool,
+    },
+    /// Make the breached-password list `[auth] breached_passwords` reads
+    /// from a downloaded one (`SHA1HEX:COUNT` lines sorted by hash, the
+    /// Pwned Passwords downloader's output). Works offline; needs no site.
+    BreachedImport {
+        /// The downloaded list (`-`: standard input).
+        input: std::path::PathBuf,
+        /// The file to write (replaced at the end, never half-written).
+        output: std::path::PathBuf,
+        /// Leave out passwords seen fewer times than this (a smaller file).
+        #[arg(long, default_value_t = 0)]
+        min_count: u64,
+    },
 }
 
 pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
@@ -82,6 +117,21 @@ pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
                 cfg.site.base_url.clone()
             }
         });
+    // Notices and alerts raised by commands (`engine user passwords on`,
+    // break-glass) are queued as mail like the server's.
+    #[cfg(feature = "mail")]
+    {
+        let mc = engine_mail::MailConfig::from_site(cfg.mail.as_ref())?;
+        let m = engine_mail::Mailer::new(
+            engine_jobs::Jobs::new(db.clone()),
+            mc,
+            site,
+            &cfg.site.name,
+            &url,
+        )?;
+        return crate::jobs::alerts_auth(&cfg, &db, &url, Some(&m));
+    }
+    #[allow(unreachable_code)]
     Ok(Auth::new(
         db,
         AuthConfig::from_site(cfg.auth.as_ref())?,
@@ -91,17 +141,47 @@ pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
     ))
 }
 
+fn print_setup_link(link: &str) {
+    println!(
+        "Within one hour, open this link once and add a passkey (phone, computer, password \
+         manager or security key):\n  {link}\n(on a local server, replace the host with the \
+         address `engine serve` prints; passkeys need https or localhost)"
+    );
+}
+
 fn show(e: AuthError) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
 
 pub fn user_cmd(cmd: UserCmd) -> Result<()> {
+    if let UserCmd::BreachedImport {
+        input,
+        output,
+        min_count,
+    } = &cmd
+    {
+        let n = if input.as_os_str() == "-" {
+            engine_auth::breached::import(std::io::stdin().lock(), output, *min_count)?
+        } else {
+            let f = std::fs::File::open(input)
+                .with_context(|| format!("opening {}", input.display()))?;
+            engine_auth::breached::import(std::io::BufReader::new(f), output, *min_count)?
+        };
+        println!(
+            "Wrote {n} breached passwords to {}. Point [auth] breached_passwords at it.",
+            output.display()
+        );
+        return Ok(());
+    }
     let site = match &cmd {
         UserCmd::Create { site, .. }
         | UserCmd::List { site }
         | UserCmd::ResetLink { site, .. }
+        | UserCmd::SetupLink { site, .. }
         | UserCmd::Set { site, .. }
-        | UserCmd::TotpOff { site, .. } => site.site.clone(),
+        | UserCmd::TotpOff { site, .. }
+        | UserCmd::Passwords { site, .. } => site.site.clone(),
+        UserCmd::BreachedImport { .. } => unreachable!("handled above"),
     };
     let conn = connect(&site)?;
     conn.ensure_migrated()?;
@@ -117,7 +197,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
         } => {
             let first = rt.block_on(auth.user_count())? == 0;
             if roles.is_empty() && first && cfg!(feature = "roles") {
-                roles.push("admin".into());
+                roles.push("super_admin".into());
             }
             let password = if password_stdin {
                 let mut line = String::new();
@@ -150,11 +230,8 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 eprintln!("note: the account has no roles, so it cannot use the admin yet");
             }
             if password.is_none() {
-                let link = rt.block_on(auth.reset_link(u.id))?;
-                println!(
-                    "Choose its password within one hour, once, at:\n  {link}\n(on a local server, \
-                     replace the host with the address `engine serve` prints)"
-                );
+                let link = rt.block_on(auth.setup_link(u.id))?;
+                print_setup_link(&link);
             }
         }
         UserCmd::List { .. } => {
@@ -179,6 +256,12 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 .block_on(auth.user_by_email(&email))?
                 .with_context(|| format!("no account {email}"))?;
             println!("{}", rt.block_on(auth.reset_link(u.id))?);
+        }
+        UserCmd::SetupLink { email, .. } => {
+            let u = rt
+                .block_on(auth.user_by_email(&email))?
+                .with_context(|| format!("no account {email}"))?;
+            print_setup_link(&rt.block_on(auth.setup_link(u.id))?);
         }
         UserCmd::Set {
             email,
@@ -215,12 +298,33 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 }
             );
         }
+        UserCmd::BreachedImport { .. } => unreachable!("handled above"),
         UserCmd::TotpOff { email, .. } => {
             let u = rt
                 .block_on(auth.user_by_email(&email))?
                 .with_context(|| format!("no account {email}"))?;
             rt.block_on(auth.disable_totp(u.id))?;
             println!("Two-factor sign-in is off for {}.", u.email);
+        }
+        UserCmd::Passwords {
+            state, accept_risk, ..
+        } => {
+            let Some(state) = state else {
+                let p = rt.block_on(auth.password_policy())?;
+                println!("Passwords are {}.", if p.on { "on" } else { "off" });
+                return Ok(());
+            };
+            let on = state == "on";
+            if on && !accept_risk {
+                println!("{}", engine_auth::policy::DISCLOSURE);
+                bail!("to turn passwords on, read the above and run again with --accept-risk");
+            }
+            rt.block_on(auth.set_passwords(on, accept_risk, &engine_lifecycle::Actor::cli(None)))
+                .map_err(show)?;
+            println!(
+                "Passwords are now {state} (recorded in the audit log). Administrators never \
+                 sign in with a password."
+            );
         }
     }
     Ok(())

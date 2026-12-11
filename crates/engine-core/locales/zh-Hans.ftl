@@ -1,0 +1,348 @@
+### Hammerwright 的简体中文文本。
+### MACHINE-DRAFTED FIRST PASS: drafted by a machine and not yet reviewed
+### by a fluent speaker. Review it before relying on it (DECISIONS.md,
+### "Internationalisation"; docs: "Languages").
+### Covers the visitors' pages, account pages, mail, errors and the
+### admin's main screens. Lookup falls back zh-Hans → zh → English;
+### anything missing is listed by `engine doctor`. Chinese has no plural
+### forms: every select expression here has only its default variant
+### (and an exact [0] where a zero reads differently).
+
+-brand = Hammerwright
+
+## Site pages
+
+all = 全部
+breadcrumb = 面包屑导航
+browse = 浏览
+built-with = 构建工具：
+chart = 图表
+clear = 清除
+close = 关闭
+data = 数据
+filter = 筛选
+filter-by = 按{ $vocabulary }筛选
+form-back = 上一步
+form-choose = 请选择…
+form-required = （必填）
+form-step-done = （已完成）
+form-steps = 步骤
+gallery = 图库
+get-started = 开始
+home-latest = 最新内容
+label = 标签
+leave-empty = 请勿填写此项
+menu = 菜单
+nav-main = 主导航
+next = 下一页
+not-found-home = 返回首页
+not-found-text = 此地址没有页面。它可能已被移动，或者链接有误。
+not-found-title = 找不到页面
+nothing-to-show = 没有可显示的内容。
+nothing-yet = 这里还没有内容。
+on-this-page = 本页内容
+open = 打开
+open-as-page = （以页面打开）
+page-of = 第 { $page } 页，共 { $pages } 页
+pagination = 分页
+pagination-newer = ← 较新
+pagination-older = 较旧 →
+previous = 上一页
+previous-and-next = 上一篇和下一篇
+related = 相关内容
+search = 搜索
+search-more = 更多结果
+search-needs-js = 本站搜索需要 JavaScript。
+search-pages = 结果页
+search-previous = 上一页结果
+search-results =
+    { $count ->
+        [0] 没有找到“{ $query }”的结果
+       *[other] 找到 { $count } 条“{ $query }”的结果
+    }
+search-try-other = 请尝试其他或更少的关键词。
+skip-to-content = 跳到正文
+table-none = 无
+table-range = 第 { $first }–{ $last } 条，共 { $total } 条
+value = 值
+
+## Account pages
+
+account-admin = 管理后台
+account-profile = 个人资料
+ask-new-link = 重新获取链接
+back-to-sign-in = 返回登录
+change-password = 修改密码
+change-your-password = 修改您的密码
+check-email = 请查收邮件
+confirm-link-invalid = 此确认链接无效：已被使用或已过期。请登录以获取新链接。
+continue = 继续
+create-account = 创建账户
+create-account-button = 创建账户
+current-password = 当前密码
+email-address = 电子邮件地址
+forgot-password = 忘记密码？
+form-expired = 表单已过期
+form-expired-text = 此表单未被接受：缺少安全令牌、令牌已过期，或表单来自其他网站。请返回、刷新页面后重试。
+form-not-accepted = 此表单未被接受。
+have-account = 已有账户？
+link-not-valid = 链接无效
+login-invalid = 电子邮件地址或密码不正确。
+login-limited = 失败次数过多。请等待 15 分钟后重试，或重置密码。
+mail-reset-button = 设置新密码
+name = 姓名
+new-password = 新密码
+new-password-again = 再次输入新密码
+notice-logout = 您已退出登录。
+notice-name = 姓名已保存。
+notice-oidc-already = 该登录方式已与您的账户关联。
+notice-oidc-last = 未解除关联：您的账户没有密码，这是您唯一的登录方式。请先设置密码（在登录页使用“忘记密码？”）。
+notice-oidc-linked = 登录服务已与您的账户关联。
+notice-oidc-unlinked = 登录服务已解除关联。
+notice-password = 密码已修改。其他设备已退出登录。
+notice-preferences = 语言和时区已保存。
+notice-reset = 密码已修改。请使用新密码登录。
+notice-totp-off = 两步登录已关闭。
+notice-totp-on = 两步登录已开启。
+notice-verified = 电子邮件地址已确认。请登录以继续。
+or-sign-in-with = 或使用以下方式登录
+password = 密码
+password-help-words = 至少 12 个字符。几个互不相关的词就是不错的密码。
+password-length-help = 至少 12 个字符。
+profile-language = 语言
+profile-language-heading = 语言和时区
+profile-language-help = 这些页面和网站发给您的邮件所用的语言，以及显示时间所用的时区。
+profile-save-language = 保存语言和时区
+profile-site-default = 网站默认
+profile-this = 此项
+profile-time-zone = 时区
+profile-time-zone-help = 时区名称，例如 Asia/Shanghai 或 Europe/London；留空则使用网站的时区。
+profile-time-zone-unknown = 没有这个名称的时区。
+register-limited = 您所在网络最近创建的账户过多。请稍后再试。
+reset-link-invalid = 此重置密码链接无效、已被使用或已过期。
+reset-sent = 如果存在使用该地址的账户，设置新密码的链接已发出。链接可使用一次，有效期一小时。
+reset-your-password = 重置密码
+save-name = 保存姓名
+send-reset-link = 发送重置链接
+set-password = 设置密码
+sign-in = 登录
+sign-in-with = 使用 { $provider } 登录
+sign-out = 退出登录
+sso-heading = 登录服务
+sso-last = 您的账户没有密码：请至少保留一个已关联的登录服务，或在登录页通过“忘记密码？”设置密码。
+sso-link = 关联 { $provider }
+sso-linked = 已关联
+sso-no-longer-offered = 本网站已不再提供
+sso-not-linked = 未关联。
+sso-text = 使用您的其他账户登录，无需本站密码。
+sso-unlink = 解除关联 { $provider }
+this-password = 此密码
+totp-code = 应用中的验证码
+totp-code-app = 身份验证器应用中的验证码
+totp-heading = 两步登录
+totp-key = 密钥：
+totp-limited = 失败次数过多。请等待 15 分钟后重新登录。
+totp-off-text = 已关闭。要开启，请用身份验证器应用扫描此二维码（或手动添加基于时间的密钥），然后输入应用显示的验证码。
+totp-on-text = 已开启。登录时需要身份验证器应用中的验证码。
+totp-password-to-off = 输入密码以关闭
+totp-qr-caption = 包含两步登录密钥的二维码
+totp-the-code = 验证码
+totp-turn-off = 关闭两步登录
+totp-turn-on = 开启两步登录
+totp-unavailable = 已关闭。本网站尚未提供两步登录。
+totp-wrong = 验证码不正确。请使用应用中当前的验证码。
+your-name = 您的姓名
+your-profile = 您的个人资料
+
+## Errors
+
+no-such-page = 没有这个页面。
+not-found = 未找到
+server-error-text = 服务器未能完成此请求。请稍后再试。
+something-wrong = 出错了
+unavailable-retry =
+    { $unit ->
+        [moment] 请稍后再试。
+        [seconds] 请在大约 { $n } 秒后重试。
+       *[minutes] 请在大约 { $n } 分钟后重试。
+    }
+unavailable-text = { $what }暂时不可用。网站的其他部分正常运行。
+unavailable-title = 暂时不可用
+unavailable-what =
+    { $compartment ->
+        [health] 健康检查
+        [sign-in] 登录
+        [forms] 提交此表单
+        [payments] 商店
+        [search] 搜索
+        [realtime] 实时更新
+        [api] API
+        [editing] 编辑
+        [jobs] 后台任务
+        [mail] 发送邮件
+        [webhooks] Webhook
+        [sharing] 订阅源和分享卡片
+       *[other] 此页面
+    }
+
+## Mail
+
+mail-copy-link = 或者将此地址复制到浏览器中：{ $link }
+mail-decision-approved-text = { $who } 已批准并发布{ $kind } { $title }。
+mail-decision-back-text = { $who } 已将{ $kind } { $title } 退回修改。
+mail-decision-changes = 需要修改
+mail-decision-note = 备注：{ $note }
+mail-decision-published = 已发布
+mail-hello = 您好：
+mail-hello-name = { $name }，您好：
+mail-ignore = 如果这不是您的请求，请忽略此邮件。
+mail-link-once = 该链接可使用一次，{ $minutes } 分钟后过期。
+mail-link-once-hours = 该链接可使用一次，{ $hours } 小时后过期
+mail-notify-subject = 新的{ $form } #{ $id }
+mail-notify-text = { $site } 于 { $at } 收到一份新的{ $form }（#{ $id }）。
+mail-open-in-admin = 在管理后台打开
+mail-preview = 预览
+mail-receipt-keep = 请保留此邮件以备查。
+mail-receipt-reference = 编号：#{ $id }
+mail-receipt-subject = 我们已收到您的{ $form }（#{ $id }）
+mail-receipt-text = 谢谢。这是您于 { $at } 发送到 { $site } 的{ $form }的回执。
+mail-receipt-title = 回执 #{ $id }
+mail-receipt-what = 您提交的内容
+mail-received-at = 收到时间：{ $at }。
+mail-reset-ignore = 如果这不是您的请求，请忽略此邮件：您的密码不会改变。
+mail-reset-link-intro = 打开此链接设置新密码。链接可使用一次，{ $minutes } 分钟后过期：
+mail-reset-subject = 重置您在 { $site } 的密码
+mail-reset-text = 有人（希望是您本人）请求重置您在 { $site } 的账户密码。
+mail-review-in-admin = 在管理后台审阅
+mail-review-note = 对方的备注：{ $note }
+mail-review-subject = 请求审阅：{ $title }
+mail-review-text = { $who } 请您在发布前审阅{ $kind } { $title }。
+mail-review-title = 请求审阅
+mail-see-in-admin = 在管理后台查看
+mail-sent-by = 发件方：{ $site }
+mail-verify-button = 确认我的地址
+mail-verify-subject = 确认您在 { $site } 的电子邮件地址
+mail-verify-text = 请确认此电子邮件地址，以便登录 { $site }。
+mail-verify-title = 确认您的电子邮件地址
+mail-welcome-confirm = 请确认此电子邮件地址，以完成在 { $site } 创建账户。
+mail-welcome-ignore = 如果账户不是您创建的，请忽略此邮件。
+mail-welcome-ignore-remove = 如果账户不是您创建的，请忽略此邮件，或回复我们以将其删除。
+mail-welcome-ready = 您在 { $site } 的账户已准备就绪。请在 { $url } 使用此电子邮件地址登录。
+mail-welcome-ready-html = 您在 { $site } 的账户已准备就绪。
+mail-welcome-reply-remove = 如果账户不是您创建的，请回复此邮件，我们会将其删除。
+mail-welcome-subject = 欢迎来到 { $site }
+mail-welcome-title = 欢迎
+mail-welcome-with-address = 使用此电子邮件地址。
+
+## Admin (the screens used most; the rest falls back to English)
+
+admin-accounts = 账户
+admin-action = 操作
+admin-actions = 操作
+admin-add-a-block = 添加区块
+admin-add-block = 添加区块
+admin-admin = 管理后台
+admin-any = 任意
+admin-anyone = 任何人
+admin-api-tokens = API 令牌
+admin-app-models = 应用模型
+admin-apply-to-the-selected-items = 应用于所选项目
+admin-approve-and-publish = 批准并发布
+admin-audit-log = 变更日志
+admin-cancel = 取消
+admin-clear-the-filter = 清除筛选
+admin-conflict = 在您编辑期间，{ $who } 保存了此项目（{ $type }）。
+admin-conflict-same = 您的版本与当前版本的字段值相同。
+admin-conflict-same-status = 您的版本与当前版本的字段值相同，但状态不同。
+admin-conflict-versions = 您基于第 { $expected } 版编辑；当前是第 { $current } 版。没有内容被覆盖，您的修改仍保留在下方表单中。
+admin-content = 内容
+admin-control-room = 控制室
+admin-created-by = 创建者
+admin-current-version = 当前版本
+admin-delete = 删除
+admin-delete-history-kept = 其历史记录会保留。
+admin-delete-page-removed = 其页面 { $url } 将从网站移除。
+admin-delete-question = 删除{ $type } { $title }（第 { $version } 版，{ $status }）？
+admin-draft = 草稿
+admin-draft-not-on-site = 草稿：尚未在网站上。
+admin-draft-not-on-the-site = 草稿（尚未在网站上）
+admin-draft-send = 草稿：尚未在网站上。准备好后请提交审阅；有发布权限的人会查看。
+admin-drafts = 草稿
+admin-edit = 编辑
+admin-export-as-csv = 导出为 CSV
+admin-field = 字段
+admin-forms = 表单
+admin-history = 历史记录
+admin-import-from-csv = 从 CSV 导入
+admin-jobs = 任务
+admin-list-caption =
+    { $count ->
+       *[other] { $count } 个项目（{ $type }），第 { $page } 页，共 { $pages } 页
+    }
+admin-media = 媒体
+admin-move-down = 下移
+admin-move-up = 上移
+admin-new-item = 新建{ $type }
+admin-next-page = 下一页
+admin-no-blocks-yet = 还没有区块。
+admin-no-items = 没有项目。
+admin-no-items-match = 没有匹配的项目。
+admin-none = （无）
+admin-not-published = 未发布
+admin-not-saved-because = 未保存：{ $why }。
+admin-not-saved-fields = 未保存：请更正下方标出的字段。
+admin-notice-approved = 已批准并发布。
+admin-notice-created = 已创建。
+admin-notice-deleted = 已删除。
+admin-notice-restored = 已恢复。现在这是当前版本。
+admin-notice-saved = 已保存。已发布的页面稍后会重新生成。
+admin-notice-submitted = 已提交审阅。已通知审阅者。
+admin-notice-returned = 已退回修改。已通知作者。
+admin-notice-withdrawn = 已撤回审阅请求。
+admin-on-the-site = 网站上
+admin-orders = 订单
+admin-preview = 以网站布局预览
+admin-preview-draft = 以网站布局预览草稿
+admin-previous-page = 上一页
+admin-publish = 发布
+admin-published = 已发布。
+admin-publishing = 发布
+admin-read-only = （只读）
+admin-read-only-type = 您的角色可以阅读此项目（{ $type }），但不能修改。
+admin-redirects = 重定向
+admin-review = 审阅
+admin-roles = 角色
+admin-save = 保存
+admin-save-my-version = 保存我的版本
+admin-search-titles = 搜索标题
+admin-select = 选择
+admin-send-for-review = 提交审阅
+admin-sent-by-who = ，提交者：{ $who }
+admin-separate-terms-with-commas = 用逗号分隔各个术语。
+admin-signed-in-as = 已登录：{ $name }（{ $email }）。
+admin-signed-in-roles = 已登录：{ $name }（{ $email }），角色：{ $roles }。
+admin-slug = 网址别名
+admin-slug-empty = 留空则根据标题生成。
+admin-slug-help = 页面地址的一部分。
+admin-slug-moves = 修改它会移动页面。
+admin-someone = 有人
+admin-taxonomy = 分类
+admin-title = 标题
+admin-type = 类型
+admin-unpublish = 取消发布
+admin-updated = 更新时间
+admin-version = 版本
+admin-version-status = 第 { $version } 版，{ $status }，更新于
+admin-view-on-the-site = 在网站上查看
+admin-view-site = 查看网站
+admin-waiting-for-review = 等待审阅
+admin-webhooks = Webhook
+admin-your-changes-were-not-saved = 您的修改未保存
+admin-your-roles-cannot-publish-or = （您的角色不能发布或取消发布）
+admin-your-roles-do-not-show-any-content = 您的角色没有可见的内容类型。
+admin-your-version = 您的版本
+items = 项目
+remove = 移除
+status = 状态
+status-draft = 草稿
+status-published = 已发布

@@ -60,10 +60,20 @@ pub(crate) async fn gated(a: &Admin, headers: &HeaderMap) -> Result<engine_auth:
             "this account has no rights in the admin",
         ))),
         Err(Denied::Unavailable) => Err(Box::new(server_error(engine_db::health::unavailable()))),
-        Err(Denied::TotpRequired) => Err(Box::new(error(
+        Err(Denied::PasskeysRequired) => Err(Box::new(error(
             StatusCode::FORBIDDEN,
-            "totp_required",
-            "administrators must turn on two-step sign-in first",
+            "passkeys_required",
+            "administrators must register their passkeys first (/account/passkeys/)",
+        ))),
+        Err(Denied::RoleChoice) => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "role_choice_required",
+            "choose your role first (/admin/role-choice/)",
+        ))),
+        Err(Denied::BackupRequired) => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "backup_required",
+            "administrators must set up a backup first (/account/backup/)",
         ))),
     }
 }
@@ -285,7 +295,13 @@ pub(crate) async fn put_blocks(
     let ch = Changes::default().set(&field, blocks);
     match a
         .store()
-        .update(&t.name, id, version, &ch, Some(&crate::Admin::author(&s)))
+        .update(
+            &t.name,
+            id,
+            version,
+            &ch,
+            &crate::Admin::actor(&s, &headers),
+        )
         .await
     {
         Ok(item) => json_response(

@@ -1,8 +1,8 @@
 {% extends "admin/base.html" %}
 {% block content %}
 <h1>{{ title }}</h1>
-<p>{{ op | capitalize }} by {{ author or "unknown" }}, <time datetime="{{ created_at }}">{{ created_at | date }}</time>. Slug <code>{{ slug }}</code>, {{ status }}.
-<a href="/admin/content/{{ ty.name }}/{{ id }}/revisions/">All versions</a></p>
+<p>{{ op | capitalize }} by {{ author or "unknown" }}, <time datetime="{{ created_at }}">{{ created_at | date }}</time>{{ t("admin-slug-2") }} <code>{{ slug }}</code>, {{ status }}.
+<a href="/admin/content/{{ ty.name }}/{{ id }}/revisions/">{{ t("admin-all-versions") }}</a></p>
 {% if can_restore %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ id }}/revisions/{{ version }}/restore/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -13,7 +13,7 @@
 <dl>
 {% for f in fields %}
 <dt>{{ f.label }}</dt>
-<dd>{% if f.value %}<pre tabindex="0">{{ f.value }}</pre>{% else %}<small>empty</small>{% endif %}</dd>
+<dd>{% if f.value %}<pre tabindex="0">{{ f.value }}</pre>{% else %}<small>{{ t("admin-empty") }}</small>{% endif %}</dd>
 {% endfor %}
 </dl>
 {% endblock %}

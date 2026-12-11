@@ -1,0 +1,56 @@
+{% extends "engine/base.html" %}
+{% macro sub_card(s, h) %}
+<li><article aria-labelledby="sub-{{ s.public_id }}">
+<h3 id="sub-{{ s.public_id }}">{{ s.label }}</h3>
+<p>{{ s.amount_display }} {{ t("pay-per-" ~ s.interval) }}</p>
+<p><span aria-hidden="true">{% if s.status == "active" %}✓{% elif s.status == "past_due" %}⚠{% elif s.status == "paused" %}⏸{% else %}•{% endif %}</span> <strong>{{ t("pay-sub-" ~ s.status) }}</strong>{% if s.requested %} ({{ t("pay-asked-" ~ s.requested) }}){% endif %}</p>
+{% if s.current_period_end and s.status != "cancelled" %}<p>{{ t("pay-paid-until") }} {{ s.current_period_end[:10] }}</p>{% endif %}
+{% if s.status == "pending" and s.checkout_url %}<p><a href="{{ s.checkout_url }}">{{ t("pay-finish-checkout") }}</a></p>{% endif %}
+{% if s.provider_subscription and s.status in ["active", "past_due", "paused"] and not s.requested %}
+<p>{% if s.status == "paused" %}<a href="/account/payments/{{ h }}/{{ s.public_id }}/resume/">▶ {{ t("pay-resume") }}</a>{% else %}<a href="/account/payments/{{ h }}/{{ s.public_id }}/pause/">⏸ {{ t("pay-pause") }}</a>{% endif %}</p>
+<p><a href="/account/payments/{{ h }}/{{ s.public_id }}/cancel/">✕ {{ t("pay-cancel") }}</a></p>
+{% endif %}
+</article></li>
+{% endmacro %}
+{% block main %}
+<h1>{{ t("pay-heading") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+<section aria-labelledby="subs-heading">
+<h2 id="subs-heading">{{ t("pay-your-subscriptions") }}</h2>
+<ul role="list">
+{% for s in mine %}{{ sub_card(s, "me") }}{% else %}<li>{{ t("pay-no-subscriptions") }}</li>{% endfor %}
+</ul>
+{% if plans %}
+<form method="post" action="/_engine/shop/subscribe/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_key" value="{{ key }}">
+<p><label for="plan">{{ t("pay-plan") }}</label>
+<select id="plan" name="plan">{% for p in plans %}<option value="{{ p.id }}">{{ p.label }}: {{ p.price }} {{ t("pay-per-" ~ p.interval) }}</option>{% endfor %}</select></p>
+{% if orgs %}<p><label for="holder">{{ t("pay-for-whom") }}</label>
+<select id="holder" name="holder"><option value="me">{{ t("pay-for-me") }}</option>{% for o in orgs %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}</select></p>{% endif %}
+<p><button type="submit">{{ t("pay-subscribe") }}</button></p>
+</form>
+{% endif %}
+</section>
+{% for o in orgs %}
+<section aria-labelledby="org-{{ o.id }}-heading">
+<h2 id="org-{{ o.id }}-heading">{{ o.name }}</h2>
+<ul role="list">
+{% for s in o.subscriptions %}{{ sub_card(s, o.id) }}{% else %}<li>{{ t("pay-no-subscriptions") }}</li>{% endfor %}
+</ul>
+</section>
+{% endfor %}
+<section aria-labelledby="gifts-heading">
+<h2 id="gifts-heading">{{ t("pay-your-donations") }}</h2>
+<ul role="list">
+{% for d in donations %}
+<li><article aria-labelledby="don-{{ d.public_id }}">
+<h3 id="don-{{ d.public_id }}">{{ d.amount_display }}</h3>
+<p><strong>{{ d.status | capitalize }}</strong></p>
+<p>{{ d.created_at[:10] }}</p>
+</article></li>
+{% else %}<li>{{ t("pay-no-donations") }}</li>{% endfor %}
+</ul>
+</section>
+<p><a href="/account/profile/">{{ t("your-profile") }}</a></p>
+{% endblock %}

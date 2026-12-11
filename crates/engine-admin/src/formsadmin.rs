@@ -2,7 +2,9 @@
 //! submissions (list, view, delete, CSV export), and a form builder for
 //! forms made here. Forms from the site's `forms/*.toml` (and the built-in
 //! ones) are shown read-only: their file is the source of truth.
-//! Needs the `forms` right (submissions hold personal data).
+//! Submissions and moderation need the `forms` right (they hold personal
+//! data); form definitions also open to developers, who never see a
+//! submission (D039).
 
 use crate::Refusal;
 use std::collections::BTreeMap;
@@ -26,30 +28,77 @@ pub(crate) struct PageQ {
     notice: Option<String>,
 }
 
-async fn guard(a: &Admin, headers: &HeaderMap, uri: &Uri) -> Result<(Session, Forms), Refusal> {
+/// What a forms screen opens (D039).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Need {
+    /// The form definitions: whoever reads submissions, and developers.
+    Definitions,
+    /// Submissions and moderation (personal data): never a developer.
+    Submissions,
+}
+
+fn allowed(a: &Admin, s: &Session, need: Need) -> Result<(), Refusal> {
+    let ok = match need {
+        Need::Definitions => s.access.can_edit_forms(),
+        Need::Submissions => s.access.can_manage_forms(),
+    };
+    if ok {
+        Ok(())
+    } else if need == Need::Submissions {
+        Err(Box::new(a.forbidden(s, "read form submissions")))
+    } else {
+        Err(Box::new(a.forbidden(s, "manage forms")))
+    }
+}
+
+/// A form's `[notify]` list emails every submission's values, so only
+/// someone who may read submissions sets or changes it; a developer's
+/// save must keep the list it found (`current`; none for a new form)
+/// (D039).
+fn notify_refusal(s: &Session, def: &FormDef, current: Option<&Notify>) -> Option<String> {
+    (!s.access.can_manage_forms() && def.notify.as_ref() != current).then(|| {
+        "Only an administrator can change who is emailed this form's submissions \
+         (the notify list): it sends what people fill in."
+            .to_string()
+    })
+}
+
+/// Where a saved definition goes: its submissions for whoever reads
+/// them, the form list for a developer (D039).
+fn after_save(s: &Session, name: &str, notice: &str) -> String {
+    if s.access.can_manage_forms() {
+        format!("/admin/forms/{name}/?notice={notice}")
+    } else {
+        format!("/admin/forms/?notice={notice}")
+    }
+}
+
+pub(crate) async fn guard(
+    a: &Admin,
+    headers: &HeaderMap,
+    uri: &Uri,
+    need: Need,
+) -> Result<(Session, Forms), Refusal> {
     let s = a.require(headers, uri).await?;
     let Some(f) = a.forms().cloned() else {
         return Err(Box::new(a.not_found(&s)));
     };
-    if !s.access.can_manage_forms() {
-        return Err(Box::new(a.forbidden(&s, "manage forms")));
-    }
+    allowed(a, &s, need)?;
     Ok((s, f))
 }
 
-async fn guard_post(
+pub(crate) async fn guard_post(
     a: &Admin,
     headers: &HeaderMap,
     uri: &Uri,
     form: &FormData,
+    need: Need,
 ) -> Result<(Session, Forms), Refusal> {
     let s = a.require_post(headers, uri, form).await?;
     let Some(f) = a.forms().cloned() else {
         return Err(Box::new(a.not_found(&s)));
     };
-    if !s.access.can_manage_forms() {
-        return Err(Box::new(a.forbidden(&s, "manage forms")));
-    }
+    allowed(a, &s, need)?;
     Ok((s, f))
 }
 
@@ -59,7 +108,7 @@ pub(crate) async fn list(
     uri: Uri,
     Query(q): Query<PageQ>,
 ) -> Response {
-    let (s, forms) = match guard(&a, &headers, &uri).await {
+    let (s, forms) = match guard(&a, &headers, &uri, Need::Definitions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -68,7 +117,7 @@ pub(crate) async fn list(
             StatusCode::OK,
             "admin/forms.html",
             a.base(&s, "Forms"),
-            context! { forms => list, notice => q.notice },
+            context! { forms => list, notice => q.notice, submissions => s.access.can_manage_forms() },
         ),
         Err(e) => a.error(&s, e),
     }
@@ -109,7 +158,7 @@ pub(crate) async fn submissions(
     Path(name): Path<String>,
     Query(q): Query<PageQ>,
 ) -> Response {
-    let (s, forms) = match guard(&a, &headers, &uri).await {
+    let (s, forms) = match guard(&a, &headers, &uri, Need::Submissions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -180,7 +229,7 @@ pub(crate) async fn submission(
     uri: Uri,
     Path((name, id)): Path<(String, i64)>,
 ) -> Response {
-    let (s, forms) = match guard(&a, &headers, &uri).await {
+    let (s, forms) = match guard(&a, &headers, &uri, Need::Submissions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -242,7 +291,7 @@ pub(crate) async fn delete_submission(
     Path((name, id)): Path<(String, i64)>,
     Form(form): Form<FormData>,
 ) -> Response {
-    let (s, forms) = match guard_post(&a, &headers, &uri, &form).await {
+    let (s, forms) = match guard_post(&a, &headers, &uri, &form, Need::Submissions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -281,7 +330,7 @@ pub(crate) async fn export(
     uri: Uri,
     Path(name): Path<String>,
 ) -> Response {
-    let (s, forms) = match guard(&a, &headers, &uri).await {
+    let (s, forms) = match guard(&a, &headers, &uri, Need::Submissions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -471,6 +520,8 @@ impl Draft {
                 kind,
                 required: r.required,
                 min_length: None,
+                pattern: None,
+                pattern_message: None,
                 max_length: num(&r.max_length, &format!("field {}: longest", i + 1))?
                     .map(|n| n as usize),
                 min: None,
@@ -513,6 +564,9 @@ impl Draft {
                 to: notify,
                 template: "form_notification".into(),
             }),
+            // The builder offers no choice yet: the default (a new
+            // account's first posts wait for a moderator).
+            moderation: Default::default(),
             spam: Spam {
                 min_seconds: num(&self.min_seconds, "Minimum seconds")?.unwrap_or(3) as u64,
                 max_per_hour: num(&self.max_per_hour, "Per hour")?.unwrap_or(10),
@@ -588,7 +642,7 @@ fn builder_page(
 }
 
 pub(crate) async fn new_form(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -> Response {
-    let (s, _) = match guard(&a, &headers, &uri).await {
+    let (s, _) = match guard(&a, &headers, &uri, Need::Definitions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -601,7 +655,7 @@ pub(crate) async fn create(
     uri: Uri,
     Form(form): Form<FormData>,
 ) -> Response {
-    let (s, forms) = match guard_post(&a, &headers, &uri, &form).await {
+    let (s, forms) = match guard_post(&a, &headers, &uri, &form, Need::Definitions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -624,6 +678,16 @@ pub(crate) async fn create(
             );
         }
     };
+    if let Some(e) = notify_refusal(&s, &def, None) {
+        return builder_page(
+            &a,
+            &s,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &draft,
+            None,
+            Some(e),
+        );
+    }
     if forms.is_file_form(&def.name) {
         return builder_page(
             &a,
@@ -641,7 +705,7 @@ pub(crate) async fn create(
         return a.not_found(&s);
     };
     match store.create_form(&def.name, &def.to_json()).await {
-        Ok(()) => see_other(&format!("/admin/forms/{}/?notice=form-created", def.name)),
+        Ok(()) => see_other(&after_save(&s, &def.name, "form-created")),
         Err(SaveError::Exists(n)) => builder_page(
             &a,
             &s,
@@ -660,7 +724,7 @@ pub(crate) async fn edit_form(
     uri: Uri,
     Path(name): Path<String>,
 ) -> Response {
-    let (s, forms) = match guard(&a, &headers, &uri).await {
+    let (s, forms) = match guard(&a, &headers, &uri, Need::Definitions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -686,7 +750,7 @@ pub(crate) async fn save(
     Path(name): Path<String>,
     Form(form): Form<FormData>,
 ) -> Response {
-    let (s, forms) = match guard_post(&a, &headers, &uri, &form).await {
+    let (s, forms) = match guard_post(&a, &headers, &uri, &form, Need::Definitions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -718,11 +782,28 @@ pub(crate) async fn save(
             );
         }
     };
+    if !s.access.can_manage_forms() {
+        let current = match forms.get(&name).await {
+            Ok(Some(f)) if f.source == Source::Admin => f.def.notify,
+            Ok(_) => return a.not_found(&s),
+            Err(e) => return a.error(&s, e),
+        };
+        if let Some(e) = notify_refusal(&s, &def, current.as_ref()) {
+            return builder_page(
+                &a,
+                &s,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &draft,
+                Some(version),
+                Some(e),
+            );
+        }
+    }
     let Some(store) = forms.store() else {
         return a.not_found(&s);
     };
     match store.update_form(&name, version, &def.to_json()).await {
-        Ok(_) => see_other(&format!("/admin/forms/{name}/?notice=form-saved")),
+        Ok(_) => see_other(&after_save(&s, &name, "form-saved")),
         Err(SaveError::Conflict { current, .. }) => builder_page(
             &a,
             &s,
@@ -745,7 +826,7 @@ pub(crate) async fn delete(
     Path(name): Path<String>,
     Form(form): Form<FormData>,
 ) -> Response {
-    let (s, forms) = match guard_post(&a, &headers, &uri, &form).await {
+    let (s, forms) = match guard_post(&a, &headers, &uri, &form, Need::Definitions).await {
         Ok(x) => x,
         Err(r) => return *r,
     };

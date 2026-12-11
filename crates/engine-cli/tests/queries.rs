@@ -24,6 +24,7 @@ fn catalogue() -> Vec<&'static Sql> {
     let mut v: Vec<&'static Sql> = Vec::new();
     for list in [
         engine_db::migrate::sql::ALL,
+        engine_db::scope::sql::ALL,
         engine_content::sql::ALL,
         engine_publish::sql::ALL,
         engine_auth::sql::ALL,
@@ -35,11 +36,17 @@ fn catalogue() -> Vec<&'static Sql> {
         engine_search::sql::ALL,
         engine_api::sql::ALL,
         engine_realtime::sql::ALL,
+        engine_lifecycle::sql::ALL,
+        engine_webhooks::sql::ALL,
     ] {
         v.extend(list.iter().copied());
     }
     #[cfg(feature = "payments")]
     v.extend(engine_payments::sql::ALL.iter().copied());
+    #[cfg(feature = "organisations")]
+    v.extend(engine_auth::orgs::sql::ALL.iter().copied());
+    #[cfg(feature = "mail")]
+    v.extend(engine_mail::sql::ALL.iter().copied());
     v
 }
 
@@ -51,11 +58,14 @@ fn all_migrations() -> Vec<engine_db::Migration> {
     all.extend(engine_admin::workflow_migrations());
     all.extend(engine_forms::migrations());
     all.extend(engine_jobs::migrations());
+    all.extend(engine_webhooks::migrations());
     all.extend(engine_media::migrations());
     all.extend(engine_search::migrations());
     all.extend(engine_api::migrations());
     #[cfg(feature = "payments")]
     all.extend(engine_payments::migrations());
+    #[cfg(feature = "mail")]
+    all.extend(engine_mail::migrations());
     all
 }
 
@@ -108,4 +118,37 @@ fn statements_are_postgresql_only() {
             assert!(!lower.contains(slip), "{} uses `{slip}`", s.name);
         }
     }
+}
+
+/// Requests run as a login that may read and write rows and no more
+/// (`engine_db::roles`): every statement outside the migration runner's
+/// own is DML, so the request role can run it. A schema change belongs in
+/// a migration (run by `engine migrate`, as the owner).
+#[test]
+fn every_runtime_statement_is_rows_only() {
+    let runner: Vec<&str> = engine_db::migrate::sql::ALL
+        .iter()
+        .map(|s| s.name)
+        .collect();
+    let mut ddl = Vec::new();
+    for s in catalogue() {
+        if runner.contains(&s.name) {
+            continue;
+        }
+        let first = s
+            .text
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !matches!(
+            first.as_str(),
+            "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "VALUES"
+            // Transaction control and session settings any login may use.
+                | "SAVEPOINT" | "RELEASE" | "ROLLBACK" | "SET"
+        ) {
+            ddl.push(format!("{}: {first}", s.name));
+        }
+    }
+    assert!(ddl.is_empty(), "not rows-only: {ddl:?}");
 }

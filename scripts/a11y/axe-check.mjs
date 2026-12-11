@@ -3,20 +3,27 @@
 // (installed by the script into its tools folder).
 //
 //   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
-//        [--login email --password-env VAR] [--crawl /admin/] [--save dir]
+//        [--login email --passkey FILE [--setup-link URL]] [--control-link URL]
+//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
 // A and AA. `--crawl` follows
 // same-origin links under that prefix from the paths given (signed in
-// first with `--login`). `--save` writes each page's server HTML (as
-// fetched, before scripts) under that folder, for TagCheck. Exit code 1
-// when axe finds violations.
+// first with `--login`, by passkey: passkey.mjs). `--save` writes each page's server HTML (as
+// fetched, before scripts) under that folder, for TagCheck.
+// `--control-link` signs in to the control room with a break-glass link
+// (`engine admin break-glass`) after `--login`. Exit code 1 when axe
+// finds violations. `--expect-lang` fails every page the browser shows
+// that is not in that language (`<html lang>`) or is the sign-in page:
+// the saved HTML cannot show it, because it is fetched without the
+// browser's `Secure` cookies (session, language) on plain http.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { passkeySignIn } from "./passkey.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (name) => {
@@ -26,9 +33,17 @@ const opt = (name) => {
 const base = opt("--base");
 const pathsFile = opt("--paths");
 const login = opt("--login");
-const passwordEnv = opt("--password-env");
+const passkeyFile = opt("--passkey");
+const setupLink = opt("--setup-link");
 const crawl = opt("--crawl");
+const controlLink = opt("--control-link");
 const save = opt("--save");
+const expectLang = opt("--expect-lang");
+// Pages that answer a form post (a bulk action's result, an import's
+// report): `<path> <form page> <fields>` per line, the fields as
+// `a=1&b=2`, or `multipart:a=1&b=2` for a multipart form. The form page
+// gives the CSRF token; the answer is checked like any page.
+const postsFile = opt("--posts");
 const maxPages = Number(opt("--max") ?? 60);
 if (!base || !pathsFile) {
   console.error("usage: axe-check.mjs --base URL --paths FILE [...]");
@@ -49,13 +64,20 @@ const context = await browser.newContext();
 let failures = 0;
 
 if (login) {
+  try {
+    await passkeySignIn(context, base, { setupLink, keyFile: passkeyFile, label: login });
+  } catch (e) {
+    console.error(`axe-check: ${e.message}`);
+    process.exit(2);
+  }
+}
+
+if (controlLink) {
   const page = await context.newPage();
-  await page.goto(new URL("/account/login/", base).href);
-  await page.fill('input[name="email"]', login);
-  await page.fill('input[name="password"]', process.env[passwordEnv] ?? "");
-  await Promise.all([page.waitForLoadState("load"), page.click('button[type="submit"]')]);
-  if (new URL(page.url()).pathname.startsWith("/account/login/")) {
-    console.error(`axe-check: could not sign in as ${login}`);
+  await page.goto(controlLink);
+  await Promise.all([page.waitForLoadState("load"), page.click('form[action="/admin/control/break-glass/"] button[type="submit"]')]);
+  if (new URL(page.url()).pathname !== "/admin/control/") {
+    console.error(`axe-check: the break-glass link did not sign in (at ${page.url()})`);
     process.exit(2);
   }
   await page.close();
@@ -88,6 +110,26 @@ while (queue.length && checked < maxPages) {
     if (await page.$("#hammerwright-editor")) {
       await page.waitForSelector("#hammerwright-editor[data-ready]", { timeout: 15000 });
     }
+    // The control room's panel must really be the panel (its session is
+    // its own), not its sign-in page.
+    if (controlLink && path === "/admin/control/") {
+      const at = new URL(page.url()).pathname;
+      const lights = (await page.$$("[data-l]")).length;
+      if (at !== "/admin/control/" || lights === 0) {
+        console.log(`${path} [${view.name}] not signed in to the control room (at ${at})`);
+        failures++;
+      } else if (view === VIEWS[0]) {
+        console.log(`axe-check: the control room panel, ${lights} compartment lights`);
+      }
+    }
+    if (expectLang && view === VIEWS[0]) {
+      const at = new URL(page.url()).pathname;
+      const lang = await page.evaluate(() => document.documentElement.lang);
+      if (at.startsWith("/account/login/") || lang !== expectLang) {
+        console.log(`${path}: expected a signed-in page in ${expectLang}, got lang="${lang}" at ${at}`);
+        failures++;
+      }
+    }
     // Let TagAction finish and transitions settle.
     await page.waitForTimeout(150);
     const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
@@ -111,6 +153,67 @@ while (queue.length && checked < maxPages) {
       }
     }
     await page.close();
+  }
+}
+if (postsFile) {
+  const lines = readFileSync(postsFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    const [path, formPage, fieldsRaw = ""] = line.split(/\s+/);
+    // Posted from a page of the signed-in browser, as the form would be
+    // (its session cookie, its Origin), with the page's CSRF token.
+    const poster = await context.newPage();
+    await poster.goto(new URL(formPage, base).href, { waitUntil: "load" });
+    const res = await poster.evaluate(
+      async ({ url, fieldsRaw }) => {
+        const multipart = fieldsRaw.startsWith("multipart:");
+        const params = new URLSearchParams(multipart ? fieldsRaw.slice("multipart:".length) : fieldsRaw);
+        params.append("_csrf", document.querySelector('input[name="_csrf"]')?.value ?? "");
+        let body = params;
+        if (multipart) {
+          body = new FormData();
+          for (const [k, v] of params) body.append(k, v);
+        }
+        const r = await fetch(url, { method: "POST", body, credentials: "same-origin" });
+        return { status: r.status, type: r.headers.get("content-type") ?? "", text: await r.text() };
+      },
+      { url: new URL(path, base).href, fieldsRaw },
+    );
+    await poster.close();
+    if (!res.type.startsWith("text/html")) {
+      console.log(`${path} (posted): not an HTML answer (${res.status} ${res.type})`);
+      failures++;
+      continue;
+    }
+    // It must be the answer to the post, not a sign-in page.
+    if (/<h1>Sign in<\/h1>|Form expired/.test(res.text)) {
+      console.log(`${path} (posted): answered with a sign-in or expired-form page (${res.status})`);
+      failures++;
+      continue;
+    }
+    checked++;
+    const html = res.text;
+    if (save) {
+      const file = join(save, "posted", path.replace(/^\//, ""), `${checked}.html`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, html);
+    }
+    for (const view of VIEWS) {
+      const page = await context.newPage({});
+      await page.setViewportSize(view.viewport);
+      await page.emulateMedia({ colorScheme: view.colorScheme });
+      // At the site's address, so its styles and scripts load.
+      await page.goto(new URL("/admin/", base).href, { waitUntil: "load" });
+      await page.setContent(html, { waitUntil: "load" });
+      await page.waitForTimeout(150);
+      const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+      for (const v of result.violations) {
+        failures += v.nodes.length;
+        console.log(`${path} (posted) [${view.name}] ${v.impact ?? ""} ${v.id}: ${v.help}`);
+        const targets = v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ");
+        console.log(`    ${v.nodes.length} node(s): ${targets}`);
+      }
+      await page.close();
+    }
   }
 }
 await browser.close();

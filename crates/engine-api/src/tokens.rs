@@ -244,6 +244,15 @@ impl TokenStore {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// Revoke every live token (the control room's "revoke all" lever).
+    /// Returns how many.
+    pub async fn revoke_all(&self) -> anyhow::Result<u64> {
+        Ok(sql::REVOKE_ALL
+            .bind(Timestamp::now())
+            .execute(&self.db)
+            .await?)
+    }
+
     /// Revoke a token. `false` if it was already revoked or does not exist.
     pub async fn revoke(&self, id: i64) -> anyhow::Result<bool> {
         Ok(sql::REVOKE

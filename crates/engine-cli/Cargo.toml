@@ -26,12 +26,12 @@ path = "src/main.rs"
 # it on themselves, and the default (static) build has none of it.
 default = ["static"]
 static = ["engine-core/static"]
-db-postgres = ["dep:engine-db", "engine-core/db-postgres"]
+db-postgres = ["dep:engine-db", "dep:engine-lifecycle", "engine-core/db-postgres"]
 content = ["db-postgres", "dep:engine-content", "engine-core/content"]
 publish = ["content", "dep:engine-publish", "engine-core/publish"]
 # The `request` render mode: per-request pages with the fragment cache.
 # Switched on by the features that need it (auth, forms).
-request = ["engine-core/request"]
+request = ["engine-core/request", "dep:blake2"]
 auth = ["db-postgres", "dep:engine-auth", "engine-core/auth", "request", "engine-mail?/auth"]
 roles = ["auth", "engine-auth/roles", "engine-core/roles", "engine-admin?/roles", "engine-api?/roles"]
 admin = ["auth", "content", "dep:engine-admin", "engine-core/admin"]
@@ -40,8 +40,10 @@ workflow = ["admin", "engine-admin/workflow", "engine-core/workflow"]
 # only applies when the admin is compiled in).
 forms = ["db-postgres", "dep:engine-forms", "engine-core/forms", "request", "engine-admin?/forms"]
 # With `jobs`, purges by tag at the CDN go through the queue (engine-cdn,
-# `[cache.cdn] purge`).
-jobs = ["db-postgres", "dep:engine-jobs", "dep:engine-cdn", "engine-core/jobs", "engine-admin?/jobs"]
+# `[cache.cdn] purge`), and so do outbound webhooks (engine-webhooks,
+# `[[webhooks]]`). The model lifecycle (validation rules, hooks, the audit
+# log) comes with the database.
+jobs = ["db-postgres", "dep:engine-jobs", "dep:engine-cdn", "dep:engine-webhooks", "engine-core/jobs", "engine-admin?/jobs"]
 mail = ["jobs", "dep:engine-mail", "engine-core/mail"]
 # Uploads and image variants; needs the database like `content`.
 media = ["db-postgres", "dep:engine-media", "engine-core/media", "engine-admin?/media", "engine-forms?/media"]
@@ -52,6 +54,10 @@ api = ["auth", "content", "dep:engine-api", "engine-core/api", "engine-admin?/ap
 # Single sign-on through OpenID Connect providers (needs accounts). Not in a
 # preset: it adds an HTTP client and is only useful with a provider.
 oidc = ["auth", "engine-auth/oidc", "engine-core/oidc"]
+# Organisations and teams (`[auth.organisations]`): accounts belong to
+# organisations, invitations by email, roles per organisation, the owner
+# hand-over. Invitations are mailed with `mail`.
+organisations = ["roles", "engine-auth/organisations", "engine-core/organisations", "engine-payments?/organisations"]
 # `[publish] target = "s3"`: pages (and public media) in an S3-compatible
 # bucket behind a CDN, with invalidation of the changed paths. Needs no
 # database: a static site built with `--features s3` uploads from
@@ -73,7 +79,17 @@ realtime = ["db-postgres", "dep:engine-realtime", "engine-core/realtime"]
 # tests drive its whole server in-process on a fresh database. For
 # `[dev-dependencies]` only: production binaries never carry it. Needs a
 # database feature to do anything.
-testing = ["db-postgres", "dep:tower"]
+testing = ["db-postgres", "dep:tower", "engine-auth?/softkey"]
+# The fault-injection suite (tests/compartments.rs,
+# scripts/check-compartments.sh): hooks that put a panic, a database error,
+# a timeout, a misconfiguration or a used-up pool share into one
+# compartment. Compiled in only with this feature and only in debug
+# builds: a release binary never has them.
+fault-injection = [
+  "engine-core/fault-injection",
+  "engine-jobs?/fault-injection",
+  "engine-auth?/softkey",
+]
 # Presets. `cms` is the spec's cms preset (content, publish, admin,
 # workflow, media) plus roles so several editors can have different
 # rights, search, the visual editor and `s3` (the Ingotyard bucket option),
@@ -85,6 +101,8 @@ app = ["cms", "forms", "jobs", "mail", "api", "realtime", "engine-core/app"]
 [dependencies]
 engine-core.workspace = true
 engine-db = { workspace = true, optional = true }
+engine-lifecycle = { workspace = true, optional = true }
+engine-webhooks = { workspace = true, optional = true }
 engine-content = { workspace = true, optional = true }
 engine-publish = { workspace = true, optional = true }
 engine-auth = { workspace = true, optional = true }
@@ -107,6 +125,14 @@ clap.workspace = true
 # (engine-core's `request`, engine-auth).
 getrandom = "0.2"
 subtle = "2"
+# The control room's host credential and break-glass links (HMAC-SHA256;
+# already in the tree through engine-auth).
+hmac = "0.12"
+sha2.workspace = true
+# The ETag of a page rendered per request: BLAKE2b, a cryptographic hash a
+# few times faster than SHA-256 on CPUs without SHA instructions (already
+# in the tree through argon2; DECISIONS.md, "Contrib set and SEO").
+blake2 = { version = "0.10", optional = true }
 include_dir.workspace = true
 minijinja.workspace = true
 notify.workspace = true
@@ -120,6 +146,8 @@ tower = { version = "0.5", default-features = false, features = ["util"], option
 
 [dev-dependencies]
 tempfile.workspace = true
+# The software passkey the end-to-end tests sign in with.
+engine-auth = { workspace = true, features = ["softkey"] }
 # Driving routers without a socket in unit tests (dev tools' access gate).
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # The bucket end-to-end test (tests/s3.rs) reads the bucket with it.

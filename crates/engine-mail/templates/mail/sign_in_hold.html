@@ -1,0 +1,11 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-hold-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-hold-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-hold-text", site=site_name, minutes=minutes) }}</p>
+<p>{% if review %}{{ t("mail-hold-review") }}{% else %}{{ t("mail-hold-step-up") }}{% endif %}</p>
+<p><a href="{{ link }}">{{ link }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-hold-reason", reason=reason) }}</p>
+<p>{{ t("mail-hold-not-you") }}</p>
+{% endblock %}

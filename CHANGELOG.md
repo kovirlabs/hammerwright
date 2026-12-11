@@ -8,7 +8,304 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+### Security
+- lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
+  other than `tls`, or with a `#` fragment, is now refused at start-up.
+
+## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
+
+The v0.9 stack in one release: roles with confirmed privileged changes,
+passkeys with a confirmed backup, a separate admin origin behind the door,
+the user-content origin, compartments and the control room, translations,
+inbound mail and notifications, payments and subscriptions through the fake
+provider, organisations with row-level security, cross-site containment,
+and the AGPL licence with its extension exception. The version scheme
+changes from 0.7.0 to 0.0.9-alpha (see Changed).
+
 ### Added
+- **Acceptance: v0.0.9a end to end** (`scripts/check-acceptance-v009a.sh`,
+  host.yml job `acceptance-v009a`): a new `engine-cli` `acceptance_v009a`
+  test walks the first administrator's setup link, passkey and confirmed
+  backup, the admin origin and its door, a privileged role change approved
+  by a second super-admin, a new-browser notice, and a visitor's upload
+  released from quarantine and handed out from the user-content origin;
+  the script then runs the inbound-mail, payments, organisation and
+  row-level-security suites, and fails when any of them skips or runs no
+  test.
+- **Acceptance: cross-site containment** (D012; docs: "Deployment", many
+  sites on one host): `engine-cli` `containment` test (two `engine serve`
+  processes, own keys, admin and user-content origins: B refuses A's session
+  and door cookies, API token, setup link, emailed code and link, passkey,
+  upload link and webhook signature), `engine-db` `containment` test (A's
+  request role can't open B's database, change role, reach across or slip
+  out of row-level security) and root-only `scripts/check-containment.sh`
+  (host CI: two site users; A can't read B's secrets, folder, media, control
+  socket, process environment or database).
+
+- **Subscriptions** (docs: "Payments", Subscriptions): `[payments.plans]`,
+  personal or organisation subscriptions on Stripe, PayPal and the fake
+  provider (start, pause, resume, cancel; renewals, failed renewals and the
+  end kept in sync from webhooks), an account page `/account/payments/` with
+  the member's subscriptions and donations and a confirmation page for each
+  change, row-level security on organisation-owned subscriptions, and
+  `fake_shape = "stripe" | "paypal"` for the fake provider. An organisation's
+  owner and admins now manage its subscriptions (was the owner only).
+- **Acceptance: two sites, two languages, two gateways** (`engine-cli`
+  `two_sites` test): one binary serves an English shop paying through the
+  fake Stripe and a French one through the fake PayPal; neither sees the
+  other's orders, subscriptions or webhooks.
+- **Inbound mail, deliverability checks and the suppression list** (docs: "Jobs and
+  mail"): received mail from the provider's signed webhook is size-capped,
+  parsed (`mail-parser`), its attachments content-checked like uploads,
+  stored and routed by address or pattern to a job
+  (`[[mail.inbound.routes]]`); permanent bounces and complaints feed a
+  per-site suppression list that every delivery checks first (`engine
+  mail suppressed | suppress | unsuppress`); `engine doctor` checks the
+  sending domain's SPF, DKIM (`[mail] dkim_selector`) and DMARC records
+  and prints what to add.
+- **Organisations and teams, with row-level security** (docs:
+  "Organisations and teams"): memberships, roles, invitations by email,
+  the owner hand-over; PostgreSQL row-level security keeps each
+  organisation's rows (the engine's and a site's own tables, through
+  `engine_org_rows`) out of other organisations' transactions.
+- **Closed-world routing** (docs: "The control room", "The closed
+  world"): misses are sorted into typos, strays and impossible probes
+  (`/wp-login.php`, `/.env`, `/.git/`, `.php`); a probe gets the site's
+  404 page without a render and marks the client in the reflex list
+  (`.engine/reflex/`), which Caddy reads so the client's next misses are
+  refused without waking the engine. Bans are short (15 minutes, doubling,
+  4 hours at most) and cover misses only. `[defense]` in site.toml.
+  Hidden-file probes (`/.env`, `/.git/config`) get the same 404 and mark
+  as any other probe, also behind Caddy, which now passes dot-paths to
+  the engine instead of answering them itself.
+- **Fake-crawler check:** clients claiming to be Googlebot, Bingbot,
+  Applebot, YandexBot or Baiduspider must pass forward-confirmed reverse
+  DNS, looked up off the request path and cached; failures are flagged
+  and logged, not refused.
+- Agency operations (docs: "Agency operations"):
+  - **Encrypted credentials** per site: `engine credentials edit`, `show`,
+    `set` and `remove`; sealed with the site key, decrypted once at start,
+    read by site code through `Context::credentials()`; never printed.
+  - **Feature flags** per site: `engine flags list|on|off|delete`, a
+    "Feature flags" section in the control room, an audit entry for every
+    change, and `Context::flags().is_on(..)` reading memory, not the
+    database.
+  - **Structured logs:** `ENGINE_LOG_FORMAT=json` for one JSON object per
+    line with the request id, site and compartment; URL passwords hidden;
+    an `ErrorReporter` hook (`engine_cli::log::add_reporter`).
+  - The health report hides passwords in the reasons it quotes.
+  - **Two database logins:** migrations run as the schema's owner
+    (`ENGINE_DATABASE_OWNER_URL` or `[database] owner_url`, read only by
+    `engine migrate`); requests, jobs and other commands run as a role that
+    may read and write rows and nothing else. `engine migrate roles --name
+    <site>` prints the SQL for both; `engine migrate` grants the request
+    role its tables; `engine doctor` lists any extra right the request
+    login has.
+  - **Many sites on one host,** kept apart: a Unix user per site, the
+    other sites' folders and secrets hidden by the systemd units, other
+    users' processes hidden, no login able to open another site's database,
+    and a `hammerwright-migrate@` unit that alone holds the owner login
+    (docs: "Many sites on one host").
+  - **OpenAPI:** `GET /api/v1/openapi.json`, made from the same table as
+    the API's routes.
+- Internationalisation (docs: "Languages"):
+  - **Message catalogues** in Fluent syntax for the engine's own text and
+    for a site's (`locales/<tag>.ftl`), with plurals; `t()` in templates.
+    English ships complete; Spanish, French, Portuguese and Simplified
+    Chinese cover the visitors' pages, account pages, mail and the admin's
+    main screens, and an Arabic sample proves right to left: all of them
+    machine-drafted first passes that need review (their files say so).
+    Missing messages fall back to the default language and
+    are listed by `engine doctor`; a broken catalogue loses only its broken
+    entries and never stops serving.
+  - **Gaps are never silent:** a test checks every English message is in
+    each of the engine's catalogues or listed in
+    `locales/untranslated.txt`, and a docs page, "Adding a language", says
+    how to contribute a catalogue.
+  - **Dates, numbers and money per language** (`format_date`,
+    `format_time`, `format_datetime`, `format_number`, `format_currency`,
+    `format_percent`), from a small CLDR table; **time zones** by IANA
+    name (`[i18n] time_zone`, a visitor's or account's choice), with
+    stored times kept in UTC.
+  - **Translated content:** `translatable = true` in a type file; each
+    translation is its own item in a translation group, validated, hooked,
+    audited and sent to webhooks on its own, with `locale` and `group` in
+    every event. The admin shows translations side by side, makes a
+    translation from its source and flags translations that are out of
+    date.
+  - **Addresses per language:** a prefix (`/pl/`) or a domain per
+    language, translated route paths and slugs, `about.pl.md` for
+    Markdown, a sitemap and feeds per language, slug-change redirects
+    within a language, `hreflang` alternates with `x-default`, and `lang`
+    and `dir` on `<html>`.
+  - **The visitor's language:** a switcher (`/_engine/lang/`) and the
+    account's choice, kept in a cookie; `Accept-Language` only at `/`
+    when every language has a prefix. Published pages never vary on it.
+  - **Search per language,** with PostgreSQL's text search configuration
+    for each language where it has one.
+- The contrib set (docs: "Lists, bulk actions and CSV", "Redirects"):
+  - **Feeds:** Atom or RSS of a content type or a named query, as a
+    route with `[routes.feed]`; published files, rewritten whenever what
+    they list changes; linked from every page's `<head>`.
+  - **Redirects manager:** 301, 302 and 410 kept in the database, edited
+    in the admin (**Redirects**), `engine redirects` or a CSV import, and
+    written into the published output (`.engine-redirects`), which the
+    file server answers from memory with no database query. Loops and
+    chains over five hops are refused; targets are a path here or an
+    http(s) address only. A published item whose slug changes gets a
+    redirect from its old address in the same transaction.
+  - **Flash messages:** one short message after an action, in a polite
+    live region that never moves focus; carried in a one-minute cookie.
+    The admin's saves use them, and forms that redirect elsewhere carry
+    their success message to the next page.
+  - **Admin lists:** filters by title, status, creator and fields, kept
+    in the URL; `[admin] list` columns in a type file; editing simple
+    fields in place (htmx, or a one-field form without JavaScript).
+  - **Bulk actions:** publish, unpublish, delete and set a field on the
+    selected items, each through the content store with its own audit row
+    and webhook event and one shared `batch` id; failures are listed and
+    never stop the rest. The audit log filters by batch.
+  - **CSV import and export** of content types (admin and
+    `engine content export|import`) and app models (admin): a preview and
+    dry run that checks every row with the save's rules and reports errors
+    per row; saves through the store, audited; exports defused against
+    spreadsheet formulas; size and row limits sized from the machine
+    (`[limits] csv_import_mb`).
+  - **Object-level permissions** (`roles`): rights to see, edit, publish
+    or delete one item for a role or an account, on top of the roles;
+    enforced in the admin, bulk actions, CSV, the JSON API and the console
+    (`engine console --as EMAIL`); lists filtered in SQL.
+- SEO and sharing (docs: "SEO and sharing"):
+  - Canonical addresses, Open Graph and Twitter card tags on every page of
+    the built-in layout (`seo.html`).
+  - **Social cards:** a PNG per page drawn at publish from a card template
+    (`templates/cards/default.toml`) with a bundled font, no outside
+    service; drawn again only when what it shows changes (`[seo]`).
+  - **JSON-LD** from a type file's `[jsonld]` table, and a `WebSite` on
+    the home page.
+  - **Sitemaps** rewritten by the publisher whenever a page appears or
+    goes (before, only `engine build` wrote it).
+  - An `hreflang` seam (`alternates(page)`), empty until
+    internationalisation lands.
+- A `sharing` compartment: feeds, the sitemap, social cards and the
+  redirect file are written in it; one failing never stops a publish and
+  keeps its last good copy. It is in the fault-injection suite
+  (`tests/sharing.rs`, `scripts/check-compartments.sh`).
+- The control room (docs: "The control room"): the operators' panel at
+  `/admin/control/`, reachable when everything else struggles.
+  - **Panel:** a status light per compartment with its reason; gauges
+    for the database pool and its shares, memory, disk, the job queue and
+    the shedding level; live graphs of requests, latency and errors (five
+    minutes in memory); every reading also as text; live through the
+    real-time feed, current on reload without it.
+  - **Reserved capacity:** its own thread and runtime, its own small
+    database pool, no compartment, no render slot.
+  - **Its own door:** an optional listener with an allow-list (`[control]
+    listen`, `allow`), short in-memory sessions, the password or a
+    two-factor code again before each lever that cuts service, `no-store`
+    and no CDN header.
+  - **Levers**, each audited, previewed and reversible where possible:
+    switch a compartment off or bring it back; read-only and
+    published-files-only modes; the shedding level; pause and resume job
+    queues, publishing and editing; a rate limit per address; blocks of
+    addresses and networks; an "under attack" cookie check for every
+    visitor; revoke every session and API token (optionally needing a
+    second operator); rotate the engine's own secrets; purge the CDN.
+    Roll back and country blocks are not available yet.
+  - **Manual over automatic:** an operator's switch-off is never undone
+    by automation; a hold stops automatic recovery; the levers' state
+    survives a restart (`.engine/control.json`).
+  - **Break-glass:** `engine control <lever>` and `engine admin
+    break-glass` (a one-time sign-in link and a confirmation code) work
+    with the database down, through the host credential
+    (`.engine/control.key`, 0600) and an owner-only control socket. Each
+    use is logged (on the host while the database is down, replayed into
+    the audit log later) and alerted (an error-level `ALERT` line and the
+    health endpoint's detail).
+  - `scripts/check-control-room.sh` (and a `host` CI job) runs the spec's
+    two acceptance tests: a flooded site with two failing compartments
+    put right by an operator, and break-glass with the database stopped.
+- Compartments (docs: "Compartments"): a broken feature fails on its own
+  while published pages and every other feature keep serving.
+  - **Isolation:** a panic, error or deadline in a feature's handler, job
+    or template ends that request or job only; a page that fails in a
+    build or a publish keeps its last good copy and the rest goes out.
+  - **Shares:** each compartment (health, sign-in, pages, publish, forms,
+    payments, search, realtime, api, app, editing, jobs, mail, webhooks)
+    has its own share of the database pool, of requests in flight and of
+    job workers, and its own deadline, sized from the machine.
+  - **Circuit breakers:** repeated failures mark a compartment degraded;
+    its routes answer at once with a styled, accessible "temporarily
+    unavailable" page (JSON for the API) and `Retry-After`, and one trial
+    request brings it back.
+  - **Start degraded:** a shop without its payment key, an API whose
+    settings it cannot use, or a feature whose own migrations are not
+    applied is left off and retried; the engine and the other features
+    start.
+  - **Shedding:** under overload, background jobs, then editing, then
+    pages rendered per request, then sign-in are refused; published files
+    and health never are.
+  - **Visible:** `/_engine/health` lists each compartment (`?format=text`
+    too) for a local caller or one with the health token; anyone else
+    gets the status alone. `engine doctor` prints their shares and last states, and each
+    change is in the audit log.
+  - **Fault-injection suite:** `scripts/check-compartments.sh` (and a
+    `host` CI job) breaks each compartment with a panic, a database error,
+    a timeout, a misconfiguration and an exhausted pool share. The hooks
+    exist only with the `fault-injection` feature in a debug build.
+- The model lifecycle (docs: "Model lifecycle"), one path for every save of
+  a content item or an app model, whether it comes from the admin, the API,
+  `engine console`, `engine content`, seeds, fixtures, factories or the site
+  crate's code. New crate `engine-lifecycle`.
+  - **Validation rules** in type files: `min_length`, `pattern` (with
+    `pattern_message`), `one_of`, `unique` (checked on save and backed by a
+    unique index that `engine types sync` writes), `sensitive`, and
+    `[[checks]]` across fields (`after`, `before`, `required_with`,
+    `required_when`); in Rust, `App::validate(type, f)`. Errors per field:
+    inline in the admin (`aria-invalid`, `aria-describedby`, a summary; `_`
+    for the whole record) and, from the API, `fields` plus a new `errors`
+    list of every message. Forms take `pattern` and `pattern_message`,
+    checked by the same code.
+  - **Hooks**: `App::before(type, actions, f)` inside the save's
+    transaction (change values with `Change::set`, refuse with
+    `Change::reject`), `App::after(type, actions, f)` after the commit, and
+    `App::after_job(type, actions, kind)`, a job queued in the save's own
+    transaction. Actions: create, update, delete, publish, unpublish (a
+    status change); `*` for every type. No cost for a type without hooks.
+  - **App models**: `App::model(Model::new(name, table).field(col,
+    Rules...))` and `cx.models().create/update/delete/get` in handlers,
+    jobs, seeds, factories and hooks: the rules, hooks, audit log and
+    webhooks of content items for the site's own tables.
+  - **Data migrations**: `-- migrate:data` and batched `-- migrate:batch
+    table=... key=... size=...` SQL migrations (each batch committed with
+    its progress; an interrupted run resumes), and Rust ones
+    (`App::data_migration`, `DataContext::tx`, `DataContext::batches`), in
+    the same numbered history; `engine migrate --status` shows the kind,
+    whether it can roll back and an interrupted run's progress.
+  - **Rollback**: `engine migrate rollback [--to <name>]` with `-- migrate:down`
+    parts and `App::data_migration_with_down`; refuses (changing nothing)
+    when a migration has no down step, and never rolls back the engine's
+    own. Content: `Store::restore`, used by the admin's *Restore*, and the
+    new `engine content restore <type> <key> --version N` (also
+    `\content restore` in the console).
+  - **Outbound webhooks** (`[[webhooks]]`, with `jobs`; new crate
+    `engine-webhooks`): endpoints with an event filter (`content.*`,
+    `model.signup.create`, `*.*.delete`) and a signing secret from the
+    environment. Each save writes a delivery and queues an `engine.webhook`
+    job in its own transaction; the job POSTs the JSON with
+    `Hammerwright-Signature: t=..,v1=<HMAC-SHA256>` (5-minute replay
+    window), `Hammerwright-Event` and `Hammerwright-Delivery`, retried with
+    the queue's backoff. Reuses the CDN webhook's URL checks (HTTPS or
+    loopback, no redirects, no query string in errors), refuses secrets in
+    site.toml by name; `engine doctor` lists the endpoints. Delivery log in
+    the admin (*Webhooks*); deliveries kept 30 days.
+  - **Audit log**: every change, written in its transaction, with the
+    actor (admin, api, console, cli, app, job, system), the action, the
+    object, the request id (`X-Request-Id` when sane), the time and the
+    changed fields before and after, secrets redacted. Append-only (a
+    trigger), *Audit log* in the admin for administrators (filters; a link
+    from each item), `engine audit list`, and `[audit] retention_days`
+    (default 365) applied by the hourly cleanup job or `engine audit prune`.
 - Surrogate keys and purge by tag (`[cache.cdn]`, off by default; docs:
   "Deployment", "Behind a CDN"). Shared pages (published, and `request`
   pages that are the same for every visitor) and their 304s carry their
@@ -267,6 +564,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   uploads them with `Content-Encoding`.
 
 ### Fixed
+- `engine control` against a control socket the user may not open says
+  "permission denied" and fails, instead of reporting no running server.
+- Sign-in's `next` and the return pages of forms and the shop share one
+  check, `engine_core::routes::safe_path`, for every redirect to a path a
+  request names: a path of this site with no backslash, control character
+  or whitespace anywhere (browsers drop a tab from a URL, so
+  `/<tab>/evil.example` would become `//evil.example`).
 - Job workers: releasing a job stopped at shutdown committed synchronously,
   so a shutdown could wait several seconds for the disk's sync (the cause of
   `shutdown_finishes_or_releases_running_jobs` failing under load); it
@@ -330,6 +634,55 @@ change are in [DECISIONS.md](DECISIONS.md).
   cursor in one transaction (median 1.73 s → 0.11 s on the benchmark site).
 
 ### Changed
+- **Roles (D039):** each account holds one role; any second role is
+  refused ("each role needs its own account with its own email address and
+  passkeys"). Accounts that held several choose one on their next admin
+  visit and have only their lowest role's rights until then; the choice is
+  audited and alerts the administrators (`role_chosen`). Developers now
+  build only (components, themes, styles, content models, form
+  definitions, embeds): jobs, webhooks, redirects, form submissions and
+  moderation are for administrators and super-admins. `[auth]
+  default_roles` takes at most one, non-privileged role.
+- **Licence:** the engine is now `AGPL-3.0-or-later` (`LICENSE`), with an
+  extension exception (`LICENSE-EXCEPTION.md`, a draft pending legal review):
+  App crates using the documented `App` registration API, WebAssembly
+  plugins, themes, templates, content and configuration, and programs that
+  talk to a site over HTTP, the API or MCP may be under any licence. The
+  editor's sources, the themes and the examples stay MIT OR Apache-2.0.
+  Release archives carry all four licence files.
+- **Version:** the workspace version is `0.0.9-alpha` (was 0.7.0); releases
+  are tagged in short form, `v0.0.9a`. `hammerwright.manifest.toml` lists
+  engine, edge, Ingotyard, editor and themes with version, licence and
+  release stage, checked against Cargo.toml by `scripts/check-manifest.py`.
+- **Contributions:** commits in pull requests from forks need a DCO
+  `Signed-off-by` line (`scripts/check-dco.sh`, the `dco` CI job); still no
+  CLA.
+- The engine's pages (the admin, sign-in, account) show times in the
+  reader's language and time zone with the zone named (`Nov 30, 2026,
+  10:00 AM UTC`), where they showed `2026-11-30 10:00 UTC`.
+- The built-in layouts write `dir` on `<html>` beside `lang`.
+- Webhook bodies name the item's `locale` and `group` under `object`
+  (translatable types only), and the audit log keeps them in two new
+  columns.
+- `engine build` writes the pages that rendered when some fail (those keep
+  their last good copy) and still exits with an error naming them.
+- A page rendered when its file is missing answers "temporarily
+  unavailable" (`503`) when its template fails, instead of `404`.
+- `engine_jobs::WorkerOptions` has a `compartments` field (`None` keeps the
+  old behaviour); `engine_core::serve::MissHandler` returns
+  `Result<bool, Response>`.
+- `engine_content::Store::create`, `update` and `delete` take an `&Actor`
+  (who makes the change) instead of an author string; a revision's author
+  is the actor's name (an admin's email as before; `name (kind)` for the
+  others, e.g. `seed (cli)`). `engine content --author` is optional (the
+  local user by default).
+- `engine_db::Migration` has a kind, an optional down step and batch, and
+  is no longer `derive`d (`Migration::new` keeps its signature; its
+  checksum ignores a `-- migrate:down` part).
+- The webhook signature module moved from `engine-payments` to
+  `engine-webhooks` (`engine_payments::signature` still names it).
+- An update locks and reads the item first (one more statement per save),
+  so the version check, the hooks and the audit log see the row as it was.
 - `examples/custom-app` is a library plus a thin binary (`src/lib.rs` has
   `app()`), so its tests reach the registrations; it registers a factory.
 - `engine serve`'s wiring is one function the test client shares

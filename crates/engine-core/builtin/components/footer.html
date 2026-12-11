@@ -11,5 +11,5 @@
 </ul>
 </nav>
 {% endfor %}
-<p>{% if site.extra.footer_text %}{{ site.extra.footer_text }}{% else %}© {{ site.author or site.name }}{% endif %} · Built with <a href="https://github.com/kovirlabs/hammerwright">Hammerwright</a></p>
+<p>{% if site.extra.footer_text %}{{ site.extra.footer_text }}{% else %}© {{ site.author or site.name }}{% endif %} · {{ t("built-with") }} <a href="https://github.com/kovirlabs/hammerwright">Hammerwright</a></p>
 </footer>

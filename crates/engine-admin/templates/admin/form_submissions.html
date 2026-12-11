@@ -2,31 +2,31 @@
 {% block content %}
 <h1>{{ form.title }}</h1>
 <p>
-{% if form.source == "admin" %}<a href="/admin/forms/{{ form.name }}/edit/">Edit the form</a> · {% elif form.builtin %}<small>Built into the engine; add {{ form.file }} to the site to change it.</small> · {% else %}<small>Defined in {{ form.file }}.</small> · {% endif %}
-<a href="/admin/forms/{{ form.name }}/export.csv" hx-boost="false">Download all as CSV</a>
+{% if form.source == "admin" %}<a href="/admin/forms/{{ form.name }}/edit/">{{ t("admin-edit-the-form") }}</a> · {% elif form.builtin %}<small>Built into the engine; add {{ form.file }} to the site to change it.</small> · {% else %}<small>Defined in {{ form.file }}.</small> · {% endif %}
+<a href="/admin/forms/{{ form.name }}/export.csv" hx-boost="false">{{ t("admin-download-all-as-csv") }}</a>
 </p>
 {% if form.receipt or form.notify %}<p><small>{% if form.receipt %}Senders get a receipt at their “{{ form.receipt }}” address. {% endif %}{% if form.notify %}New submissions are emailed to {{ form.notify }}.{% endif %}</small></p>{% endif %}
 <table tabindex="0">
 <caption>Submissions, newest first ({{ pager.total }})</caption>
-<thead><tr><th scope="col">#</th><th scope="col">Received</th>{% for c in columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+<thead><tr><th scope="col">#</th><th scope="col">{{ t("admin-received") }}</th>{% for c in columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
 <th scope="row"><a href="/admin/forms/{{ form.name }}/submissions/{{ r.id }}/">{{ r.id }}</a></th>
-<td><time datetime="{{ r.at }}">{{ r.at | date }}</time>{% if r.signed_in %} <small>(signed in)</small>{% endif %}</td>
+<td><time datetime="{{ r.at }}">{{ r.at | date }}</time>{% if r.signed_in %} <small>{{ t("admin-signed-in") }}</small>{% endif %}</td>
 {% for c in r.cells %}<td>{{ c }}</td>{% endfor %}
 </tr>
 {% else %}
-<tr><td colspan="{{ columns | length + 2 }}">No submissions yet.</td></tr>
+<tr><td colspan="{{ columns | length + 2 }}">{{ t("admin-no-submissions-yet") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 {% if pager.pages > 1 %}
-<nav aria-label="Pages">
+<nav aria-label="{{ t('admin-pages') }}">
 <ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">Newer</a></li>{% endif %}
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-newer") }}</a></li>{% endif %}
 <li>Page {{ pager.page }} of {{ pager.pages }}</li>
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">Older</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-older") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}

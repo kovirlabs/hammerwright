@@ -1,16 +1,16 @@
 {% extends "admin/base.html" %}
 {% block content %}
 <h1>Submission #{{ sub.id }}</h1>
-<p><a href="/admin/forms/{{ form }}/">Back to the list</a></p>
-<p>Received <time datetime="{{ sub.at }}">{{ sub.at | date }}</time>{% if sub.user %} from the account {{ sub.user }}{% endif %}{% if sub.ip %}, address {{ sub.ip }}{% endif %}.</p>
+<p><a href="/admin/forms/{{ form }}/">{{ t("admin-back-to-the-list") }}</a></p>
+<p>{{ t("admin-received") }} <time datetime="{{ sub.at }}">{{ sub.at | date }}</time>{% if sub.user %} from the account {{ sub.user }}{% endif %}{% if sub.ip %}, address {{ sub.ip }}{% endif %}.</p>
 <dl>
 {% for r in rows %}
 <dt>{{ r.label }}</dt>
-<dd>{% for line in r.lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if r.href %} <a href="{{ r.href }}" hx-boost="false">Download</a>{% endif %}</dd>
+<dd>{% for line in r.lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if r.href %} <a href="{{ r.href }}" hx-boost="false">{{ t("admin-download") }}</a>{% endif %}</dd>
 {% endfor %}
 </dl>
 <form method="post" action="/admin/forms/{{ form }}/submissions/{{ sub.id }}/delete/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<p><button type="submit">Delete this submission</button></p>
+<p><button type="submit">{{ t("admin-delete-this-submission") }}</button></p>
 </form>
 {% endblock %}

@@ -1,0 +1,17 @@
+{% block subject %}{{ t("mail-code-subject", site=site_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{% if passkey_only %}{{ t("mail-code-passkey-only", site=site_name) }}
+
+{{ link }}
+{% else %}{{ t("mail-code-text", site=site_name, minutes=valid_minutes) }}
+
+{{ code }}
+
+{{ t("mail-code-link-intro") }}
+
+{{ link }}
+{% endif %}
+{{ t("mail-code-ignore") }}
+{% endblock %}

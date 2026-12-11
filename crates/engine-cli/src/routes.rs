@@ -186,7 +186,7 @@ fn site_pages(
         if content.by_url(path).is_some() {
             continue;
         }
-        let mode = cfg.effective_mode(r.mode);
+        let mode = cfg.route_mode(r);
         let source = format!("site.toml [[routes]] #{}", i + 1);
         let (kind, tags, mut note) = if r.is_pattern() {
             // Every concrete page the last build wrote for this pattern.
@@ -414,6 +414,24 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
         &["GET"],
         "/_engine/ui/{file}",
         "account pages' assets",
+    ),
+    (
+        "organisations",
+        &["GET", "POST"],
+        "/account/organisations/",
+        "",
+    ),
+    (
+        "organisations",
+        &["GET", "POST"],
+        "/account/organisations/{id}/",
+        "",
+    ),
+    (
+        "organisations",
+        &["GET", "POST"],
+        "/account/invitation/",
+        "invitation links",
     ),
     (
         "oidc",

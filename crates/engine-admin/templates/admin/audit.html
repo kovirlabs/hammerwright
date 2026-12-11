@@ -1,0 +1,49 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-audit-log") }}</h1>
+<p>{{ t("admin-every-change-to-content-and-to-the") }}<code>{{ t("admin-audit-retention-days") }}</code>).</p>
+<form method="get" action="/admin/audit/" role="search" aria-labelledby="audit-filter">
+<fieldset>
+<legend id="audit-filter">{{ t("filter") }}</legend>
+<p><label for="f-actor">{{ t("admin-who") }}</label> <input id="f-actor" name="actor" value="{{ f.actor or '' }}" aria-describedby="f-actor-help"> <small id="f-actor-help">{{ t("admin-part-of-an-email-or-a-name") }}</small></p>
+<p><label for="f-kind">{{ t("admin-from") }}</label> <select id="f-kind" name="actor_kind"><option value="">{{ t("admin-anywhere") }}</option>{% for k in kinds %}<option value="{{ k }}"{% if f.actor_kind == k %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></p>
+<p><label for="f-action">{{ t("admin-action") }}</label> <select id="f-action" name="action"><option value="">{{ t("admin-any") }}</option>{% for k in actions %}<option value="{{ k }}"{% if f.action == k %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></p>
+<p><label for="f-type">{{ t("admin-type") }}</label> <input id="f-type" name="object_type" value="{{ f.object_type or '' }}" aria-describedby="f-type-help"> <small id="f-type-help">{{ t("admin-a-content-type-or-a-model-e-g") }} <code>{{ t("admin-article") }}</code>.</small></p>
+<p><label for="f-id">{{ t("admin-id") }}</label> <input id="f-id" name="object_id" inputmode="numeric" value="{{ f.object_id or '' }}"></p>
+<p><label for="f-request">{{ t("admin-request") }}</label> <input id="f-request" name="request_id" value="{{ f.request_id or '' }}"></p>
+<p><label for="f-since">{{ t("admin-from-day") }}</label> <input id="f-since" name="since" type="date" value="{{ f.since or '' }}"></p>
+<p><label for="f-until">{{ t("admin-to-day") }}</label> <input id="f-until" name="until" type="date" value="{{ f.until or '' }}"></p>
+<p><label for="f-batch">{{ t("admin-batch") }}</label> <input id="f-batch" name="batch" value="{{ f.batch or '' }}" aria-describedby="f-batch-help"> <small id="f-batch-help">{{ t("admin-one-bulk-action-or-import-its-result") }}</small></p>
+<p><button type="submit">{{ t("admin-show") }}</button>{% if filtered %} <a href="/admin/audit/">{{ t("admin-clear-the-filter") }}</a>{% endif %}</p>
+</fieldset>
+</form>
+<h2 id="audit-entries">{{ pager.total }} entr{% if pager.total == 1 %}y{% else %}ies{% endif %}, page {{ pager.page }} of {{ pager.pages }}</h2>
+<ol class="audit" aria-labelledby="audit-entries">
+{% for e in rows %}
+<li>
+<p><strong>{{ e.action }}</strong> {% if e.href %}<a href="{{ e.href }}">{{ e.object_type }} #{{ e.object_id }}</a>{% else %}{{ e.object_type }} #{{ e.object_id }}{% endif %}{% if e.source == "model" %} <small>{{ t("admin-model") }}</small>{% endif %}
+by {{ e.actor or "unknown" }} <small>({{ e.actor_kind }})</small>,
+<time datetime="{{ e.at }}">{{ e.at | date }}</time>{% if e.note %}: {{ e.note }}{% endif %}</p>
+{% if e.changes %}
+<ul>
+{% for c in e.changes %}
+<li><code>{{ c.field }}</code>: {% if e.action != "create" %}<del>{{ c.from }}</del> → {% endif %}{% if e.action != "delete" %}<ins>{{ c.to }}</ins>{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if e.request_id %}<p><small>{{ t("admin-request") }} <a href="/admin/audit/?request_id={{ e.request_id | urlencode }}">{{ e.request_id }}</a></small></p>{% endif %}
+{% if e.batch %}<p><small>{{ t("admin-batch") }} <a href="/admin/audit/?batch={{ e.batch | urlencode }}">{{ e.batch }}</a></small></p>{% endif %}
+</li>
+{% else %}
+<li>No entries{% if filtered %} match this filter{% endif %}.</li>
+{% endfor %}
+</ol>
+{% if pager.pages > 1 %}
+<nav aria-label="{{ t('admin-pages') }}">
+<ul>
+{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
+{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
+</ul>
+</nav>
+{% endif %}
+{% endblock %}

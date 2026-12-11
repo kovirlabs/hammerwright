@@ -16,16 +16,18 @@ not compiled at all.
 
 | Crate | Feature | What it holds |
 | --- | --- | --- |
-| `engine-core` | always | config (`site.toml`), routes and render modes, cache tags, templates (minijinja) and the built-in components, Markdown content, build mode, the `Renderer`, the static server, the fragment cache and web helpers (`request`) |
+| `engine-core` | always | config (`site.toml`), routes and render modes, cache tags, templates (minijinja) and the built-in components, Markdown content, build mode, the `Renderer`, the static server (with the redirect table it reads from the output), the fragment cache, web helpers and flash messages (`request`), SEO and feeds (`seo`), social cards (`cards`) |
 | `engine-db` | `db-postgres` | the `Db` pool (PostgreSQL), the statement catalogue (`statements!`, `Query`), migrations, timestamps, throwaway test databases |
-| `engine-content` | `content` | content types from `types/*.toml`, blocks, taxonomy, revisions, slugs, optimistic locking, sanitising, `types sync`, seeds, template functions |
+| `engine-lifecycle` | `db-postgres` | the model lifecycle: validation rules, actors and events, before/after hooks and sinks attached to the pool, the audit log, app models |
+| `engine-content` | `content` | content types from `types/*.toml`, blocks, taxonomy, revisions, slugs, optimistic locking, sanitising, `types sync`, seeds, template functions, the redirects manager, CSV import and export |
 | `engine-publish` | `publish` | change log reader, tag index, publisher, `PublishTarget` (disk), render on miss |
-| `engine-auth` | `auth`, `roles` | accounts, Argon2id, sessions, CSRF, password reset, rate limits, TOTP, roles and per-field access, Accounts components |
+| `engine-auth` | `auth`, `roles` | accounts, Argon2id, sessions, CSRF, password reset, rate limits, TOTP, roles and per-field access, object-level permissions, Accounts components |
 | `engine-admin` | `admin`, `workflow`, `visual-editor` | the server-rendered admin (minijinja + bundled htmx), review and preview, and the visual editor (its Svelte + Tiptap bundle built from `editor/` and embedded) |
 | `engine-forms` | `forms` | form definitions, validation, submissions, spam guard, Forms components |
 | `engine-jobs` | `jobs` | the Postgres job queue (`SKIP LOCKED`), leases, schedules |
-| `engine-cdn` | `jobs` | CDN purge by tag: the `CdnPurger` trait, the webhook purger, purges batched and rate-limited through the job queue |
-| `engine-mail` | `mail` | SMTP through lettre, mail templates, sending from jobs |
+| `engine-cdn` | `jobs` | CDN purge by tag: the `CdnPurger` trait, the webhook purger, purges batched and rate-limited through the job queue; the outbound URL checks and client shared with webhooks |
+| `engine-webhooks` | `jobs` | outbound webhooks: the sink that queues deliveries in each save's transaction, signed delivery jobs, the delivery log, the signature scheme (shared with payments) |
+| `engine-mail` | `mail` | SMTP through lettre, mail templates, sending from jobs, inbound mail, the suppression list, deliverability checks |
 | `engine-media` | `media` | uploads checked by content, metadata stripping, variants, `/media/` |
 | `engine-search` | `search` | PostgreSQL `tsvector` full-text search, search components |
 | `engine-api` | `api` | the JSON API for content types, scoped tokens |
@@ -34,8 +36,8 @@ not compiled at all.
 | `engine-realtime` | `realtime` | live regions: server-sent events at `/_engine/live`, an in-memory fan-out fed by the change feed and `NOTIFY engine_realtime`, the `live_region` component |
 | `engine-cli` | — | the `engine` binary and the App crate API (`engine_cli::App`, a library): commands, feature wiring, the server |
 
-Single sign-on (`oidc`) is a module of `engine-auth` behind its `oidc`
-feature. Templates are minijinja only; an `askama` compiled-template path
+Single sign-on (`oidc`) and organisations and teams (`organisations`) are
+modules of `engine-auth` behind features of those names. Templates are minijinja only; an `askama` compiled-template path
 is deferred until there is a library API for site crates (see
 DECISIONS.md).
 
@@ -102,6 +104,11 @@ query string get `request` rendering unless the route sets
   history with checksums.
 - Every editable row has a `version`; a save is one transaction with its
   revision row, and a stale version is a conflict, never an overwrite.
+- Every save of a content item or an app model runs the model lifecycle
+  (`engine_lifecycle`): rules, before hooks in the transaction, record
+  checks, the write with its audit row and sinks (webhook deliveries), then
+  after hooks ([Model lifecycle](/docs/model-lifecycle/)). Data migrations
+  share the migration history; those with a down step can be rolled back.
 
 ## Publish pipeline
 
@@ -156,7 +163,8 @@ that the default build contains no database code.
 
 - **App crates** (`engine_cli::App`): a site crate's own binary registers
   HTTP handlers, named queries, job handlers, publish and form hooks,
-  embedded migrations and commands; resolved at startup into the same
+  validators, save hooks and models, embedded and data migrations and
+  commands; resolved at startup into the same
   router, extension list, worker table and listeners (see
   [App crates](/docs/app-crates/)).
 

@@ -1,0 +1,23 @@
+{#- An item's translations side by side, field by field (DECISIONS.md,
+    "Internationalisation"). Each column is one language, in its own
+    direction. -#}
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-translations-of", title=item.title) }}</h1>
+<p><a href="{{ item.url }}">{{ t("admin-translations-back") }}</a></p>
+<div class="table-scroll" tabindex="0" role="region" aria-labelledby="tr-caption">
+<table>
+<caption id="tr-caption">{{ t("admin-translations-caption", type=ty.label | lower) }}</caption>
+<thead>
+<tr><th scope="col">{{ t("admin-field") }}</th>{% for c in columns %}<th scope="col" lang="{{ c.tag }}">{{ c.name }}</th>{% endfor %}</tr>
+</thead>
+<tbody>
+<tr><th scope="row">{{ t("status") }}</th>{% for c in columns %}<td>{% if c.exists %}<a href="{{ c.url }}">{{ t("status-" ~ c.status) }}</a>{% if c.source %} <small>({{ t("admin-translation-source") }})</small>{% endif %}{% if c.out_of_date %} <mark>{{ t("admin-translation-out-of-date") }}</mark>{% endif %}{% else %}{{ t("admin-translation-missing") }}{% endif %}</td>{% endfor %}</tr>
+<tr><th scope="row">{{ t("admin-updated") }}</th>{% for c in columns %}<td>{% if c.updated_at %}<time datetime="{{ c.updated_at }}">{{ c.updated_at | date }}</time>{% endif %}</td>{% endfor %}</tr>
+{% for r in rows %}
+<tr><th scope="row">{{ r.label }}</th>{% for c in r.cells %}<td lang="{{ c.tag }}" dir="{{ c.dir }}">{{ c.text or "" }}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endblock %}

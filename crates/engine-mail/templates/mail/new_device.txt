@@ -1,0 +1,15 @@
+{% block subject %}{{ t("mail-device-subject", site=site_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-device-text", site=site_name) }}
+
+{{ t("mail-device-what", device=device, place=place) }}
+{{ t("mail-device-when", at=at) }}
+{{ t("mail-device-how", method=t("mail-method-" ~ method)) }}
+
+{{ t("mail-device-if-you") }}
+
+{{ t("mail-not-me-intro", days=days) }}
+{{ not_me_link }}
+{% endblock %}

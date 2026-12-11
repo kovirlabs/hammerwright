@@ -128,6 +128,23 @@ fn scenario(db: &str) {
         ],
         Some(&format!("{PW}\n")),
     );
+    // Ann is the administrator, who never has a password: the reset mail
+    // goes to Bo, with passwords on.
+    let bo = "bo@dev-tools.test";
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            bo,
+            "--password-stdin",
+        ],
+        Some(&format!("{PW}\n")),
+    );
+    passwords_on(db, &site);
 
     {
         let (server, port) = dev(db, &site, &dir.path().join("dev.log"));
@@ -208,7 +225,7 @@ fn scenario(db: &str) {
         let page = b.get("/reset/");
         let r = b.post(
             "/account/reset/",
-            &[("_csrf", &hidden(&page.body, "_csrf")), ("email", ann)],
+            &[("_csrf", &hidden(&page.body, "_csrf")), ("email", bo)],
         );
         assert_eq!(r.status, 200, "{}", r.body);
         let mut list = String::new();
@@ -216,7 +233,7 @@ fn scenario(db: &str) {
             list = b.get("/_engine/dev/mail/").body;
             list.contains("Reset your password")
         });
-        assert!(list.contains(ann), "{list}");
+        assert!(list.contains(bo), "{list}");
         let mid = list
             .split("href=\"/_engine/dev/mail/")
             .filter_map(|s| s.split('"').next())

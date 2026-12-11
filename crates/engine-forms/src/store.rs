@@ -14,6 +14,8 @@ pub struct Submission {
     pub user_id: Option<i64>,
     pub ip: Option<String>,
     pub created_at: String,
+    /// `published`, `held` (in the moderation queue) or `rejected`.
+    pub status: String,
 }
 
 /// A form made in the admin.
@@ -76,6 +78,7 @@ struct SubmissionRow {
     user_id: Option<i64>,
     ip: Option<String>,
     created_at: Timestamp,
+    status: String,
 }
 
 impl From<SubmissionRow> for Submission {
@@ -87,6 +90,7 @@ impl From<SubmissionRow> for Submission {
             user_id: r.user_id,
             ip: r.ip,
             created_at: r.created_at.iso(),
+            status: r.status,
         }
     }
 }
@@ -179,14 +183,15 @@ impl FormStore {
         user_agent: &str,
     ) -> Result<Option<i64>> {
         insert_on(
-            &self.db, None, form, data, unique_key, user_id, ip, user_agent,
+            &self.db, None, form, data, unique_key, user_id, ip, user_agent, None,
         )
         .await
     }
 
     /// [`FormStore::insert`] with the post's idempotency key, on `ex` (the
     /// pool, or a replay's transaction). `None` if the unique value or the
-    /// key was already stored.
+    /// key was already stored. `held`: the reason it waits in the
+    /// moderation queue ([`hold_reason`]), if it does.
     #[allow(clippy::too_many_arguments)]
     pub async fn insert_keyed(
         ex: impl engine_db::Exec,
@@ -197,6 +202,7 @@ impl FormStore {
         user_id: Option<i64>,
         ip: Option<&str>,
         user_agent: &str,
+        held: Option<&str>,
     ) -> Result<Option<i64>> {
         insert_on(
             ex,
@@ -207,8 +213,37 @@ impl FormStore {
             user_id,
             ip,
             user_agent,
+            held,
         )
         .await
+    }
+
+    /// Held submissions, oldest first (the queue's order).
+    pub async fn held(&self, limit: i64) -> Result<Vec<Submission>> {
+        let rows: Vec<SubmissionRow> = sql::HELD.bind(limit).fetch_all(&self.db).await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn held_count(&self) -> Result<i64> {
+        Ok(sql::HELD_COUNT.q().scalar(&self.db).await?)
+    }
+
+    /// Decide a held submission: `publish` or reject it. The submission
+    /// if it was held (and is now decided), `None` if it was not.
+    pub async fn decide(
+        &self,
+        id: i64,
+        publish: bool,
+        by: Option<i64>,
+    ) -> Result<Option<Submission>> {
+        let row: Option<SubmissionRow> = sql::DECIDE
+            .bind(id)
+            .bind(if publish { "published" } else { "rejected" })
+            .bind(by)
+            .bind(Timestamp::now())
+            .fetch_optional(&self.db)
+            .await?;
+        Ok(row.map(Into::into))
     }
 
     /// Newest first.
@@ -381,6 +416,7 @@ async fn insert_on(
     user_id: Option<i64>,
     ip: Option<&str>,
     user_agent: &str,
+    held: Option<&str>,
 ) -> Result<Option<i64>> {
     let ua: String = user_agent.chars().take(300).collect();
     Ok(sql::INSERT_SUBMISSION
@@ -391,8 +427,32 @@ async fn insert_on(
         .bind(ip)
         .bind(ua)
         .bind(key)
+        .bind(if held.is_some() { "held" } else { "published" })
+        .bind(held)
         .scalar_opt(ex)
         .await?)
+}
+
+/// Whether a post to a form with `moderation` by `user_id` waits in the
+/// queue, and why. Counts at most [`FIRST_POSTS`] rows.
+pub async fn hold_reason(
+    ex: impl engine_db::Exec,
+    moderation: crate::def::Moderation,
+    user_id: Option<i64>,
+) -> Result<Option<&'static str>> {
+    use crate::def::{FIRST_POSTS, Moderation};
+    Ok(match (moderation, user_id) {
+        (Moderation::All, _) => Some("form"),
+        (Moderation::FirstPosts, Some(uid)) => {
+            let n: i64 = sql::PUBLISHED_OF_USER
+                .bind(uid)
+                .bind(FIRST_POSTS)
+                .scalar(ex)
+                .await?;
+            (n < FIRST_POSTS).then_some("first_posts")
+        }
+        _ => None,
+    })
 }
 
 /// The `forms` feature's statements (see `engine_db::sql`).
@@ -406,23 +466,31 @@ pub mod sql {
             WHERE name = $1 AND version = $2 RETURNING version";
         DELETE_FORM = "DELETE FROM engine_forms WHERE name = $1 AND version = $2";
         INSERT_SUBMISSION = "INSERT INTO engine_form_submissions
-                (form, data, unique_key, user_id, ip, user_agent, idem_key)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (form, data, unique_key, user_id, ip, user_agent, idem_key, status, held_reason)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             ON CONFLICT DO NOTHING
             RETURNING id";
         SUBMISSION_BY_KEY = "SELECT id FROM engine_form_submissions WHERE idem_key = $1";
         CLAIM_REPLAY = "INSERT INTO engine_form_replays (key) VALUES ($1)
             ON CONFLICT (key) DO NOTHING";
         PRUNE_REPLAYS = "DELETE FROM engine_form_replays WHERE replayed_at < $1";
-        SUBMISSIONS = "SELECT id, form, data, user_id, ip, created_at
+        SUBMISSIONS = "SELECT id, form, data, user_id, ip, created_at, status
             FROM engine_form_submissions WHERE form = $1
             ORDER BY id DESC LIMIT $2 OFFSET $3";
-        SUBMISSIONS_OF_USER = "SELECT id, form, data, user_id, ip, created_at
+        SUBMISSIONS_OF_USER = "SELECT id, form, data, user_id, ip, created_at, status
             FROM engine_form_submissions
             WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR form = $2)
             ORDER BY id DESC LIMIT $3";
-        SUBMISSION = "SELECT id, form, data, user_id, ip, created_at
+        SUBMISSION = "SELECT id, form, data, user_id, ip, created_at, status
             FROM engine_form_submissions WHERE id = $1";
+        HELD = "SELECT id, form, data, user_id, ip, created_at, status
+            FROM engine_form_submissions WHERE status = 'held' ORDER BY id LIMIT $1";
+        HELD_COUNT = "SELECT count(*) FROM engine_form_submissions WHERE status = 'held'";
+        DECIDE = "UPDATE engine_form_submissions SET status = $2, decided_by = $3, decided_at = $4
+            WHERE id = $1 AND status = 'held'
+            RETURNING id, form, data, user_id, ip, created_at, status";
+        PUBLISHED_OF_USER = "SELECT count(*) FROM (SELECT 1 FROM engine_form_submissions
+            WHERE user_id = $1 AND status = 'published' LIMIT $2) AS p";
         DELETE_SUBMISSION = "DELETE FROM engine_form_submissions WHERE id = $1";
         COUNTS = "SELECT form, count(*) FROM engine_form_submissions GROUP BY form";
         INSERT_EVENT = "INSERT INTO engine_form_events (form, kind, key, reason, at)

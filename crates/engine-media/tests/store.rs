@@ -237,3 +237,96 @@ async fn public_files_are_copied_to_public_storage() {
     assert_eq!(store.count(false, None).await.unwrap(), 0);
     t.cleanup().await;
 }
+
+/// A scanner that answers what it is told and counts its calls.
+#[derive(Debug)]
+struct Fake(
+    Result<engine_media::Verdict, String>,
+    std::sync::atomic::AtomicUsize,
+);
+
+impl engine_media::Scanner for Fake {
+    fn scan<'a>(
+        &'a self,
+        _bytes: &'a [u8],
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<engine_media::Verdict, String>> + Send + 'a>,
+    > {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let v = self.0.clone();
+        Box::pin(async move { v })
+    }
+}
+
+fn fake(v: Result<engine_media::Verdict, String>) -> std::sync::Arc<Fake> {
+    std::sync::Arc::new(Fake(v, Default::default()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn visitor_uploads_are_held_until_a_scan_or_a_moderator_clears_them() {
+    use engine_media::{Quarantine, Verdict};
+    let Some(t) = TestDb::create("media_quarantine").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_media::migrations())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = MediaStore::new(t.db.clone(), MediaConfig::default(), dir.path().join("m"));
+    let private = |b: &'static str| Upload {
+        bytes: b.as_bytes(),
+        filename: "cv.pdf",
+        alt: "",
+        private: true,
+        uploaded_by: None,
+    };
+
+    // No scanner: a visitor's file is held for a person; an editor's is not.
+    let held = base.upload(private("%PDF-1.4\n%a\n")).await.unwrap();
+    assert_eq!(held.quarantine, Some(Quarantine::Unscanned));
+    let editor = base.upload(up(b"%PDF-1.4\n%e\n", "e.pdf")).await.unwrap();
+    assert_eq!(editor.quarantine, None);
+    assert_eq!(base.quarantined_count().await.unwrap(), 1);
+
+    // A moderator releases it, once.
+    assert!(base.release(held.id, Some(7)).await.unwrap());
+    assert!(!base.release(held.id, Some(7)).await.unwrap());
+    assert_eq!(base.get(held.id).await.unwrap().unwrap().quarantine, None);
+
+    // A clean scan clears it at once.
+    let clean = fake(Ok(Verdict::Clean));
+    let s = base.clone().with_scanner(clean.clone());
+    let m = s.upload(private("%PDF-1.4\n%b\n")).await.unwrap();
+    assert_eq!((m.quarantine, m.scan_note.as_str()), (None, "clean"));
+    assert_eq!(clean.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A match refuses it outright: nothing stored, for anyone.
+    let bad = base
+        .clone()
+        .with_scanner(fake(Ok(Verdict::Infected("Eicar".into()))));
+    for u in [private("%PDF-1.4\n%c\n"), up(b"%PDF-1.4\n%d\n", "d.pdf")] {
+        let e = bad.upload(u).await.unwrap_err();
+        assert!(matches!(e, MediaError::Refused(_)), "{e}");
+    }
+    assert!(!dir.path().join("m/private").read_dir().unwrap().any(|e| {
+        let p = e.unwrap().path();
+        p.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+            > m.id
+    }));
+
+    // The scanner is down: a visitor's file is held, an editor's refused.
+    let down = base
+        .clone()
+        .with_scanner(fake(Err("clamd: refused".into())));
+    let m = down.upload(private("%PDF-1.4\n%f\n")).await.unwrap();
+    assert_eq!(m.quarantine, Some(Quarantine::ScanFailed));
+    assert_eq!(m.scan_note, "clamd: refused");
+    assert!(down.upload(up(b"%PDF-1.4\n%g\n", "g.pdf")).await.is_err());
+    let list = base.quarantined(10).await.unwrap();
+    assert_eq!(list.iter().map(|m| m.id).collect::<Vec<_>>(), [m.id]);
+}

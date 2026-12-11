@@ -111,18 +111,25 @@ fn scenario(db: &str) {
         Some(&format!("{PW}\n")),
     );
 
-    // Without ENGINE_PAYMENTS_FAKE the fake provider refuses to start.
-    let out = std::process::Command::new(ENGINE)
-        .args(["serve", "--site", s, "--port", &free_port().to_string()])
-        .env("ENGINE_DATABASE_URL", db)
-        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "2")
-        .env("ENGINE_SECRET_KEY", SITE_KEY)
-        .env_remove("ENGINE_PAYMENTS_FAKE")
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("ENGINE_PAYMENTS_FAKE=1"), "{err}");
+    // Without ENGINE_PAYMENTS_FAKE the fake provider refuses to start: the
+    // shop is left off and reported, and the rest of the site starts
+    // (DECISIONS.md, "Compartments: the core").
+    if std::env::var_os("ENGINE_PAYMENTS_FAKE").is_none() {
+        let log0 = dir.path().join("serve-without-fake.log");
+        let (server, port0) = serve(db, &site, &log0, &[]);
+        let mut b = Browser::new(port0);
+        let health = b.get("/_engine/health?format=text");
+        assert_eq!(health.status, 200, "{}", health.body);
+        assert!(health.body.contains("payments: off"), "{}", health.body);
+        assert!(
+            health.body.contains("ENGINE_PAYMENTS_FAKE=1"),
+            "{}",
+            health.body
+        );
+        assert_eq!(b.get("/shop/").status, 200);
+        assert!(server.log().contains("ENGINE_PAYMENTS_FAKE=1"));
+        drop(server);
+    }
 
     let log = dir.path().join("serve.log");
     let (server, port) = serve(db, &site, &log, &[("ENGINE_PAYMENTS_FAKE", "1")]);
@@ -148,7 +155,7 @@ fn scenario(db: &str) {
     );
 
     let mut b = Browser::new(port);
-    assert_eq!(b.login("ann@example.org", PW).status, 303);
+    assert_eq!(b.sign_in("ann@example.org").status, 303);
     let shop = b.get("/shop/");
     assert!(shop.body.contains("Add to cart"), "{}", shop.body);
     let csrf = hidden(&shop.body, "_csrf");
@@ -332,5 +339,50 @@ fn scenario(db: &str) {
     let admin = b.get("/admin/orders/?status=all");
     assert_eq!(admin.status, 200);
     assert!(admin.body.contains(&order) && admin.body.contains(&second));
+
+    // A refund through the provider (fresh sign-in: no re-check due),
+    // audited; the provider's refund webhook moves the order.
+    let id = sql_i64(
+        db,
+        &format!("SELECT id FROM engine_orders WHERE public_id = '{order}'"),
+    );
+    let page = b.get(&format!("/admin/orders/{id}/"));
+    assert!(
+        page.body.contains("/refund/"),
+        "a paid order offers a refund"
+    );
+    let acsrf = hidden(&page.body, "_csrf");
+    let r = b.post(&format!("/admin/orders/{id}/refund/"), &[("_csrf", &acsrf)]);
+    assert_eq!(path_of(r.location()), format!("/admin/orders/{id}/"));
+    wait_for("the refund to settle", || {
+        sql_text(
+            db,
+            &format!("SELECT status FROM engine_orders WHERE id = {id}"),
+        ) == "refunded"
+    });
+    assert_eq!(
+        sql_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_audit WHERE source = 'payments' \
+                 AND object_type = 'order' AND object_id = '{id}'"
+            )
+        ),
+        1
+    );
+    // A second refund is refused (not paid any more) and audited too.
+    b.post(&format!("/admin/orders/{id}/refund/"), &[("_csrf", &acsrf)]);
+    assert_eq!(
+        sql_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_audit WHERE object_id = '{id}' AND source = 'payments'"
+            )
+        ),
+        2
+    );
+    let d = b.get("/admin/donations/");
+    assert_eq!(d.status, 200);
+    assert!(d.body.contains("<article") || d.body.contains("No donations"));
     drop(server);
 }

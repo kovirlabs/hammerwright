@@ -123,7 +123,7 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | --- | --- | --- |
 | `session_hours` | 12 | Sessions end this long after sign-in |
 | `idle_minutes` | 120 | ... or after this long without a request |
-| `require_totp_for_admins` | false | Administrators must turn on two-factor sign-in before using the admin |
+| `require_totp_for_admins` | false | Retired (D012): `true` is refused; administrators never use TOTP, which follows the password policy |
 | `public_url` | `[site] base_url` | Base of links in messages (password reset); `ENGINE_PUBLIC_URL` overrides `base_url` too |
 | `behind_proxy` | false | Take the client address for rate limits from `X-Forwarded-For` (only behind Caddy or nginx) |
 | `cookie_secure` | true | `Secure` cookies with the `__Host-` prefix. Leave on: browsers and curl accept them on `http://localhost` |
@@ -134,6 +134,7 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | `default_roles` | `[]` | Roles of accounts made by registration (never `admin`) |
 | `max_registrations_per_address` | 5 | Accounts made from one client address per hour |
 | `verify_email` | true | Registered accounts follow an emailed link before they can sign in |
+| `breached_passwords` | none | A breached-password file made by `engine user breached-import`; new passwords on it are refused (see [admin](/docs/admin/#breached-passwords)) |
 
 ## [cache]
 
@@ -196,6 +197,14 @@ Background jobs (`jobs`) and email (`mail`), PostgreSQL only; see
 [jobs and mail](/docs/jobs-and-mail/). Forms are files in `forms/`, not
 `site.toml`; see [forms](/docs/forms/).
 
+## [audit] and [[webhooks]]
+
+`[audit] retention_days` (default 365, 0 keeps everything) is how long the
+audit log keeps its entries. Each `[[webhooks]]` table is an endpoint that
+receives signed content and model events (`name`, `url`, `events`,
+`secret_env`, `timeout_seconds`, `max_attempts`; the secret itself only in
+the environment). See [Model lifecycle](/docs/model-lifecycle/).
+
 ## [media], [search] and [api]
 
 Uploads ([media](/docs/media/): `dir`, `max_mb`, `max_megapixels`,
@@ -257,3 +266,37 @@ publish) runs on threads of its own at a lower scheduling priority (nice
 the kernel serves them first. The allocator's arenas (eight per CPU the
 process may use) are set before any thread starts; glibc's
 `MALLOC_ARENA_MAX` is not needed.
+
+## [defense]
+
+Closed-world routing, the reflex list and the fake-crawler check (see
+"The control room", "The closed world"). On by default; every key is
+optional.
+
+```toml
+[defense]
+closed_world = true      # sort misses, mark clients that probe
+allow = []               # probe classes this site really has, e.g. ["php"]
+ban_minutes = 15         # a first ban; doubled for a repeat within a day
+max_ban_minutes = 240    # the longest ban
+verify_crawlers = true   # reverse-DNS check of claimed search crawlers
+```
+
+Probe classes: `wordpress`, `db-admin`, `vcs`, `secrets`, `php`, `asp`,
+`jsp`, `cgi`.
+
+## `[security]`
+
+What `/.well-known/security.txt` says. The build writes that file for
+every site (unless `static/.well-known/security.txt` exists), with an
+`Expires` date 180 days after the build.
+
+```toml
+[security]
+contact = ["mailto:security@example.org"]       # mailto:, https:// or tel:
+policy = "https://example.org/security-policy/"  # optional
+languages = ["en"]                               # optional
+```
+
+Without `contact` the file names only the engine's own reporting address,
+and `engine check` reminds you to add yours.

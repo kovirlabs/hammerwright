@@ -1,61 +1,64 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Your profile</h1>
+<h1>{{ t("your-profile") }}</h1>
 <p>{{ account.email }}{% if account.name %} ({{ account.name }}){% endif %}</p>
+{% if passwords %}
 <section aria-labelledby="pw-heading">
-<h2 id="pw-heading">Change your password</h2>
+<h2 id="pw-heading">{{ t("change-your-password") }}</h2>
 <form method="post" action="/admin/profile/password/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p>
-<label for="current">Current password</label>
+<label for="current">{{ t("current-password") }}</label>
 <input id="current" name="current" type="password" autocomplete="current-password" required{% if errors.current %} aria-invalid="true" aria-describedby="current-error"{% endif %}>
 {% if errors.current %}<small id="current-error" role="alert"><strong>Current password {{ errors.current }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="password">New password</label>
+<label for="password">{{ t("new-password") }}</label>
 <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="new-help{% if errors.password %} new-error{% endif %}">
-<small id="new-help">At least 12 characters.</small>
+<small id="new-help">{{ t("password-length-help") }}</small>
 {% if errors.password %}<small id="new-error" role="alert"><strong>New password {{ errors.password }}.</strong></small>{% endif %}
 </p>
 <p>
-<label for="password_again">New password again</label>
+<label for="password_again">{{ t("new-password-again") }}</label>
 <input id="password_again" name="password_again" type="password" autocomplete="new-password" required{% if errors.password_again %} aria-describedby="again-error"{% endif %}>
 {% if errors.password_again %}<small id="again-error" role="alert"><strong>This {{ errors.password_again }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Change password</button></p>
+<p><button type="submit">{{ t("change-password") }}</button></p>
 </form>
 </section>
 <section aria-labelledby="totp-heading">
-<h2 id="totp-heading">Two-factor sign-in</h2>
+<h2 id="totp-heading">{{ t("totp-heading") }}</h2>
 {% if account.totp_enabled %}
-<p>On. Signing in asks for a code from your authenticator app.</p>
+<p>{{ t("totp-on-text") }}</p>
 <form method="post" action="/admin/profile/totp/disable/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p>
-<label for="totp_current">Your password, to turn it off</label>
+<label for="totp_current">{{ t("totp-password-to-off") }}</label>
 <input id="totp_current" name="current" type="password" autocomplete="current-password" required{% if errors.totp_current %} aria-describedby="totp-current-error"{% endif %}>
 {% if errors.totp_current %}<small id="totp-current-error" role="alert"><strong>Password {{ errors.totp_current }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Turn off two-factor sign-in</button></p>
+<p><button type="submit">{{ t("totp-turn-off") }}</button></p>
 </form>
 {% elif not totp_available %}
-<p>Off. Two-factor sign-in is not available on this site yet: its secrets are stored encrypted, and the server has no key for that. An administrator sets <code>{{ totp_key_env }}</code> (32 or more random characters) or <code>[auth] secret_key_file</code> and restarts the server.</p>
+<p>{{ t("admin-off-two-factor-sign-in-is-not") }} <code>{{ totp_key_env }}</code> {{ t("admin-32-or-more-random-characters-or") }} <code>{{ t("admin-auth-secret-key-file") }}</code> {{ t("admin-and-restarts-the-server") }}</p>
 {% else %}
-{% if totp_required %}<p role="alert"><strong>Required for administrators of this site.</strong></p>{% endif %}
-<p>Off. To turn it on, scan this code with an authenticator app (or add the key by hand, time-based), then enter the code it shows.</p>
-{% if totp_qr %}<figure>{{ totp_qr }}<figcaption>QR code with your two-factor key</figcaption></figure>{% endif %}
-<p>Key: <code>{{ totp_secret }}</code></p>
-<p><small>Or open this setup link on the device with the app: <a href="{{ totp_uri }}">{{ totp_uri }}</a></small></p>
+<p>{{ t("totp-off-text") }}</p>
+{% if totp_qr %}<figure>{{ totp_qr }}<figcaption>{{ t("totp-qr-caption") }}</figcaption></figure>{% endif %}
+<p>{{ t("totp-key") }} <code>{{ totp_secret }}</code></p>
+<p><small>{{ t("admin-or-open-this-setup-link-on-the") }} <a href="{{ totp_uri }}">{{ totp_uri }}</a></small></p>
 <form method="post" action="/admin/profile/totp/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="secret" value="{{ totp_secret }}">
 <p>
-<label for="code">Code from the app</label>
+<label for="code">{{ t("totp-code") }}</label>
 <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required{% if errors.code %} aria-describedby="code-error"{% endif %}>
 {% if errors.code %}<small id="code-error" role="alert"><strong>The code {{ errors.code }}.</strong></small>{% endif %}
 </p>
-<p><button type="submit">Turn on two-factor sign-in</button></p>
+<p><button type="submit">{{ t("totp-turn-on") }}</button></p>
 </form>
 {% endif %}
 </section>
+{% else %}
+<p>{{ t("admin-profile-passkeys-only") }} <a href="/account/passkeys/">{{ t("admin-profile-passkeys-link") }}</a></p>
+{% endif %}
 {% endblock %}

@@ -1,0 +1,14 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ item.version }}">
+<input type="hidden" name="back" value="{{ back }}">
+<p>
+<label for="inline-{{ item.id }}-{{ field.name }}">{{ field.label }}</label>
+{% include "admin/inline_input.html" %}
+</p>
+<p><button type="submit">{{ t("admin-save") }}</button> <a href="{{ back }}">{{ t("admin-back-to-the-list") }}</a></p>
+</form>
+{% endblock %}

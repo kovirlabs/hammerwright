@@ -14,8 +14,8 @@
 {% if f.error %}<p role="alert"><strong>{{ f.error }}</strong></p>{% elif f.error_count %}<p role="alert"><strong>Please check the {{ f.error_count }} field{% if f.error_count > 1 %}s{% endif %} marked below.</strong></p>{% endif %}
 {% if f.step_count > 1 %}
 <p>Step {{ f.step + 1 }} of {{ f.step_count }}: {{ f.steps[f.step].title }}</p>
-<ol aria-label="Steps">
-{% for s in f.steps %}<li{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}{% if s.done %} <small>(done)</small>{% endif %}</li>
+<ol aria-label="{{ t('form-steps') }}">
+{% for s in f.steps %}<li{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}{% if s.done %} <small>{{ t("form-step-done") }}</small>{% endif %}</li>
 {% endfor %}
 </ol>
 {% endif %}
@@ -35,7 +35,7 @@
 </p>
 {% elif fld.type == "radio" %}
 <fieldset{% if fld.error %} aria-describedby="{{ fld.id }}-error"{% endif %}>
-<legend>{{ fld.label }}{% if fld.required %} <small>(required)</small>{% endif %}</legend>
+<legend>{{ fld.label }}{% if fld.required %} <small>{{ t("form-required") }}</small>{% endif %}</legend>
 {% for o in fld.options %}
 <p><input id="{{ fld.id }}-{{ loop.index }}" name="{{ fld.name }}" type="radio" value="{{ o.value }}"{% if o.selected %} checked{% endif %}{% if fld.required %} required{% endif %}> <label for="{{ fld.id }}-{{ loop.index }}">{{ o.value }}</label></p>
 {% endfor %}
@@ -43,14 +43,14 @@
 </fieldset>
 {% else %}
 <p>
-<label for="{{ fld.id }}">{{ fld.label }}{% if fld.required %} <small>(required)</small>{% endif %}</label>
+<label for="{{ fld.id }}">{{ fld.label }}{% if fld.required %} <small>{{ t("form-required") }}</small>{% endif %}</label>
 {% if fld.type == "textarea" %}
 <textarea id="{{ fld.id }}" name="{{ fld.name }}" rows="6" maxlength="{{ fld.max_length }}"{% if fld.min_length %} minlength="{{ fld.min_length }}"{% endif %}{% if fld.required %} required{% endif %}{% if fld.placeholder %} placeholder="{{ fld.placeholder }}"{% endif %}{% if fld.error or fld.help %} aria-describedby="{% if fld.help %}{{ fld.id }}-help {% endif %}{% if fld.error %}{{ fld.id }}-error{% endif %}"{% endif %}{% if fld.error %} aria-invalid="true"{% endif %}>{{ fld.value }}</textarea>
 {% elif fld.type == "file" %}
 <input id="{{ fld.id }}" name="{{ fld.name }}" type="file" accept="{{ fld.accept }}"{% if fld.required %} required{% endif %}{% if fld.error or fld.help %} aria-describedby="{% if fld.help %}{{ fld.id }}-help {% endif %}{% if fld.error %}{{ fld.id }}-error{% endif %}"{% endif %}{% if fld.error %} aria-invalid="true"{% endif %}>
 {% elif fld.type == "select" %}
 <select id="{{ fld.id }}" name="{{ fld.name }}"{% if fld.required %} required{% endif %}{% if fld.error or fld.help %} aria-describedby="{% if fld.help %}{{ fld.id }}-help {% endif %}{% if fld.error %}{{ fld.id }}-error{% endif %}"{% endif %}{% if fld.error %} aria-invalid="true"{% endif %}>
-<option value="">Choose…</option>
+<option value="">{{ t("form-choose") }}</option>
 {% for o in fld.options %}<option{% if o.selected %} selected{% endif %}>{{ o.value }}</option>
 {% endfor %}
 </select>
@@ -63,12 +63,12 @@
 {% endif %}
 {% endfor %}
 <p hidden>
-<label for="form-{{ f.name }}-hp">Leave this empty</label>
+<label for="form-{{ f.name }}-hp">{{ t("leave-empty") }}</label>
 <input id="form-{{ f.name }}-hp" name="{{ f.honeypot }}" tabindex="-1" autocomplete="off">
 </p>
 <p>
-{% if not f.first_step %}<button type="submit" name="_go" value="back" formnovalidate>Back</button> {% endif %}
-{% if f.last_step %}<button type="submit" name="_go" value="submit">{{ f.submit }}</button>{% else %}<button type="submit" name="_go" value="next">Next</button>{% endif %}
+{% if not f.first_step %}<button type="submit" name="_go" value="back" formnovalidate>{{ t("form-back") }}</button> {% endif %}
+{% if f.last_step %}<button type="submit" name="_go" value="submit">{{ f.submit }}</button>{% else %}<button type="submit" name="_go" value="next">{{ t("next") }}</button>{% endif %}
 </p>
 </form>
 {% endif %}

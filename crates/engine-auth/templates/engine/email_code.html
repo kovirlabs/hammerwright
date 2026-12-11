@@ -1,0 +1,16 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("email-code-title") }}</h1>
+{% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
+<p role="status">{{ t("email-code-sent", minutes=minutes) }}</p>
+<form method="post" action="/account/email/code/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<p>
+<label for="code">{{ t("email-code-label") }}</label>
+<input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
+</p>
+<p><button type="submit">{{ t("sign-in") }}</button></p>
+</form>
+<p><a href="/account/login/">{{ t("email-code-again") }}</a></p>
+{% endblock %}

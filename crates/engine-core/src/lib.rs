@@ -18,21 +18,33 @@ pub mod appui;
 pub mod assets;
 pub mod background;
 pub mod builder;
+pub mod cards;
 pub mod cdn;
+pub mod compartments;
 #[cfg(test)]
 mod component_tests;
 pub mod components;
 pub mod config;
 pub mod content;
+pub mod control;
+pub mod defense;
 pub mod dev;
+pub mod door;
 pub mod features;
+#[cfg(feature = "request")]
+pub mod flash;
 pub mod fragments;
 pub mod host;
+pub mod i18n;
 pub mod limits;
+pub mod log;
 pub mod memory;
 pub mod precompress;
+pub mod redirects;
 pub mod resources;
 pub mod routes;
+pub mod securitytxt;
+pub mod seo;
 pub mod serve;
 pub mod tags;
 #[cfg(feature = "targets")]
@@ -40,6 +52,8 @@ pub mod target;
 pub mod templates;
 pub mod timings;
 pub mod ui;
+#[cfg(feature = "media")]
+pub mod usercontent;
 #[cfg(feature = "request")]
 pub mod web;
 

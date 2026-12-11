@@ -1,10 +1,10 @@
-{% block subject %}Confirm your email address for {{ site_name }}{% endblock %}
+{% block subject %}{{ t("mail-verify-subject", site=site_name) }}{% endblock %}
 {% block body %}
-Hello{% if to_name %} {{ to_name }}{% endif %},
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
 
-confirm this email address to sign in to {{ site_name }}. The link works once and expires in {{ valid_hours }} hours:
+{{ t("mail-verify-text", site=site_name) }} {{ t("mail-link-once-hours", hours=valid_hours) }}:
 
 {{ link }}
 
-If you did not ask for this, ignore this message.
+{{ t("mail-ignore") }}
 {% endblock %}

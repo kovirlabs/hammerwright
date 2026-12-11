@@ -50,7 +50,7 @@ async fn small_app_runs_logins_a_form_and_an_emailed_receipt() {
     // TOTP secrets are stored encrypted.
     let stored = engine_db::testing::query_text(
         &t.db,
-        &format!("SELECT totp_secret FROM engine_users WHERE email = '{admin_email}'"),
+        "SELECT totp_secret FROM engine_users WHERE totp_secret IS NOT NULL LIMIT 1",
     )
     .await
     .unwrap();
@@ -164,6 +164,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     );
     let ann = Mailpit::address("ann");
     let bob = Mailpit::address("bob");
+    passwords_on(db, &site);
     let (server, port) = serve(
         db,
         &site,
@@ -188,6 +189,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             ("next", "/me/"),
             ("name", "Ann Example"),
             ("email", &ann),
+            ("method", "password"),
             ("password", ANN_PW),
             ("website", ""),
         ],
@@ -253,7 +255,8 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
-    assert_eq!(r.location(), "/me/");
+    // No passkey yet: a prompt first, which the member may skip (D012).
+    assert_eq!(r.location(), "/account/passkey-prompt/?next=/me/");
     let me = a.get("/me/");
     assert_eq!(me.status, 200);
     assert!(
@@ -280,11 +283,16 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
-    assert_eq!(
-        r.location(),
-        "/me/",
-        "members land on the site, not the admin"
+    // A password sign-in without a passkey: a prompt first (not a block),
+    // then on to the site, not the admin.
+    assert!(
+        r.location().starts_with("/account/passkey-prompt/?next=") && r.location().contains("me"),
+        "{}",
+        r.location()
     );
+    let prompt = a.get(r.location());
+    assert_eq!(prompt.status, 200, "{}", prompt.body);
+    assert!(prompt.body.contains("/me/"), "{}", prompt.body);
     assert_eq!(a.get("/admin/").status, 403, "no admin rights");
 
     // --- Two-factor sign-in for a member (no admin rights), on the site's
@@ -460,13 +468,15 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     assert_eq!(stored(), 1);
 
     // --- The emailed receipt, through the job queue and real SMTP.
-    let got = mail
-        .wait_for(&ann, 3, Duration::from_secs(30))
+    // Selected by subject: other mail to Ann (the new-device sign-in alert)
+    // can arrive in any order around it.
+    let receipt = mail
+        .wait_for_subject(
+            &ann,
+            "We received your support request",
+            Duration::from_secs(30),
+        )
         .unwrap_or_else(|e| panic!("{e}\n{}", log()));
-    let receipt = got
-        .iter()
-        .find(|m| m.subject.starts_with("We received your support request"))
-        .expect("a receipt");
     assert!(receipt.subject.contains("(#"), "{}", receipt.subject);
     assert!(receipt.from.contains("hello@small-app.test"));
     assert!(
@@ -611,6 +621,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             ("next", "/status/"),
             ("name", "Bob Other"),
             ("email", &bob),
+            ("method", "password"),
             ("password", BOB_PW),
             ("website", ""),
         ],
@@ -701,6 +712,17 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         Some("hits=2 misses=0")
     );
 
+    // Ann signed in from a second browser after the account had learnt its
+    // first: she got a new-device alert (h2) with a "not me" link.
+    let alert = mail
+        .wait_for_subject(&ann, "New sign-in to your account", Duration::from_secs(20))
+        .expect("new-device alert");
+    assert!(
+        alert.text.contains("/account/not-me/?token="),
+        "{}",
+        alert.text
+    );
+
     // --- Password reset by email.
     let mut forgetful = Browser::new(port);
     let page = forgetful.get("/reset/");
@@ -709,10 +731,8 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         &[("_csrf", &csrf(&page)), ("email", &ann)],
     );
     assert_eq!(r.status, 200);
-    let msgs = mail.wait_for(&ann, 4, Duration::from_secs(20)).unwrap();
-    let reset = msgs
-        .iter()
-        .find(|m| m.subject.starts_with("Reset your password"))
+    let reset = mail
+        .wait_for_subject(&ann, "Reset your password", Duration::from_secs(20))
         .expect("reset mail");
     let link = reset
         .text
@@ -751,7 +771,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
 
     // --- The admin: forms and submissions.
     let mut admin = Browser::new(port);
-    let r = admin.login(&admin_email, ADMIN_PW);
+    let r = admin.sign_in(&admin_email);
     assert_eq!(r.status, 303);
     let list = admin.get("/admin/forms/");
     assert_eq!(list.status, 200, "{}", list.body);
@@ -823,8 +843,29 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         "the password reset ended old sessions"
     );
 
-    // --- Workflow: the editor sends a draft for review, the admin
-    // previews and approves it; both are notified.
+    // --- Workflow: the writer sends a draft for review, an editor (who
+    // may publish; administrators have no content rights, R14) previews
+    // and approves it; both are notified.
+    let rev_email = Mailpit::address("rev");
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            &rev_email,
+            "--name",
+            "Rev Iewer",
+            "--role",
+            "editor",
+            "--password-stdin",
+        ],
+        Some(&format!("{ED_PW}\n")),
+    );
+    let mut rev = Browser::new(port);
+    assert_eq!(rev.login(&rev_email, ED_PW).status, 303);
     engine(
         db,
         &[
@@ -858,7 +899,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     );
     assert_eq!(r.status, 303, "{}", r.body);
     let review = mail
-        .wait_for(&admin_email, 1, Duration::from_secs(20))
+        .wait_for(&rev_email, 1, Duration::from_secs(20))
         .unwrap();
     assert!(
         review[0]
@@ -866,7 +907,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             .contains("Review requested: Dark mode is coming")
     );
     assert!(review[0].text.contains("Please check the wording."));
-    let preview = admin.get(&format!("/admin/content/update/{id}/preview/"));
+    let preview = rev.get(&format!("/admin/content/update/{id}/preview/"));
     assert_eq!(preview.status, 200, "{}", preview.body);
     assert!(
         preview.body.contains("Dark mode is coming")
@@ -888,9 +929,9 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         "members cannot preview"
     );
     // Sent back once with a note, then sent again and approved.
-    let edit = admin.get(&format!("/admin/content/update/{id}/"));
+    let edit = rev.get(&format!("/admin/content/update/{id}/"));
     assert!(edit.body.contains("Approve and publish"));
-    let r = admin.post(
+    let r = rev.post(
         &format!("/admin/content/update/{id}/review/"),
         &[
             ("_csrf", &csrf(&edit)),
@@ -924,14 +965,14 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         ],
     );
     assert_eq!(r.status, 303);
-    let queue = admin.get("/admin/review/");
+    let queue = rev.get("/admin/review/");
     assert!(
         queue.body.contains("Dark mode is coming") && queue.body.contains("Now with a date."),
         "{}",
         queue.body
     );
-    let edit = admin.get(&format!("/admin/content/update/{id}/"));
-    let r = admin.post(
+    let edit = rev.get(&format!("/admin/content/update/{id}/"));
+    let r = rev.post(
         &format!("/admin/content/update/{id}/review/"),
         &[
             ("_csrf", &csrf(&edit)),
@@ -955,9 +996,35 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
         "{decided:?}"
     );
 
-    // --- TOTP for the admin: a QR code, then secrets stored encrypted
-    // (checked after the scenario).
+    // --- No TOTP for the admin, ever (D012): no form, and the POST is
+    // refused.
     let prof = admin.get("/admin/profile/");
+    assert!(!prof.body.contains("name=\"secret\""), "{}", prof.body);
+    let secret = engine_auth::totp::new_secret();
+    let code = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step()).unwrap();
+    let r = admin.post(
+        "/admin/profile/totp/",
+        &[
+            ("_csrf", &csrf(&prof)),
+            ("secret", &secret),
+            ("code", &code),
+        ],
+    );
+    assert_eq!(r.status, 403, "{}", r.body);
+    // The member turns TOTP on again: a QR code, then the secret stored
+    // encrypted (checked after the scenario).
+    let mut a = Browser::new(port);
+    let page = a.get("/login/");
+    let r = a.post(
+        "/account/login/",
+        &[
+            ("_csrf", &csrf(&page)),
+            ("email", &ann),
+            ("password", "a brand new password"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let prof = a.get("/account/profile/");
     assert!(
         prof.body.contains("<svg role=\"img\" aria-label=\"QR code"),
         "{}",
@@ -965,10 +1032,11 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
     );
     let secret = hidden(&prof.body, "secret");
     let code = engine_auth::totp::code_at(&secret, engine_auth::totp::current_step()).unwrap();
-    let r = admin.post(
-        "/admin/profile/totp/",
+    let r = a.post(
+        "/account/profile/",
         &[
             ("_csrf", &csrf(&prof)),
+            ("action", "totp_on"),
             ("secret", &secret),
             ("code", &code),
         ],

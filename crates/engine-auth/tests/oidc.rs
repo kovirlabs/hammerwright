@@ -213,6 +213,29 @@ async fn identities_never_take_over_accounts() {
     );
     let _ = admin;
 
+    // An account on hold after failed passwords from many networks still
+    // signs in through its provider (a step up, like a passkey).
+    migrate::apply(&t.db, &engine_lifecycle::migrations())
+        .await
+        .unwrap();
+    auth.set_passwords(
+        true,
+        true,
+        &engine_lifecycle::Actor::cli(Some("test".into())),
+    )
+    .await
+    .unwrap();
+    for i in 0..6 {
+        auth.login(&alice.email, "wrong", Some(&format!("198.51.100.{i}")))
+            .await
+            .unwrap();
+    }
+    assert!(auth.account_hold(&alice.email).await.unwrap().is_some());
+    assert!(matches!(
+        auth.oidc_sign_in(&corp, &c2, ip).await.unwrap(),
+        SignInOutcome::Ok(_)
+    ));
+
     // Failed attempts count towards the address's limit (30 by default);
     // past it even a linked identity is refused.
     for _ in 0..30 {

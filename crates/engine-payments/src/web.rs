@@ -7,6 +7,14 @@
 //! * `POST /_engine/shop/checkout/`: `_csrf`, `_key` (the idempotency key
 //!   the checkout form carries) and `_page`. Makes the order and sends the
 //!   visitor to the provider's checkout.
+//! * `POST /_engine/shop/subscribe/`: `plan`, `holder` (`me`, or an
+//!   organisation's id the visitor owns or administers), `_key`, `_csrf`.
+//!   Starts the subscription and sends the visitor to the provider.
+//! * `GET /account/payments/`: the account's own subscriptions and
+//!   donations, and its organisations' subscriptions where it is owner or
+//!   admin (cards, phone first).
+//! * `GET`/`POST /account/payments/<holder>/<sub>/<pause|resume|cancel>/`:
+//!   a server-rendered confirmation, then the request to the provider.
 //! * `POST /_engine/payments/webhook/<provider>/`: provider deliveries.
 //!   200 for accepted, repeated and ignored events; 400 for forged, stale
 //!   or unreadable ones (nothing stored); 500 when the database fails (the
@@ -32,8 +40,10 @@ use minijinja::context;
 
 use crate::catalogue::valid_id;
 use crate::fake::{Delivery, Outcome};
-use crate::provider::CheckoutRequest;
+use crate::provider::{CheckoutRequest, SubAction};
+use crate::subscriptions::{Holder, Subscription};
 use crate::{Payments, ReceiveError, Received};
+use anyhow::Result;
 
 /// The fake checkout page's template.
 pub static TEMPLATES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/templates");
@@ -61,6 +71,12 @@ pub fn router(payments: Payments, auth: Auth, anon: AnonCsrf, site_name: &str) -
     let mut r = Router::new()
         .route("/_engine/shop/cart/", post(cart))
         .route("/_engine/shop/checkout/", post(checkout))
+        .route("/_engine/shop/subscribe/", post(subscribe))
+        .route("/account/payments/", get(account))
+        .route(
+            "/account/payments/{holder}/{sub}/{action}/",
+            get(confirm_page).post(confirm_post),
+        )
         .route(
             "/_engine/payments/webhook/{provider}/",
             post(webhook).layer(axum::extract::DefaultBodyLimit::max(MAX_WEBHOOK_BYTES)),
@@ -293,6 +309,241 @@ async fn checkout(
     }
 }
 
+/// The subscription holder named in a path or form (`me`, or an
+/// organisation's id), if `user` may manage its subscriptions: a person
+/// their own, an organisation's owner and admins.
+async fn holder_for(ctx: &Ctx, user: &engine_auth::User, h: &str) -> Result<Option<Holder>> {
+    if h == "me" {
+        return Ok(user.active.then_some(Holder::Person(user.id)));
+    }
+    #[cfg(feature = "organisations")]
+    if let Ok(org) = h.parse::<i64>() {
+        use engine_auth::orgs::Subscriber;
+        if ctx
+            .auth
+            .may_manage_subscription(user, Subscriber::Organisation(org))
+            .await?
+        {
+            return Ok(Some(Holder::Organisation(org)));
+        }
+    }
+    let _ = ctx;
+    Ok(None)
+}
+
+#[derive(serde::Serialize)]
+struct OrgSubs {
+    id: i64,
+    name: String,
+    subscriptions: Vec<Subscription>,
+}
+
+/// The organisations `user` manages (owner or admin), with their
+/// subscriptions.
+async fn managed_orgs(ctx: &Ctx, user: &engine_auth::User) -> Result<Vec<OrgSubs>> {
+    #[allow(unused_mut)]
+    let mut out = Vec::new();
+    #[cfg(feature = "organisations")]
+    for m in ctx.auth.organisations_of(user.id).await? {
+        if engine_auth::orgs::manages(&m.role) {
+            let id = m.organisation.id;
+            out.push(OrgSubs {
+                id,
+                name: m.organisation.name,
+                subscriptions: ctx
+                    .payments
+                    .subscriptions()
+                    .of(Holder::Organisation(id), 50)
+                    .await?,
+            });
+        }
+    }
+    let _ = (ctx, user);
+    Ok(out)
+}
+
+async fn account(
+    State(ctx): State<Ctx>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(s) = ctx.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=%2Faccount%2Fpayments%2F");
+    };
+    let p = &ctx.payments;
+    let user = &s.user;
+    let mine = match p.subscriptions().of(Holder::Person(user.id), 50).await {
+        Ok(v) => v,
+        Err(e) => return failed(e),
+    };
+    let orgs = match managed_orgs(&ctx, user).await {
+        Ok(v) => v,
+        Err(e) => return failed(e),
+    };
+    let donations = match p.donations().of_user(user.id, 50).await {
+        Ok(v) => v,
+        Err(e) => return failed(e),
+    };
+    let cur = &p.config().currency;
+    let plans: Vec<_> = p
+        .config()
+        .plans
+        .iter()
+        .map(|(id, pl)| {
+            context! { id, label => pl.label, interval => pl.interval.as_str(),
+            price => crate::money::format(pl.amount, cur) }
+        })
+        .collect();
+    let notice = match q.get("notice").map(String::as_str) {
+        Some("asked") => Some("pay-notice-asked"),
+        Some("refused") => Some("pay-notice-refused"),
+        _ => None,
+    };
+    let key = engine_core::web::secret::token();
+    ctx.ui.page(
+        StatusCode::OK,
+        "payments/account.html",
+        context! {
+            title => "pay-heading", csrf => s.csrf, mine, orgs, donations, plans, notice, key,
+        },
+    )
+}
+
+async fn subscribe(
+    State(ctx): State<Ctx>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let s = match visitor(&ctx, &headers, &form, "/account/payments/").await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let Some(key) = form.get("_key").filter(|k| valid_key(k)) else {
+        return plain(
+            StatusCode::BAD_REQUEST,
+            "This form is incomplete. Go back, reload the page and try again.",
+        );
+    };
+    let Some(plan) = form
+        .get("plan")
+        .filter(|p| ctx.payments.config().plans.contains_key(*p))
+    else {
+        return plain(StatusCode::BAD_REQUEST, "Choose a plan.");
+    };
+    let holder = match holder_for(&ctx, &s.user, form.get("holder").unwrap_or("me")).await {
+        Ok(Some(h)) => h,
+        Ok(None) => return plain(StatusCode::FORBIDDEN, NOT_YOURS),
+        Err(e) => return failed(e),
+    };
+    match ctx
+        .payments
+        .subscribe(
+            holder,
+            s.user.id,
+            Some(&s.user.email),
+            plan,
+            key,
+            "/account/payments/",
+        )
+        .await
+    {
+        Ok((_, Some(url))) => see_other(&url),
+        Ok((_, None)) => see_other("/account/payments/"),
+        Err(e) => {
+            eprintln!("payments: subscribing failed: {e:#}");
+            see_other("/account/payments/?notice=refused")
+        }
+    }
+}
+
+const NOT_YOURS: &str = "Only the account itself, or an organisation's owner or admins, can \
+                         manage this subscription.";
+
+/// The subscription and action a confirmation path names, if the visitor
+/// may manage it.
+async fn named(
+    ctx: &Ctx,
+    user: &engine_auth::User,
+    holder: &str,
+    sub: &str,
+    action: &str,
+) -> Result<Option<(Holder, Subscription, SubAction)>> {
+    let Some(action) = SubAction::parse(action) else {
+        return Ok(None);
+    };
+    let Some(h) = holder_for(ctx, user, holder).await? else {
+        return Ok(None);
+    };
+    Ok(ctx
+        .payments
+        .subscriptions()
+        .get(h, sub)
+        .await?
+        .map(|s| (h, s, action)))
+}
+
+async fn confirm_page(
+    State(ctx): State<Ctx>,
+    Path((holder, sub, action)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(s) = ctx.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=%2Faccount%2Fpayments%2F");
+    };
+    let (h, sub, action) = match named(&ctx, &s.user, &holder, &sub, &action).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return not_found(),
+        Err(e) => return failed(e),
+    };
+    if !sub.allows(action) {
+        return see_other("/account/payments/");
+    }
+    let org_name = match h {
+        Holder::Organisation(_) => managed_orgs(&ctx, &s.user)
+            .await
+            .ok()
+            .and_then(|v| v.into_iter().find(|o| Holder::Organisation(o.id) == h))
+            .map(|o| o.name),
+        Holder::Person(_) => None,
+    };
+    ctx.ui.page(
+        StatusCode::OK,
+        "payments/confirm.html",
+        context! {
+            title => format!("pay-confirm-{}", action.as_str()), csrf => s.csrf, s => sub,
+            action => action.as_str(), org_name,
+        },
+    )
+}
+
+async fn confirm_post(
+    State(ctx): State<Ctx>,
+    Path((holder, sub, action)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let s = match visitor(&ctx, &headers, &form, "/account/payments/").await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let (_, sub, action) = match named(&ctx, &s.user, &holder, &sub, &action).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return not_found(),
+        Err(e) => return failed(e),
+    };
+    match ctx.payments.manage_subscription(&sub, action).await {
+        Ok(()) => see_other("/account/payments/?notice=asked"),
+        Err(e) => {
+            eprintln!(
+                "payments: {} of {} failed: {e:#}",
+                action.as_str(),
+                sub.public_id
+            );
+            see_other("/account/payments/?notice=refused")
+        }
+    }
+}
+
 async fn webhook(
     State(ctx): State<Ctx>,
     Path(name): Path<String>,
@@ -307,6 +558,7 @@ async fn webhook(
     let msg = match status {
         StatusCode::OK => "ok",
         StatusCode::BAD_REQUEST => "refused",
+        StatusCode::SERVICE_UNAVAILABLE => "unavailable",
         _ => "error",
     };
     plain(status, msg)
@@ -328,6 +580,12 @@ async fn deliver(p: &Payments, headers: &HeaderMap, body: &[u8]) -> (StatusCode,
         Err(ReceiveError::Refused(e)) => {
             eprintln!("payments: {} webhook refused: {e}", p.provider().name());
             (StatusCode::BAD_REQUEST, "refused")
+        }
+        // Not verified (the provider could not be reached): nothing
+        // stored; the provider delivers again later.
+        Err(ReceiveError::Unavailable(e)) => {
+            eprintln!("payments: {} webhook not taken: {e}", p.provider().name());
+            (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
         }
         // The provider sends it again later either way.
         Err(ReceiveError::Internal(e)) => {
@@ -422,7 +680,9 @@ async fn fake_post(
     );
     match outcome {
         Outcome::Pay | Outcome::Underpay => see_other(&s.success_url),
-        Outcome::Refund => see_other(&format!("/_engine/payments/fake/checkout/{session}/")),
+        Outcome::Refund | Outcome::Renew | Outcome::FailRenewal => {
+            see_other(&format!("/_engine/payments/fake/checkout/{session}/"))
+        }
         _ => see_other(&s.cancel_url),
     }
 }

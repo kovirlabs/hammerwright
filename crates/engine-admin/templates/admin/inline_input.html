@@ -1,0 +1,8 @@
+{%- set fid = "inline-" ~ item.id ~ "-" ~ field.name -%}
+{% if field.kind == "boolean" %}<input type="checkbox" id="{{ fid }}" name="value" value="true"{% if field.value == "true" %} checked{% endif %}>
+{% elif field.kind == "select" %}<select id="{{ fid }}" name="value">{% if not field.required %}<option value="">{{ t("admin-none") }}</option>{% endif %}{% for o in field.options %}<option{% if o == field.value %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>
+{% elif field.kind == "integer" %}<input id="{{ fid }}" name="value" inputmode="numeric" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+{% elif field.kind == "date" %}<input id="{{ fid }}" name="value" type="date" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+{% elif field.kind == "url" %}<input id="{{ fid }}" name="value" type="url" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+{% else %}<input id="{{ fid }}" name="value" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+{% endif %}

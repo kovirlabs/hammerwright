@@ -1,0 +1,19 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("not-me-title") }}</h1>
+{% if done %}
+<p role="status">{{ t("not-me-done") }}</p>
+<p><a href="/account/login/?next=/account/passkeys/">{{ t("not-me-sign-in") }}</a></p>
+{% elif live %}
+<p>{{ t("not-me-text") }}</p>
+<form method="post" action="/account/not-me/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="token" value="{{ token }}">
+<p><button type="submit">{{ t("not-me-button") }}</button></p>
+</form>
+<p>{{ t("not-me-no-sign-in") }}</p>
+{% else %}
+<p>{{ t("not-me-dead") }}</p>
+<p><a href="/account/login/">{{ t("back-to-sign-in") }}</a></p>
+{% endif %}
+{% endblock %}

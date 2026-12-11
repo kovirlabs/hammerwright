@@ -12,12 +12,12 @@
 <p>
 <label for="{{ t.id }}-q">Filter {{ (caption or "rows") | lower }}</label>
 <input id="{{ t.id }}-q" name="{{ t.q_name }}" type="search" value="{{ t.q }}">
-<button type="submit">Filter</button>{% if t.q %} <a href="{{ t.path }}">Clear</a>{% endif %}
+<button type="submit">{{ tr("filter") }}</button>{% if t.q %} <a href="{{ t.path }}">{{ tr("clear") }}</a>{% endif %}
 </p>
 </form>
 {% endif %}
 <table tabindex="0">
-<caption id="{{ t.id }}-caption">{{ caption or "Data" }} <small>({% if t.total %}{{ t.shown_from }}–{{ t.shown_to }} of {{ t.total }}{% else %}none{% endif %})</small></caption>
+<caption id="{{ t.id }}-caption">{{ caption or tr("data") }} <small>({% if t.total %}{{ tr("table-range", first=t.shown_from, last=t.shown_to, total=t.total) }}{% else %}{{ tr("table-none") }}{% endif %})</small></caption>
 <thead>
 <tr>
 {% for c in t.columns %}
@@ -33,16 +33,16 @@
 {% endfor %}
 </tr>
 {% else %}
-<tr><td colspan="{{ t.columns | length }}">{{ empty or "Nothing to show." }}</td></tr>
+<tr><td colspan="{{ t.columns | length }}">{{ empty or tr("nothing-to-show") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 {% if t.pages > 1 %}
 <nav aria-label="{{ caption or 'Table' }} pages">
 <ul>
-{% if t.prev_url %}<li><a href="{{ t.prev_url }}" rel="prev">Previous</a></li>{% endif %}
+{% if t.prev_url %}<li><a href="{{ t.prev_url }}" rel="prev">{{ tr("previous") }}</a></li>{% endif %}
 {% for p in t.page_links %}<li><a href="{{ p.url }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.number }}</a></li>{% endfor %}
-{% if t.next_url %}<li><a href="{{ t.next_url }}" rel="next">Next</a></li>{% endif %}
+{% if t.next_url %}<li><a href="{{ t.next_url }}" rel="next">{{ tr("next") }}</a></li>{% endif %}
 </ul>
 </nav>
 {% endif %}

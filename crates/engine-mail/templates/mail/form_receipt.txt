@@ -1,13 +1,13 @@
-{% block subject %}We received your {{ form_title | lower }} (#{{ submission_id }}){% endblock %}
+{% block subject %}{{ t("mail-receipt-subject", form=form_title | lower, id=submission_id) }}{% endblock %}
 {% block body %}
-Hello{% if to_name %} {{ to_name }}{% endif %},
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
 
-thank you. This is your receipt for the {{ form_title | lower }} you sent to {{ site_name }} on {{ received_at }}.
-Reference: #{{ submission_id }}
+{{ t("mail-receipt-text", form=form_title | lower, site=site_name, at=received_at) }}
+{{ t("mail-receipt-reference", id=submission_id) }}
 
 {% for f in fields %}
 {{ f.label }}: {{ f.value }}
 {% endfor %}
 
-Keep this message for your records.
+{{ t("mail-receipt-keep") }}
 {% endblock %}

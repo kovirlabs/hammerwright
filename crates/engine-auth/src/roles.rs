@@ -1,9 +1,15 @@
 //! Roles stored in the database (`roles` feature).
 //!
-//! Two roles exist from the start: `admin` (everything; cannot be edited or
-//! deleted) and `editor` (every content action on every type, taxonomy).
-//! More are made in the admin. A user's rights are the union of their
-//! roles' [`Grants`].
+//! The role set (R14): three privileged roles, `super_admin`, `admin` and
+//! `developer`, administer the back end, never edit content and cannot be
+//! edited or deleted; `editor`, `contributor`, `member` and roles made in
+//! the admin carry content rights. A user's rights are the union of their
+//! roles' [`Grants`]; an account holds privileged roles or content roles,
+//! never both (separate accounts, separate email addresses).
+//!
+//! Changing an account's privileged roles needs a second administrator's
+//! approval, or, when no other account could approve, two distinct
+//! credentials of the one administrator, at least one a passkey (R15).
 
 use anyhow::{Context, Result};
 use engine_db::{Db, Exec, Timestamp, Tx};
@@ -11,14 +17,19 @@ use serde::Serialize;
 
 use crate::sql;
 
-use crate::access::{Access, Grants};
-use crate::{Auth, AuthError};
+use crate::access::{Access, Grants, Privilege};
+use crate::recheck::{CHANGE_MINUTES, Proof};
+use crate::{Auth, AuthError, Session};
+
+/// How long a privileged role change waits for a second administrator.
+pub const REQUEST_HOURS: i64 = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Role {
     pub name: String,
     pub label: String,
     pub is_admin: bool,
+    pub privilege: Privilege,
     pub grants: Grants,
     pub version: i32,
     /// Accounts holding it.
@@ -47,16 +58,7 @@ pub(crate) async fn set_user_roles(
     let mut names: Vec<String> = roles.to_vec();
     names.sort();
     names.dedup();
-    let known: Vec<String> = sql::KNOWN_ROLES
-        .bind(names.as_slice())
-        .scalars(&mut *tx)
-        .await?;
-    if let Some(bad) = names.iter().find(|n| !known.contains(n)) {
-        return Err(AuthError::invalid(
-            "roles",
-            format!("there is no role `{bad}`"),
-        ));
-    }
+    check_role_set(&mut *tx, &names).await?;
     sql::CLEAR_USER_ROLES
         .bind(user_id)
         .execute(&mut *tx)
@@ -69,6 +71,59 @@ pub(crate) async fn set_user_roles(
     Ok(())
 }
 
+/// Refusal for a set of more than one role (D039).
+pub const ONE_ROLE: &str =
+    "each role needs its own account with its own email address and passkeys";
+
+/// Check that every name is a role and that there is at most one (D039:
+/// each role a person holds is its own account, every pair of roles
+/// included); returns its privilege.
+async fn check_role_set(ex: impl Exec, names: &[String]) -> Result<Privilege, AuthError> {
+    let known: Vec<(String, Option<String>)> = sql::KNOWN_ROLES.bind(names).fetch_all(ex).await?;
+    if let Some(bad) = names.iter().find(|n| !known.iter().any(|(k, _)| k == *n)) {
+        return Err(AuthError::invalid(
+            "roles",
+            format!("there is no role `{bad}`"),
+        ));
+    }
+    if known.len() > 1 {
+        return Err(AuthError::invalid("roles", ONE_ROLE));
+    }
+    Ok(known
+        .first()
+        .map(|(_, p)| Privilege::parse(p.as_deref()))
+        .unwrap_or_default())
+}
+
+/// How much a role can do, for keeping the lowest of an upgraded
+/// account's roles until it chooses one (D039). Roles made in the admin
+/// rank between member and contributor.
+fn rank(name: &str, privilege: Privilege) -> u8 {
+    match privilege {
+        Privilege::SuperAdmin => 6,
+        Privilege::Admin => 5,
+        Privilege::Developer => 4,
+        Privilege::None => match name {
+            "editor" => 3,
+            "contributor" => 2,
+            "member" => 0,
+            _ => 1,
+        },
+    }
+}
+
+/// The privileged roles among `roles`, sorted.
+fn privileged_names(roles: &[String], privileged: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = roles
+        .iter()
+        .filter(|r| privileged.contains(r))
+        .cloned()
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 pub(crate) async fn active_admin_count(ex: impl Exec) -> Result<i64> {
     Ok(sql::ACTIVE_ADMINS.q().scalar(ex).await?)
 }
@@ -76,33 +131,52 @@ pub(crate) async fn active_admin_count(ex: impl Exec) -> Result<i64> {
 type JsonCol = sqlx::types::Json<serde_json::Value>;
 
 pub(crate) async fn access_for(db: &Db, user_id: i64) -> Result<Access> {
-    let rows: Vec<(String, bool, JsonCol)> = sql::ROLES_OF_USER.bind(user_id).fetch_all(db).await?;
-    let parsed: Vec<(String, bool, Grants)> = rows
+    let rows: Vec<(String, Option<String>, JsonCol, bool)> =
+        sql::ROLES_OF_USER.bind(user_id).fetch_all(db).await?;
+    let choose = rows.iter().any(|r| r.3);
+    let mut parsed: Vec<(String, Privilege, Grants)> = rows
         .into_iter()
-        .map(|(name, is_admin, grants)| {
+        .map(|(name, privilege, grants, _)| {
             let g: Grants = serde_json::from_value(grants.0)
                 .with_context(|| format!("role `{name}` has invalid grants"))?;
-            Ok((name, is_admin, g))
+            Ok((name, Privilege::parse(privilege.as_deref()), g))
         })
         .collect::<Result<_>>()?;
-    Ok(Access::from_roles(
-        parsed.iter().map(|(n, a, g)| (n.as_str(), *a, g)),
-    ))
+    // An account from before one role per account (D039) holds several:
+    // it chooses one of them, and until then has only the lowest's rights.
+    let mut choices: Vec<String> = Vec::new();
+    if parsed.len() > 1 {
+        parsed.sort_by_key(|(n, p, _)| std::cmp::Reverse(rank(n, *p)));
+        choices = parsed.iter().map(|(n, _, _)| n.clone()).collect();
+        parsed.drain(..parsed.len() - 1);
+    } else if choose {
+        choices = UPGRADE_CHOICES.iter().map(|c| c.to_string()).collect();
+    }
+    let mut acc = Access::from_roles(parsed.iter().map(|(n, p, g)| (n.as_str(), *p, g)));
+    acc.user_id = Some(user_id);
+    acc.role_choice_due = !choices.is_empty();
+    acc.role_choices = choices;
+    if !acc.is_privileged() {
+        acc.objects = crate::objects::summary(db, user_id, &acc.roles).await?;
+    }
+    Ok(acc)
 }
 
 impl Auth {
     /// Every role, admin roles first, then by name.
     pub async fn roles(&self) -> Result<Vec<Role>> {
-        let rows: Vec<(String, String, bool, JsonCol, i32, i64)> =
+        let rows: Vec<(String, String, Option<String>, JsonCol, i32, i64)> =
             sql::ROLES.q().fetch_all(self.db()).await?;
         rows.into_iter()
-            .map(|(name, label, is_admin, grants, version, users)| {
+            .map(|(name, label, privilege, grants, version, users)| {
+                let privilege = Privilege::parse(privilege.as_deref());
                 Ok(Role {
+                    is_admin: privilege.is_admin(),
+                    privilege,
                     grants: serde_json::from_value(grants.0)
                         .with_context(|| format!("role `{name}` has invalid grants"))?,
                     name,
                     label,
-                    is_admin,
                     version,
                     users,
                 })
@@ -191,13 +265,366 @@ impl Auth {
     async fn role_problem(&self, name: &str, expected: i32) -> Result<AuthError> {
         Ok(match self.role(name).await? {
             None => AuthError::NotFound,
-            Some(r) if r.is_admin => {
-                AuthError::invalid("name", "administrator roles cannot be changed")
+            Some(r) if r.privilege.is_privileged() => {
+                AuthError::invalid("name", "privileged roles cannot be changed")
             }
             Some(r) => AuthError::Conflict {
                 expected,
                 current: r.version,
             },
         })
+    }
+}
+
+/// What a privileged role change needs next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleChange {
+    Applied,
+    /// Waiting for a second administrator's approval.
+    Waiting,
+    /// No other account could approve: the requester confirms with a
+    /// second credential, distinct from the one they re-checked with.
+    SecondCredential,
+}
+
+/// A privileged role change waiting for approval or a second credential.
+#[derive(Debug, Clone, Serialize)]
+pub struct RoleRequest {
+    pub user_id: i64,
+    pub email: String,
+    pub roles: Vec<String>,
+    pub requested_by: String,
+    pub created_at: Timestamp,
+}
+
+/// The roles an account may choose on upgrade (R14).
+pub const UPGRADE_CHOICES: [&str; 4] = ["super_admin", "admin", "developer", "editor"];
+
+fn refuse(msg: &str) -> AuthError {
+    AuthError::invalid("roles", msg)
+}
+
+fn stale() -> AuthError {
+    AuthError::invalid(
+        "recheck",
+        "needs a fresh check of your passkey or a recovery code",
+    )
+}
+
+impl Auth {
+    /// The privileged roles among `names` and the highest privilege.
+    async fn privileges(&self, names: &[String]) -> Result<(Vec<String>, Privilege)> {
+        let rows: Vec<(String, Option<String>)> =
+            sql::KNOWN_ROLES.bind(names).fetch_all(self.db()).await?;
+        let mut top = Privilege::None;
+        let mut privileged = Vec::new();
+        for (n, p) in rows {
+            let p = Privilege::parse(p.as_deref());
+            if p.is_privileged() {
+                top = top.max(p);
+                privileged.push(n);
+            }
+        }
+        Ok((privileged_names(names, &privileged), top))
+    }
+
+    /// Whether setting `user_id`'s roles to `roles` adds or removes a
+    /// privileged role (and so needs [`Self::request_role_change`]).
+    pub async fn is_privileged_change(&self, user_id: i64, roles: &[String]) -> Result<bool> {
+        let old = user_roles(self.db(), user_id).await?;
+        let (a, _) = self.privileges(&old).await?;
+        let (b, _) = self.privileges(roles).await?;
+        Ok(a != b)
+    }
+
+    /// The privileges that may approve a change touching `needed`: super-
+    /// admins for administrator roles, administrators for developers.
+    fn approvers(needed: Privilege) -> Vec<String> {
+        if needed >= Privilege::Admin {
+            vec!["super_admin".into()]
+        } else {
+            vec!["super_admin".into(), "admin".into()]
+        }
+    }
+
+    fn may_approve(access: &Access, needed: Privilege) -> bool {
+        if needed >= Privilege::Admin {
+            access.is_super_admin()
+        } else {
+            access.is_admin()
+        }
+    }
+
+    /// What the change from `user_id`'s roles to `roles` needs, and
+    /// whether `s` may make it.
+    async fn needed(
+        &self,
+        s: &Session,
+        user_id: i64,
+        roles: &[String],
+    ) -> Result<Privilege, AuthError> {
+        let old = user_roles(self.db(), user_id).await?;
+        let (a, pa) = self.privileges(&old).await?;
+        let (b, pb) = self.privileges(roles).await?;
+        if a == b {
+            return Err(refuse("does not change a privileged role"));
+        }
+        let needed = pa.max(pb);
+        if !Self::may_approve(&s.access, needed) {
+            return Err(refuse(if needed >= Privilege::Admin {
+                "administrator roles are given and taken by a super-administrator"
+            } else {
+                "developer roles are given and taken by an administrator"
+            }));
+        }
+        Ok(needed)
+    }
+
+    /// Ask for a privileged role change of `user_id` (R15), after a fresh
+    /// credential check. It is never applied at once: it waits for a
+    /// second administrator ([`Self::approve_role_change`]), or, when no
+    /// other active account could approve, for the requester's second
+    /// credential ([`Self::confirm_role_change`]). A newer request for the
+    /// same account replaces a waiting one.
+    pub async fn request_role_change(
+        &self,
+        s: &Session,
+        user_id: i64,
+        roles: &[String],
+    ) -> Result<RoleChange, AuthError> {
+        if !s.checked_within(CHANGE_MINUTES) {
+            return Err(stale());
+        }
+        let mut names = roles.to_vec();
+        names.sort();
+        names.dedup();
+        check_role_set(self.db(), &names).await?;
+        let needed = self.needed(s, user_id, &names).await?;
+        let now = Timestamp::now();
+        sql::UPSERT_ROLE_REQUEST
+            .bind(user_id)
+            .bind(names.as_slice())
+            .bind(s.user.id)
+            .bind(now)
+            .bind(now.plus_minutes(REQUEST_HOURS * 60))
+            .execute(self.db())
+            .await?;
+        let others: i64 = sql::OTHER_AUTHORITIES
+            .bind(Self::approvers(needed))
+            .bind(s.user.id)
+            .bind(user_id)
+            .scalar(self.db())
+            .await?;
+        Ok(if others > 0 {
+            RoleChange::Waiting
+        } else {
+            RoleChange::SecondCredential
+        })
+    }
+
+    /// The single administrator's confirmation: `proof` must differ from
+    /// the credential the session was re-checked with, and one of the two
+    /// must be a passkey.
+    pub async fn confirm_role_change(
+        &self,
+        s: &Session,
+        user_id: i64,
+        proof: Proof<'_>,
+        ip: Option<&str>,
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<RoleChange, AuthError> {
+        let Some(first) = s
+            .checked_with
+            .as_deref()
+            .filter(|_| s.checked_within(CHANGE_MINUTES))
+        else {
+            return Err(stale());
+        };
+        let (roles, by) = self.waiting(user_id).await?;
+        if by != s.user.id {
+            return Err(refuse("this change was asked for by someone else"));
+        }
+        let needed = self.needed(s, user_id, &roles).await?;
+        let others: i64 = sql::OTHER_AUTHORITIES
+            .bind(Self::approvers(needed))
+            .bind(s.user.id)
+            .bind(user_id)
+            .scalar(self.db())
+            .await?;
+        if others > 0 {
+            return Err(refuse("another administrator must approve this change"));
+        }
+        let Some(second) = self.check_credential(s.user.id, proof, ip).await? else {
+            return Err(AuthError::invalid("credential", "was not accepted"));
+        };
+        if second == first || !(first.starts_with("passkey:") || second.starts_with("passkey:")) {
+            return Err(AuthError::invalid(
+                "credential",
+                "must be a second, different credential (another passkey, or a recovery code \
+                 after a passkey)",
+            ));
+        }
+        self.apply_roles(user_id, &roles, actor, "confirmed with two credentials")
+            .await?;
+        Ok(RoleChange::Applied)
+    }
+
+    /// A second administrator approves a waiting change.
+    pub async fn approve_role_change(
+        &self,
+        s: &Session,
+        user_id: i64,
+        shown: &[String],
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<RoleChange, AuthError> {
+        if !s.checked_within(CHANGE_MINUTES) {
+            return Err(stale());
+        }
+        let (roles, by) = self.waiting(user_id).await?;
+        // Only the change the approver was shown: the requester may have
+        // replaced the request (one per account) since the page was read.
+        let mut shown = shown.to_vec();
+        shown.sort();
+        shown.dedup();
+        if shown != roles {
+            return Err(AuthError::invalid(
+                "roles",
+                "changed since this page was shown; look at the request again",
+            ));
+        }
+        if by == s.user.id || user_id == s.user.id {
+            return Err(refuse(
+                "a second administrator, other than the one who asked and the account changed, \
+                 must approve",
+            ));
+        }
+        self.needed(s, user_id, &roles).await?;
+        self.apply_roles(user_id, &roles, actor, "approved by a second administrator")
+            .await?;
+        Ok(RoleChange::Applied)
+    }
+
+    /// Withdraw (requester) or decline (an approver) a waiting change.
+    pub async fn cancel_role_change(&self, s: &Session, user_id: i64) -> Result<(), AuthError> {
+        let (roles, by) = self.waiting(user_id).await?;
+        if by != s.user.id {
+            self.needed(s, user_id, &roles).await?;
+        }
+        sql::DELETE_ROLE_REQUEST
+            .bind(user_id)
+            .execute(self.db())
+            .await?;
+        Ok(())
+    }
+
+    /// Changes waiting for approval or a second credential.
+    pub async fn role_requests(&self) -> Result<Vec<RoleRequest>> {
+        type Row = (i64, String, Vec<String>, String, Timestamp);
+        let rows: Vec<Row> = sql::ROLE_REQUESTS
+            .bind(Timestamp::now())
+            .fetch_all(self.db())
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(user_id, email, roles, requested_by, created_at)| RoleRequest {
+                    user_id,
+                    email,
+                    roles,
+                    requested_by,
+                    created_at,
+                },
+            )
+            .collect())
+    }
+
+    async fn waiting(&self, user_id: i64) -> Result<(Vec<String>, i64), AuthError> {
+        let row: Option<(Vec<String>, i64)> = sql::ROLE_REQUEST
+            .bind(user_id)
+            .bind(Timestamp::now())
+            .fetch_optional(self.db())
+            .await?;
+        row.ok_or(AuthError::NotFound)
+    }
+
+    /// Upgrade: an account that held the old all-powerful `admin` (R14),
+    /// or several roles (D039), chooses its one role from
+    /// [`Access::role_choices`] after a fresh check. It held at least
+    /// these rights before, so this needs no second person. The choice is
+    /// audited and the site's administrators are alerted.
+    pub async fn choose_role(
+        &self,
+        s: &Session,
+        role: &str,
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<(), AuthError> {
+        if !s.access.role_choice_due {
+            return Err(refuse("there is no role to choose"));
+        }
+        if !s.checked_within(CHANGE_MINUTES) {
+            return Err(stale());
+        }
+        if !s.access.role_choices.iter().any(|c| c == role) {
+            return Err(refuse("is not one of the roles to choose from"));
+        }
+        self.apply_roles(s.user.id, &[role.to_string()], actor, "chosen on upgrade")
+            .await?;
+        self.raise_alert(crate::alerts::Raise {
+            kind: crate::alerts::kind::ROLE_CHOSEN,
+            severity: crate::alerts::Severity::Info,
+            subject: format!("Account {} chose its one role: {role}", s.user.id),
+            detail: serde_json::json!({
+                "user_id": s.user.id,
+                "role": role,
+                "from": s.access.role_choices,
+            }),
+            key: format!("role_chosen:{}", s.user.id),
+        })
+        .await;
+        Ok(())
+    }
+
+    async fn apply_roles(
+        &self,
+        user_id: i64,
+        roles: &[String],
+        actor: &engine_lifecycle::Actor,
+        note: &str,
+    ) -> Result<(), AuthError> {
+        let before = user_roles(self.db(), user_id).await?;
+        let mut tx = self.db().begin().await?;
+        let supers_before: i64 = sql::ACTIVE_SUPER_ADMINS.q().scalar(&mut tx).await?;
+        set_user_roles(&mut tx, user_id, roles).await?;
+        sql::DELETE_ROLE_REQUEST
+            .bind(user_id)
+            .execute(&mut tx)
+            .await?;
+        if active_admin_count(&mut tx).await? == 0 {
+            return Err(refuse(
+                "would leave the site without an active administrator",
+            ));
+        }
+        let supers: i64 = sql::ACTIVE_SUPER_ADMINS.q().scalar(&mut tx).await?;
+        if supers_before > 0 && supers == 0 {
+            return Err(refuse("would leave the site without a super-administrator"));
+        }
+        let mut change = serde_json::Map::new();
+        change.insert(
+            "roles".into(),
+            serde_json::json!({ "from": before, "to": roles }),
+        );
+        engine_lifecycle::audit::write_operator(
+            &mut tx,
+            actor,
+            "update",
+            "user_roles",
+            &user_id.to_string(),
+            change,
+            Some(note),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 }

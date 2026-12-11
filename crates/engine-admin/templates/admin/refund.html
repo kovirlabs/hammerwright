@@ -1,0 +1,16 @@
+{#- A full refund of a paid order or donation (`record`), posted to
+    `refund_to`. Needs a fresh credential check, like publishing. -#}
+{% if record.status == "paid" %}
+<section aria-labelledby="refund-h">
+<h2 id="refund-h">{{ t("admin-refund") }}</h2>
+{% if refundable %}
+<p>{{ t("admin-refund-explain") }}</p>
+<form method="post" action="{{ refund_to }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit"><span aria-hidden="true">↩</span> {{ t("admin-refund") }} {{ record.total_display or record.amount_display }}</button>
+</form>
+{% else %}
+<p>{{ t("admin-refund-not-running") }}</p>
+{% endif %}
+</section>
+{% endif %}

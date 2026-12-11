@@ -483,12 +483,25 @@ async fn save(
                     "your roles cannot publish or unpublish these items",
                 );
             }
+            if st == Status::Published {
+                match a.auth().may_publish_now(&s).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return error(
+                            StatusCode::FORBIDDEN,
+                            "recheck_required",
+                            "publishing needs a fresh check of your sign-in (/account/recheck/)",
+                        );
+                    }
+                    Err(e) => return server_error(e),
+                }
+            }
             ch.status = Some(st);
         }
     }
     match a
         .store()
-        .update(&t.name, id, version, &ch, Some(&Admin::author(&s)))
+        .update(&t.name, id, version, &ch, &Admin::actor(&s, &headers))
         .await
     {
         Ok(item) => {

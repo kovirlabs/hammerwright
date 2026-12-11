@@ -13,6 +13,10 @@
 pub mod config;
 pub mod health;
 pub mod migrate;
+pub mod roles;
+pub mod scope;
+#[doc(hidden)]
+pub mod share;
 pub mod sleep;
 pub mod sql;
 pub mod testing;
@@ -25,6 +29,7 @@ use anyhow::{Context, Result};
 pub use config::DbConfig;
 pub use health::Health;
 pub use migrate::Migration;
+pub use scope::Scope;
 pub use sql::{Arg, Col, Conn, Exec, FromRow, Query, Row, Sql, Tx, query};
 pub use time::Timestamp;
 
@@ -36,6 +41,25 @@ pub struct Db {
     health: Arc<Health>,
     /// Tells pools apart (clones share it), for [`Db::pinned`].
     pub(crate) id: u64,
+    /// What a feature crate attached to this pool for its life
+    /// ([`Db::attach`]): the site's model lifecycle.
+    ext: Arc<Extension>,
+    /// Each compartment's share of the pool ([`share`]).
+    pub(crate) shares: Arc<share::Shares>,
+}
+
+/// The slot behind [`Db::attach`].
+#[derive(Default)]
+struct Extension(std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>);
+
+impl std::fmt::Debug for Extension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "Extension(set)"
+        } else {
+            "Extension(empty)"
+        })
+    }
 }
 
 /// Whether the database server takes a connection now: one attempt, at
@@ -123,7 +147,23 @@ impl Db {
             pool,
             health,
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ext: Arc::default(),
+            shares: Arc::new(share::Shares::new(cfg.max_connections)),
         })
+    }
+
+    /// Attach a value to this pool and its clones, once: the site's model
+    /// lifecycle (`engine-lifecycle`), so every store made from this `Db`
+    /// (admin, API, console, jobs, tests) sees the same hooks without
+    /// passing them around. `false` if something was attached already.
+    /// Reading it back ([`Db::attached`]) is one atomic load.
+    pub fn attach(&self, v: Arc<dyn std::any::Any + Send + Sync>) -> bool {
+        self.ext.0.set(v).is_ok()
+    }
+
+    /// What [`Db::attach`] attached, if anything.
+    pub fn attached(&self) -> Option<&Arc<dyn std::any::Any + Send + Sync>> {
+        self.ext.0.get()
     }
 
     /// Whether the database can be reached ([`health`]).
@@ -134,6 +174,18 @@ impl Db {
     /// The most connections the pool opens.
     pub fn max_connections(&self) -> u32 {
         self.pool.options().get_max_connections()
+    }
+
+    /// Connections open now, and of those in use (for the control room's
+    /// gauges).
+    pub fn connections(&self) -> (u32, u32) {
+        let open = self.pool.size();
+        (open, open.saturating_sub(self.pool.num_idle() as u32))
+    }
+
+    /// Connections of compartment `c`'s share free now (`share`).
+    pub fn share_available(&self, c: engine_core::compartments::Compartment) -> usize {
+        self.shares.available(c)
     }
 
     /// The sqlx pool, for tests and tools that inspect it. Engine code runs
@@ -162,9 +214,42 @@ impl Db {
         sqlx::postgres::PgListener::connect_with(&own).await
     }
 
+    /// A pool of `n` connections of its own to the same database, kept
+    /// open (`min_connections`), for the control room alone
+    /// (DECISIONS.md, "The control room"): the site's pool can be
+    /// exhausted by a flood or a stuck feature, this one cannot. It shares
+    /// this pool's reachability ([`Db::health`]) and attachments; work on
+    /// it runs in no compartment, so it takes no share. Call it inside the
+    /// runtime that should drive its connections.
+    pub fn reserved(&self, n: u32) -> Db {
+        let n = n.max(1);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(n)
+            .min_connections(n)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .test_before_acquire(true)
+            .connect_lazy_with((*self.pool.connect_options()).clone());
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 32);
+        Db {
+            pool,
+            health: self.health.clone(),
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ext: self.ext.clone(),
+            shares: Arc::new(share::Shares::new(n)),
+        }
+    }
+
     /// Start a transaction.
     pub async fn begin(&self) -> Result<Tx, sqlx::Error> {
-        Tx::begin(self).await
+        Tx::begin(self, None).await
+    }
+
+    /// Start a transaction keyed for row-level security: `scope`'s
+    /// settings are `SET LOCAL` in the `BEGIN`'s own round trip
+    /// ([`scope`]). Every read or write of an organisation's rows goes
+    /// through one.
+    pub async fn begin_scoped(&self, scope: Scope) -> Result<Tx, sqlx::Error> {
+        Tx::begin(self, Some(&scope.begin_sql())).await
     }
 
     /// Start a transaction whose commit does not wait for the write-ahead
@@ -174,7 +259,7 @@ impl Db {
     /// and results use it; content saves, revisions, accounts and orders
     /// never do.
     pub async fn begin_relaxed(&self) -> Result<Tx, sqlx::Error> {
-        let mut tx = Tx::begin(self).await?;
+        let mut tx = Tx::begin(self, None).await?;
         crate::query("SET LOCAL synchronous_commit = off")
             .execute(&mut tx)
             .await?;
@@ -199,7 +284,7 @@ const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) mod pin {
     use std::cell::RefCell;
 
-    type PgConn = sqlx::pool::PoolConnection<sqlx::Postgres>;
+    type PgConn = crate::share::Checked;
 
     thread_local! {
         /// The pinned `Db`'s id and, between queries, its connection.

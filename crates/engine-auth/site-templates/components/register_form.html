@@ -5,7 +5,7 @@
 {% set back = next or request.path or "/" %}
 {% if accounts.registration %}
 <section aria-labelledby="register-title">
-<h{{ level }} id="register-title">{{ title or "Create an account" }}</h{{ level }}>
+<h{{ level }} id="register-title">{{ title or t("create-account") }}</h{{ level }}>
 {% if user %}
 <p>You are signed in as {{ user.name }}.</p>
 {% elif csrf %}
@@ -13,26 +13,26 @@
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ back }}">
 <p>
-<label for="register-name">Your name</label>
+<label for="register-name">{{ t("your-name") }}</label>
 <input id="register-name" name="name" autocomplete="name" maxlength="100">
 </p>
 <p>
-<label for="register-email">Email address</label>
+<label for="register-email">{{ t("email-address") }}</label>
 <input id="register-email" name="email" type="email" autocomplete="email" required>
 </p>
 <p>
-<label for="register-password">Password</label>
+<label for="register-password">{{ t("password") }}</label>
 <input id="register-password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="register-password-help">
-<small id="register-password-help">At least 12 characters.</small>
+<small id="register-password-help">{{ t("password-length-help") }}</small>
 </p>
 <p hidden>
-<label for="register-website">Leave this empty</label>
+<label for="register-website">{{ t("leave-empty") }}</label>
 <input id="register-website" name="website" tabindex="-1" autocomplete="off">
 </p>
-<p><button type="submit">Create account</button></p>
+<p><button type="submit">{{ t("create-account-button") }}</button></p>
 </form>
 {% else %}
-<p><a href="{{ accounts.register_url }}">Create an account</a></p>
+<p><a href="{{ accounts.register_url }}">{{ t("create-account") }}</a></p>
 {% endif %}
 </section>
 {% endif %}

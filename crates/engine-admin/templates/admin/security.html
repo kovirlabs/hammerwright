@@ -1,0 +1,62 @@
+{% extends "admin/base.html" %}
+{% block head %}{{ super() }}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
+{% block content %}
+<h1>{{ t("admin-security") }}</h1>
+{% if notice %}<p role="status">{{ t("admin-security-" ~ notice) }}</p>{% endif %}
+<section aria-labelledby="passwords-heading">
+<h2 id="passwords-heading">{{ t("admin-passwords") }}</h2>
+<p>{% if passwords %}{{ t("admin-passwords-are-on") }}{% else %}{{ t("admin-passwords-are-off") }}{% endif %}{% if changed_by %} <small>({{ t("admin-changed-by", who=changed_by, at=changed_at) }})</small>{% endif %}</p>
+<p>{{ t("admin-passwords-never-privileged") }}</p>
+{% if host_forbids %}
+<p>{{ t("admin-passwords-host-forbids") }}</p>
+{% elif passwords %}
+<form method="post" action="/admin/security/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="passwords" value="off">
+<p><button type="submit">{{ t("admin-turn-passwords-off") }}</button></p>
+</form>
+{% else %}
+<form method="post" action="/admin/security/" data-passkey="confirm">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="passwords" value="on">
+<input type="hidden" name="credential" value="">
+<div id="passwords-disclosure"><p>{{ t("passwords-disclosure") }}</p></div>
+<p>
+<input id="acknowledge" name="acknowledge" type="checkbox" value="yes" required aria-describedby="passwords-disclosure{% if errors.acknowledge %} acknowledge-error{% endif %}"{% if errors.acknowledge %} aria-invalid="true"{% endif %}>
+<label for="acknowledge">{{ t("admin-passwords-acknowledge") }}</label>
+{% if errors.acknowledge %}<small id="acknowledge-error" role="alert"><strong>{{ errors.acknowledge }}.</strong></small>{% endif %}
+</p>
+<p>
+<label for="phrase">{{ t("admin-passwords-phrase", phrase=phrase) }}</label>
+<input id="phrase" name="phrase" required autocomplete="off" autocapitalize="none" spellcheck="false"{% if errors.phrase %} aria-invalid="true" aria-describedby="phrase-error"{% endif %}>
+{% if errors.phrase %}<small id="phrase-error" role="alert"><strong>{{ errors.phrase }}.</strong></small>{% endif %}
+</p>
+{% if errors.credential %}<p role="alert"><strong>{{ errors.credential }}.</strong></p>{% endif %}
+{% if errors.passwords %}<p role="alert"><strong>{{ errors.passwords }}.</strong></p>{% endif %}
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p id="passkey-hint">{{ t("admin-passwords-passkey-hint") }}</p>
+<p><button type="submit" aria-describedby="passkey-hint">{{ t("admin-turn-passwords-on") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+{% endif %}
+</section>
+{% if super_admin %}
+<section aria-labelledby="recheck-heading">
+<h2 id="recheck-heading">{{ t("admin-recheck") }}</h2>
+<p>{{ t("admin-recheck-hint") }}</p>
+<form method="post" action="/admin/security/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="recheck_minutes">{{ t("admin-recheck-minutes") }}</label>
+<input id="recheck_minutes" name="recheck_minutes" type="number" min="15" max="720" step="1" value="{{ recheck_minutes }}" required{% if errors.recheck_minutes %} aria-invalid="true" aria-describedby="recheck-error"{% endif %}>
+{% if errors.recheck_minutes %}<small id="recheck-error" role="alert"><strong>{{ errors.recheck_minutes }}.</strong></small>{% endif %}
+</p>
+<p><button type="submit">{{ t("admin-save") }}</button></p>
+</form>
+</section>
+{% endif %}
+<section aria-labelledby="breached-heading">
+<h2 id="breached-heading">{{ t("admin-breached-passwords") }}</h2>
+<p>{% if breached %}{{ t("admin-breached-list", count=breached) }}{% else %}{{ t("admin-breached-none") }}{% endif %}</p>
+</section>
+{% endblock %}

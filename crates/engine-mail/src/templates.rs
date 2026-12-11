@@ -69,6 +69,26 @@ impl MailTemplates {
         env.set_undefined_behavior(minijinja::UndefinedBehavior::Chainable);
         let dir = site_templates.clone();
         env.set_loader(move |name| Ok(load(dir.as_deref(), name)));
+        // Mail in the recipient's language: `locale` in the mail's context
+        // (the sender puts the account's), else the request's or English.
+        engine_core::i18n::register(&mut env, engine_core::i18n::Source::Request);
+        env.add_function("page_lang", |state: &minijinja::State| -> String {
+            state
+                .lookup("locale")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| engine_core::i18n::current_or_builtin().tag.to_string())
+        });
+        env.add_function("page_dir", |state: &minijinja::State| -> &'static str {
+            let tag = state
+                .lookup("locale")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| engine_core::i18n::current_or_builtin().tag.to_string());
+            if engine_core::i18n::data::is_rtl(&tag) {
+                "rtl"
+            } else {
+                "ltr"
+            }
+        });
         MailTemplates {
             env,
             site: site_templates,

@@ -1,0 +1,19 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("recovery-sign-in") }}</h1>
+{% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
+<p>{{ t("recovery-intro") }}</p>
+<form method="post" action="/account/recover/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="email">{{ t("email-address") }}</label>
+<input id="email" name="email" type="email" autocomplete="username" required value="{{ email }}">
+</p>
+<p>
+<label for="code">{{ t("recovery-code") }}</label>
+<input id="code" name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required>
+</p>
+<p><button type="submit">{{ t("sign-in") }}</button></p>
+</form>
+<p><a href="/account/login/">{{ t("sign-in") }}</a></p>
+{% endblock %}

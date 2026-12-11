@@ -305,9 +305,9 @@ Content types are declared in `types/*.toml` (fields, relations, validation). Th
          The levers for later milestones join as those land: database failover (v1.1), scaling pools (v1.7) and restoring a backup (v1.1).
        - **Manual over automatic:** operators can pause self-healing (v1.1) or the scaler (v1.7) for a site or the host. Automation never undoes an operator's change while it is paused.
        - **Two people for the most dangerous levers** (optional): restore, failover and revoke-all can require a second operator to approve.
-       - [ ] While the public site is flooded past capacity and two compartments are failing, an operator signs in within five seconds, switches the site to published-files-only, blocks the flood's source and brings the compartments back. A break-glass sign-in works with the database stopped.
+       - [x] While the public site is flooded past capacity and two compartments are failing, an operator signs in within five seconds, switches the site to published-files-only, blocks the flood's source and brings the compartments back. A break-glass sign-in works with the database stopped. (`scripts/check-control-room.sh`, host CI)
      - **Visible:** the health endpoint and the admin show each compartment as up, degraded or off, with the reason.
-     - [ ] A fault-injection suite in CI breaks each feature in turn (panic, database error, timeout, misconfiguration, exhausted pool). For each, published pages, the health endpoint and every other feature keep working, and the broken one answers "temporarily unavailable" and recovers on its own when the fault is removed.
+     - [x] A fault-injection suite in CI breaks each feature in turn (panic, database error, timeout, misconfiguration, exhausted pool). For each, published pages, the health endpoint and every other feature keep working, and the broken one answers "temporarily unavailable" and recovers on its own when the fault is removed. (`scripts/check-compartments.sh`, host CI)
    - **SEO and sharing:**
      - Open Graph and social-card images generated at publish from a template, as published files.
      - Structured data (JSON-LD) from content types.

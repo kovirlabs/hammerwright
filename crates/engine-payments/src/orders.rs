@@ -117,6 +117,8 @@ pub fn decide(
                 ),
             }
         }
+        // Subscription events; an order never takes them.
+        EventKind::Paused | EventKind::Resumed => illegal(),
     }
 }
 
@@ -210,22 +212,47 @@ struct LineRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct EventRow {
-    id: i64,
-    provider: String,
-    event_id: String,
-    kind: String,
-    provider_type: String,
-    order_ref: Option<String>,
-    session: Option<String>,
-    payment: Option<String>,
-    amount: Option<i64>,
-    currency: Option<String>,
-    status: String,
-    note: Option<String>,
+pub(crate) struct EventRow {
+    pub id: i64,
+    pub provider: String,
+    pub event_id: String,
+    pub kind: String,
+    pub provider_type: String,
+    pub order_ref: Option<String>,
+    pub session: Option<String>,
+    pub payment: Option<String>,
+    pub amount: Option<i64>,
+    pub currency: Option<String>,
+    pub status: String,
+    pub note: Option<String>,
     #[allow(dead_code)]
-    order_id: Option<i64>,
-    received_at: Timestamp,
+    pub order_id: Option<i64>,
+    pub received_at: Timestamp,
+    /// What the provider said of the giver, when the event is a donation.
+    pub donation: Option<serde_json::Value>,
+    /// The provider's subscription id, for subscription events.
+    pub subscription: Option<String>,
+    pub period_end: Option<Timestamp>,
+}
+
+/// Stored events for the admin.
+pub(crate) fn stored_events(rows: Vec<EventRow>) -> Vec<StoredEvent> {
+    rows.into_iter()
+        .map(|r| StoredEvent {
+            amount_display: match (r.amount, &r.currency) {
+                (Some(a), Some(c)) => Some(money::format(a, c)),
+                _ => None,
+            },
+            id: r.id,
+            provider: r.provider,
+            event_id: r.event_id,
+            kind: r.kind,
+            provider_type: r.provider_type,
+            status: r.status,
+            note: r.note,
+            received_at: r.received_at.iso(),
+        })
+        .collect()
 }
 
 /// A stored provider event (for the admin).
@@ -506,23 +533,17 @@ impl OrderStore {
     /// The events recorded for an order.
     pub async fn events_of(&self, order: i64) -> Result<Vec<StoredEvent>> {
         let rows: Vec<EventRow> = sql::EVENTS_OF_ORDER.bind(order).fetch_all(&self.db).await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| StoredEvent {
-                amount_display: match (r.amount, &r.currency) {
-                    (Some(a), Some(c)) => Some(money::format(a, c)),
-                    _ => None,
-                },
-                id: r.id,
-                provider: r.provider,
-                event_id: r.event_id,
-                kind: r.kind,
-                provider_type: r.provider_type,
-                status: r.status,
-                note: r.note,
-                received_at: r.received_at.iso(),
-            })
-            .collect())
+        Ok(stored_events(rows))
+    }
+
+    /// Note something on an order (an administrator's refund request).
+    pub async fn note(&self, order: i64, note: &str) -> Result<()> {
+        sql::ORDER_NOTE_ANY
+            .bind(order)
+            .bind(note)
+            .execute(&self.db)
+            .await?;
+        Ok(())
     }
 
     /// Make a pending order from a priced cart. A second call with the
@@ -621,6 +642,13 @@ impl OrderStore {
             .bind(ev.amount)
             .bind(ev.currency.as_deref())
             .bind(payload)
+            .bind(
+                ev.donation
+                    .as_ref()
+                    .map(|g| serde_json::to_value(g).unwrap_or_default()),
+            )
+            .bind(ev.subscription.as_deref())
+            .bind(ev.period_end.map(|t| t as f64))
             .scalar_opt(&mut tx)
             .await?;
         let Some(id) = id else {
@@ -654,6 +682,11 @@ impl OrderStore {
             });
         }
         let kind = EventKind::parse(&ev.kind).context("unknown event kind")?;
+        // A subscription's (a renewal, a failed renewal, a pause, the end).
+        if let Some(done) = crate::subscriptions::apply(&mut tx, &ev, kind).await? {
+            tx.commit().await?;
+            return Ok(done);
+        }
         // Find the order: by its public id, else the session, else the
         // payment (refunds); always within the event's provider.
         let mut row: Option<OrderRow> = None;
@@ -683,8 +716,13 @@ impl OrderStore {
                 .await?;
         }
         let Some(o) = row else {
-            // Kept, not refused: a later record type (donations arrive by
-            // webhook with no order made first) can claim it.
+            // Not an order's: a donation's (one made by the form, or one
+            // this event makes when it arrives with no record first).
+            if let Some(done) = crate::donations::apply(&mut tx, &ev, kind).await? {
+                tx.commit().await?;
+                return Ok(done);
+            }
+            // Kept, not refused: nothing claims it (yet).
             let note = "no order matches this event".to_string();
             sql::EVENT_DONE
                 .bind(event)

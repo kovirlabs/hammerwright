@@ -347,7 +347,7 @@ fn cargo(site: &Path, args: &[&str]) {
     );
 }
 
-/// `generate app`, then handlers, a job and a mailer: the crate is clean
+/// `generate app --organisations`, then handlers, a job and a mailer: the crate is clean
 /// for rustfmt and clippy, its generated tests pass, and it serves.
 #[cfg(feature = "app")]
 #[test]
@@ -366,8 +366,17 @@ fn generated_app_crate_compiles_and_runs() {
         engine_cli.to_str().unwrap(),
         "--features",
         "jobs,mail",
+        "--organisations",
     ]);
     fails(&["generate", "app", "--site", s]);
+    // `--organisations`: the feature, the settings (commented) and a test.
+    let manifest = read(&site.join("Cargo.toml"));
+    assert!(
+        manifest.contains("features = [\"jobs\", \"mail\", \"organisations\"]"),
+        "{manifest}"
+    );
+    assert!(read(&site.join("site.toml")).contains("# [auth.organisations]"));
+    assert!(read(&site.join("tests/organisations.rs")).contains("forge_site::app()"));
     ok(&["generate", "handler", "hello", "--site", s]);
     ok(&[
         "generate",

@@ -114,10 +114,22 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// is stored in `last_error`.
 pub type Handler = Arc<dyn Fn(JobContext) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
 
+/// A job that used up its attempts: id, kind, last error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadJob {
+    pub id: i64,
+    pub kind: String,
+    pub error: String,
+}
+
+/// Called when a job is dead (the operator alert, `engine_auth::alerts`).
+pub type OnDead = Arc<dyn Fn(DeadJob) -> BoxFuture<()> + Send + Sync>;
+
 /// Handlers by job kind.
 #[derive(Clone, Default)]
 pub struct Handlers {
     map: BTreeMap<String, Handler>,
+    on_dead: Option<OnDead>,
 }
 
 impl Handlers {
@@ -141,6 +153,26 @@ impl Handlers {
             }),
         );
         self
+    }
+
+    /// Call `f` after a job's last attempt failed (one hook; a later call
+    /// replaces it). It runs on the worker, so it should only queue or
+    /// record something quick.
+    pub fn on_dead<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(DeadJob) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let f = Arc::new(f);
+        self.on_dead = Some(Arc::new(move |d| {
+            let f = f.clone();
+            Box::pin(async move { f(d).await })
+        }));
+        self
+    }
+
+    pub(crate) fn dead_hook(&self) -> Option<&OnDead> {
+        self.on_dead.as_ref()
     }
 
     pub fn kinds(&self) -> Vec<String> {

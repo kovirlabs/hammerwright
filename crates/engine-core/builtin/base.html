@@ -1,6 +1,6 @@
 {#- Built-in base layout. Override by adding templates/base.html to a site. -#}
 <!doctype html>
-<html lang="{{ site.language or 'en' }}">
+<html lang="{{ lang or site.language or 'en' }}" dir="{{ dir or site.dir or 'ltr' }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,9 +9,7 @@
 {% if description %}
 <meta name="description" content="{{ description }}">
 {% endif %}
-{% if site.base_url and page.url %}
-<link rel="canonical" href="{{ page.url | absolute_url }}">
-{% endif %}
+{% include "seo.html" %}
 <meta name="generator" content="Hammerwright {{ engine.version }}">
 {% if site.extra.favicon %}
 <link rel="icon" href="{{ site.extra.favicon }}">
@@ -28,10 +26,13 @@
 {% block head %}{% endblock %}
 </head>
 <body>
-<a href="#main">Skip to content</a>
+<a href="#main">{{ t("skip-to-content") }}</a>
 {% block header %}{{ component("header") }}{% endblock %}
 {% block body %}
 <main id="main">
+{#- A flash message (pages rendered per request, after a form action): a
+    polite live region, read out without moving focus. -#}
+{% if flash %}<div class="flash flash-{{ flash.kind }}" role="status"><p>{{ flash.text }}</p></div>{% endif %}
 {% block main %}{% endblock %}
 </main>
 {% endblock %}

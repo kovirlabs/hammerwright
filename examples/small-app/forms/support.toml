@@ -4,6 +4,10 @@ title = "Support request"
 intro = "Tell us what is wrong. You get a receipt by email."
 submit = "Send request"
 success = "Thank you. Your request is in; the receipt is on its way to your inbox."
+# Requests are read by the team only and never shown to other visitors, so
+# a new customer's first request is answered at once, not held for a
+# moderator (the default, `first_posts`, would hold it).
+moderation = "none"
 
 [receipt]
 to_field = "email"

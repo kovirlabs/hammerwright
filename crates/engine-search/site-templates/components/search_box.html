@@ -6,8 +6,8 @@
 {% set act = action or (search_path() if search_path is defined else "/search/") %}
 <form role="search" method="get" action="{{ act }}">
 <p>
-<label for="search-q">{{ label or "Search" }}</label>
+<label for="search-q">{{ label or t("search") }}</label>
 <input id="search-q" name="q" type="search" value="{{ value or '' }}"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %} autocomplete="off" maxlength="200" required>
-<button type="submit">{{ button or "Search" }}</button>
+<button type="submit">{{ button or t("search") }}</button>
 </p>
 </form>

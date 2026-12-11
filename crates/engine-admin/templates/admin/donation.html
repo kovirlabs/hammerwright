@@ -1,0 +1,28 @@
+{% extends "admin/base.html" %}
+{% block content %}
+{% set record = donation %}{% set refund_to = "/admin/donations/" ~ donation.id ~ "/refund/" %}
+<p><a href="/admin/donations/">{{ t("admin-all-donations") }}</a></p>
+<h1>{{ t("admin-donation") }} <code>{{ donation.public_id }}</code></h1>
+<dl>
+<dt>{{ t("status") }}</dt><dd><strong>{{ donation.status }}</strong>{% if donation.note %} ({{ donation.note }}){% endif %}</dd>
+<dt>{{ t("amount") }}</dt><dd>{{ donation.amount_display }}</dd>
+<dt>{{ t("admin-giver") }}</dt><dd>{{ donation.giver.name or t("admin-giver-unnamed") }}{% if donation.giver.email %}, {{ donation.giver.email }}{% endif %}</dd>
+<dt>{{ t("admin-employer") }}</dt><dd>{{ donation.giver.employer or "—" }}</dd>
+<dt>{{ t("admin-occupation") }}</dt><dd>{{ donation.giver.occupation or "—" }}</dd>
+<dt>{{ t("placed") }}</dt><dd>{{ donation.created_at | date }}</dd>
+{% if donation.paid_at %}<dt>{{ t("order-paid") }}</dt><dd>{{ donation.paid_at | date }}</dd>{% endif %}
+<dt>{{ t("admin-provider") }}</dt><dd>{{ donation.provider }}{% if donation.provider_payment %}, payment <code>{{ donation.provider_payment }}</code>{% endif %}{% if donation.source_event %}, {{ t("admin-donation-by-webhook") }}{% endif %}</dd>
+</dl>
+{% include "admin/refund.html" %}
+<h2>{{ t("admin-provider-events") }}</h2>
+<ul role="list">
+{% for e in events %}
+<li><article>
+<p><strong>{{ e.kind }}</strong>, {{ e.amount_display or "—" }}: {{ e.status }}{% if e.note %} ({{ e.note }}){% endif %}</p>
+<p><code>{{ e.event_id }}</code> <small>{{ e.provider_type }}</small>, {{ e.received_at | date }}</p>
+</article></li>
+{% else %}
+<li>{{ t("admin-no-events-yet") }}</li>
+{% endfor %}
+</ul>
+{% endblock %}

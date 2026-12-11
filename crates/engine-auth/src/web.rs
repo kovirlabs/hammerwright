@@ -29,6 +29,11 @@ use serde::Deserialize;
 use crate::accounts::{LoginResult, Session, Stage};
 use crate::{Auth, AuthError, secret};
 
+#[path = "email_web.rs"]
+mod email_web;
+#[path = "passkey_web.rs"]
+mod passkey_web;
+
 /// Templates of the sign-in pages and the shared layout.
 pub static TEMPLATES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/templates");
 
@@ -103,15 +108,44 @@ impl Ui {
                 .and_then(|f| f.contents_utf8())
                 .map(str::to_string))
         });
-        env.add_filter("date", |s: String| {
-            // `2026-11-20T10:00:00Z` -> `2026-11-20 10:00 UTC`
-            match s.get(..16) {
-                Some(d) if s.len() >= 16 => format!("{} UTC", d.replace('T', " ")),
-                _ => s,
+        // The engine's text in the request's language (DECISIONS.md,
+        // "Internationalisation"): `t()`, the formatting filters, and the
+        // page's `lang` and `dir`.
+        engine_core::i18n::register(&mut env, engine_core::i18n::Source::Request);
+        env.add_function("page_lang", || -> String {
+            engine_core::i18n::current_or_builtin().tag.to_string()
+        });
+        env.add_function("page_dir", || -> &'static str {
+            let r = engine_core::i18n::current_or_builtin();
+            if engine_core::i18n::data::is_rtl(&r.tag) {
+                "rtl"
+            } else {
+                "ltr"
             }
+        });
+        // A time in the reader's zone (their account's or browser's choice,
+        // else the site's), in their language, with the zone named:
+        // `Nov 30, 2026, 10:00 AM UTC`. Stored times are UTC.
+        env.add_filter("date", |s: String| -> String {
+            let r = engine_core::i18n::current_or_builtin();
+            let Some(w) = engine_core::i18n::format::parse_when(&s) else {
+                return s;
+            };
+            let zone = r
+                .time_zone
+                .as_deref()
+                .and_then(|z| engine_core::i18n::format::zone(z).ok())
+                .unwrap_or_else(|| r.i18n.locales.time_zone().1.clone());
+            let data = r.i18n.catalog(&r.tag).data;
+            engine_core::i18n::format::datetime(data, &w, &zone, "medium", true)
         });
         let mut all = vec![tagbrush(), tagaction()];
         all.extend_from_slice(assets);
+        all.push(UiAsset {
+            name: "passkey.mjs",
+            body: passkey_web::SCRIPT.as_bytes(),
+            content_type: "text/javascript; charset=utf-8",
+        });
         let css = format!("{ASSETS}{}", all[0].name);
         let js = format!("{ASSETS}{}", all[1].name);
         // Classic scripts every page loads; `.mjs` modules are loaded only
@@ -171,6 +205,23 @@ impl Ui {
         }
     }
 
+    /// The response for the UI asset `name` (`/_engine/ui/{name}`), for a
+    /// router of its own (the control room's listener).
+    pub fn asset_response(&self, name: &str) -> Response {
+        match self.asset(name) {
+            Some(a) => (
+                [
+                    (header::CONTENT_TYPE, a.content_type),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                a.body,
+            )
+                .into_response(),
+            None => (StatusCode::NOT_FOUND, "Not found\n").into_response(),
+        }
+    }
+
     fn asset(&self, name: &str) -> Option<&UiAsset> {
         self.assets.iter().find(|a| a.name == name)
     }
@@ -221,10 +272,12 @@ pub fn see_other(to: &str) -> Response {
 pub use engine_core::web::{Client, FormData, cookie, same_origin, set_cookie, url_encode};
 
 impl Auth {
-    /// The client's address for rate limits: the peer, or behind a proxy
-    /// (`[auth] behind_proxy`) the last `X-Forwarded-For` entry.
+    /// The client's network for rate limits and sessions: the address the
+    /// front door's trust rule resolved (`Trust::client`, never a value
+    /// the client chose), IPv6 masked to its prefix (/64 by default), so
+    /// hopping through one subscriber's addresses counts once.
     pub fn client_ip(&self, c: &Client) -> Option<String> {
-        c.ip(self.config().behind_proxy)
+        c.net()
     }
 
     /// The session named by the request's cookie, if valid.
@@ -284,10 +337,8 @@ pub fn forbidden_csrf(ui: &Ui) -> Response {
         StatusCode::FORBIDDEN,
         "engine/message.html",
         context! {
-            title => "Form expired",
-            message => "This form was not accepted: it is missing its security token, the token \
-                        is out of date, or it was sent from another site. Go back, reload the \
-                        page and try again.",
+            title => "form-expired",
+            message => "form-expired-text",
         },
     )
 }
@@ -303,18 +354,20 @@ pub fn csrf_ok(session: &Session, headers: &HeaderMap, form: &FormData) -> bool 
 
 /// A site path to go to after signing in: only same-site paths.
 pub fn safe_next(next: Option<&str>, default: &str) -> String {
-    match next {
-        Some(n)
-            if n.starts_with('/')
-                && !n.starts_with("//")
-                && !n.contains('\\')
-                && !n.chars().any(|c| c.is_control() || c.is_whitespace())
-                && !n.starts_with("/account/") =>
-        {
-            n.to_string()
-        }
-        _ => default.to_string(),
-    }
+    // The engine's one check of a path to return to, and never back into
+    // the account pages.
+    // The organisation pages (an invitation link followed signed out) are
+    // the exception.
+    engine_core::routes::safe_path(next)
+        .filter(|n| {
+            !n.starts_with("/account/")
+                // The passkey suggestion only ever goes on to its own `next`.
+                || n.starts_with("/account/passkey-prompt/")
+                || (cfg!(feature = "organisations")
+                    && (n.starts_with("/account/invitation/")
+                        || n.starts_with("/account/organisations/")))
+        })
+        .unwrap_or_else(|| default.to_string())
 }
 
 /// State of the `/account/` routes.
@@ -342,6 +395,48 @@ pub(crate) fn anon_csrf_ok(web: &Web, headers: &HeaderMap, form: &FormData) -> b
     web.auth.anon_csrf().check(headers, form)
 }
 
+/// The account's language and time zone as the visitor's choice, set at
+/// sign-in (a missing preference leaves the visitor's own choice alone).
+pub(crate) async fn preference_cookies(web: &Web, user_id: i64) -> Vec<HeaderValue> {
+    let secure = web.auth.config().cookie_secure;
+    match web.auth.preferences(user_id).await {
+        Ok((locale, tz)) => [
+            (engine_core::i18n::LANG_COOKIE, locale),
+            (engine_core::i18n::TZ_COOKIE, tz),
+        ]
+        .into_iter()
+        .filter_map(|(name, v)| engine_core::i18n::set_cookie(name, v.as_deref()?, secure))
+        .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// After a full sign-in by `method`: the device cookie to set when this
+/// browser is new to the account (its owner is alerted, [`crate::devices`]).
+pub(crate) async fn device_cookie(
+    auth: &Auth,
+    user: &crate::User,
+    method: &str,
+    client: &Client,
+    headers: &HeaderMap,
+) -> Option<HeaderValue> {
+    let secure = auth.config().cookie_secure;
+    let name = crate::devices::device_cookie_name(secure);
+    let have = engine_core::web::cookie(headers, name);
+    let addr = client.addr.as_ref().map(|a| a.ip);
+    auth.note_device(user, method, have.as_deref(), &client.user_agent, addr)
+        .await
+        .map(|t| {
+            set_cookie(
+                name,
+                &t,
+                crate::devices::DEVICE_DAYS * 86_400,
+                secure,
+                "Lax",
+            )
+        })
+}
+
 pub(crate) fn with_cookies(
     mut r: Response,
     cookies: impl IntoIterator<Item = HeaderValue>,
@@ -354,7 +449,7 @@ pub(crate) fn with_cookies(
 
 /// The `/account/` routes and `/_engine/ui/` assets.
 pub fn router(web: Web) -> Router {
-    Router::new()
+    let r = Router::new()
         .route("/account/login/", get(login_page).post(login_post))
         .route("/account/totp/", get(totp_page).post(totp_post))
         .route("/account/logout/", post(logout))
@@ -362,6 +457,8 @@ pub fn router(web: Web) -> Router {
         .route("/account/register/", get(register_page).post(register_post))
         .route("/account/verify/", get(verify_page))
         .route("/account/profile/", get(profile_page).post(profile_post))
+        .route("/account/not-me/", get(not_me_page).post(not_me_post))
+        .route("/account/notices/", get(notices_page).post(notices_post))
         .route(
             "/account/reset/confirm/",
             get(reset_confirm_page).post(reset_confirm_post),
@@ -370,29 +467,24 @@ pub fn router(web: Web) -> Router {
             "/account/login",
             get(|| async { see_other("/account/login/") }),
         )
-        .route("/_engine/ui/{file}", get(asset))
-        .with_state(web)
+        .route("/_engine/ui/{file}", get(asset));
+    let r = r
+        .merge(passkey_web::routes())
+        .merge(email_web::routes())
+        .merge(crate::door::routes());
+    #[cfg(feature = "organisations")]
+    let r = r.merge(crate::orgs::web::routes());
+    r.with_state(web)
 }
 
 async fn asset(
     State(web): State<Web>,
     axum::extract::Path(file): axum::extract::Path<String>,
 ) -> Response {
-    match web.ui.asset(&file) {
-        Some(a) => (
-            [
-                (header::CONTENT_TYPE, a.content_type),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            a.body,
-        )
-            .into_response(),
-        None => (StatusCode::NOT_FOUND, "Not found\n").into_response(),
-    }
+    web.ui.asset_response(&file)
 }
 
-fn login_form(
+pub(crate) async fn login_form(
     web: &Web,
     headers: &HeaderMap,
     status: StatusCode,
@@ -404,10 +496,14 @@ fn login_form(
     let (csrf, set) = anon_csrf(web, headers);
     let registration = web.auth.config().registration == crate::Registration::Open;
     let oidc = sso_buttons(&web.auth);
+    let passwords = match web.auth.passwords_on().await {
+        Ok(v) => v,
+        Err(e) => return server_error(web, e),
+    };
     let r = web.ui.page(
         status,
         "engine/login.html",
-        context! { title => "Sign in", csrf, next, email, error, notice, registration, oidc },
+        context! { title => "sign-in", csrf, next, email, error, notice, registration, oidc, passwords },
     );
     with_cookies(allow_sso_form_action(&web.auth, r), set)
 }
@@ -422,12 +518,12 @@ async fn login_page(
         return see_other(&next);
     }
     let notice = match q.done.as_deref() {
-        Some("reset") => Some("Your password was changed. Sign in with the new one."),
-        Some("logout") => Some("You are signed out."),
-        Some("verified") => Some("Your email address is confirmed. Sign in to continue."),
+        Some("reset") => Some("notice-reset"),
+        Some("logout") => Some("notice-logout"),
+        Some("verified") => Some("notice-verified"),
         _ => None,
     };
-    login_form(&web, &headers, StatusCode::OK, &next, "", None, notice)
+    login_form(&web, &headers, StatusCode::OK, &next, "", None, notice).await
 }
 
 /// `/account/verify/?token=...`: the link from the welcome message.
@@ -442,9 +538,8 @@ async fn verify_page(State(web): State<Web>, Query(q): Query<NextQuery>) -> Resp
             StatusCode::BAD_REQUEST,
             "engine/message.html",
             context! {
-                title => "Link not valid",
-                message => "This confirmation link is not valid: it was used already or it \
-                            expired. Sign in to get a new one.",
+                title => "link-not-valid",
+                message => "confirm-link-invalid",
             },
         ),
         Err(e) => server_error(&web, e),
@@ -461,7 +556,7 @@ async fn login_post(
         return forbidden_csrf(&web.ui);
     }
     let explicit_next = form.get("next").filter(|n| !n.is_empty());
-    let mut next = safe_next(explicit_next, &web.home);
+    let next = safe_next(explicit_next, &web.home);
     let email = form.get("email").unwrap_or("").trim().to_string();
     let password = form.get("password").unwrap_or("");
     let ip = web.auth.client_ip(&client);
@@ -471,57 +566,47 @@ async fn login_post(
     };
     match result {
         LoginResult::Ok(user) => {
-            // Members without admin rights land on the site, not the admin.
-            if explicit_next.is_none()
-                && next.starts_with("/admin/")
-                && !web
-                    .auth
-                    .access(&user)
-                    .await
-                    .is_ok_and(|a| a.can_use_admin())
-            {
-                next = "/".into();
-            }
-            let stage = if user.totp_enabled {
-                Stage::Totp
-            } else {
-                Stage::Full
-            };
-            let token = match web
-                .auth
-                .start_session(user.id, stage, ip.as_deref(), &client.user_agent)
-                .await
-            {
-                Ok(t) => t,
+            begin_session(
+                &web,
+                &client,
+                &headers,
+                "password",
+                &user,
+                explicit_next.is_none(),
+                next,
+            )
+            .await
+        }
+        LoginResult::Invalid => {
+            login_form(
+                &web,
+                &headers,
+                StatusCode::UNAUTHORIZED,
+                &next,
+                &email,
+                Some("login-invalid"),
+                None,
+            )
+            .await
+        }
+        LoginResult::Limited => {
+            let error = match web.auth.account_hold(&email).await {
+                Ok(Some(r)) if r == crate::signin::reason::REVIEW => "login-held-review",
+                Ok(Some(_)) => "login-held",
+                Ok(None) => "login-limited",
                 Err(e) => return server_error(&web, e),
             };
-            let to = if stage == Stage::Totp {
-                format!("/account/totp/?next={}", url_encode(&next))
-            } else {
-                next
-            };
-            with_cookies(see_other(&to), [web.auth.session_cookie(&token)])
+            login_form(
+                &web,
+                &headers,
+                StatusCode::TOO_MANY_REQUESTS,
+                &next,
+                &email,
+                Some(error),
+                None,
+            )
+            .await
         }
-        LoginResult::Invalid => login_form(
-            &web,
-            &headers,
-            StatusCode::UNAUTHORIZED,
-            &next,
-            &email,
-            Some("The email address or password is not right."),
-            None,
-        ),
-        LoginResult::Limited => login_form(
-            &web,
-            &headers,
-            StatusCode::TOO_MANY_REQUESTS,
-            &next,
-            &email,
-            Some(
-                "Too many failed attempts. Wait 15 minutes and try again, or reset your password.",
-            ),
-            None,
-        ),
         LoginResult::Unverified(user) => {
             if let Err(e) = web.auth.resend_verification(&user).await {
                 return server_error(&web, e);
@@ -538,8 +623,59 @@ async fn login_post(
                 ),
                 None,
             )
+            .await
         }
     }
+}
+
+/// Start a session after a password or emailed sign-in (two-factor
+/// accounts first owe their code) and go to `next`. `default_next`: the
+/// visitor named no page, so members without admin rights land on the
+/// site, not the admin.
+pub(crate) async fn begin_session(
+    web: &Web,
+    client: &Client,
+    headers: &HeaderMap,
+    method: &str,
+    user: &crate::User,
+    default_next: bool,
+    mut next: String,
+) -> Response {
+    if default_next
+        && next.starts_with("/admin/")
+        && !web.auth.access(user).await.is_ok_and(|a| a.can_use_admin())
+    {
+        next = "/".into();
+    }
+    let stage = match web.auth.first_stage(user).await {
+        Ok(st) => st,
+        Err(e) => return server_error(web, e),
+    };
+    let ip = web.auth.client_ip(client);
+    let token = match web
+        .auth
+        .start_session(user.id, stage, ip.as_deref(), &client.user_agent)
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => return server_error(web, e),
+    };
+    // Signed in by password or emailed code without a passkey yet:
+    // suggest one first, a page they may skip (D005, D009, D012).
+    if user.passkeys == 0 {
+        next = format!("/account/passkey-prompt/?next={}", url_encode(&next));
+    }
+    let to = if stage == Stage::Totp {
+        format!("/account/totp/?next={}", url_encode(&next))
+    } else {
+        next
+    };
+    let mut cookies = vec![web.auth.session_cookie(&token)];
+    cookies.extend(preference_cookies(web, user.id).await);
+    if stage == Stage::Full {
+        cookies.extend(device_cookie(&web.auth, user, method, client, headers).await);
+    }
+    with_cookies(see_other(&to), cookies)
 }
 
 pub(crate) fn server_error(web: &Web, e: anyhow::Error) -> Response {
@@ -552,7 +688,7 @@ pub(crate) fn server_error(web: &Web, e: anyhow::Error) -> Response {
     web.ui.page(
         StatusCode::INTERNAL_SERVER_ERROR,
         "engine/message.html",
-        context! { title => "Something went wrong", message => "The server could not finish this request. Try again in a moment." },
+        context! { title => "something-wrong", message => "server-error-text" },
     )
 }
 
@@ -566,7 +702,7 @@ async fn totp_page(
         Some(s) if s.stage == Stage::Totp => web.ui.page(
             StatusCode::OK,
             "engine/totp.html",
-            context! { title => "Two-factor sign-in", csrf => s.csrf, next, error => () },
+            context! { title => "totp-heading", csrf => s.csrf, next, error => () },
         ),
         Some(_) => see_other(&next),
         None => see_other("/account/login/"),
@@ -607,12 +743,12 @@ async fn totp_post(
                 Ok(t) => t,
                 Err(e) => return server_error(&web, e),
             };
-            return with_cookies(see_other(&next), [web.auth.session_cookie(&token)]);
+            let mut cookies = vec![web.auth.session_cookie(&token)];
+            cookies.extend(device_cookie(&web.auth, &user, "totp", &client, &headers).await);
+            return with_cookies(see_other(&next), cookies);
         }
-        LoginResult::Invalid | LoginResult::Unverified(_) => {
-            "That code is not right. Use the current code from your app."
-        }
-        LoginResult::Limited => "Too many failed attempts. Wait 15 minutes and sign in again.",
+        LoginResult::Invalid | LoginResult::Unverified(_) => "totp-wrong",
+        LoginResult::Limited => "totp-limited",
     };
     let status = if matches!(res, LoginResult::Limited) {
         StatusCode::TOO_MANY_REQUESTS
@@ -622,7 +758,7 @@ async fn totp_post(
     web.ui.page(
         status,
         "engine/totp.html",
-        context! { title => "Two-factor sign-in", csrf => s.csrf, next, error },
+        context! { title => "totp-heading", csrf => s.csrf, next, error },
     )
 }
 
@@ -645,13 +781,147 @@ async fn logout(
     )
 }
 
+// ----- "not me" and the notices -------------------------------------------------
+
+/// The "not me" link's page: a button, so a mail scanner opening the link
+/// changes nothing. Shows the same page for a dead link.
+async fn not_me_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let token = q.token.unwrap_or_default();
+    let live = match web.auth.not_me_valid(&token).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    let (csrf, set) = anon_csrf(&web, &headers);
+    let mut r = with_cookies(
+        web.ui.page(
+            if live {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            "engine/not_me.html",
+            context! { title => "not-me-title", csrf, token, live, done => false },
+        ),
+        set,
+    );
+    // The token is in the address: keep it out of any Referer.
+    r.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    r
+}
+
+async fn not_me_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    if !anon_csrf_ok(&web, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let token = form.get("token").unwrap_or("");
+    let done = match web.auth.not_me(token).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    // This browser's session ended too (it is one of the account's, or
+    // another account's that has nothing to do with this): sign it out.
+    with_cookies(
+        web.ui.page(
+            if done {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            "engine/not_me.html",
+            context! { title => "not-me-title", live => done, done },
+        ),
+        done.then(|| web.auth.clear_session_cookie()),
+    )
+}
+
+/// The in-admin channel: the account's notices and its preferences.
+async fn notices_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/notices/");
+    };
+    let (notices, prefs) = match tokio::try_join!(
+        web.auth.notices(s.user.id, 50),
+        web.auth.notify_prefs(s.user.id)
+    ) {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    if let Err(e) = web.auth.mark_notices_read(s.user.id).await {
+        return server_error(&web, e);
+    }
+    let prefs: Vec<_> = prefs
+        .into_iter()
+        .map(|(c, p)| {
+            context! {
+                category => c.as_str(),
+                email => p.email,
+                admin => p.admin,
+                email_optional => c.email_optional(),
+            }
+        })
+        .collect();
+    web.ui.page(
+        StatusCode::OK,
+        "engine/notices.html",
+        context! {
+            title => "notices-title",
+            csrf => s.csrf,
+            notices,
+            prefs,
+            saved => q.done.as_deref() == Some("saved"),
+        },
+    )
+}
+
+async fn notices_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/notices/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    for c in crate::notify::Category::ALL {
+        let on = |ch: &str| form.get(&format!("{}_{ch}", c.as_str())).is_some();
+        let prefs = crate::notify::Prefs {
+            email: on("email"),
+            admin: on("admin"),
+        };
+        if let Err(e) = web.auth.set_notify_pref(s.user.id, c, prefs).await {
+            return server_error(&web, e);
+        }
+    }
+    see_other("/account/notices/?done=saved")
+}
+
 async fn reset_page(State(web): State<Web>, headers: HeaderMap) -> Response {
+    if !matches!(web.auth.passwords_on().await, Ok(true)) {
+        return not_found(&web);
+    }
     let (csrf, set) = anon_csrf(&web, &headers);
     with_cookies(
         web.ui.page(
             StatusCode::OK,
             "engine/reset_request.html",
-            context! { title => "Reset your password", csrf, sent => false },
+            context! { title => "reset-your-password", csrf, sent => false },
         ),
         set,
     )
@@ -677,7 +947,7 @@ async fn reset_post(
     web.ui.page(
         StatusCode::OK,
         "engine/reset_request.html",
-        context! { title => "Reset your password", csrf, sent => true },
+        context! { title => "reset-your-password", csrf, sent => true },
     )
 }
 
@@ -699,7 +969,7 @@ async fn reset_confirm_page(
         web.ui.page(
             StatusCode::OK,
             "engine/reset_confirm.html",
-            context! { title => "Choose a new password", csrf, token, errors => () },
+            context! { title => "mail-reset-button", csrf, token, errors => () },
         ),
         set,
     )
@@ -710,9 +980,9 @@ fn invalid_reset(web: &Web) -> Response {
         StatusCode::BAD_REQUEST,
         "engine/message.html",
         context! {
-            title => "Link not valid",
-            message => "This password-reset link is invalid, was already used, or has expired.",
-            link => context! { url => "/account/reset/", label => "Ask for a new link" },
+            title => "link-not-valid",
+            message => "reset-link-invalid",
+            link => context! { url => "/account/reset/", label => "ask-new-link" },
         },
     )
 }
@@ -732,7 +1002,7 @@ async fn reset_confirm_post(
         return web.ui.page(
             StatusCode::UNPROCESSABLE_ENTITY,
             "engine/reset_confirm.html",
-            context! { title => "Choose a new password", csrf, token,
+            context! { title => "mail-reset-button", csrf, token,
             errors => BTreeMap::from([("password_again", "does not match")]) },
         );
     }
@@ -747,7 +1017,7 @@ async fn reset_confirm_post(
             web.ui.page(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "engine/reset_confirm.html",
-                context! { title => "Choose a new password", csrf, token, errors },
+                context! { title => "mail-reset-button", csrf, token, errors },
             )
         }
         Err(e) => server_error(&web, e.into_anyhow()),
@@ -758,16 +1028,16 @@ fn registration_open(web: &Web) -> bool {
     web.auth.config().registration == crate::Registration::Open
 }
 
-fn not_found(web: &Web) -> Response {
+pub(crate) fn not_found(web: &Web) -> Response {
     web.ui.page(
         StatusCode::NOT_FOUND,
         "engine/message.html",
-        context! { title => "Not found", message => "There is no such page." },
+        context! { title => "not-found", message => "no-such-page" },
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn register_form(
+async fn register_form(
     web: &Web,
     headers: &HeaderMap,
     status: StatusCode,
@@ -778,14 +1048,23 @@ fn register_form(
     errors: BTreeMap<String, String>,
 ) -> Response {
     let (csrf, set) = anon_csrf(web, headers);
-    with_cookies(
-        web.ui.page(
-            status,
-            "engine/register.html",
-            context! { title => "Create an account", csrf, next, name, email, error, errors },
-        ),
-        set,
-    )
+    let passwords = match web.auth.passwords_on().await {
+        Ok(v) => v,
+        Err(e) => return server_error(web, e),
+    };
+    // Passkey first, then the sign-in providers, then (policy on) a
+    // password: the page's order (D012).
+    let oidc = sso_buttons(&web.auth);
+    let verify = web.auth.config().verify_email;
+    let r = web.ui.page(
+        status,
+        "engine/register.html",
+        context! {
+            title => "create-account", csrf, next, name, email, error, errors, passwords,
+            oidc, verify,
+        },
+    );
+    with_cookies(allow_sso_form_action(&web.auth, r), set)
 }
 
 async fn register_page(
@@ -810,6 +1089,7 @@ async fn register_page(
         None,
         BTreeMap::new(),
     )
+    .await
 }
 
 async fn register_post(
@@ -837,12 +1117,17 @@ async fn register_post(
             &next,
             &name,
             &email,
-            Some("This form was not accepted."),
+            Some("form-not-accepted"),
             BTreeMap::new(),
-        );
+        )
+        .await;
     }
     let ip = web.auth.client_ip(&client);
-    let password = form.get("password").unwrap_or("");
+    // The passkey button comes first and is the form's default; the
+    // password button names itself.
+    let password =
+        (form.get("method") == Some("password")).then(|| form.get("password").unwrap_or(""));
+    let passkey = password.is_none();
     match web
         .auth
         .register(&email, &name, password, ip.as_deref())
@@ -852,14 +1137,19 @@ async fn register_post(
             StatusCode::OK,
             "engine/message.html",
             context! {
-                title => "Check your email",
+                title => "check-email",
                 message => format!(
                     "We sent a link to {} to confirm the address. Follow it to finish \
-                     creating your account, then sign in.",
+                     creating your account.",
                     user.email
                 ),
             },
         ),
+        // No address to confirm: straight on to adding the passkey.
+        Ok(user) if passkey => match web.auth.setup_path(user.id).await {
+            Ok(path) => see_other(&path),
+            Err(e) => server_error(&web, e),
+        },
         Ok(user) => {
             let token = match web
                 .auth
@@ -869,28 +1159,38 @@ async fn register_post(
                 Ok(t) => t,
                 Err(e) => return server_error(&web, e),
             };
-            with_cookies(see_other(&next), [web.auth.session_cookie(&token)])
+            // A password account: suggest a passkey (a prompt, not a block).
+            let to = format!("/account/passkey-prompt/?next={}", url_encode(&next));
+            let mut cookies = vec![web.auth.session_cookie(&token)];
+            cookies.extend(device_cookie(&web.auth, &user, "password", &client, &headers).await);
+            with_cookies(see_other(&to), cookies)
         }
-        Err(AuthError::Invalid(errs)) => register_form(
-            &web,
-            &headers,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &next,
-            &name,
-            &email,
-            None,
-            errs.into_iter().collect(),
-        ),
-        Err(AuthError::Limited) => register_form(
-            &web,
-            &headers,
-            StatusCode::TOO_MANY_REQUESTS,
-            &next,
-            &name,
-            &email,
-            Some("Too many accounts were created from your network recently. Try again later."),
-            BTreeMap::new(),
-        ),
+        Err(AuthError::Invalid(errs)) => {
+            register_form(
+                &web,
+                &headers,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &next,
+                &name,
+                &email,
+                None,
+                errs.into_iter().collect(),
+            )
+            .await
+        }
+        Err(AuthError::Limited) => {
+            register_form(
+                &web,
+                &headers,
+                StatusCode::TOO_MANY_REQUESTS,
+                &next,
+                &name,
+                &email,
+                Some("register-limited"),
+                BTreeMap::new(),
+            )
+            .await
+        }
         Err(e) => server_error(&web, e.into_anyhow()),
     }
 }
@@ -903,9 +1203,19 @@ async fn profile_view(
     notice: Option<&str>,
     errors: BTreeMap<String, String>,
 ) -> Response {
-    // Two-factor sign-in for every account (members too): a fresh key is
-    // offered until it is turned on.
-    let (secret, uri, qr) = if s.user.totp_enabled || !web.auth.totp_available() {
+    // The change-password form and two-factor codes: only for accounts
+    // that may use a password (the policy is on, the account is not
+    // privileged; TOTP follows the same switch, D012). A fresh key is
+    // offered until TOTP is turned on.
+    let has_password = match web.auth.has_password(s.user.id).await {
+        Ok(v) => v,
+        Err(e) => return server_error(web, e),
+    };
+    let passwords = match web.auth.may_use_password(&s.user).await {
+        Ok(v) => v && has_password,
+        Err(e) => return server_error(web, e),
+    };
+    let (secret, uri, qr) = if !passwords || s.user.totp_enabled || !web.auth.totp_available() {
         (None, None, None)
     } else {
         let secret = crate::totp::new_secret();
@@ -917,17 +1227,33 @@ async fn profile_view(
         Ok(v) => v,
         Err(e) => return server_error(web, e),
     };
-    let has_password = match web.auth.has_password(s.user.id).await {
+    let (locale, time_zone) = match web.auth.preferences(s.user.id).await {
         Ok(v) => v,
-        Err(e) => return server_error(web, e),
+        Err(e) => return server_error(web, e.into()),
     };
+    // The languages the engine's pages can be in: the engine's own and the
+    // site's.
+    let i18n = engine_core::i18n::current_or_builtin().i18n.clone();
+    let languages: Vec<minijinja::Value> = i18n
+        .available()
+        .into_iter()
+        .map(|tag| {
+            let name = i18n.locales.get(&tag).map_or_else(
+                || engine_core::i18n::data::find(&tag).map_or(tag.clone(), |d| d.name.to_string()),
+                |l| l.name.clone(),
+            );
+            context! { tag, name }
+        })
+        .collect();
     let r = web.ui.page(
         status,
         "engine/profile.html",
         context! {
-            title => "Your profile", csrf => s.csrf, account => s.user, next, notice, errors,
+            title => engine_core::i18n::t("your-profile", &[]),
+            languages, prefs => context! { locale, time_zone },
+            csrf => s.csrf, account => s.user, next, notice, errors,
             totp_secret => secret, totp_uri => uri, totp_qr => qr,
-            totp_available => web.auth.totp_available(), sso, has_password,
+            totp_available => web.auth.totp_available(), sso, has_password, passwords,
         },
     );
     allow_sso_form_action(&web.auth, r)
@@ -1007,17 +1333,16 @@ async fn profile_page(
         return see_other("/account/login/?next=/account/profile/");
     };
     let notice = match q.done.as_deref() {
-        Some("name") => Some("Your name was saved."),
-        Some("password") => Some("Your password was changed. Other devices were signed out."),
-        Some("totp-on") => Some("Two-factor sign-in is on."),
-        Some("totp-off") => Some("Two-factor sign-in is off."),
-        Some("oidc-linked") => Some("The sign-in provider is linked to your account."),
-        Some("oidc-already") => Some("That sign-in was already linked to your account."),
-        Some("oidc-unlinked") => Some("The sign-in provider was unlinked."),
-        Some("oidc-last") => Some(
-            "Not unlinked: your account has no password, so this is your only way to sign in. \
-             Set a password first (use \"Forgot your password?\" on the sign-in page).",
-        ),
+        // Message ids (the template translates them).
+        Some("name") => Some("notice-name"),
+        Some("password") => Some("notice-password"),
+        Some("totp-on") => Some("notice-totp-on"),
+        Some("totp-off") => Some("notice-totp-off"),
+        Some("oidc-linked") => Some("notice-oidc-linked"),
+        Some("oidc-already") => Some("notice-oidc-already"),
+        Some("oidc-unlinked") => Some("notice-oidc-unlinked"),
+        Some("oidc-last") => Some("notice-oidc-last"),
+        Some("preferences") => Some("notice-preferences"),
         _ => None,
     };
     let next = safe_next(q.next.as_deref(), "");
@@ -1046,6 +1371,43 @@ async fn profile_post(
     };
     let fail = |field: &str, msg: &str| BTreeMap::from([(field.to_string(), msg.to_string())]);
     match form.get("action") {
+        Some("preferences") => {
+            let i18n = engine_core::i18n::current_or_builtin().i18n.clone();
+            let locale = form
+                .get("locale")
+                .filter(|l| !l.is_empty())
+                .and_then(engine_core::i18n::normalize_tag)
+                .filter(|t| i18n.available().contains(t));
+            let tz = form.get("time_zone").unwrap_or("").trim().to_string();
+            if !tz.is_empty() && !engine_core::i18n::format::valid_zone(&tz) {
+                return profile_view(
+                    &web,
+                    &s,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &next,
+                    None,
+                    fail("time_zone", "unknown"),
+                )
+                .await;
+            }
+            if let Err(e) = web
+                .auth
+                .set_preferences(s.user.id, locale.as_deref(), Some(&tz))
+                .await
+            {
+                return server_error(&web, e.into());
+            }
+            // The choice takes effect at once: the visitor's cookies too
+            // (an empty choice clears them).
+            let secure = web.auth.config().cookie_secure;
+            let cookies = [
+                (engine_core::i18n::LANG_COOKIE, locale.unwrap_or_default()),
+                (engine_core::i18n::TZ_COOKIE, tz),
+            ]
+            .into_iter()
+            .filter_map(|(n, v)| engine_core::i18n::set_cookie(n, &v, secure));
+            with_cookies(back("preferences"), cookies)
+        }
         Some("name") => {
             let changes = crate::UserChanges {
                 name: Some(form.get("name").unwrap_or("").to_string()),
@@ -1134,6 +1496,20 @@ async fn profile_post(
             }
         }
         Some("totp_on") => {
+            if !matches!(web.auth.may_use_totp(&s.user).await, Ok(true)) {
+                return profile_view(
+                    &web,
+                    &s,
+                    StatusCode::FORBIDDEN,
+                    &next,
+                    None,
+                    fail(
+                        "code",
+                        "cannot be used: two-factor codes are off on this site",
+                    ),
+                )
+                .await;
+            }
             let secret = form.get("secret").unwrap_or("");
             if crate::secret::base32_decode(secret).is_none_or(|k| k.len() < 16) {
                 return profile_view(
@@ -1220,12 +1596,14 @@ mod tests {
             "https://evil.example",
             "/\\evil",
             "/a b",
+            "/\t/evil.example",
             "javascript:x",
             "/account/logout/",
         ] {
             assert_eq!(safe_next(Some(bad), "/home/"), "/home/", "{bad}");
         }
         assert_eq!(safe_next(None, "/admin/"), "/admin/");
+        assert_eq!(safe_next(Some("/%09/evil"), "/"), "/%09/evil");
     }
 
     #[test]
@@ -1267,7 +1645,7 @@ mod tests {
         let html = ui
             .render(
                 "engine/login.html",
-                context! { title => "Sign in", csrf => "t", next => "/admin/", email => "<b>", error => "bad" },
+                context! { title => "sign-in", csrf => "t", next => "/admin/", email => "<b>", error => "bad" },
             )
             .unwrap();
         assert!(html.contains("Site &lt;x&gt;"), "{html}");

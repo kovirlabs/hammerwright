@@ -95,7 +95,10 @@ async fn content(
         let r = engine_content::seed::seed_from(
             &store,
             dir,
-            Some(author),
+            &engine_content::store::Actor::new(
+                engine_content::store::ActorKind::Cli,
+                Some(author.to_string()),
+            ),
             match existing {
                 Existing::Skip => engine_content::seed::Existing::Skip,
                 Existing::Fail => engine_content::seed::Existing::Fail,
@@ -240,6 +243,10 @@ impl FixtureDb {
 
     async fn migrated(site: &Path, what: &str) -> Option<FixtureDb> {
         let test = engine_db::testing::TestDb::create(what).await?;
+        let (cfg, _) = engine_core::builder::load_config(site)
+            .unwrap_or_else(|e| panic!("site.toml of {}: {e:#}", site.display()));
+        crate::life::attach(site, &cfg, &test.db)
+            .unwrap_or_else(|e| panic!("the lifecycle of {}: {e:#}", site.display()));
         let migrations = crate::db::migrations_for(site)
             .unwrap_or_else(|e| panic!("the migrations of {}: {e:#}", site.display()));
         engine_db::migrate::apply(&test.db, &migrations)

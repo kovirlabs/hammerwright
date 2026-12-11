@@ -60,6 +60,43 @@ added, and removed from it when they are deleted, so the CDN serves
 `/media/`; private files stay on disk only. See
 [publishing to a bucket](/docs/buckets/#what-goes-where).
 
+## Visitors' files: quarantine, scans and their own origin
+
+Files visitors send through a form's file field are private, and each one
+is held in **quarantine** when it is stored: nobody can download it, not
+even from the admin, until it is cleared. A passing malware scan clears it
+at once; otherwise a moderator releases it from **Moderation**
+(`/admin/moderation/`).
+
+The scan is optional and off by default. Point it at a ClamAV daemon:
+
+```toml
+[media]
+clamav = "tcp://127.0.0.1:3310"   # or "unix:/run/clamav/clamd.ctl"
+```
+
+Every upload is then scanned before it is decoded. A match is refused. If
+the daemon cannot answer, an editor's upload is refused with "try again"
+and a visitor's is kept in quarantine for a person to look at.
+
+Give visitors' files a host name of their own, so a file can never act as
+your site or its administrators:
+
+```toml
+[media]
+user_content_url = "https://files.example-usercontent.org"
+```
+
+Point that name at the same server (a second site block in Caddy with the
+same `reverse_proxy`). The admin's download links then go there, signed
+for one file and five minutes; that host serves nothing else. The links
+are signed with the site key, so `ENGINE_SECRET_KEY` (or
+`[auth] secret_key_file`) must be set. Use a separate registrable domain,
+not a subdomain of your site, so cookies can never be shared. Without
+`user_content_url`, files are downloaded from the admin with strict
+headers: a `sandbox` Content-Security-Policy, `nosniff` and
+`Content-Disposition: attachment`.
+
 ## In templates
 
 `media(id)` returns the file (or nothing for a missing or private one):

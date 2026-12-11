@@ -1,4 +1,4 @@
-# Signed release binaries, built when a version tag (v0.6.0, ...) is pushed.
+# Signed release binaries, built when a version tag (v0.0.9a, v0.1.0, ...) is pushed.
 # See ci.yml for the layout.
 #
 # What it does: builds the `engine` binary for the static, cms and app

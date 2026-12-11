@@ -1,10 +1,10 @@
 {% extends "admin/base.html" %}
 {% block content %}
-<h1>Roles</h1>
-<p><a href="/admin/roles/new/">New role</a></p>
+<h1>{{ t("admin-roles") }}</h1>
+<p><a href="/admin/roles/new/">{{ t("admin-new-role") }}</a></p>
 <table tabindex="0">
-<caption>A user's rights are everything their roles allow together.</caption>
-<thead><tr><th scope="col">Role</th><th scope="col">Name</th><th scope="col">Accounts</th><th scope="col">Kind</th></tr></thead>
+<caption>{{ t("admin-a-user-s-rights-are-everything-their") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-role") }}</th><th scope="col">{{ t("name") }}</th><th scope="col">{{ t("admin-accounts") }}</th><th scope="col">{{ t("admin-kind") }}</th></tr></thead>
 <tbody>
 {% for r in roles %}
 <tr>

@@ -183,16 +183,60 @@ impl Caller {
         tokens::can(&self.access, &self.token, ty, a)
     }
 
-    fn author(&self) -> String {
-        format!("{} (API token {}…)", self.user.email, self.token.prefix)
+    /// The token allows `a` on the type and the account may do it on some
+    /// item (a role, or an object grant on at least one).
+    fn can_some(&self, ty: &str, a: Action) -> bool {
+        self.token.allows(ty, a) && self.access.can_some(ty, a)
+    }
+
+    /// The caller's rights on one item: the account's object grants on it
+    /// added (one query; none when the roles allow the whole type).
+    async fn for_item(self, api: &Api, ty: &str, id: i64) -> Result<Caller, ApiError> {
+        #[cfg(feature = "roles")]
+        if !self.access.sees_all_content() && self.access.objects.contains_key(ty) {
+            let g =
+                engine_auth::objects::actions_on_one(api.inner.store.db(), &self.access, ty, id)
+                    .await
+                    .map_err(ApiError::internal)?;
+            let mut c = self;
+            c.access = c.access.for_item(ty, g);
+            return Ok(c);
+        }
+        #[cfg(not(feature = "roles"))]
+        let _ = (api, ty, id);
+        Ok(self)
+    }
+
+    /// Refuse `a` on the item this caller was narrowed to
+    /// ([`Self::for_item`]): not found if it may not even see it.
+    fn check_item(&self, ty: &str, a: Action) -> Result<(), ApiError> {
+        if !self.can(ty, Action::View) {
+            return Err(ApiError::not_found());
+        }
+        if !self.can(ty, a) {
+            return Err(ApiError::forbidden(&format!(
+                "{} this `{ty}` item",
+                a.as_str()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Who a change is made by (the audit log's actor, the revision's
+    /// author), with the request's id.
+    fn actor(&self, headers: &HeaderMap) -> engine_content::store::Actor {
+        engine_content::store::Actor::api(
+            format!("{} (API token {}…)", self.user.email, self.token.prefix),
+            engine_content::lifecycle::request_id(
+                headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+            ),
+        )
     }
 }
 
 async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Caller, ApiError> {
     let i = &api.inner;
-    let ip = client
-        .ip(i.cfg.behind_proxy)
-        .unwrap_or_else(|| "unknown".into());
+    let ip = client.net().unwrap_or_else(|| "unknown".into());
     let secret = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -255,15 +299,22 @@ fn type_of<'a>(api: &'a Api, c: &Caller, ty: &str, a: Action) -> Result<&'a Type
             format!("There is no content type `{ty}`."),
         ));
     };
-    // A type the caller may not even view does not exist for them.
-    if !c.can(&t.name, Action::View) {
+    // A type the caller may not even view does not exist for them. Object
+    // grants count: an item the account was given opens its type, and
+    // each item is checked again on its own.
+    if !c.can_some(&t.name, Action::View) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "unknown_type",
             format!("There is no content type `{ty}`."),
         ));
     }
-    if !c.can(&t.name, a) {
+    let allowed = if a == Action::Create {
+        c.can(&t.name, a)
+    } else {
+        c.can_some(&t.name, a)
+    };
+    if !allowed {
         let what = match a {
             Action::Create => "create",
             Action::Edit => "change",
@@ -314,7 +365,7 @@ async fn index(State(api): State<Api>, headers: HeaderMap, client: Client) -> Ap
         .store
         .registry()
         .types()
-        .filter(|t| c.can(&t.name, Action::View))
+        .filter(|t| c.can_some(&t.name, Action::View))
         .map(|t| {
             json!({
                 "name": t.name, "label": t.label, "singleton": t.singleton,
@@ -379,6 +430,45 @@ async fn list(
             ));
         }
     };
+    // Sorting, searching or filtering by a field the caller may not read
+    // would leak it (try values, watch the order or the rows): refused.
+    let hidden = |f: &str| c.access.field(&t.name, f, Action::View) == FieldAccess::None;
+    if let Some(o) = q.order.as_deref() {
+        let name = o.strip_prefix('-').unwrap_or(o);
+        let field = if name == "title" {
+            t.title_field.as_deref()
+        } else {
+            t.field(name).map(|f| f.name.as_str())
+        };
+        if field.is_some_and(hidden) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_query",
+                format!("cannot order by `{name}`: this account may not read it"),
+            ));
+        }
+    }
+    if q.q.as_deref().is_some_and(|x| !x.trim().is_empty())
+        && t.title_field.as_deref().is_some_and(hidden)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_query",
+            "cannot search titles: this account may not read them",
+        ));
+    }
+    if q.term.is_some()
+        && t.fields
+            .iter()
+            .filter(|f| f.kind == engine_content::types::FieldKind::Terms)
+            .any(|f| hidden(&f.name))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_query",
+            "cannot filter by term: this account may not read the terms",
+        ));
+    }
     let mut lq = ListQuery {
         status,
         limit: Some(per_page),
@@ -386,7 +476,17 @@ async fn list(
         order: q.order.clone().unwrap_or_else(|| "newest".into()),
         term: q.term.clone(),
         search: q.q.clone(),
+        ..Default::default()
     };
+    // Only the items object grants open, when the roles do not open the
+    // type (filtered in SQL).
+    if c.access.needs_item_filter(&t.name) {
+        lq.granted = Some(engine_content::store::Granted {
+            user_id: c.access.user_id.unwrap_or(0),
+            roles: c.access.roles.clone(),
+            action: "view",
+        });
+    }
     let store = &api.inner.store;
     let total = store.count(&t.name, &lq).await.map_err(ApiError::query)?;
     let pages = ((total + per_page - 1) / per_page).max(1);
@@ -443,6 +543,8 @@ async fn get_one(
     let c = caller(&api, &headers, &client).await?;
     let t = type_of(&api, &c, &ty, Action::View)?.clone();
     let item = find(&api, &t, &key).await?;
+    let c = c.for_item(&api, &t.name, item.id).await?;
+    c.check_item(&t.name, Action::View)?;
     Ok(with_etag(
         json_response(StatusCode::OK, &item_json(&api, &c, &t, &item)),
         item.version,
@@ -455,6 +557,9 @@ struct Body {
     slug: Option<String>,
     status: Option<Status>,
     version: Option<i32>,
+    /// A new item's language and translation group (translatable types).
+    locale: Option<String>,
+    group: Option<i64>,
 }
 
 fn parse_body(bytes: &[u8]) -> Result<Body, ApiError> {
@@ -489,9 +594,22 @@ fn parse_body(bytes: &[u8]) -> Result<Body, ApiError> {
                 .ok_or_else(|| bad("`version` must be a number".into()))?,
         ),
     };
+    let locale = match m.remove("locale") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(s)) => Some(s),
+        Some(_) => return Err(bad("`locale` must be a language tag".into())),
+    };
+    let group = match m.remove("group") {
+        None | Some(Json::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .ok_or_else(|| bad("`group` must be a number".into()))?,
+        ),
+    };
     if let Some(k) = m.keys().next() {
         return Err(bad(format!(
-            "unknown key `{k}`: the body has `fields`, `slug`, `status` and `version`"
+            "unknown key `{k}`: the body has `fields`, `slug`, `status`, `version`, `locale` \
+             and `group`"
         )));
     }
     Ok(Body {
@@ -499,6 +617,8 @@ fn parse_body(bytes: &[u8]) -> Result<Body, ApiError> {
         slug,
         status,
         version,
+        locale,
+        group,
     })
 }
 
@@ -555,15 +675,22 @@ fn changes(c: &Caller, t: &TypeDef, b: Body, a: Action) -> Result<Changes, ApiEr
         fields: b.fields.into_iter().collect(),
         slug: b.slug,
         status: b.status,
+        locale: b.locale,
+        group: b.group,
+        source_version: None,
     })
 }
 
 fn save_error(e: SaveError) -> ApiError {
     match e {
         SaveError::Invalid(errs) => {
+            // `fields`: the first message per field; `errors`: every one,
+            // in order (a field can break several rules).
             let mut fields = Map::new();
+            let mut list = Vec::new();
             for (k, v) in errs.0 {
-                fields.insert(k, json!(v));
+                list.push(json!({ "field": k, "message": v }));
+                fields.entry(k).or_insert(json!(v));
             }
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -571,6 +698,7 @@ fn save_error(e: SaveError) -> ApiError {
                 "Some values were not accepted. Nothing was saved.",
             )
             .with("fields", Json::Object(fields))
+            .with("errors", Json::Array(list))
         }
         SaveError::Conflict {
             expected, current, ..
@@ -602,7 +730,7 @@ async fn create(
     let item = api
         .inner
         .store
-        .create(&t.name, &ch, Some(&c.author()))
+        .create(&t.name, &ch, &c.actor(&headers))
         .await
         .map_err(save_error)?;
     let mut r = with_etag(
@@ -627,11 +755,13 @@ async fn update(
     let b = parse_body(&body)?;
     let expected = expected_version(&headers, b.version)?;
     let item = find(&api, &t, &key).await?;
+    let c = c.for_item(&api, &t.name, item.id).await?;
+    c.check_item(&t.name, Action::Edit)?;
     let ch = changes(&c, &t, b, Action::Edit)?;
     let saved = api
         .inner
         .store
-        .update(&t.name, item.id, expected, &ch, Some(&c.author()))
+        .update(&t.name, item.id, expected, &ch, &c.actor(&headers))
         .await
         .map_err(save_error)?;
     Ok(with_etag(
@@ -656,9 +786,11 @@ async fn delete(
     let t = type_of(&api, &c, &ty, Action::Delete)?.clone();
     let expected = expected_version(&headers, q.version)?;
     let item = find(&api, &t, &key).await?;
+    let c = c.for_item(&api, &t.name, item.id).await?;
+    c.check_item(&t.name, Action::Delete)?;
     api.inner
         .store
-        .delete(&t.name, item.id, Some(expected), Some(&c.author()))
+        .delete(&t.name, item.id, Some(expected), &c.actor(&headers))
         .await
         .map_err(save_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -668,19 +800,46 @@ async fn fallback() -> Response {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "No such API endpoint.").into_response()
 }
 
-/// The routes, under `/api/v1/`.
+/// The routes, under `/api/v1/`: those of [`crate::openapi::ENDPOINTS`]
+/// (the OpenAPI document is made from the same table).
 pub fn router(api: Api) -> Router {
-    Router::new()
-        .route("/api/v1", get(|| async { redirect("/api/v1/") }))
-        .route("/api/v1/", get(index))
-        .route("/api/v1/content/{ty}/", get(list).post(create))
-        .route(
-            "/api/v1/content/{ty}/{key}",
-            get(get_one).patch(update).delete(delete),
-        )
-        // Unknown API paths answer in JSON too (not the site's 404 page).
-        .route("/api/{*rest}", axum::routing::any(fallback))
-        .with_state(api)
+    use crate::openapi::Op;
+    use axum::routing::MethodRouter;
+    crate::openapi::routes(|op, m| {
+        let r: MethodRouter<Api> = MethodRouter::new();
+        match op {
+            Op::Index => r.on(m, index),
+            Op::OpenApi => r.on(m, openapi),
+            Op::List => r.on(m, list),
+            Op::Create => r.on(m, create),
+            Op::Get => r.on(m, get_one),
+            Op::Update => r.on(m, update),
+            Op::Delete => r.on(m, delete),
+        }
+    })
+    .route("/api/v1", get(|| async { redirect("/api/v1/") }))
+    // Unknown API paths answer in JSON too (not the site's 404 page).
+    .route("/api/{*rest}", axum::routing::any(fallback))
+    .with_state(api)
+}
+
+/// `GET /api/v1/openapi.json`: the same for every caller, made once.
+async fn openapi() -> Response {
+    static DOC: std::sync::OnceLock<Bytes> = std::sync::OnceLock::new();
+    let body = DOC.get_or_init(|| {
+        Bytes::from(serde_json::to_vec(&crate::openapi::document()).expect("JSON"))
+    });
+    let mut r = (StatusCode::OK, body.clone()).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    r
 }
 
 fn redirect(to: &'static str) -> Response {
@@ -703,6 +862,29 @@ pub fn readable_types(store: &Store, access: &Access) -> BTreeMap<String, String
 #[cfg(test)]
 mod error_tests {
     use super::*;
+
+    #[test]
+    fn invalid_saves_answer_every_field_error() {
+        let mut errs = engine_content::value::ValidationErrors::default();
+        errs.push("code", "must match the pattern [A-Z]{2}");
+        errs.push("code", "is already used by another event");
+        errs.push("ends_on", "must be after `starts_on`");
+        let e = save_error(SaveError::Invalid(errs));
+        assert_eq!(e.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(e.code, "invalid");
+        assert_eq!(
+            e.extra["fields"],
+            json!({
+                "code": "must match the pattern [A-Z]{2}",
+                "ends_on": "must be after `starts_on`",
+            })
+        );
+        assert_eq!(e.extra["errors"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            e.extra["errors"][1],
+            json!({ "field": "code", "message": "is already used by another event" })
+        );
+    }
 
     #[test]
     fn a_database_failure_in_a_query_is_not_quoted() {
