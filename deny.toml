@@ -34,7 +34,6 @@ yanked = "deny"
 ignore = [
     # Same list as .cargo/audit.toml (cargo audit).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (no vulnerability); it is engine-db's time type, a move to jiff/time is planned separately (DECISIONS.md v0.6)" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained (no vulnerability, no fix); via fontdue, which only parses the font built into the binary for social cards, never a site, content or uploaded file; move to skrifa/fontations before v1.0 (DECISIONS.md, Contrib set and SEO)" },
 ]
 
 # Licences we accept from third-party dependencies. The engine itself is
