@@ -105,7 +105,8 @@ async function check() {
       const { res, done } = await p.send("GET", path);
       for await (const _ of res);
       done();
-      return res.statusCode < 400 ? null : `status ${res.statusCode}`;
+      // Refused by a limit is reachable.
+      return res.statusCode < 400 || res.statusCode === 429 ? null : `status ${res.statusCode}`;
     } catch (e) {
       return e.code ?? e.message;
     } finally {
