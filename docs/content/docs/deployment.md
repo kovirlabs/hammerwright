@@ -429,6 +429,37 @@ At every upgrade, run `hammerwright-migrate@<site>.service` before the
 sites start again. Give each site's socket its own port (a drop-in for
 `hammerwright-site@<site>.socket`) and Caddy a block per site name.
 
+One Caddy serves all the sites with `deploy/Caddyfile.sites` as its
+Caddyfile (`front-door.caddy` and `hammerwright-site.caddy` beside it) and
+a file per site in `sites.d/`, which names the site's folder, its output
+folder and its socket:
+
+```caddy
+blog.example.org {
+	import tls_modern
+	import security_headers
+	import hammerwright_site_at /srv/hammerwright/blog public 127.0.0.1:4401
+}
+```
+
+Caddy reads each site's published files through the site's group
+(`usermod -aG hammerwright-blog caddy`, then restart Caddy); no site's user
+is in another's group. Caddy's admin API is off, so no site's process can
+change its configuration: restart Caddy after a change.
+
+### With Ansible or cloud-init (Ingotyard)
+
+`deploy/ingotyard/` does all of the above on a fresh Ubuntu 26.04 LTS
+server (x86-64 or ARM64): an Ansible role that installs PostgreSQL, Caddy
+and the engine from a release archive (refused unless its SHA-256 matches),
+copies the units and Caddy files from `deploy/`, and sets up each site in
+the order above, with its secrets made on the server once and never
+printed or replaced; and a cloud-init file that installs a pinned
+ansible-core and runs the role on the new server itself. It makes no
+account: its README shows the command that prints the first
+administrator's setup link. `scripts/check-ingotyard.sh` runs it in an
+Ubuntu container with two sites. See `deploy/ingotyard/README.md`.
+
 ## Start on demand
 
 An idle site can cost nothing but its socket. `deploy/systemd/` has the

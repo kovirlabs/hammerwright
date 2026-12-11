@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# A site with its files in place: the migrations, then the socket, then its
+# Caddy block.
+
+# The migrations run for a new site and after every new engine, before the
+# socket takes requests; a marker holds the engine they last ran with.
+- name: "{{ site.name }}: the engine's checksum"
+  ansible.builtin.stat:
+    path: /usr/local/bin/engine
+    checksum_algorithm: sha256
+  register: hammerwright_engine_bin
+
+- name: "{{ site.name }}: the engine the migrations last ran with"
+  ansible.builtin.slurp:
+    src: "/var/lib/hammerwright/migrated/{{ site.name }}"
+  register: hammerwright_migrated
+  failed_when: false
+
+- name: "{{ site.name }}: migrate"
+  when: >-
+    hammerwright_migrated.content is not defined or
+    (hammerwright_migrated.content | b64decode | trim) != hammerwright_engine_bin.stat.checksum
+  block:
+    # A oneshot unit: systemctl start waits for it and fails when it fails.
+    - name: "{{ site.name }}: run hammerwright-migrate@{{ site.name }}"
+      ansible.builtin.command:
+        argv: [systemctl, start, "hammerwright-migrate@{{ site.name }}.service"]
+      changed_when: true
+
+    - name: "{{ site.name }}: remember the engine the migrations ran with"
+      ansible.builtin.copy:
+        content: "{{ hammerwright_engine_bin.stat.checksum }}\n"
+        dest: "/var/lib/hammerwright/migrated/{{ site.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # A running engine (an upgrade) moves to the new binary; a stopped one
+    # starts on it at the next connection.
+    - name: "{{ site.name }}: restart a running engine"
+      ansible.builtin.command:
+        argv: [systemctl, try-restart, "hammerwright-site@{{ site.name }}.service"]
+      changed_when: true
+
+# `engine serve` needs the output folder: a site without one (a new one)
+# gets its first build, as the site's user with its secrets, the way its
+# engine runs.
+- name: "{{ site.name }}: is there a build"
+  ansible.builtin.stat:
+    path: "/srv/hammerwright/{{ site.name }}/public"
+  register: hammerwright_site_public
+
+- name: "{{ site.name }}: first build"
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --wait
+      - --pipe
+      - --collect
+      - --quiet
+      - "--unit=hammerwright-build-{{ site.name }}"
+      - "--property=User=hammerwright-{{ site.name }}"
+      - "--property=Group=hammerwright-{{ site.name }}"
+      - "--property=EnvironmentFile=/etc/hammerwright/sites/{{ site.name }}.env"
+      - "--property=Environment=ENGINE_SITE_ID={{ site.name }}"
+      - "--property=WorkingDirectory=/srv/hammerwright/{{ site.name }}"
+      - --property=NoNewPrivileges=yes
+      - --property=PrivateTmp=yes
+      - --property=ProtectSystem=strict
+      - --property=ProtectHome=yes
+      - "--property=ReadWritePaths=/srv/hammerwright/{{ site.name }}"
+      - --property=InaccessiblePaths=-/etc/hammerwright/sites
+      - /usr/local/bin/engine
+      - build
+      - --site
+      - "/srv/hammerwright/{{ site.name }}"
+  when: not hammerwright_site_public.stat.exists
+
+- name: "{{ site.name }}: the socket"
+  ansible.builtin.systemd_service:
+    name: "hammerwright-site@{{ site.name }}.socket"
+    enabled: true
+    state: started
+
+- name: "{{ site.name }}: the socket on its new port"
+  ansible.builtin.systemd_service:
+    name: "hammerwright-site@{{ site.name }}.socket"
+    state: restarted
+  when: hammerwright_port is changed
+
+- name: "{{ site.name }}: Caddy block"
+  ansible.builtin.template:
+    src: site.caddy.j2
+    dest: "/etc/caddy/sites.d/{{ site.name }}.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Caddy

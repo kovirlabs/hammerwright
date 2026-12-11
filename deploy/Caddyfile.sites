@@ -1,0 +1,28 @@
+# The HTTPS front door for many Hammerwright sites on one host ("Many sites
+# on one host" in docs/content/docs/deployment.md): the global settings of
+# Caddyfile.tls, and one file per site in sites.d/, each a site block that
+# names the site's folder and its engine's socket:
+#
+#   blog.example.org {
+#   	import tls_modern
+#   	import security_headers
+#   	import hammerwright_site_at /srv/hammerwright/blog public 127.0.0.1:4401
+#   }
+#
+# Put this file in /etc/caddy as Caddyfile, with front-door.caddy and
+# hammerwright-site.caddy beside it (the Ingotyard role in deploy/ingotyard
+# does all of this). Caddy reads the site folders through each site's group
+# (caddy is a member of hammerwright-<site>); no site user can read another's.
+# The admin API is off, so a site's process can't reconfigure Caddy: restart
+# Caddy after a change. Settings for tests or local use go in global.d/*.caddy.
+{
+	admin off
+	servers {
+		protocols h1 h2 h3
+	}
+	import global.d/*.caddy
+}
+
+import front-door.caddy
+import hammerwright-site.caddy
+import sites.d/*.caddy

@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# One site, in the order of "Many sites on one host": its user and folder,
+# its database logins and secrets, its socket's port, the migrations, then
+# the socket, and a Caddy block.
+- name: "{{ site.name }}: group"
+  ansible.builtin.group:
+    name: "hammerwright-{{ site.name }}"
+    system: true
+
+- name: "{{ site.name }}: user"
+  ansible.builtin.user:
+    name: "hammerwright-{{ site.name }}"
+    system: true
+    group: "hammerwright-{{ site.name }}"
+    create_home: false
+    home: "/srv/hammerwright/{{ site.name }}"
+    shell: "{{ hammerwright_nologin }}"
+
+- name: "{{ site.name }}: folder"
+  ansible.builtin.file:
+    path: "/srv/hammerwright/{{ site.name }}"
+    state: directory
+    owner: "hammerwright-{{ site.name }}"
+    group: "hammerwright-{{ site.name }}"
+    mode: "0750"
+
+# Caddy serves the published files from the site's folder through the
+# site's group. No site user is in another site's group.
+- name: "{{ site.name }}: Caddy may read the site's folder"
+  ansible.builtin.user:
+    name: "{{ hammerwright_caddy_user }}"
+    groups: "hammerwright-{{ site.name }}"
+    append: true
+  notify: Restart Caddy
+
+- name: "{{ site.name }}: a new site from the {{ site.preset | default('') }} preset"
+  ansible.builtin.command:
+    argv: [runuser, -u, "hammerwright-{{ site.name }}", --, /usr/local/bin/engine, new, ".", --preset, "{{ site.preset }}"]
+    chdir: "/srv/hammerwright/{{ site.name }}"
+    creates: "/srv/hammerwright/{{ site.name }}/site.toml"
+  when: site.preset is defined
+
+# Made on the host once and never replaced; nothing secret is printed.
+- name: "{{ site.name }}: database logins and secrets"
+  ansible.builtin.script:
+    cmd: "site-secrets.sh {{ site.name }} /usr/local/bin/engine"
+    executable: /bin/sh
+  register: hammerwright_secrets
+  changed_when: "'changed=yes' in hammerwright_secrets.stdout"
+  no_log: true
+
+- name: "{{ site.name }}: the socket's port"
+  ansible.builtin.file:
+    path: "/etc/systemd/system/hammerwright-site@{{ site.name }}.socket.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: "{{ site.name }}: the socket's port drop-in"
+  ansible.builtin.template:
+    src: port.conf.j2
+    dest: "/etc/systemd/system/hammerwright-site@{{ site.name }}.socket.d/port.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  register: hammerwright_port
+
+- name: "{{ site.name }}: systemd reads the new units"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: hammerwright_port is changed
+
+- name: "{{ site.name }}: is there a site"
+  ansible.builtin.stat:
+    path: "/srv/hammerwright/{{ site.name }}/site.toml"
+  register: hammerwright_site_toml
+
+- name: "{{ site.name }}: waiting for its files"
+  ansible.builtin.debug:
+    msg: >-
+      /srv/hammerwright/{{ site.name }} has no site.toml: put the site there
+      (owned by hammerwright-{{ site.name }}) or set `preset`, then run again.
+      Its migrations, socket and Caddy block wait until then.
+  when: not hammerwright_site_toml.stat.exists
+
+- name: "{{ site.name }}: start"
+  ansible.builtin.include_tasks: site-start.yml
+  when: hammerwright_site_toml.stat.exists

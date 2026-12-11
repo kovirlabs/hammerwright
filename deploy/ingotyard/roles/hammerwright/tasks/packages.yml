@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+- name: Base packages
+  ansible.builtin.apt:
+    name: "{{ hammerwright_base_packages }}"
+    update_cache: true
+    cache_valid_time: 3600
+  when: hammerwright_os_family == 'apt'
+
+- name: Caddy's signing key
+  ansible.builtin.get_url:
+    url: "{{ hammerwright_caddy_apt_key_url }}"
+    dest: /etc/apt/keyrings/caddy-stable.asc
+    mode: "0644"
+  when: hammerwright_os_family == 'apt'
+
+# The key must be the one pinned in the vars file, not whatever the URL
+# served: a different key refuses the repository.
+- name: Check the signing key's fingerprint
+  ansible.builtin.command: gpg --show-keys --with-colons /etc/apt/keyrings/caddy-stable.asc
+  register: hammerwright_caddy_key
+  changed_when: false
+  failed_when: >-
+    hammerwright_caddy_key.rc != 0 or
+    ('fpr:::::::::' ~ hammerwright_caddy_apt_key_fingerprint ~ ':') not in hammerwright_caddy_key.stdout
+  when: hammerwright_os_family == 'apt'
+
+- name: Caddy's repository
+  ansible.builtin.deb822_repository:
+    name: caddy-stable
+    types: deb
+    uris: "{{ hammerwright_caddy_apt_repo }}"
+    suites: "{{ hammerwright_caddy_apt_suite }}"
+    components: main
+    signed_by: /etc/apt/keyrings/caddy-stable.asc
+  register: hammerwright_caddy_repo
+  when: hammerwright_os_family == 'apt'
+
+- name: PostgreSQL and Caddy
+  ansible.builtin.apt:
+    name: "{{ hammerwright_postgresql_packages + ['caddy=' ~ hammerwright_caddy_version] }}"
+    update_cache: "{{ hammerwright_caddy_repo is changed }}"
+    allow_downgrade: true
+  when: hammerwright_os_family == 'apt'
+
+# An unattended upgrade must not move Caddy past the version the shipped
+# Caddy files were checked with.
+- name: Hold Caddy at its pinned version
+  ansible.builtin.dpkg_selections:
+    name: caddy
+    selection: hold
+  when: hammerwright_os_family == 'apt'
+
+- name: PostgreSQL is running
+  ansible.builtin.systemd_service:
+    name: "{{ hammerwright_postgresql_service }}"
+    enabled: true
+    state: started

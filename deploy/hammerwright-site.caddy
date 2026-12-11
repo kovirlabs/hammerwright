@@ -2,8 +2,8 @@
 # block (the spec's request flow): serve the file if it exists, otherwise
 # pass the request to `engine serve`, which renders a missing publish page
 # or a `request` page, or returns the site's 404. Imported by
-# Caddyfile.publish (plain HTTP on localhost) and Caddyfile.tls (the HTTPS
-# front door). Env: OUTPUT (output folder inside the site mounted at
+# Caddyfile.publish (plain HTTP on localhost), Caddyfile.tls (the HTTPS
+# front door) and, as hammerwright_site_at, Caddyfile.sites. Env: OUTPUT (output folder inside the site mounted at
 # /srv/site, `public`), ENGINE_UPSTREAM (where `engine serve` listens,
 # 127.0.0.1:4400), HAMMERWRIGHT_CDN (`on` with `[cache.cdn] enabled` in
 # site.toml: published pages get their surrogate keys; default `off`).
@@ -19,7 +19,7 @@
 }
 (hammerwright_cdn_on) {
 	@keyed file {
-		root /srv/site/{$OUTPUT:public}/.engine-keys
+		root {args[0]}/.engine-keys
 		try_files "{path}index.html/#*/*" "{path}/index.html/#*/*" "{path}/#*/*"
 	}
 	map {http.matchers.file.relative} {hw_surrogate_key} {hw_shared_cache} {hw_cache_tag} {
@@ -42,15 +42,25 @@
 	}
 }
 
+# One site served from the environment's settings: the site folder mounted
+# at /srv/site (one site per Caddy, as in the containers).
 (hammerwright_site) {
-	root * /srv/site/{$OUTPUT:public}
+	import hammerwright_site_at /srv/site {$OUTPUT:public} {$ENGINE_UPSTREAM:127.0.0.1:4400}
+}
+
+# The same routing with the site's place given as arguments, for many sites
+# behind one Caddy (deploy/Caddyfile.sites, the Ingotyard role): the site
+# folder, its output folder inside it, and where its engine listens:
+#   import hammerwright_site_at /srv/hammerwright/blog public 127.0.0.1:4401
+(hammerwright_site_at) {
+	root * {args[0]}/{args[1]}
 
 	# Live regions' event streams (the `realtime` feature): straight to the
 	# engine, each event passed on as it comes; never compressed, which
 	# would hold events back. First, so no other handle takes it.
 	@live path /_engine/live
 	handle @live {
-		reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400} {
+		reverse_proxy {args[2]} {
 			flush_interval -1
 		}
 	}
@@ -65,7 +75,7 @@
 	# neighbours behind the same address lose nothing. {client_ip} is the
 	# peer unless `trusted_proxies` names a proxy in front of Caddy.
 	@reflex file {
-		root /srv/site/.engine/reflex
+		root {args[0]}/.engine/reflex
 		try_files /{client_ip}
 	}
 
@@ -82,7 +92,7 @@
 		}
 		handle {
 			encode zstd gzip
-			reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400}
+			reverse_proxy {args[2]}
 		}
 	}
 	# The engine's pre-compressed copies are never served by their names.
@@ -115,7 +125,7 @@
 	handle @engine {
 		encode zstd gzip
 		# X-Forwarded-Proto/-For/-Host are passed by default.
-		reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400}
+		reverse_proxy {args[2]}
 	}
 
 	@published file {
@@ -127,7 +137,7 @@
 	handle @published {
 		header @hashed Cache-Control "public, max-age=31536000, immutable"
 		header @unhashed Cache-Control "no-cache"
-		import hammerwright_cdn_{$HAMMERWRIGHT_CDN:off}
+		import hammerwright_cdn_{$HAMMERWRIGHT_CDN:off} {args[0]}/{args[1]}
 		file_server {
 			precompressed br gzip
 		}
@@ -142,6 +152,6 @@
 	handle {
 		encode zstd gzip
 		# X-Forwarded-Proto/-For/-Host are passed by default.
-		reverse_proxy {$ENGINE_UPSTREAM:127.0.0.1:4400}
+		reverse_proxy {args[2]}
 	}
 }

@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The engine from a release archive (scripts/release.sh): one top folder
+# holding `engine`, the licences and BUILD.txt. Its SHA-256 must match
+# hammerwright_release_sha256, or nothing is unpacked.
+- name: Refuse an archive built for another processor
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('-x86_64-' not in hammerwright_release_archive and '-aarch64-' not in hammerwright_release_archive)
+        or ('-' ~ hammerwright_targets[ansible_facts['architecture']] ~ '-') in hammerwright_release_archive
+    fail_msg: "{{ hammerwright_release_archive | basename }} is not for {{ ansible_facts['architecture'] }}"
+    quiet: true
+
+- name: Release folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /var/cache/hammerwright
+    - /opt/hammerwright/releases
+    - /var/lib/hammerwright
+    - /var/lib/hammerwright/migrated
+
+- name: Download the release archive
+  ansible.builtin.get_url:
+    url: "{{ hammerwright_release_archive }}"
+    dest: "/var/cache/hammerwright/{{ hammerwright_release_archive | basename }}"
+    checksum: "sha256:{{ hammerwright_release_sha256 }}"
+    mode: "0644"
+  when: hammerwright_release_archive is match('^https://')
+
+- name: Copy the release archive
+  ansible.builtin.copy:
+    src: "{{ hammerwright_release_archive }}"
+    dest: "/var/cache/hammerwright/{{ hammerwright_release_archive | basename }}"
+    mode: "0644"
+  when: hammerwright_release_archive is not match('^[a-z]+://')
+
+- name: Read the archive's checksum
+  ansible.builtin.stat:
+    path: "/var/cache/hammerwright/{{ hammerwright_release_archive | basename }}"
+    checksum_algorithm: sha256
+  register: hammerwright_archive
+
+- name: Refuse an archive whose checksum is wrong
+  when: not hammerwright_archive.stat.exists or hammerwright_archive.stat.checksum != hammerwright_release_sha256
+  block:
+    - name: Remove the refused archive
+      ansible.builtin.file:
+        path: "/var/cache/hammerwright/{{ hammerwright_release_archive | basename }}"
+        state: absent
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          {{ hammerwright_release_archive | basename }}: SHA-256
+          {{ hammerwright_archive.stat.checksum | default('(no file)') }}, expected
+          {{ hammerwright_release_sha256 }}. Take the value from the release's
+          SHA256SUMS (verified with its signature, docs/content/docs/releases.md).
+
+- name: The release's folder
+  ansible.builtin.file:
+    path: "/opt/hammerwright/releases/{{ hammerwright_release_sha256[:16] }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Unpack the release
+  ansible.builtin.unarchive:
+    src: "/var/cache/hammerwright/{{ hammerwright_release_archive | basename }}"
+    dest: "/opt/hammerwright/releases/{{ hammerwright_release_sha256[:16] }}"
+    remote_src: true
+    extra_opts: [--strip-components=1, --no-same-owner]
+    creates: "/opt/hammerwright/releases/{{ hammerwright_release_sha256[:16] }}/engine"
+
+# The units run /usr/local/bin/engine. A new engine means every site's
+# migrations run again before its socket takes requests (site.yml).
+- name: Install the engine
+  ansible.builtin.copy:
+    src: "/opt/hammerwright/releases/{{ hammerwright_release_sha256[:16] }}/engine"
+    dest: /usr/local/bin/engine
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"

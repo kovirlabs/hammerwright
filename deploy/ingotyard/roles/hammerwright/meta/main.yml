@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+galaxy_info:
+  role_name: hammerwright
+  author: Hammerwright contributors
+  description: Turn a fresh Ubuntu LTS server into a Hammerwright host (PostgreSQL, Caddy, the engine, many sites)
+  license: MIT OR Apache-2.0
+  min_ansible_version: "2.21"
+  platforms:
+    - name: Ubuntu
+      versions: ["26.04"]
+dependencies: []
