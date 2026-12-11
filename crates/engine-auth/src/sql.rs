@@ -124,7 +124,16 @@ engine_db::statements! {
     UPSERT_ROLE_REQUEST = "INSERT INTO engine_role_requests
             (user_id, roles, requested_by, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (user_id) DO UPDATE SET roles = $2, requested_by = $3, created_at = $4,
-            expires_at = $5";
+            expires_at = $5, host_code_hash = NULL, host_code_expires_at = NULL";
+    // The host-shell code of a waiting change: only while it is still the
+    // same request (who asked, the account, the exact roles).
+    SET_HOST_CODE = "UPDATE engine_role_requests
+        SET host_code_hash = $5, host_code_expires_at = $6
+        WHERE user_id = $1 AND requested_by = $2 AND roles = $3 AND expires_at > $4";
+    USE_HOST_CODE = "UPDATE engine_role_requests
+        SET host_code_hash = NULL, host_code_expires_at = NULL
+        WHERE user_id = $1 AND requested_by = $2 AND roles = $3 AND expires_at > $4
+            AND host_code_hash = $5 AND host_code_expires_at > $4";
     ROLE_REQUEST = "SELECT roles, requested_by FROM engine_role_requests
         WHERE user_id = $1 AND expires_at > $2";
     ROLE_REQUESTS = "SELECT q.user_id, u.email, q.roles, b.email, q.created_at

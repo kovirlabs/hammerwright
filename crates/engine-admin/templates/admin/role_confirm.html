@@ -21,5 +21,16 @@
 </p>
 <p><button type="submit">{{ t("admin-role-confirm-code-button") }}</button></p>
 </form>
+<h2>{{ t("admin-role-confirm-host") }}</h2>
+<p id="host-code-hint">{{ t("admin-role-confirm-host-intro", minutes=minutes) }}</p>
+<p dir="ltr"><code>{{ command }}</code></p>
+<form method="post" action="/admin/role-requests/{{ request.user_id }}/confirm/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="host_code">{{ t("admin-role-confirm-host-code") }}</label>
+<input id="host_code" name="host_code" required autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="host-code-hint">
+</p>
+<p><button type="submit">{{ t("admin-role-confirm-host-button") }}</button></p>
+</form>
 <p><a href="/admin/role-requests/">{{ t("recheck-cancel") }}</a></p>
 {% endblock %}

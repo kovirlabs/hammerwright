@@ -513,18 +513,7 @@ impl Auth {
     /// new set never leaves an administrator without a backup (D008).
     /// A newer unconfirmed set replaces a waiting one.
     pub async fn new_recovery_codes(&self, user_id: i64) -> anyhow::Result<Vec<String>> {
-        let codes: Vec<String> = (0..RECOVERY_CODES)
-            .map(|_| {
-                let b32 = secret::base32_encode(&secret::random_bytes(10));
-                format!(
-                    "{}-{}-{}-{}",
-                    &b32[..4],
-                    &b32[4..8],
-                    &b32[8..12],
-                    &b32[12..16]
-                )
-            })
-            .collect();
+        let codes: Vec<String> = (0..RECOVERY_CODES).map(|_| new_code()).collect();
         let now = Timestamp::now();
         let mut tx = self.db().begin().await?;
         sql::DELETE_PENDING_CODES
@@ -717,6 +706,18 @@ impl Auth {
         let user = self.user(user.id).await?.ok_or(AuthError::NotFound)?;
         Ok((user, key))
     }
+}
+
+/// A code people type: 80 random bits as `ABCD-EFGH-IJKL-MNOP`.
+pub(crate) fn new_code() -> String {
+    let b32 = secret::base32_encode(&secret::random_bytes(10));
+    format!(
+        "{}-{}-{}-{}",
+        &b32[..4],
+        &b32[4..8],
+        &b32[8..12],
+        &b32[12..16]
+    )
 }
 
 /// Recovery codes are compared without case, spaces or dashes.

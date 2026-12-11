@@ -152,6 +152,26 @@ pub(crate) async fn cancel(
     }
 }
 
+/// `s` as one word of a POSIX shell: an email address may hold `$`, a
+/// backquote or a quote, and the command is there to be copied.
+fn shell_word(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@._+-".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+/// The command that prints a host-shell code for `r`.
+fn host_command(r: &engine_auth::roles::RoleRequest) -> String {
+    format!(
+        "engine user role-code --email={} --for={}",
+        shell_word(&r.requested_by),
+        shell_word(&r.email)
+    )
+}
+
 async fn confirm_view(
     a: &Admin,
     s: &Session,
@@ -166,11 +186,15 @@ async fn confirm_view(
     let Some(request) = request else {
         return a.not_found(s);
     };
+    let command = host_command(&request);
     a.page(
         status,
         "admin/role_confirm.html",
         a.base(s, "Confirm the role change"),
-        context! { request, error },
+        context! {
+            request, error, command,
+            minutes => engine_auth::roles::HOST_CODE_MINUTES,
+        },
     )
 }
 
@@ -202,7 +226,8 @@ pub(crate) async fn confirm_page(
 }
 
 /// `POST /admin/role-requests/{id}/confirm/`: `credential` (another
-/// passkey) or `code` (a recovery code).
+/// passkey), `code` (a recovery code) or `host_code` (a one-time code from
+/// the host shell).
 pub(crate) async fn confirm(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -221,10 +246,12 @@ pub(crate) async fn confirm(
     let proof = match (
         form.get("credential").filter(|c| !c.is_empty()),
         form.get("code"),
+        form.get("host_code"),
     ) {
-        (Some(c), _) => Proof::Passkey(c),
-        (None, Some(code)) => Proof::Code(code),
-        (None, None) => {
+        (Some(c), _, _) => Proof::Passkey(c),
+        (None, Some(code), _) => Proof::Code(code),
+        (None, None, Some(code)) => Proof::HostCode(code),
+        (None, None, None) => {
             return confirm_view(&a, &s, id, StatusCode::BAD_REQUEST, None).await;
         }
     };
@@ -309,5 +336,17 @@ pub(crate) async fn choose(
             Some(m) => choice_view(&a, &s, StatusCode::UNPROCESSABLE_ENTITY, Some(m)).await,
             None => a.error(&s, e.into_anyhow()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_word;
+
+    #[test]
+    fn addresses_are_one_shell_word() {
+        assert_eq!(shell_word("a.b+c@example.org"), "a.b+c@example.org");
+        assert_eq!(shell_word("$(id)@example.org"), "'$(id)@example.org'");
+        assert_eq!(shell_word("a'`id`@example.org"), r"'a'\''`id`@example.org'");
     }
 }

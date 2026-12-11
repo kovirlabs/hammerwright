@@ -25,6 +25,10 @@ pub enum Proof<'a> {
     Passkey(&'a str),
     /// One of the account's recovery codes (used up).
     Code(&'a str),
+    /// A one-time code from the host shell ([`Auth::issue_host_code`]).
+    /// Only [`Auth::confirm_role_change`] takes it, as the second
+    /// credential; it proves nothing anywhere else.
+    HostCode(&'a str),
 }
 
 impl Auth {
@@ -63,6 +67,11 @@ impl Auth {
                     self.address_failure(ip).await?;
                     Ok(None)
                 }
+            }
+            // Not an account's credential: refused wherever one is checked.
+            Proof::HostCode(_) => {
+                self.address_failure(ip).await?;
+                Ok(None)
             }
         }
     }

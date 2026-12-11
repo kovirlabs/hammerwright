@@ -9,6 +9,13 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased]
 
 ### Added
+- **A host-shell code for a single administrator's role change** (D019):
+  `engine user role-code` prints a one-time code (10 minutes) that confirms
+  one waiting privileged role change after the administrator's passkey, in
+  place of a second passkey or a recovery code. It is refused when another
+  administrator could approve, and works for nothing else. Making and using
+  one are audited and raise a `break_glass` alert. Run `engine migrate`
+  (`roles/0005_host_code`).
 - **A speed budget per layer** (`bench/layer-budget.toml`,
   `scripts/check-layers.sh`, host CI): what the client address, rate limit,
   compartment, session, access check, CSRF, organisation scope, rendering

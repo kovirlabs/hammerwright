@@ -18,11 +18,24 @@ use serde::Serialize;
 use crate::sql;
 
 use crate::access::{Access, Grants, Privilege};
+use crate::passkeys::{new_code, recovery_hash};
 use crate::recheck::{CHANGE_MINUTES, Proof};
-use crate::{Auth, AuthError, Session};
+use crate::{Auth, AuthError, Session, User};
 
 /// How long a privileged role change waits for a second administrator.
 pub const REQUEST_HOURS: i64 = 24;
+
+/// How long a host-shell code for a role change is valid.
+pub const HOST_CODE_MINUTES: i64 = 10;
+
+/// A one-time code from the host shell and the change it confirms.
+pub struct HostCode {
+    pub code: String,
+    /// The account's roles now.
+    pub from: Vec<String>,
+    /// The roles asked for.
+    pub roles: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Role {
@@ -46,8 +59,8 @@ pub fn valid_role_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
-pub(crate) async fn user_roles(db: &Db, user_id: i64) -> Result<Vec<String>> {
-    Ok(sql::USER_ROLES.bind(user_id).scalars(db).await?)
+pub(crate) async fn user_roles(ex: impl Exec, user_id: i64) -> Result<Vec<String>> {
+    Ok(sql::USER_ROLES.bind(user_id).scalars(ex).await?)
 }
 
 pub(crate) async fn set_user_roles(
@@ -363,11 +376,28 @@ impl Auth {
         }
     }
 
+    /// Whether an active account other than the requester and the one
+    /// changed could approve.
+    async fn others_may_approve(
+        &self,
+        needed: Privilege,
+        requester: i64,
+        user_id: i64,
+    ) -> Result<bool> {
+        let others: i64 = sql::OTHER_AUTHORITIES
+            .bind(Self::approvers(needed))
+            .bind(requester)
+            .bind(user_id)
+            .scalar(self.db())
+            .await?;
+        Ok(others > 0)
+    }
+
     /// What the change from `user_id`'s roles to `roles` needs, and
-    /// whether `s` may make it.
+    /// whether an account with `access` may make it.
     async fn needed(
         &self,
-        s: &Session,
+        access: &Access,
         user_id: i64,
         roles: &[String],
     ) -> Result<Privilege, AuthError> {
@@ -378,7 +408,7 @@ impl Auth {
             return Err(refuse("does not change a privileged role"));
         }
         let needed = pa.max(pb);
-        if !Self::may_approve(&s.access, needed) {
+        if !Self::may_approve(access, needed) {
             return Err(refuse(if needed >= Privilege::Admin {
                 "administrator roles are given and taken by a super-administrator"
             } else {
@@ -407,7 +437,7 @@ impl Auth {
         names.sort();
         names.dedup();
         check_role_set(self.db(), &names).await?;
-        let needed = self.needed(s, user_id, &names).await?;
+        let needed = self.needed(&s.access, user_id, &names).await?;
         let now = Timestamp::now();
         sql::UPSERT_ROLE_REQUEST
             .bind(user_id)
@@ -417,22 +447,153 @@ impl Auth {
             .bind(now.plus_minutes(REQUEST_HOURS * 60))
             .execute(self.db())
             .await?;
-        let others: i64 = sql::OTHER_AUTHORITIES
-            .bind(Self::approvers(needed))
-            .bind(s.user.id)
+        Ok(
+            if self.others_may_approve(needed, s.user.id, user_id).await? {
+                RoleChange::Waiting
+            } else {
+                RoleChange::SecondCredential
+            },
+        )
+    }
+
+    /// A one-time code (valid [`HOST_CODE_MINUTES`]) that confirms, as the
+    /// second credential, the change of `user_id`'s roles `requester` has
+    /// waiting. Refused unless it is `requester`'s own request and nobody
+    /// else could approve it. A newer code replaces it. Audited, with a
+    /// `break_glass` alert; only the hash is stored.
+    pub async fn issue_host_code(
+        &self,
+        requester: &User,
+        user_id: i64,
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<HostCode, AuthError> {
+        if !requester.active {
+            return Err(refuse("the account is blocked"));
+        }
+        let (roles, by) = self.waiting(user_id).await?;
+        if by != requester.id {
+            return Err(refuse("this change was asked for by someone else"));
+        }
+        let access = self.access(requester).await?;
+        let needed = self.needed(&access, user_id, &roles).await?;
+        if self
+            .others_may_approve(needed, requester.id, user_id)
+            .await?
+        {
+            return Err(refuse("another administrator must approve this change"));
+        }
+        let code = new_code();
+        let now = Timestamp::now();
+        let mut tx = self.db().begin().await?;
+        let from = user_roles(&mut tx, user_id).await?;
+        let set = sql::SET_HOST_CODE
             .bind(user_id)
-            .scalar(self.db())
+            .bind(requester.id)
+            .bind(roles.as_slice())
+            .bind(now)
+            .bind(recovery_hash(&code))
+            .bind(now.plus_minutes(HOST_CODE_MINUTES))
+            .execute(&mut tx)
             .await?;
-        Ok(if others > 0 {
-            RoleChange::Waiting
-        } else {
-            RoleChange::SecondCredential
+        if set == 0 {
+            return Err(AuthError::NotFound);
+        }
+        let mut change = serde_json::Map::new();
+        change.insert("requested_by".into(), requester.id.into());
+        change.insert(
+            "roles".into(),
+            serde_json::json!({ "from": from, "to": roles }),
+        );
+        engine_lifecycle::audit::write_operator(
+            &mut tx,
+            actor,
+            "create",
+            "role_code",
+            &user_id.to_string(),
+            change,
+            Some("one-time code for a role change made in the host shell"),
+        )
+        .await?;
+        tx.commit().await?;
+        self.host_code_alert("role_code_issued", "made", requester.id, user_id, &roles)
+            .await;
+        Ok(HostCode { code, from, roles })
+    }
+
+    async fn host_code_alert(
+        &self,
+        what: &str,
+        did: &str,
+        requester: i64,
+        user_id: i64,
+        roles: &[String],
+    ) {
+        self.raise_alert(crate::alerts::Raise {
+            kind: crate::alerts::kind::BREAK_GLASS,
+            severity: crate::alerts::Severity::Critical,
+            subject: format!(
+                "A host-shell code for account {requester} to change the roles of account \
+                 {user_id} was {did}"
+            ),
+            detail: serde_json::json!({
+                "what": what,
+                "requested_by": requester,
+                "user_id": user_id,
+                "roles": roles,
+            }),
+            // Never folded into an earlier one.
+            key: String::new(),
         })
+        .await;
+    }
+
+    /// Apply a change with a host-shell code: the code is used up in the
+    /// transaction that applies the roles and deletes the request, so of
+    /// two parallel tries one finds it gone.
+    async fn confirm_with_host_code(
+        &self,
+        requester: i64,
+        user_id: i64,
+        roles: &[String],
+        code: &str,
+        ip: Option<&str>,
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<(), AuthError> {
+        let refused = || AuthError::invalid("credential", "was not accepted");
+        if self.address_limited(ip).await? {
+            return Err(refused());
+        }
+        let mut tx = self.db().begin().await?;
+        let used = sql::USE_HOST_CODE
+            .bind(user_id)
+            .bind(requester)
+            .bind(roles)
+            .bind(Timestamp::now())
+            .bind(recovery_hash(code))
+            .execute(&mut tx)
+            .await?;
+        if used == 0 {
+            drop(tx);
+            self.address_failure(ip).await?;
+            return Err(refused());
+        }
+        Self::apply_roles_in(
+            tx,
+            user_id,
+            roles,
+            actor,
+            "confirmed with a passkey and a host-shell code",
+        )
+        .await?;
+        self.host_code_alert("role_code_used", "used", requester, user_id, roles)
+            .await;
+        Ok(())
     }
 
     /// The single administrator's confirmation: `proof` must differ from
     /// the credential the session was re-checked with, and one of the two
-    /// must be a passkey.
+    /// must be a passkey. A host-shell code ([`Self::issue_host_code`])
+    /// counts only here, after a passkey.
     pub async fn confirm_role_change(
         &self,
         s: &Session,
@@ -452,15 +613,21 @@ impl Auth {
         if by != s.user.id {
             return Err(refuse("this change was asked for by someone else"));
         }
-        let needed = self.needed(s, user_id, &roles).await?;
-        let others: i64 = sql::OTHER_AUTHORITIES
-            .bind(Self::approvers(needed))
-            .bind(s.user.id)
-            .bind(user_id)
-            .scalar(self.db())
-            .await?;
-        if others > 0 {
+        let needed = self.needed(&s.access, user_id, &roles).await?;
+        if self.others_may_approve(needed, s.user.id, user_id).await? {
             return Err(refuse("another administrator must approve this change"));
+        }
+        if let Proof::HostCode(code) = proof {
+            if !first.starts_with("passkey:") {
+                return Err(AuthError::invalid(
+                    "credential",
+                    "from the host shell is accepted only after a passkey: check your passkey \
+                     again first",
+                ));
+            }
+            self.confirm_with_host_code(s.user.id, user_id, &roles, code, ip, actor)
+                .await?;
+            return Ok(RoleChange::Applied);
         }
         let Some(second) = self.check_credential(s.user.id, proof, ip).await? else {
             return Err(AuthError::invalid("credential", "was not accepted"));
@@ -506,7 +673,7 @@ impl Auth {
                  must approve",
             ));
         }
-        self.needed(s, user_id, &roles).await?;
+        self.needed(&s.access, user_id, &roles).await?;
         self.apply_roles(user_id, &roles, actor, "approved by a second administrator")
             .await?;
         Ok(RoleChange::Applied)
@@ -516,7 +683,7 @@ impl Auth {
     pub async fn cancel_role_change(&self, s: &Session, user_id: i64) -> Result<(), AuthError> {
         let (roles, by) = self.waiting(user_id).await?;
         if by != s.user.id {
-            self.needed(s, user_id, &roles).await?;
+            self.needed(&s.access, user_id, &roles).await?;
         }
         sql::DELETE_ROLE_REQUEST
             .bind(user_id)
@@ -599,8 +766,19 @@ impl Auth {
         actor: &engine_lifecycle::Actor,
         note: &str,
     ) -> Result<(), AuthError> {
-        let before = user_roles(self.db(), user_id).await?;
-        let mut tx = self.db().begin().await?;
+        let tx = self.db().begin().await?;
+        Self::apply_roles_in(tx, user_id, roles, actor, note).await
+    }
+
+    /// [`Self::apply_roles`] in `tx`, which it commits.
+    async fn apply_roles_in(
+        mut tx: Tx,
+        user_id: i64,
+        roles: &[String],
+        actor: &engine_lifecycle::Actor,
+        note: &str,
+    ) -> Result<(), AuthError> {
+        let before = user_roles(&mut tx, user_id).await?;
         let supers_before: i64 = sql::ACTIVE_SUPER_ADMINS.q().scalar(&mut tx).await?;
         set_user_roles(&mut tx, user_id, roles).await?;
         sql::DELETE_ROLE_REQUEST

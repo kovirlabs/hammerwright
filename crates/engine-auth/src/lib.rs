@@ -123,6 +123,8 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("roles/0003_role_set", "roles_0003_role_set.sql"));
     #[cfg(feature = "roles")]
     v.push(m!("roles/0004_one_role", "roles_0004_one_role.sql"));
+    #[cfg(feature = "roles")]
+    v.push(m!("roles/0005_host_code", "roles_0005_host_code.sql"));
     // Organisations are site data: records tables (D004, D036), after the
     // shared records schema (listed once by the runner however many
     // features bring it).

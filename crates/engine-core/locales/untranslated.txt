@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1014
+[ar] 1018
 account-profile
 add-passkey
 add-to-cart
@@ -353,6 +353,10 @@ admin-role-choice-intro
 admin-role-confirm
 admin-role-confirm-code
 admin-role-confirm-code-button
+admin-role-confirm-host
+admin-role-confirm-host-button
+admin-role-confirm-host-code
+admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
@@ -1018,7 +1022,7 @@ your-name
 your-orders
 your-profile
 
-[es] 754
+[es] 758
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1305,6 +1309,10 @@ admin-role-choice-intro
 admin-role-confirm
 admin-role-confirm-code
 admin-role-confirm-code-button
+admin-role-confirm-host
+admin-role-confirm-host-button
+admin-role-confirm-host-code
+admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
@@ -1774,7 +1782,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 754
+[fr] 758
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2061,6 +2069,10 @@ admin-role-choice-intro
 admin-role-confirm
 admin-role-confirm-code
 admin-role-confirm-code-button
+admin-role-confirm-host
+admin-role-confirm-host-button
+admin-role-confirm-host-code
+admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
@@ -2530,7 +2542,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 754
+[pt] 758
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2817,6 +2829,10 @@ admin-role-choice-intro
 admin-role-confirm
 admin-role-confirm-code
 admin-role-confirm-code-button
+admin-role-confirm-host
+admin-role-confirm-host-button
+admin-role-confirm-host-code
+admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
@@ -3286,7 +3302,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 754
+[zh-Hans] 758
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3573,6 +3589,10 @@ admin-role-choice-intro
 admin-role-confirm
 admin-role-confirm-code
 admin-role-confirm-code-button
+admin-role-confirm-host
+admin-role-confirm-host-button
+admin-role-confirm-host-code
+admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline

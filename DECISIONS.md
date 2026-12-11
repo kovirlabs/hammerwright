@@ -6520,9 +6520,7 @@ organisation, a second lock behind the engine's checks.
   checks do content work as `editor` accounts and back-end work as
   `admin` or the first account (`super_admin`); check-a11y.sh signs in
   both and splits the admin pages between them.
-- **Rejected:** a host-shell confirmation code as the single admin's
-  second credential (R15 rec; needs a CLI round-trip, kept for later);
-  TOTP as a second credential (privileged roles never use TOTP, D012);
+- **Rejected:** TOTP as a second credential (privileged roles never use TOTP, D012);
   letting privileged accounts keep content rights (R14: no content).
 
 ### Passwords + TOTP as one site policy with a step-up switch; passkey or provider first at sign-up (D012) (v0.9, 2026-12-06)
@@ -7425,3 +7423,15 @@ R22 wants security checks priced in microseconds, with a budget per layer in hos
 - **Not in it:** HTTP parsing, the socket, TLS and Caddy (the requests go straight into the router), and layers that only act on refusals.
 - **The lists must match.** The normal suite fails when the ledger and the harness name different layers, and so does the script.
 - **Other runners:** `HAMMERWRIGHT_LAYERS_SCALE` (a repository variable) multiplies every limit, `HAMMERWRIGHT_LAYERS_LIMIT_<NAME>` sets one. Not yet run on GitHub: unknown whether the defaults hold there.
+
+### Host-shell code as a single administrator's second credential (D019; R15) (v0.1, 2026-12-11)
+
+- **Context:** R15's recommendation, left for later by g2a. A single administrator with one passkey and no recovery codes at hand could not confirm a privileged role change in the admin.
+- **`engine user role-code --email ADMIN [--for ACCOUNT]`** prints what the change is (account, roles before and after), then a code of 80 random bits, valid 10 minutes. It is issued only for a change ADMIN asked for that is still waiting, while ADMIN may make it and nobody else could approve it. `--for` is needed only when several of ADMIN's changes wait.
+- **The hash is on the request's own row** (`roles/0005_host_code`: `host_code_hash`, `host_code_expires_at` on `engine_role_requests`), not in a table of its own. The row already holds who asked, the account and the exact roles. Asking again clears the code, even for the same roles, and applying or withdrawing the change deletes it with the row, so there is no binding to keep in step and nothing to prune. The statement that uses the code compares all three again. No new grant: the request role has row rights on the table.
+- **One transaction** uses up the code, sets the roles, deletes the request and writes the audit row. Of parallel posts one updates the row and the others find no code. If the change is refused (it would leave no administrator), the code is not used up either.
+- **Only `confirm_role_change` takes `Proof::HostCode`,** and only after a passkey check within 5 minutes. `check_credential`, behind `/account/recheck/`, refuses it always; sign-in, publishing and the password policy never look at the column. Wrong codes count against the client address, as recovery codes do.
+- **Audit and alerts:** making one is a `role_code` row (actor `cli`); using one is the `user_roles` row with the note "confirmed with a passkey and a host-shell code". Each raises a critical `break_glass` alert (`what`: `role_code_issued`, `role_code_used`), never folded into an earlier one.
+- **The command on the page is quoted for the shell.** An email address may hold `$`, a backquote or a quote, and the page invites copying it into a shell on the server.
+- **What it doesn't protect against:** whoever has the host shell can already set roles with `engine user set`. The code adds no right there; it lets the change go through the admin, with its passkey check.
+- **Rejected:** a code not tied to a change (it would be a general second credential); accepting it after a recovery code (neither would be a passkey); a script to copy the command (`/admin/security/` is near its JavaScript budget, and the text can be selected).
