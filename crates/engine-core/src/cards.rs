@@ -1004,14 +1004,12 @@ mod draw {
     /// Draw `spec`: its pixels, three bytes each.
     pub(super) fn pixels(spec: &Spec) -> Result<Vec<u8>, String> {
         let (w, h) = (spec.width as usize, spec.height as usize);
+        let Rgb(r, g, b) = spec.background;
         let mut c = Canvas {
             w,
             h,
-            px: Vec::with_capacity(w * h * 3),
+            px: [r, g, b].repeat(w * h),
         };
-        for _ in 0..w * h {
-            c.px.extend_from_slice(&[spec.background.0, spec.background.1, spec.background.2]);
-        }
         for r in &spec.rects {
             c.fill(r.x, r.y, r.width, r.height, r.color);
         }

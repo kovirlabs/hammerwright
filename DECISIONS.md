@@ -5458,18 +5458,17 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
   or records one the tag index did not hold (one `count` over the
   batch's paths), from the tag index plus the `build` routes: one query,
   no render.
-- **Social cards: fontdue, a bundled font and the png crate.** The ask
+- **Social cards: bundled fonts and the png crate** (text drawing replaced
+  on 2026-12-11, D034: see "Social cards: shaped text"). The ask
   was "SVG to PNG with a pure-Rust rasteriser if cheap". resvg is pure
   Rust but not cheap here: some thirty crates (usvg, fontdb, rustybuzz,
   tiny-skia...) and it still needs fonts, which containers lack. A card
   is a background, rectangles and wrapped text, so the card template is
   a small TOML file (`cards/default.toml`, every string a template
-  expression) drawn by the engine: DejaVu Sans Bold (Latin, Greek,
-  Cyrillic; Bitstream Vera licence, shipped with its notice) stored
-  gzip-compressed (354 KB) and inflated once, glyphs by `fontdue` (one
-  crate plus ttf-parser), PNG by `png` (already in the tree through
-  `image`), fast compression. Behind engine-core's `cards` feature,
-  which `publish` brings: the static preset has no font in its binary.
+  expression) drawn by the engine, PNG by `png` (already in the tree
+  through `image`), fast compression. Behind engine-core's `cards`
+  feature, which `publish` brings: the static preset has no font in its
+  binary.
   - **Drawn once per change.** The PNG carries a hash of its spec (a
     `tEXt` chunk in its first bytes). The publisher reads the first 128
     bytes of the published card (disk) and skips an unchanged one; a
@@ -5644,13 +5643,10 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
     800 / 1855 (file 6567); after, two runs back to back: file 7360 /
     7499, render 1075 / 1188, search 2352 / 2321 req/s. Idle memory
     (`scripts/check-memory.sh`) 26,456 KiB, from 28,572.
-- **ttf-parser unmaintained (2026-11-30, owner).** RUSTSEC-2026-0192
-  (informational, no vulnerability, no fixed release) reaches the cards
-  through fontdue. Ignored in `.cargo/audit.toml` and `deny.toml` because
-  the only font ever parsed is the DejaVu file built into the binary: no
-  setting, card template, content or upload can name another font. The
-  follow-up, before v1.0, is to move the card rasteriser to a maintained
-  font stack (`skrifa`/fontations).
+- **ttf-parser unmaintained (2026-11-30, owner; closed 2026-12-11).**
+  RUSTSEC-2026-0192 was ignored while fontdue drew the cards. The cards
+  moved to `skrifa` (D034), ttf-parser left `Cargo.lock` and the ignores
+  left `.cargo/audit.toml` and `deny.toml`.
 - **Not done here:** CSV of app models from the command line (the admin
   has it); a card for pages that are only rendered per request; feeds of
   Markdown sections (types and named queries only); redirects as bucket
@@ -7122,3 +7118,44 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   developer account would keep admin rights); a separate "developer forms"
   page (one forms screen, two guards).
 - **Not here:** the Site maintenance page (v0.1.1).
+
+### Social cards: shaped text (D034) (v0.1, 2026-12-11)
+
+Cards were drawn one character at a time with fontdue: Arabic did not
+join, right-to-left text ran the wrong way, and Devanagari and Bengali had
+no glyphs. fontdue also brought the unmaintained ttf-parser.
+
+- **Crates:** `skrifa` (outlines, metrics) and `harfrust` (shaping), both on
+  one `read-fonts`; `unicode-bidi` (already in the tree);
+  `unicode-segmentation`; `ab_glyph_rasterizer` (no dependencies). MIT or
+  Apache-2.0, no open advisories. Rejected: rustybuzz (ttf-parser again);
+  cosmic-text or parley (font databases and layout engines for a few lines
+  of text); skrifa's auto-hinter (off: cards are drawn unhinted).
+- **Fonts:** DejaVu Sans Bold stays for everything it covers, Arabic
+  included. Noto Sans Devanagari Bold and Noto Sans Bengali Bold (SIL OFL
+  1.1, `fonts/Noto-OFL.txt`) are added whole: about 100 KB each gzipped, so
+  a subset was not worth a modified font and a subsetting tool. The font is
+  chosen per run from the characters' script; spaces, digits and
+  punctuation stay with the run before them when its font has them. A
+  grapheme cluster no font has is one box drawn by the engine. Fonts stay
+  built in; nothing on a site can name a font file.
+- **Inflated on first use, each on its own**, and kept: which font a
+  character needs is decided from its code point, so a Latin site never
+  inflates the Noto fonts.
+- **Layout:** the paragraph's direction is its first letter's (UAX 9), not
+  the page's language: a title and the site name on one card can differ.
+  Text is shaped once in ems and the sizes tried scale that; only lines cut
+  inside a word and the line with the `…` are shaped again. Breaks fall
+  where a shaped cluster and a grapheme cluster both begin. A word wider
+  than its box now shrinks, then breaks (it ran off the card before), and a
+  box never reaches past the card.
+- **One fill per line:** a line's outlines are rasterised together, so
+  joined letters and the Devanagari headline show no seams.
+- **`DRAWING_VERSION` 2:** each existing card is drawn again once.
+- **Cost** (x86-64, release): the app binary grows from 43,877,848 to
+  45,610,456 bytes (+1.7 MB: 0.2 MB of fonts, the rest shaping and font
+  code). The static binary is unchanged at 8,574,136 bytes and has no font. Memory after the first
+  Latin card: 1.2 MB anonymous, from 19 MB (fontdue unpacked every glyph of
+  the font). CPU for 200 cards: 0.65 s, from 0.79 s.
+- **Not here:** Chinese, Japanese, Korean and emoji (boxes; those fonts are
+  megabytes); other Indic scripts.

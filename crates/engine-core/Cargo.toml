@@ -80,7 +80,7 @@ subtle = { version = "2", optional = true }
 # Social cards (`cards`): font outlines (skrifa) and shaping (harfrust) on
 # one font stack, the bidirectional algorithm, grapheme clusters, a small
 # pure-Rust rasteriser, and the PNG encoder already in the tree (image's).
-skrifa = { version = "0.50", optional = true }
+skrifa = { version = "0.50", default-features = false, features = ["std"], optional = true }
 harfrust = { version = "0.16", optional = true }
 ab_glyph_rasterizer = { version = "0.1.10", optional = true }
 unicode-bidi = { version = "0.3.18", optional = true }

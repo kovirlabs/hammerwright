@@ -91,10 +91,19 @@ twitter = "@example"
   `title`, `subtitle` and the colours, so a card can show anything the
   page knows. Another template: `social_card(page, template="product")`
   with `templates/cards/product.toml`.
-- **Drawing:** in the engine, with no outside service: a bundled font
-  (DejaVu Sans Bold, which covers Latin, Greek and Cyrillic) rasterised by
-  `fontdue`, encoded by the `png` crate. Long titles wrap, shrink to the
-  template's `min_size`, then end in `…`.
+- **Drawing:** in the engine, with no outside service. The fonts are built
+  in: DejaVu Sans Bold (Latin, Greek, Cyrillic, Arabic, Hebrew and more),
+  Noto Sans Devanagari Bold (Hindi, Marathi, Nepali) and Noto Sans Bengali
+  Bold (Bengali, Assamese), chosen by the text itself. No setting or
+  template can name another font. Arabic letters join and Indic conjuncts
+  form as they should; a character no built-in font has (Chinese,
+  Japanese, emoji) shows as one box.
+- **Right to left:** a text whose first letter is Arabic or Hebrew starts
+  at the right edge of its box. Latin words and numbers inside it keep
+  their own order.
+- **Long text** wraps at spaces, shrinks to the template's `min_size`,
+  then ends in `…`. A word wider than its box is broken between letters,
+  never inside a conjunct or an accented letter.
 - **Once per change:** each PNG carries a hash of what it shows; a card
   whose title, colours and template are unchanged is not drawn again (a
   rebuild of a large site reuses every card).
