@@ -42,21 +42,25 @@ use serde::{Deserialize, Serialize};
 use fluent::{Arg, Entry, Formatter, Resource};
 
 /// The engine's own catalogues, built in: English (complete; the source),
-/// and Spanish, French, Portuguese, Simplified Chinese and an Arabic
-/// sample, each a machine-drafted first pass that needs review (owner,
-/// 2026-12-01; their files say so).
+/// and Spanish, French, Portuguese, Simplified Chinese, Swahili, Hindi,
+/// Bengali and an Arabic sample, each a machine-drafted first pass that
+/// needs review (owner, 2026-12-01; D034 for Swahili, Hindi and Bengali;
+/// their files say so). Sorted by tag.
 pub static ENGINE_CATALOGUES: &[(&str, &str)] = &[
     ("ar", include_str!("../../locales/ar.ftl")),
+    ("bn", include_str!("../../locales/bn.ftl")),
     ("en", include_str!("../../locales/en.ftl")),
     ("es", include_str!("../../locales/es.ftl")),
     ("fr", include_str!("../../locales/fr.ftl")),
+    ("hi", include_str!("../../locales/hi.ftl")),
     ("pt", include_str!("../../locales/pt.ftl")),
+    ("sw", include_str!("../../locales/sw.ftl")),
     ("zh-Hans", include_str!("../../locales/zh-Hans.ftl")),
 ];
 
 /// The engine's catalogues that are machine-drafted first passes, not yet
 /// reviewed by a fluent speaker (English is the reviewed source).
-pub const MACHINE_DRAFTED: &[&str] = &["ar", "es", "fr", "pt", "zh-Hans"];
+pub const MACHINE_DRAFTED: &[&str] = &["ar", "bn", "es", "fr", "hi", "pt", "sw", "zh-Hans"];
 
 /// The language of the engine's source text: every message exists in it.
 pub const SOURCE: &str = "en";

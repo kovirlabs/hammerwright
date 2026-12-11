@@ -267,8 +267,10 @@ check_site() {
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
     # The admin in each of the engine's other languages (machine-drafted
     # catalogues), Arabic right to left. The switcher's link sets the
-    # language for the rest of the run.
-    for lang in es fr pt zh-Hans ar; do
+    # language for the rest of the run. Each page is also checked at a
+    # 360 px phone width (longer words, Devanagari and Bengali line
+    # heights in the phone's own fonts); screenshots in shots-360/.
+    for lang in es fr pt zh-Hans sw hi bn ar; do
       echo "== $name admin in $lang"
       printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
         "/account/profile/?l=$lang" "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
@@ -277,10 +279,10 @@ check_site() {
         "/admin/content/article/1/revisions/?l=$lang" > "$site/editor-$lang-paths.txt"
       node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-$lang-paths.txt" \
         --login a11y@example.org --passkey "$site/a11y.passkey" --expect-lang "$lang" \
-        --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
+        --save "$site/admin-html-$lang" --shots "$site/shots-360" || fail "$name: axe (admin in $lang)"
       node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-$lang-paths.txt" \
         --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --expect-lang "$lang" \
-        --save "$site/admin-html-$lang" || fail "$name: axe (editor in $lang)"
+        --save "$site/admin-html-$lang" --shots "$site/shots-360" || fail "$name: axe (editor in $lang)"
       "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
     done
   fi

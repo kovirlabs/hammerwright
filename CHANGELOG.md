@@ -8,6 +8,17 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+### Added
+- **Swahili, Hindi and Bengali** catalogues for the engine's own text
+  (`sw`, `hi`, `bn`; the same messages Spanish covers), machine-drafted
+  first passes that need a fluent speaker's review (D034). Their CLDR
+  plural rules (Hindi and Bengali: `one` for 0, fractions below 1 and 1)
+  and formats: dates, numbers, money, Bengali digits, and lakh/crore
+  grouping (`12,34,567`) for Hindi and Bengali. Other languages' number
+  output is unchanged.
+- The accessibility check's per-language admin run covers the three new
+  languages and fails a page wider than a 360 px phone screen.
+
 ### Security
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.

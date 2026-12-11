@@ -7122,3 +7122,29 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   developer account would keep admin rights); a separate "developer forms"
   page (one forms screen, two guards).
 - **Not here:** the Site maintenance page (v0.1.1).
+
+### Swahili, Hindi and Bengali for the engine's own text (D034) (v0.1, 2026-12-11)
+
+- **Catalogues:** `sw.ftl`, `hi.ftl` and `bn.ftl` translate the same
+  messages as `es.ftl` (296 of English's), machine-drafted first passes
+  in `MACHINE_DRAFTED` until a fluent speaker reviews them. Polite forms
+  (Hindi "आप", Bengali "আপনি"); product names, code and `Webhooks`, `API`,
+  `CSV`, `JavaScript` stay as they are.
+- **Plurals (CLDR):** Swahili uses the one/other rule (`i = 1 and v = 0`).
+  Hindi and Bengali share a new rule, `i = 0 or n = 1`: `one` for 0, for
+  fractions below 1 and for 1; 1.5 and 2 are `other`. Messages keep an
+  exact `[0]` variant where English has one.
+- **Formats (CLDR):** dates, numbers and money for the three. Hindi and
+  Bengali group `#,##,##0` (lakh/crore, `12,34,567`): `LocaleData` gains
+  `group2`, the size of every group after the first three digits, 3 for
+  every other language, so their output is unchanged (one grouping loop,
+  no second code path). Digits follow CLDR's default numbering system:
+  Bengali `beng` (০-৯), Hindi `latn` (Devanagari digits are only the
+  native alternative), Swahili `latn`.
+- **Phone width:** the a11y check's per-language admin run includes the
+  three and fails any page wider than a 360 px screen, with screenshots
+  kept. Pages use the phone's own fonts; no web fonts ship (social cards
+  bring their own Devanagari and Bengali fonts on another branch).
+- **Rejected:** Devanagari digits by default for Hindi (not CLDR's
+  default; most Hindi web text uses 0-9); one rule for Hindi shared with
+  French (`i = 0,1` makes 1.5 `one`, which CLDR's Hindi rule does not).

@@ -14,9 +14,10 @@ improve one. For a site's own text, see [Languages](/docs/languages/).
 
 - **English** (`en`): complete, reviewed. The source.
 - **Arabic** (`ar`): a small sample that proves right-to-left pages.
-- Other catalogues in `crates/engine-core/locales/` are machine-drafted
-  first passes, marked as such at the top of each file. They need a
-  fluent speaker's review.
+- Other catalogues in `crates/engine-core/locales/` (Spanish, French,
+  Portuguese, Simplified Chinese, Swahili, Hindi and Bengali) are
+  machine-drafted first passes, marked as such at the top of each file.
+  They need a fluent speaker's review.
 - **Polish** is not shipped. It is a test fixture
   (`crates/engine-core/src/i18n/fixtures/pl.ftl`) because its four plural
   categories exercise the plural rules.
@@ -59,7 +60,12 @@ catalogue is useful from its first line.
    English formats, add an entry for dates, numbers and money to
    `crates/engine-core/src/i18n/data.rs`, taken from CLDR (the list there
    is sorted by tag, and a test checks it). Right-to-left languages set
-   `rtl: true`; pages then get `dir="rtl"`.
+   `rtl: true`; pages then get `dir="rtl"`. Take the digits CLDR gives as
+   the language's default numbering system (`digits`: Bengali writes
+   `০-৯`, Hindi `0-9`), and its grouping: `group2: 2` for the Indian
+   lakh/crore grouping (`#,##,##0`: `12,34,567`), else 3. Add a test with
+   a seven-digit number, a price and a long date, and test the plural
+   rule with 0, 0.5, 1, 2 and 21.
 6. **Bring the list of gaps up to date.** Run:
 
    ```sh
@@ -72,7 +78,10 @@ catalogue is useful from its first line.
    catalogue, refuses parse errors, and checks `untranslated.txt`. Then
    look at the admin in your language: sign in, follow the language
    switcher (or open `/_engine/lang/?set=<tag>&next=/admin/`), and read
-   the screens you translated.
+   the screens you translated. Add the tag to the language loop in
+   `scripts/check-a11y.sh`: it runs axe over the admin in each language
+   and fails a page wider than a 360 px phone screen (longer words,
+   taller scripts). Pages use the phone's own fonts; ship no web fonts.
 
 ## How gaps are caught
 

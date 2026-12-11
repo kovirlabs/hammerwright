@@ -4,7 +4,7 @@
 //
 //   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
 //        [--login email --passkey FILE [--setup-link URL]] [--control-link URL]
-//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag]
+//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag] [--shots dir]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
@@ -17,7 +17,9 @@
 // finds violations. `--expect-lang` fails every page the browser shows
 // that is not in that language (`<html lang>`) or is the sign-in page:
 // the saved HTML cannot show it, because it is fetched without the
-// browser's `Secure` cookies (session, language) on plain http.
+// browser's `Secure` cookies (session, language) on plain http. With
+// `--expect-lang`, a page wider than a 360 px phone screen fails too, and
+// `--shots` keeps a screenshot of each page at that width.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
@@ -39,6 +41,8 @@ const crawl = opt("--crawl");
 const controlLink = opt("--control-link");
 const save = opt("--save");
 const expectLang = opt("--expect-lang");
+// With --expect-lang: save a 360 px screenshot of each page here.
+const shots = opt("--shots");
 // Pages that answer a form post (a bulk action's result, an import's
 // report): `<path> <form page> <fields>` per line, the fields as
 // `a=1&b=2`, or `multipart:a=1&b=2` for a multipart form. The form page
@@ -141,6 +145,34 @@ while (queue.length && checked < maxPages) {
       // The first node's reason (e.g. the colours and the ratio found).
       const why = (v.nodes[0].failureSummary ?? "").split("\n").slice(1, 2).join(" ").trim();
       if (why) console.log(`    ${why}`);
+    }
+    // Each engine language at the narrowest common phone (360 px): longer
+    // words and taller scripts (Devanagari, Bengali) in the phone's own
+    // fonts must not push the page wider than the screen.
+    if (expectLang && view === VIEWS[2]) {
+      await page.setViewportSize({ width: 360, height: 780 });
+      await page.waitForTimeout(100);
+      const wide = await page.evaluate(() => {
+        const root = document.documentElement;
+        if (root.scrollWidth <= root.clientWidth) return [];
+        const w = root.clientWidth;
+        return [...document.querySelectorAll("body *")]
+          .filter((e) => {
+            const r = e.getBoundingClientRect();
+            return r.width > 0 && r.right > w + 1;
+          })
+          .slice(0, 3)
+          .map((e) => e.tagName.toLowerCase() + (e.id ? `#${e.id}` : "") + (e.classList[0] ? `.${e.classList[0]}` : ""));
+      });
+      if (wide.length) {
+        failures++;
+        console.log(`${path} [phone 360 px] wider than the screen in ${expectLang}: ${wide.join(" | ")}`);
+      }
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        const name = `${expectLang}-${path.replace(/[^a-z0-9]+/gi, "_")}.png`;
+        await page.screenshot({ path: join(shots, name), fullPage: true });
+      }
     }
     if (crawl && view === VIEWS[0]) {
       const links = await page.$$eval("a[href]", (as) => as.map((a) => a.href));
