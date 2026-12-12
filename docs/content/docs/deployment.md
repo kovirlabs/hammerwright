@@ -460,6 +460,17 @@ account: its README shows the command that prints the first
 administrator's setup link. `scripts/check-ingotyard.sh` runs it in an
 Ubuntu container with two sites. See `deploy/ingotyard/README.md`.
 
+To try it on a Proxmox VE server, `deploy/ingotyard/tofu/proxmox/` is an
+OpenTofu configuration that makes the server: one Ubuntu 26.04 VM from the
+cloud image (pinned by URL and SHA-256), with a login user for your SSH key
+and the guest agent, sized and placed by variables, through the Proxmox API
+with an API token from the environment. It prints the VM's address and an
+Ansible inventory; you then run the role from your machine with a release
+archive built locally (`scripts/release.sh --dry-run`). Its README is the
+runbook, from the archive to the first administrator's setup link, with the
+token's privileges. `scripts/check-ingotyard-tofu.sh` checks it with a
+mocked provider.
+
 ## Start on demand
 
 An idle site can cost nothing but its socket. `deploy/systemd/` has the

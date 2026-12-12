@@ -1,0 +1,13 @@
+# OpenTofu's working folder, state and your settings: never committed.
+# The state holds no secret, but it names your node, datastores, network
+# and the VM's address.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+*.auto.tfvars
+crash.log
+# What the runbook writes beside the playbook.
+hosts.yml
+test-host.yml

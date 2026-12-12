@@ -21,6 +21,19 @@ change are in [DECISIONS.md](DECISIONS.md).
   file installs a pinned ansible-core and runs the role locally.
 - `deploy/Caddyfile.sites`: one Caddy for many sites, a file per site in
   `sites.d/`.
+- **Ingotyard: a Proxmox VE test host with OpenTofu**
+  (`deploy/ingotyard/tofu/proxmox/`, MIT OR Apache-2.0;
+  `scripts/check-ingotyard-tofu.sh`, ci.yml job `ingotyard-tofu`): one
+  Ubuntu 26.04 VM from the cloud image pinned by URL and SHA-256, with a
+  login user for your SSH key and qemu-guest-agent set up by cloud-init,
+  sized and placed by variables (node, datastores, bridge, VLAN, DHCP or a
+  static address). Provider `bpg/proxmox` 0.125.2, pinned and locked; the
+  endpoint and API token come only from the environment, and everything
+  goes through the Proxmox API. Outputs the VM's address and an Ansible
+  inventory for `site.yml`. The README is a runbook from a locally built
+  release archive to the first administrator's setup link, with the API
+  token's privileges. Checked with a mocked provider; not yet applied to a
+  real Proxmox server.
 
 ### Changed
 - `deploy/hammerwright-site.caddy`: the routing is also a snippet that takes

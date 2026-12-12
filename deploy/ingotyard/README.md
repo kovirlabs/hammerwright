@@ -77,6 +77,14 @@ network, `hammerwright_caddy_local_ca: true` uses Caddy's own certificate
 authority instead (its root is
 `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`).
 
+## A test VM on Proxmox VE (OpenTofu)
+
+`tofu/proxmox/` makes an Ubuntu 26.04 VM on a Proxmox VE server for this
+role (a login user with your SSH key, the guest agent, your sizes and
+network) and prints an inventory for `site.yml`. Its README is a runbook
+from a locally built release archive to the first administrator's setup
+link: [`tofu/proxmox/README.md`](tofu/proxmox/README.md).
+
 ## With cloud-init on a new server
 
 Fill in `/etc/ingotyard/inventory.yml` in `cloud-init/user-data.yml` (the
@@ -118,6 +126,9 @@ site's user can't read the other's env files or folder, that the setup-link
 command above prints a link, that a second run changes nothing and that a
 wrong or missing checksum is refused.
 
+`scripts/check-ingotyard-tofu.sh` (CI job `ingotyard-tofu`) checks the
+Proxmox VE configuration with a mocked provider.
+
 Not yet: Debian and Rocky Linux (v0.1.4; each needs only a file in
-`roles/hammerwright/vars/`), OpenTofu and cloud accounts, the sites' slice
+`roles/hammerwright/vars/`), OpenTofu for cloud accounts, the sites' slice
 and its memory ceiling, and the control-room capsule.
