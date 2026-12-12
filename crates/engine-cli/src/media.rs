@@ -76,6 +76,7 @@ pub fn media_cmd(cmd: MediaCmd) -> Result<()> {
                     alt: &alt,
                     private: false,
                     uploaded_by: None,
+                    upload_id: None,
                 }))
                 .map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
             println!(

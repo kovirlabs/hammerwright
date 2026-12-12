@@ -179,6 +179,7 @@ pub(crate) async fn upload(
             alt,
             private: false,
             uploaded_by: Some(s.user.id),
+            upload_id: None,
         })
         .await
     {

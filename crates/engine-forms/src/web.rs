@@ -500,6 +500,7 @@ async fn submit(
                     alt: "",
                     private: true,
                     uploaded_by: visitor.as_ref().map(|v| v.user_id),
+                    upload_id: None,
                 })
                 .await
             {

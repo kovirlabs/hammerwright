@@ -29,6 +29,7 @@ fn up<'a>(bytes: &'a [u8], filename: &'a str) -> Upload<'a> {
         alt: "A test image",
         private: false,
         uploaded_by: None,
+        upload_id: None,
     }
 }
 
@@ -279,6 +280,7 @@ async fn visitor_uploads_are_held_until_a_scan_or_a_moderator_clears_them() {
         alt: "",
         private: true,
         uploaded_by: None,
+        upload_id: None,
     };
 
     // No scanner: a visitor's file is held for a person; an editor's is not.
@@ -329,4 +331,34 @@ async fn visitor_uploads_are_held_until_a_scan_or_a_moderator_clears_them() {
     assert!(down.upload(up(b"%PDF-1.4\n%g\n", "g.pdf")).await.is_err());
     let list = base.quarantined(10).await.unwrap();
     assert_eq!(list.iter().map(|m| m.id).collect::<Vec<_>>(), [m.id]);
+}
+
+/// A crash between writing a file's folder and committing its row leaves a
+/// folder no row owns: the sweep removes it once it is old enough, and
+/// never a folder whose row exists.
+#[tokio::test(flavor = "multi_thread")]
+async fn orphaned_file_folders_are_swept() {
+    let Some(t) = TestDb::create("media_orphans").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_media::migrations())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = MediaStore::new(t.db.clone(), MediaConfig::default(), dir.path().join("media"));
+    let photo = jpeg_with_gps(400, 300);
+    let kept = store.upload(up(&photo, "kept.jpg")).await.unwrap();
+    let orphan = dir.path().join("media/public").join((kept.id + 1000).to_string());
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("x.jpg"), b"x").unwrap();
+    let private_orphan = dir.path().join("media/private/77777");
+    std::fs::create_dir_all(&private_orphan).unwrap();
+    // Too young: it may be an upload on its way to its commit.
+    let hour = std::time::Duration::from_secs(3600);
+    assert_eq!(store.sweep_orphans(hour).await.unwrap(), 0);
+    assert!(orphan.exists());
+    assert_eq!(store.sweep_orphans(std::time::Duration::ZERO).await.unwrap(), 2);
+    assert!(!orphan.exists() && !private_orphan.exists());
+    assert!(store.path(&kept).exists());
+    t.cleanup().await;
 }

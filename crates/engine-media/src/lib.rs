@@ -86,6 +86,10 @@ pub fn migrations() -> Vec<Migration> {
             "media/0004_records",
             include_str!("../migrations/postgres/0004_records.sql"),
         ),
+        Migration::new(
+            "media/0005_upload_id",
+            include_str!("../migrations/postgres/0005_upload_id.sql"),
+        ),
     ]);
     all
 }

@@ -449,3 +449,44 @@ async fn finishing_goes_through_every_check() {
     assert_eq!(s.store.count(false, None).await.unwrap(), 1);
     s.t.cleanup().await;
 }
+
+/// A crash between the library's commit and the upload's `done` note: the
+/// finish asked again returns the file already stored, never a second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finish_repeated_after_a_lost_done_note_adds_the_file_once() {
+    let Some(s) = site("media_parts_once").await else {
+        return;
+    };
+    let p = s.store.partials();
+    let file = pdf(20_000);
+    let (id, _) = p.create(1, "Minutes.pdf", 20_000).await.unwrap();
+    let at = p
+        .append(1, &id, 0, None, Body::from(file.clone()))
+        .await
+        .unwrap();
+    assert_eq!(at.offset, 20_000);
+    // What the first finish committed before the crash: the row, with the
+    // upload's id, and no `done` note beside the parts.
+    let upload_id = format!("1:{id}");
+    let first = s
+        .store
+        .upload(engine_media::Upload {
+            bytes: &file,
+            filename: "Minutes.pdf",
+            alt: "",
+            private: false,
+            uploaded_by: Some(1),
+            upload_id: Some(&upload_id),
+        })
+        .await
+        .unwrap();
+    assert!(!s.partial().join(&id).join("done").exists());
+    let again = p.finish(1, &id, "").await.unwrap();
+    assert_eq!(again.id, first.id);
+    assert_eq!(s.store.count(false, None).await.unwrap(), 1);
+    // And now noted: a third ask is answered from the note.
+    assert!(s.partial().join(&id).join("done").exists());
+    assert_eq!(p.finish(1, &id, "").await.unwrap().id, first.id);
+    assert_eq!(s.store.count(false, None).await.unwrap(), 1);
+    s.t.cleanup().await;
+}

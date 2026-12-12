@@ -539,6 +539,7 @@ impl Partials {
     }
 
     async fn finish_now(&self, owner: i64, id: String, alt: &str) -> Result<Media> {
+        let upload_id = format!("{owner}:{id}");
         let this = self.clone();
         let (open, bytes, _claim) = blocking(move || {
             let open = this.open(owner, &id)?;
@@ -574,6 +575,7 @@ impl Partials {
                 alt,
                 private: false,
                 uploaded_by: Some(owner),
+                upload_id: Some(&upload_id),
             })
             .await;
         match stored {
@@ -613,6 +615,11 @@ pub async fn sweep_forever(store: MediaStore) {
     loop {
         if let Err(e) = partials.sweep().await {
             eprintln!("media: removing abandoned uploads: {e}");
+        }
+        match store.sweep_orphans(Duration::from_secs(3600)).await {
+            Ok(0) => {}
+            Ok(n) => eprintln!("media: removed {n} file folders no library row owns"),
+            Err(e) => eprintln!("media: removing orphaned file folders: {e:#}"),
         }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
