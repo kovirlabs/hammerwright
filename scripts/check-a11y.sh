@@ -264,6 +264,22 @@ check_site() {
       fi
       printf '%s\n' '/admin/jobs/?status=dead&select=1 >> button[value="retry-all"]' \
         '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/admin-paths.txt"
+      # A role change waiting for a second credential (D039): the list and
+      # the single administrator's confirmation page, with the host-shell
+      # code's command. Written straight to the table, so nothing changes
+      # the developer's role.
+      ROLE_SQL="INSERT INTO engine_role_requests (user_id, roles, requested_by, created_at, expires_at)
+        SELECT d.id, ARRAY['admin'], a.id, now(), now() + interval '1 day'
+        FROM engine_users d, engine_users a
+        WHERE d.email = 'a11y-dev@example.org' AND a.email = 'a11y@example.org'
+        RETURNING user_id"
+      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+        DEV_ID=$(psql "$CHECK_DB_URL" -qtA -v ON_ERROR_STOP=1 -c "$ROLE_SQL" </dev/null)
+      else
+        DEV_ID=$(psql_c -d "${CHECK_DB_URL##*/}" -tA -c "$ROLE_SQL" </dev/null)
+      fi
+      [ -n "$DEV_ID" ] || fail "$name: no waiting role change"
+      printf '/admin/role-requests/\n/admin/role-requests/%s/confirm/\n' "$DEV_ID" >> "$site/admin-paths.txt"
     fi
     # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
