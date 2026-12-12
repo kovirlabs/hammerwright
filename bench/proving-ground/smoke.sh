@@ -196,11 +196,15 @@ for f in sorted(Path(sys.argv[1]).glob("2*.json")):
         if any(w["first_ms"] is None or w["published_ms"] is None for w in r["wakes"]) or len(r["wakes"]) != 2:
             bad.append("wake: no answer")
         continue
-    done = {}
-    for p in r["phases"]:
-        for k, s in p["scenarios"].items():
-            for c, n in s["counts"].items():
-                done[c] = done.get(c, 0) + n
+    # The run's total counts its settling time too (the spike's one sign-up
+    # may fall in it); older results have only the phases' counts.
+    done = r.get("counts")
+    if done is None:
+        done = {}
+        for p in r["phases"]:
+            for k, s in p["scenarios"].items():
+                for c, n in s["counts"].items():
+                    done[c] = done.get(c, 0) + n
     for c in ("searches", "sign_ups", "sign_ins", "sent", "streams", "events", "edits", "published"):
         # Arrivals fall in a ramp's settling time, which is not counted.
         if not done.get(c) and not (r["shape"] != "spike" and c in ("sign_ups", "sign_ins", "streams")):

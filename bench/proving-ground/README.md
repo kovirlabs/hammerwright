@@ -133,7 +133,8 @@ Per phase and scenario: `requests`, `per_second`, `p50_ms`, `p95_ms`,
 `p99_ms`, `errors`, `error_rate`, `limited_429`, `causes` (what the errors
 were), `counts` (sign-ins, sent forms, live events, edits) and `times_ms`
 (`mail`: until the code arrived; `publish`: until the edit was public). Then a
-`timeline`, the ramp's `knee`, `wakes`, `hosts` and `notes`. A run that was cut
+`timeline`, the run's total `counts` (settling time included, which the
+phases leave out), the ramp's `knee`, `wakes`, `hosts` and `notes`. A run that was cut
 short has `"complete": false`, and `run.py` exits with 1.
 
 Latency is from sending a request to the last byte of its answer; for `live`,

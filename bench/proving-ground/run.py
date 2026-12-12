@@ -356,6 +356,9 @@ class Run:
         self.shares = weights(sites)
         self.phases, self.wakes, self.notes, self.ready, self.checks, self.probes = [], [], [], 0, [], []
         self.slots, self.waiting = {}, {}
+        # Every count the run received, settling time included: a run's only
+        # sign-up may come before its first phase counts (smoke.sh checks it).
+        self.counts = {}
         self.width = max(o.interval, (o.duration if o.shape == "soak" else 0) / 500)
         self.result = {"version": 1, "run": run, "shape": o.shape}
 
@@ -393,6 +396,9 @@ class Run:
             if p["start"] <= mid < p["end"]:
                 pglib.add(p["raw"], m["keys"])
                 p["covered"] += wide
+        for s in m["keys"].values():
+            for c, n in s["counts"].items():
+                self.counts[c] = self.counts.get(c, 0) + n
         slot = self.slots.setdefault(int(mid // self.width), {"raw": {}, "visitors": {}})
         pglib.add(slot["raw"], m["keys"])
         for k, n in m["visitors"].items():
@@ -566,6 +572,7 @@ def main():
         "options": {k: v for k, v in vars(o).items() if isinstance(v, (int, float, list, bool))},
         "sites": [{"name": s["name"], "base": s["base"]} for s in sites],
         "phases": run.phases, "wakes": run.wakes, "timeline": run.timeline(), "notes": run.notes,
+        "counts": run.counts,
     }
     if o.shape == "ramp":
         r["knee"] = pglib.knee(run.phases, r["knee_rule"])

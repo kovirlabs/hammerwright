@@ -134,6 +134,9 @@ one run by `scripts/check-acceptance-v010-prep.sh` (host job
   maintainer takes by hand on the test host (LXD, names and certificates,
   payment sandbox, one Android phone, a Raspberry Pi 5 with 16 KiB pages)
   are listed in the same page.
+  The smoke run's check reads each result's new run-wide `counts`: the
+  spike's only sign-up and its sign-in can finish in the `before` phase's
+  3 s settling time, which no phase counts, so a fast runner failed it.
 
 ### Changed
 - An editor's upload is answered with `503` (was `415`) when the malware

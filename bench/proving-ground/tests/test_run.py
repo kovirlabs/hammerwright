@@ -2,6 +2,7 @@
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -82,6 +83,24 @@ class Figures(unittest.TestCase):
     def test_merge_refuses_the_same_share_twice(self):
         with self.assertRaises(SystemExit):
             merge.merge([result(1, {"1": 1}), result(1, {"1": 1})])
+
+    def test_settling_time_counts_in_the_run_total_only(self):
+        # The spike's one sign-up can come before its first phase counts.
+        o = types.SimpleNamespace(interval=1, duration=0, shape="spike")
+        r = run.Run(o, [], None, "r")
+        p = {"name": "before", "visitors": 1, "start": 1003.0, "end": 1015.0, "raw": {}, "covered": 0}
+        r.phases.append(p)
+        line = {"interval": 1000, "visitors": {}, "waiting": {}, "used": {},
+                "keys": {"a/members": scenario({"300": 2}) | {"counts": {"sign_ups": 1, "sign_ins": 1}}}}
+        r.figures(1001.5, line)
+        self.assertEqual(p["raw"], {})
+        self.assertEqual(r.counts, {"sign_ups": 1, "sign_ins": 1})
+        r.figures(1005.5, line)
+        self.assertEqual(p["raw"]["a/members"]["counts"], {"sign_ups": 1, "sign_ins": 1})
+        self.assertEqual(r.counts, {"sign_ups": 2, "sign_ins": 2})
+        m = merge.merge([result(1, {"1": 1}) | {"counts": {"sign_ups": 1}},
+                         result(2, {"1": 1}) | {"counts": {"sign_ups": 2, "sent": 1}}])
+        self.assertEqual(m["counts"], {"sent": 1, "sign_ups": 3})
 
     def test_knee(self):
         def step(visitors, bucket, errors=0):

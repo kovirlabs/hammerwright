@@ -40,6 +40,9 @@ def merge(results):
         # The timelines stay apart: the machines' clocks may differ.
         "timeline": {str(r["machines"][0]["machine"]): r["timeline"] for r in results},
         "phases": [],
+        # Older results have no run total.
+        "counts": {c: sum(r.get("counts", {}).get(c, 0) for r in results)
+                   for c in sorted({c for r in results for c in r.get("counts", {})})},
     }
     apart = out["end"] - out["start"] - max(r["end"] - r["start"] for r in results)
     if apart > 5:
