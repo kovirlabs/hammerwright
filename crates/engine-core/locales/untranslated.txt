@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1045
+[ar] 1009
 account-profile
 add-passkey
 add-to-cart
@@ -350,15 +350,6 @@ admin-role-approve
 admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
-admin-role-confirm
-admin-role-confirm-code
-admin-role-confirm-code-button
-admin-role-confirm-host
-admin-role-confirm-host-button
-admin-role-confirm-host-code
-admin-role-confirm-host-intro
-admin-role-confirm-intro
-admin-role-confirm-passkey
 admin-role-decline
 admin-role-request-row
 admin-role-requests
@@ -444,33 +435,6 @@ admin-two-factor
 admin-unpublish
 admin-updated
 admin-upload
-admin-upload-busy
-admin-upload-cancel
-admin-upload-cancelled
-admin-upload-continue
-admin-upload-detail
-admin-upload-expired
-admin-upload-failed
-admin-upload-finishing
-admin-upload-full
-admin-upload-large
-admin-upload-lost
-admin-upload-many
-admin-upload-offline
-admin-upload-original
-admin-upload-original-help
-admin-upload-pause
-admin-upload-paused
-admin-upload-progress
-admin-upload-refused
-admin-upload-sending
-admin-upload-sending-percent
-admin-upload-session
-admin-upload-shrinking
-admin-upload-signin
-admin-upload-smaller
-admin-upload-unreadable
-admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -1836,7 +1800,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 785
+[es] 749
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2120,15 +2084,6 @@ admin-role-approve
 admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
-admin-role-confirm
-admin-role-confirm-code
-admin-role-confirm-code-button
-admin-role-confirm-host
-admin-role-confirm-host-button
-admin-role-confirm-host-code
-admin-role-confirm-host-intro
-admin-role-confirm-intro
-admin-role-confirm-passkey
 admin-role-decline
 admin-role-request-row
 admin-role-requests
@@ -2198,33 +2153,6 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
-admin-upload-busy
-admin-upload-cancel
-admin-upload-cancelled
-admin-upload-continue
-admin-upload-detail
-admin-upload-expired
-admin-upload-failed
-admin-upload-finishing
-admin-upload-full
-admin-upload-large
-admin-upload-lost
-admin-upload-many
-admin-upload-offline
-admin-upload-original
-admin-upload-original-help
-admin-upload-pause
-admin-upload-paused
-admin-upload-progress
-admin-upload-refused
-admin-upload-sending
-admin-upload-sending-percent
-admin-upload-session
-admin-upload-shrinking
-admin-upload-signin
-admin-upload-smaller
-admin-upload-unreadable
-admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -2623,7 +2551,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 785
+[fr] 749
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2907,15 +2835,6 @@ admin-role-approve
 admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
-admin-role-confirm
-admin-role-confirm-code
-admin-role-confirm-code-button
-admin-role-confirm-host
-admin-role-confirm-host-button
-admin-role-confirm-host-code
-admin-role-confirm-host-intro
-admin-role-confirm-intro
-admin-role-confirm-passkey
 admin-role-decline
 admin-role-request-row
 admin-role-requests
@@ -2985,33 +2904,6 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
-admin-upload-busy
-admin-upload-cancel
-admin-upload-cancelled
-admin-upload-continue
-admin-upload-detail
-admin-upload-expired
-admin-upload-failed
-admin-upload-finishing
-admin-upload-full
-admin-upload-large
-admin-upload-lost
-admin-upload-many
-admin-upload-offline
-admin-upload-original
-admin-upload-original-help
-admin-upload-pause
-admin-upload-paused
-admin-upload-progress
-admin-upload-refused
-admin-upload-sending
-admin-upload-sending-percent
-admin-upload-session
-admin-upload-shrinking
-admin-upload-signin
-admin-upload-smaller
-admin-upload-unreadable
-admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -4197,7 +4089,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 785
+[pt] 749
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4481,15 +4373,6 @@ admin-role-approve
 admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
-admin-role-confirm
-admin-role-confirm-code
-admin-role-confirm-code-button
-admin-role-confirm-host
-admin-role-confirm-host-button
-admin-role-confirm-host-code
-admin-role-confirm-host-intro
-admin-role-confirm-intro
-admin-role-confirm-passkey
 admin-role-decline
 admin-role-request-row
 admin-role-requests
@@ -4559,33 +4442,6 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
-admin-upload-busy
-admin-upload-cancel
-admin-upload-cancelled
-admin-upload-continue
-admin-upload-detail
-admin-upload-expired
-admin-upload-failed
-admin-upload-finishing
-admin-upload-full
-admin-upload-large
-admin-upload-lost
-admin-upload-many
-admin-upload-offline
-admin-upload-original
-admin-upload-original-help
-admin-upload-pause
-admin-upload-paused
-admin-upload-progress
-admin-upload-refused
-admin-upload-sending
-admin-upload-sending-percent
-admin-upload-session
-admin-upload-shrinking
-admin-upload-signin
-admin-upload-smaller
-admin-upload-unreadable
-admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
@@ -5771,7 +5627,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 785
+[zh-Hans] 749
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6055,15 +5911,6 @@ admin-role-approve
 admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
-admin-role-confirm
-admin-role-confirm-code
-admin-role-confirm-code-button
-admin-role-confirm-host
-admin-role-confirm-host-button
-admin-role-confirm-host-code
-admin-role-confirm-host-intro
-admin-role-confirm-intro
-admin-role-confirm-passkey
 admin-role-decline
 admin-role-request-row
 admin-role-requests
@@ -6133,33 +5980,6 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-upload
-admin-upload-busy
-admin-upload-cancel
-admin-upload-cancelled
-admin-upload-continue
-admin-upload-detail
-admin-upload-expired
-admin-upload-failed
-admin-upload-finishing
-admin-upload-full
-admin-upload-large
-admin-upload-lost
-admin-upload-many
-admin-upload-offline
-admin-upload-original
-admin-upload-original-help
-admin-upload-pause
-admin-upload-paused
-admin-upload-progress
-admin-upload-refused
-admin-upload-sending
-admin-upload-sending-percent
-admin-upload-session
-admin-upload-shrinking
-admin-upload-signin
-admin-upload-smaller
-admin-upload-unreadable
-admin-upload-waiting
 admin-uploaded
 admin-uploaded-2
 admin-uploaded-as
