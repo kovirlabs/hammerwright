@@ -858,15 +858,21 @@ mod tests {
         // the flooder asking all along. Its bucket refills one token a
         // second (on a slow machine the loop takes longer than that): a
         // token after a second is the refill, one sooner would be a reset.
+        // The drained bucket keeps what refilled since the check before the
+        // one that found a token, so the next token is at least a second
+        // after that earlier check, not after the drain (under load the
+        // gap between checks is long enough to matter).
         let mut drained = std::time::Instant::now();
+        let mut last_check = drained;
         let mut flooder_limited = |i: u32| {
+            let before = std::mem::replace(&mut last_check, std::time::Instant::now());
             if g.allow_rate(flooder) {
                 assert!(
                     drained.elapsed() >= std::time::Duration::from_millis(900),
                     "reset after {i} sprayed addresses"
                 );
                 while g.allow_rate(flooder) {}
-                drained = std::time::Instant::now();
+                drained = before;
             }
         };
         for i in 0..(SHARDS * SHARD_CAP * 2) as u32 {

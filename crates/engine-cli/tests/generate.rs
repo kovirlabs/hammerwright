@@ -20,7 +20,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use common::*;
@@ -314,6 +314,7 @@ fn site_generators_build() {
     rt.block_on(db.cleanup());
 }
 
+#[cfg(feature = "app")]
 fn tagcheck_installed() -> bool {
     std::env::var_os("HAMMERWRIGHT_TAGCHECK").is_some()
         || std::env::var_os("PATH")
@@ -321,7 +322,8 @@ fn tagcheck_installed() -> bool {
 }
 
 /// The workspace root (this crate is crates/engine-cli).
-fn workspace() -> PathBuf {
+#[cfg(feature = "app")]
+fn workspace() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -329,6 +331,7 @@ fn workspace() -> PathBuf {
         .to_path_buf()
 }
 
+#[cfg(feature = "app")]
 fn cargo(site: &Path, args: &[&str]) {
     let o = Command::new(env!("CARGO"))
         .args(args)
