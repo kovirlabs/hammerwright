@@ -259,7 +259,15 @@ fn scenario(db: &str) {
         assert_eq!(dev.sign_in("dev@example.org").status, 303);
         // (e) A developer builds (models, form definitions) but never
         // operates the site or reads personal data (D039).
-        for p in ["/admin/models/", "/admin/forms/", "/admin/forms/new/"] {
+        // The forms pages only with `forms` (engine-admin's routes are
+        // enumerated from its source, so they are listed either way).
+        let forms = cfg!(feature = "forms");
+        let builds: &[&str] = if forms {
+            &["/admin/models/", "/admin/forms/", "/admin/forms/new/"]
+        } else {
+            &["/admin/models/"]
+        };
+        for p in builds {
             let r = dev.get(p);
             assert_eq!(r.status, 200, "{p} as a developer: {}", r.body);
         }
@@ -279,6 +287,9 @@ fn scenario(db: &str) {
             );
         }
         let operator_only = |p: &str| {
+            if !forms && p.starts_with("/admin/forms") {
+                return false;
+            }
             [
                 "/admin/jobs",
                 "/admin/webhooks",
@@ -299,7 +310,7 @@ fn scenario(db: &str) {
                     && (p.contains("/submissions/") || p.ends_with("/export.csv")))
         };
         // With the CSRF token, so the refusal is the role's, not the form's.
-        let token = hidden(&dev.get("/admin/forms/").body, "_csrf");
+        let token = hidden(&dev.get("/admin/models/").body, "_csrf");
         assert!(!token.is_empty());
         let mut checked = 0;
         for (m, p) in routes.iter().filter(|(_, p)| operator_only(p)) {
@@ -312,61 +323,63 @@ fn scenario(db: &str) {
             checked += 1;
         }
         assert!(checked > 10, "developer refusals checked: {checked}");
-        // A form's submissions page (its personal data) is refused too.
-        let r = dev.get("/admin/forms/contact/");
-        assert!(
-            matches!(r.status, 403 | 404),
-            "submissions as a developer: {}",
-            r.status
-        );
-        // Nor can a developer route submissions to themselves: a form's
-        // notify list emails every submission's values, so only someone
-        // who may read submissions sets it (D039).
-        let new_form = |notify: &str| {
-            vec![
-                ("_csrf", token.clone()),
-                ("name", "devform".to_string()),
-                ("title", "Dev form".to_string()),
-                ("store", "true".to_string()),
-                ("notify_to", notify.to_string()),
-                ("_rows", "1".to_string()),
-                ("f0.name", "email".to_string()),
-                ("f0.type", "email".to_string()),
-            ]
-        };
-        let f = new_form("dev@example.org");
-        let r = dev.post("/admin/forms/new/", &as_refs(&f));
-        assert_eq!(r.status, 422, "a developer set a notify list: {}", r.body);
-        let f = new_form("");
-        let r = dev.post("/admin/forms/new/", &as_refs(&f));
-        assert_eq!(r.status, 303, "a developer's form: {}", r.body);
-        let edit = dev.get("/admin/forms/devform/edit/");
-        assert_eq!(edit.status, 200, "{}", edit.body);
-        let version = hidden(&edit.body, "_version");
-        let mut f = new_form("dev@example.org");
-        f.push(("_version", version.clone()));
-        let r = dev.post("/admin/forms/devform/edit/", &as_refs(&f));
-        assert_eq!(
-            r.status, 422,
-            "a developer changed a notify list: {}",
-            r.body
-        );
-        // An administrator sets it; the developer's later save keeps it.
-        let atoken = hidden(&admin.get("/admin/forms/").body, "_csrf");
-        let mut f = new_form("office@example.org");
-        f[0].1 = atoken;
-        f.push(("_version", version));
-        let r = admin.post("/admin/forms/devform/edit/", &as_refs(&f));
-        assert_eq!(r.status, 303, "an admin's notify list: {}", r.body);
-        let edit = dev.get("/admin/forms/devform/edit/");
-        let mut f = new_form("office@example.org");
-        f.push(("_version", hidden(&edit.body, "_version")));
-        let r = dev.post("/admin/forms/devform/edit/", &as_refs(&f));
-        assert_eq!(
-            r.status, 303,
-            "a developer's save, list unchanged: {}",
-            r.body
-        );
+        if forms {
+            // A form's submissions page (its personal data) is refused too.
+            let r = dev.get("/admin/forms/contact/");
+            assert!(
+                matches!(r.status, 403 | 404),
+                "submissions as a developer: {}",
+                r.status
+            );
+            // Nor can a developer route submissions to themselves: a form's
+            // notify list emails every submission's values, so only someone
+            // who may read submissions sets it (D039).
+            let new_form = |notify: &str| {
+                vec![
+                    ("_csrf", token.clone()),
+                    ("name", "devform".to_string()),
+                    ("title", "Dev form".to_string()),
+                    ("store", "true".to_string()),
+                    ("notify_to", notify.to_string()),
+                    ("_rows", "1".to_string()),
+                    ("f0.name", "email".to_string()),
+                    ("f0.type", "email".to_string()),
+                ]
+            };
+            let f = new_form("dev@example.org");
+            let r = dev.post("/admin/forms/new/", &as_refs(&f));
+            assert_eq!(r.status, 422, "a developer set a notify list: {}", r.body);
+            let f = new_form("");
+            let r = dev.post("/admin/forms/new/", &as_refs(&f));
+            assert_eq!(r.status, 303, "a developer's form: {}", r.body);
+            let edit = dev.get("/admin/forms/devform/edit/");
+            assert_eq!(edit.status, 200, "{}", edit.body);
+            let version = hidden(&edit.body, "_version");
+            let mut f = new_form("dev@example.org");
+            f.push(("_version", version.clone()));
+            let r = dev.post("/admin/forms/devform/edit/", &as_refs(&f));
+            assert_eq!(
+                r.status, 422,
+                "a developer changed a notify list: {}",
+                r.body
+            );
+            // An administrator sets it; the developer's later save keeps it.
+            let atoken = hidden(&admin.get("/admin/forms/").body, "_csrf");
+            let mut f = new_form("office@example.org");
+            f[0].1 = atoken;
+            f.push(("_version", version));
+            let r = admin.post("/admin/forms/devform/edit/", &as_refs(&f));
+            assert_eq!(r.status, 303, "an admin's notify list: {}", r.body);
+            let edit = dev.get("/admin/forms/devform/edit/");
+            let mut f = new_form("office@example.org");
+            f.push(("_version", hidden(&edit.body, "_version")));
+            let r = dev.post("/admin/forms/devform/edit/", &as_refs(&f));
+            assert_eq!(
+                r.status, 303,
+                "a developer's save, list unchanged: {}",
+                r.body
+            );
+        }
         for (m, p) in &routes {
             let r = send(&mut anon, m, p, None);
             assert!(refused(&r), "{m} {p} without a session: {}", r.status);
