@@ -83,6 +83,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   doctor`.
 - `scripts/check-memory.sh PATH` checks an `engine` binary already built, and
   host CI runs it on the static musl release binary.
+- **Swahili, Hindi and Bengali** catalogues for the engine's own text
+  (`sw`, `hi`, `bn`; the same messages Spanish covers), machine-drafted
+  first passes that need a fluent speaker's review (D034). Their CLDR
+  plural rules (Hindi and Bengali: `one` for 0, fractions below 1 and 1)
+  and formats: dates, numbers, money, Bengali digits, and lakh/crore
+  grouping (`12,34,567`) for Hindi and Bengali. Other languages' number
+  output is unchanged.
+- The accessibility check's per-language admin run covers the three new
+  languages and fails a page wider than a 360 px phone screen.
 
 ### Changed
 - An editor's upload is answered with `503` (was `415`) when the malware

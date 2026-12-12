@@ -27,9 +27,13 @@ pub fn number(d: &LocaleData, x: f64, min: usize, max: usize) -> String {
     if negative {
         out.push('-');
     }
+    // The first group (from the right) has three digits; later groups
+    // have `group2` (3, or 2 for lakh/crore: 12,34,567).
     let grouped = int.len() >= 4 + (d.min_grouping.max(1) as usize - 1);
+    let g2 = d.group2.max(1) as usize;
     for (i, c) in int.chars().enumerate() {
-        if grouped && i > 0 && (int.len() - i) % 3 == 0 {
+        let rest = int.len() - i;
+        if grouped && i > 0 && rest >= 3 && (rest - 3) % g2 == 0 {
             out.push_str(d.group);
         }
         out.push(c);
@@ -368,6 +372,36 @@ mod tests {
             datetime(for_tag("en"), &day, &ny, "medium", true),
             "Nov 30, 2026"
         );
+    }
+
+    #[test]
+    fn swahili_hindi_bengali() {
+        let (sw, hi, bn) = (for_tag("sw"), for_tag("hi"), for_tag("bn"));
+        // Seven digits: lakh/crore grouping for Hindi and Bengali, and
+        // Bengali digits by default.
+        assert_eq!(number(sw, 1234567.0, 0, 0), "1,234,567");
+        assert_eq!(number(hi, 1234567.0, 0, 0), "12,34,567");
+        assert_eq!(number(bn, 1234567.0, 0, 0), "১২,৩৪,৫৬৭");
+        assert_eq!(number(hi, 123456789.5, 0, 1), "12,34,56,789.5");
+        assert_eq!(number(hi, 1234.0, 0, 0), "1,234");
+        assert_eq!(number(hi, 123.0, 0, 0), "123");
+        // Prices.
+        assert_eq!(currency(sw, 1234.5, "USD"), "$\u{a0}1,234.50");
+        assert_eq!(currency(hi, 123456.5, "INR"), "₹1,23,456.50");
+        assert_eq!(currency(bn, 123456.5, "INR"), "১,২৩,৪৫৬.৫০₹");
+        assert_eq!(currency(hi, -5.0, "INR"), "-₹5.00");
+        assert_eq!(percent(bn, 0.25, 0), "২৫%");
+        // Long and full dates.
+        let when = parse_when("2026-11-30T10:00:00Z").unwrap();
+        let utc = zone("UTC").unwrap();
+        assert_eq!(date(sw, &when, &utc, "long"), "30 Novemba 2026");
+        assert_eq!(date(sw, &when, &utc, "full"), "Jumatatu, 30 Novemba 2026");
+        assert_eq!(date(hi, &when, &utc, "long"), "30 नवंबर 2026");
+        assert_eq!(date(hi, &when, &utc, "full"), "सोमवार, 30 नवंबर 2026");
+        assert_eq!(date(bn, &when, &utc, "long"), "৩০ নভেম্বর, ২০২৬");
+        assert_eq!(date(bn, &when, &utc, "full"), "সোমবার, ৩০ নভেম্বর, ২০২৬");
+        assert_eq!(time(hi, &when, &utc, "short"), "10:00 am");
+        assert_eq!(time(sw, &when, &utc, "short"), "10:00");
     }
 
     #[test]

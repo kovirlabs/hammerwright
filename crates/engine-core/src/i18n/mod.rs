@@ -42,21 +42,25 @@ use serde::{Deserialize, Serialize};
 use fluent::{Arg, Entry, Formatter, Resource};
 
 /// The engine's own catalogues, built in: English (complete; the source),
-/// and Spanish, French, Portuguese, Simplified Chinese and an Arabic
-/// sample, each a machine-drafted first pass that needs review (owner,
-/// 2026-12-01; their files say so).
+/// and Spanish, French, Portuguese, Simplified Chinese, Swahili, Hindi,
+/// Bengali and an Arabic sample, each a machine-drafted first pass that
+/// needs review (owner, 2026-12-01; D034 for Swahili, Hindi and Bengali;
+/// their files say so). Sorted by tag.
 pub static ENGINE_CATALOGUES: &[(&str, &str)] = &[
     ("ar", include_str!("../../locales/ar.ftl")),
+    ("bn", include_str!("../../locales/bn.ftl")),
     ("en", include_str!("../../locales/en.ftl")),
     ("es", include_str!("../../locales/es.ftl")),
     ("fr", include_str!("../../locales/fr.ftl")),
+    ("hi", include_str!("../../locales/hi.ftl")),
     ("pt", include_str!("../../locales/pt.ftl")),
+    ("sw", include_str!("../../locales/sw.ftl")),
     ("zh-Hans", include_str!("../../locales/zh-Hans.ftl")),
 ];
 
 /// The engine's catalogues that are machine-drafted first passes, not yet
 /// reviewed by a fluent speaker (English is the reviewed source).
-pub const MACHINE_DRAFTED: &[&str] = &["ar", "es", "fr", "pt", "zh-Hans"];
+pub const MACHINE_DRAFTED: &[&str] = &["ar", "bn", "es", "fr", "hi", "pt", "sw", "zh-Hans"];
 
 /// The language of the engine's source text: every message exists in it.
 pub const SOURCE: &str = "en";
@@ -1551,19 +1555,19 @@ mod tests {
     #[test]
     fn unknown_locales_and_missing_messages_fall_back_to_english() {
         // A site language with no catalogue, no formatting data and no
-        // plural rules of its own (Swahili), and a tag the site does not
+        // plural rules of its own (Yoruba), and a tag the site does not
         // have at all.
         let i = I18n::new(
-            Locales::from_config("en", &cfg("locales = ['en', 'sw']")).unwrap(),
+            Locales::from_config("en", &cfg("locales = ['en', 'yo']")).unwrap(),
             None,
         );
-        assert_eq!(i.translate("sw", "sign-in", &[]), "Sign in");
+        assert_eq!(i.translate("yo", "sign-in", &[]), "Sign in");
         assert_eq!(i.translate("zh-Hant", "sign-in", &[]), "Sign in");
-        assert_eq!(i.translate("sw", "no-such-message", &[]), "no-such-message");
+        assert_eq!(i.translate("yo", "no-such-message", &[]), "no-such-message");
         let n = [("count", Arg::Num(1.0)), ("query", Arg::Str("x".into()))];
-        assert_eq!(i.translate("sw", "search-results", &n), "1 result for “x”");
-        assert_eq!(i.catalog("sw").data.tag, "en");
-        assert!(i.missing("sw").contains(&"sign-in".to_string()));
+        assert_eq!(i.translate("yo", "search-results", &n), "1 result for “x”");
+        assert_eq!(i.catalog("yo").data.tag, "en");
+        assert!(i.missing("yo").contains(&"sign-in".to_string()));
     }
 
     /// Every English message is in each shipped catalogue, or listed as
