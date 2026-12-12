@@ -7676,6 +7676,23 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   env file (`systemd-run`, sandboxed like the units).
 - **No account (D008):** the README shows the `engine user create` command
   that prints the single-use setup link; the check runs it.
+- **`base_url` from the domain, once** (v0.1.0 prep, 2026-12-12): a site
+  the role makes from a preset gets `base_url = "https://<domain>"` right
+  after `engine new`, so the setup link and passkeys name the real address
+  without a hand edit. Only on that run: a later run never touches it, so
+  an operator's change stays. Sites whose files the operator brings are
+  left alone.
+- **`-` in site names** (v0.1.0 prep, 2026-12-12): `engine migrate roles`
+  takes `[a-z0-9_]` only, so `site-secrets.sh` uses the name with `-` as
+  `_` for the database and its logins (`my-blog` → `my_blog`,
+  `my_blog_owner`, `my_blog_app`); users, folders, units and env files keep
+  the site's name. Two names that differ only there are refused.
+  Rejected: allowing `-` in the engine's PostgreSQL names (quoted
+  everywhere, and every hand-written `psql` line would need quotes too).
+- **Release archive paths** (v0.1.0 prep, 2026-12-12): a relative path is
+  taken from the operator's working folder (`PWD`), not the role's
+  `files/`; `http://` and any other scheme are refused before anything
+  runs, instead of failing later on the checksum.
 - **Rejected:** Ubuntu's Caddy 2.6 (too old); a Caddy per site (one front
   door on 443); Caddy's admin API on localhost (any site could change it);
   secrets made on the controller with Ansible's `password` lookup (they
