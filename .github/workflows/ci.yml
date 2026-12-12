@@ -197,6 +197,30 @@ jobs:
       # The runner's own Python 3 (3.11+ has tomllib); nothing to install.
       - run: python3 -I scripts/check-manifest.py
 
+  # The OpenTofu configuration for a Proxmox VE test host
+  # (deploy/ingotyard/tofu/proxmox): format, the pinned provider against its
+  # lock file, validate, and its tests with a mocked provider. No Proxmox,
+  # no credentials; it downloads OpenTofu (pinned, checked by SHA-256) and
+  # the provider from registry.opentofu.org.
+  ingotyard-tofu:
+    name: Ingotyard OpenTofu for Proxmox VE (mocked provider)
+    runs-on: ubuntu-latest
+    env:
+      TOFU_VERSION: "1.13.11"
+      # tofu_1.13.11_linux_amd64.tar.gz in the release's SHA256SUMS.
+      TOFU_SHA256: a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install OpenTofu
+        run: |
+          f="$RUNNER_TEMP/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$f" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          echo "$TOFU_SHA256  $f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/tofu"
+          tar -C "$RUNNER_TEMP/tofu" -xzf "$f" tofu
+          echo "$RUNNER_TEMP/tofu" >> "$GITHUB_PATH"
+      - run: scripts/check-ingotyard-tofu.sh
+
   # Developer Certificate of Origin (CONTRIBUTING.md, "Licensing of
   # contributions"): every commit of a pull request from a fork needs a
   # `Signed-off-by` line for its author. Pull requests from branches of this

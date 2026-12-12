@@ -7681,3 +7681,39 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   would leave the host and sit on the operator's machine); Ansible
   collections (`community.postgresql`): ansible-core alone keeps the pin to
   one package.
+
+### Ingotyard: a Proxmox VE test host with OpenTofu (2026-12-12)
+- **What:** `deploy/ingotyard/tofu/proxmox/` (MIT OR Apache-2.0): an
+  OpenTofu configuration that makes one Ubuntu 26.04 LTS VM on Proxmox VE
+  for the Ingotyard role, and outputs its address and an Ansible inventory
+  for `site.yml`. `scripts/check-ingotyard-tofu.sh` (ci.yml
+  `ingotyard-tofu`; no Docker, so the sandboxed workflow) runs `fmt`,
+  `init` against the lock file, `validate` and `tofu test` with a mocked
+  provider.
+- **Ansible from the operator's machine, not cloud-init running the role:**
+  the role takes a release archive from a local path, so a test works
+  before any release is published; `cloud-init/user-data.yml` needs the
+  `v0.1.0` tag and its GitHub release. Once those exist, the VM can take
+  that file as its user data instead (reversible default).
+- **Provider `bpg/proxmox`, pinned to 0.125.2 with a committed lock file:**
+  actively maintained (releases weekly), covers the image download,
+  disk import and cloud-init without SSH to the nodes. `Telmate/proxmox`
+  has had only release candidates of 3.x for months.
+- **cloud-init through `proxmox_cloudinit_bootstrap`, not Proxmox's
+  cloud-init drive:** the drive can't install packages without a snippet,
+  and snippets can only be uploaded over SSH to the node, a second
+  credential. The bootstrap puts a NoCloud seed on a temporary ISO through
+  the API, waits for cloud-init through the guest agent and removes the
+  ISO. It is new (provider 0.124.0, 2026-11-26): the first real apply is
+  its test here.
+- **Image pinned by URL and SHA-256** (a dated build, never `current/`);
+  Proxmox downloads it and refuses a mismatch. `image_file_id` takes one
+  uploaded by hand instead, so the token needs no `Sys.Modify` on the node.
+- **Credentials only from the environment** (`PROXMOX_VE_ENDPOINT`,
+  `PROXMOX_VE_API_TOKEN`); a privilege-separated token with one role
+  granted on the pool, the datastores, the node and the bridge only.
+  Local state holds no secret but names the network; it is git-ignored.
+- **Rejected:** a `local_file` inventory (a second provider for one file;
+  `tofu output -raw` writes it); the release and sites as OpenTofu
+  variables (changing a site would need an apply); a login password
+  (keys only, passwordless sudo for the role's `become`).
