@@ -67,6 +67,30 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+  # engine-cli's musl-only code (src/allocator.rs: mimalloc for the static
+  # release binaries) is compiled only for musl targets. The C build
+  # scripts need the release's pinned zig (scripts/release-tools.sh).
+  clippy-musl:
+    name: clippy (musl target, app preset)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: clippy-musl
+          components: clippy
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - run: scripts/release-tools.sh
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: |
+          cargo-zigbuild clippy --locked -p engine-cli --target x86_64-unknown-linux-musl \
+            --features app -- -D warnings
+
   test-default:
     name: cargo test (static, no database)
     runs-on: ubuntu-latest
