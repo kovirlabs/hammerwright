@@ -171,14 +171,23 @@ drop_check_dbs() {
 # it from there; where /tmp is mounted `noexec` (this development machine)
 # every doctest fails, and the merged doctests of edition 2024 say only
 # "doctest failed" (DECISIONS.md, "Test client and factories", doctests).
-# When TMPDIR (or /tmp) cannot run programs, point TMPDIR at one that can:
-# $XDG_RUNTIME_DIR (a tmpfs as well), else target/tmp.
+# When TMPDIR (or /tmp) cannot run programs, point TMPDIR at one that can,
+# outside the workspace: a crate generated there (engine-cli's
+# generated_app_crate_compiles_and_runs) would be taken for a member of this
+# workspace. $XDG_RUNTIME_DIR (a tmpfs as well); else a new folder under
+# /tmp, when only TMPDIR was the problem; else the user's cache folder;
+# target/tmp only as the last resort.
 exec_tmpdir() {
   t="${TMPDIR:-/tmp}"
   if can_exec_in "$t"; then
     return 0
   fi
-  for d in "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/hammerwright-tmp}" "$(pwd)/target/tmp"; do
+  under_tmp=""
+  if [ "$t" != /tmp ] && can_exec_in /tmp; then
+    under_tmp=$(mktemp -d /tmp/hammerwright-tmp.XXXXXX 2>/dev/null) || under_tmp=""
+  fi
+  for d in "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/hammerwright-tmp}" "$under_tmp" \
+    "${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/hammerwright-tmp" "$(pwd)/target/tmp"; do
     [ -n "$d" ] || continue
     mkdir -p "$d" 2>/dev/null || continue
     if can_exec_in "$d"; then
