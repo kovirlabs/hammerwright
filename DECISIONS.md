@@ -7464,3 +7464,102 @@ An editor on a bad phone connection must be able to continue an upload. This is 
 - **`XMLHttpRequest`, not `fetch`:** only it reports how much of a body went out.
 - **Links to the media page aren't boosted,** nor is anything on it: htmx runs no scripts of a page it swaps in, and would leave an upload running behind another page. So this page doesn't load htmx: with it, it had 33.7 KB of JavaScript, over the 30 KB budget.
 - **Tested with real cuts:** `scripts/a11y/upload-e2e.mjs` puts a TCP relay between browser and server and destroys its sockets. Playwright's offline switch only tells the browser it is offline.
+### Static musl release binaries, cross-compiled with zig; reproducible builds (2026-12-09)
+
+- **Decision:** release binaries target `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl` only (`scripts/release.sh` refuses any other
+  target). Both are built with **cargo-zigbuild and a pinned zig**
+  (`scripts/release-tools.sh`: ziglang 0.16.0 and cargo-zigbuild 0.24.1
+  from PyPI, exact wheel SHA-256 hashes, installed in a virtual environment
+  outside the repository; release.sh runs it first). zig is the C compiler
+  and linker for the C dependencies (ring, libdeflate, bundled SQLite) and
+  ships its own musl, so both targets build static from any Linux host,
+  x86-64 or ARM64, with no apt packages and no root.
+- **Rejected:** musl-tools plus a separate aarch64 musl cross compiler.
+  Ubuntu packages no aarch64 musl gcc; the usual prebuilt ones (musl.cc)
+  are unsigned downloads from a single host, and it would be two toolchains
+  instead of one. `cross` needs Docker on the release runner, which the
+  runner rules forbid. Keeping `-gnu` targets: they need glibc of a given
+  age at run time, and the owner's rule is no runtime dependencies (Q33).
+- **Static check:** every binary is checked with `readelf` before it is
+  archived: the ELF machine matches the target, no `INTERP` (program
+  interpreter), no `DYNAMIC` segment, no `NEEDED` entry, and `file` (when
+  present) says "statically linked". Any failure fails the release.
+- **evex512:** zig's clang turns the `evex512` feature off for a baseline
+  x86-64 CPU, which breaks libdeflate's AVX-512 functions (selected at run
+  time by CPUID). release.sh passes `-mevex512` to the x86-64 C builds; it
+  only changes functions whose target attribute already asks for AVX-512,
+  so the binary still runs on any x86-64.
+- **Reproducible:** release.sh sets `--remap-path-prefix` for the cargo home
+  (`/cargo`), the rustup home (`/rustup`), the checkout (`/hammerwright`) and
+  the target folder (`/target`), the same maps as `-ffile-prefix-map` for the
+  C code, and `CARGO_INCREMENTAL=0`; archives already used
+  `SOURCE_DATE_EPOCH`, sorted names, numeric owner 0 and `gzip -n`, and now
+  also fixed file modes (0755/0644), since checkout modes follow the umask.
+  Measured: two builds from different checkout paths and target folders
+  gave the same archive SHA-256, and the binaries contain no home path.
+  The ci job `reproducible` builds the static preset for x86-64 musl twice
+  that way and fails on any byte difference (printing `cmp` and section
+  differences, and diffoscope output when it is installed). It uses a dry
+  run (throwaway key) and `--skip-editor-check` (dry runs only; the
+  `editor-bundle` job checks the bundle).
+- **Allocator:** mimalloc, see the next section.
+
+### Allocator of the musl release binaries: mimalloc (D041, 2026-12-11)
+
+- **Decision:** the static musl binaries use **mimalloc 3.3**
+  (`mimalloc` and `libmimalloc-sys`, MIT), set in `engine-cli`'s binary
+  for `target_env = "musl"` only (`src/allocator.rs`). glibc builds keep
+  glibc's; no library crate sets one, so an App crate's own musl binary
+  has musl's unless it chooses.
+- **Measured** with `bench/allocator.sh`: static musl x86-64 binary from
+  `scripts/release.sh`, `cms` preset, examples/cms-site on PostgreSQL, 24-CPU
+  Xeon Silver 4214, engine pinned to CPUs 12-19, wrk (4 threads, 128
+  connections, 5 s after a 2 s warm-up) to 20-23. Five rounds, every
+  binary in each round. Other work ran on the machine, hence the rounds in
+  turn and the wide ranges. Median (lowest-highest); "idle" is anonymous
+  memory 32 s after the load, "peak" its highest 50 ms sample:
+
+  | | musl's | mimalloc | jemalloc 5.4 (`narenas:8`) | glibc build, for reference |
+  |---|---|---|---|---|
+  | render, req/s | 1,091 (781-1,097) | 1,437 (975-1,500) | 1,447 (1,317-1,519) | 1,416 (1,394-1,442) |
+  | render, p95 ms | 136 (127-251) | 103 (101-219) | 103 (99-134) | 108 (101-111) |
+  | search, req/s | 1,826 (1,365-1,983) | 2,478 (2,339-2,483) | 2,461 (2,180-2,551) | 2,346 (2,271-2,462) |
+  | search, p95 ms | 82 (69-171) | 60 (58-66) | 61 (57-67) | 65 (59-69) |
+  | file, req/s | 7,168 (7,100-7,328) | 10,213 (10,173-10,402) | 10,036 (9,960-10,122) | 10,016 (9,952-10,156) |
+  | file, p95 ms | 33 (32-34) | 23 (23-24) | 24 (24-24) | 24 (23-24) |
+  | peak, MiB | 32 (31-36) | 32 (31-35) | 40 (38-40) | 40 (38-41) |
+  | idle, MiB | 26 (25-29) | 10 (10-11) | 14 (14-15) | 18 (17-19) |
+
+- **Memory limit (D024, 6,144 KiB), `scripts/check-memory.sh PATH`:**
+  musl's allocator is over it: 7,180-7,752 KiB on 24 CPUs, 6,308-7,448 on
+  four. mimalloc passes: 5,784-6,072 KiB over five runs on 24 CPUs,
+  5,172-5,212 over three on four CPUs. Each CPU adds a worker thread with a
+  heap, so the margin is thin on 24 CPUs and wide on a small server.
+  jemalloc read 9,748 KiB as it comes and 6,744-7,164 tuned. host.yml's
+  `memory-budget-musl` job checks the binary `scripts/release.sh` builds.
+- **Settings** (defaults, set before mimalloc's own start; `MIMALLOC_*`
+  variables still win): `allow_thp=0` (the whole process opts out of
+  transparent huge pages: with them, the same check read 29,616 KiB);
+  `purge_delay=1` and `page_full_retain=0` (5,688-5,864 KiB against
+  5,816-6,200 with mimalloc's defaults, and no slower: render 1,455 against
+  1,430 req/s over five rounds).
+- **Idle trim:** `engine_core::memory` takes a registered allocator. A
+  thread can only hand back its own heap's free memory, so the trim runs
+  `mi_collect` once on every async worker (each waits at most 50 ms for the
+  others, on a server that has gone quiet) and then on a blocking thread
+  for what ended threads left. After the load above that leaves 12 MiB
+  where collecting on one thread left 21 (one round). There are no arenas to cap;
+  `engine doctor` says "none" and names the allocator.
+- **Why not jemalloc:** as fast, and it builds with the pinned zig for both
+  targets, but over the memory limit, and its page size is fixed when it
+  is built.
+- **Page sizes:** mimalloc reads the page size at start and works in 64 KiB
+  slices, a multiple of both 4 KiB and 16 KiB; the ARM64 binary's segments
+  are aligned to 64 KiB. **Not run on 16 KiB pages or on any ARM64
+  machine:** the build host is x86-64 with 4 KiB pages and no emulator.
+  Run the ARM64 binary and check-memory.sh on a Raspberry Pi 5 before
+  relying on it there.
+- **Still static and reproducible:** release.sh's readelf checks pass for
+  both targets, and two builds of the static preset per target, from two
+  checkouts into two target folders, gave identical archives.

@@ -81,6 +81,8 @@ change are in [DECISIONS.md](DECISIONS.md).
   `engine doctor` compares the published key with the stored one. A
   selector without a key is warned about at start-up and by `engine
   doctor`.
+- `scripts/check-memory.sh PATH` checks an `engine` binary already built, and
+  host CI runs it on the static musl release binary.
 
 ### Changed
 - An editor's upload is answered with `503` (was `415`) when the malware
@@ -92,6 +94,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   runs in host CI and also fails on page size, on slow 3G load times and on
   the Arabic pages. Short checkbox labels, list checkboxes, short links and
   the editor's toolbar buttons are now at least 44 px wide.
+- **Release binaries are static** (docs: "Releases"): x86-64 and ARM64 Linux,
+  musl, no C library or other package needed, and reproducible byte for byte.
+- **The static binaries use mimalloc**: about a third more requests a second
+  than with musl's allocator, and 10 MiB instead of 26 MiB kept after a heavy
+  load (DECISIONS.md, "Allocator of the musl release binaries"). `engine
+  doctor`'s "allocator arenas" line says which allocator is in use. Builds
+  for glibc are unchanged.
 
 ### Security
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter

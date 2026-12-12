@@ -265,7 +265,9 @@ publish) runs on threads of its own at a lower scheduling priority (nice
 10): on an idle machine it still gets every CPU, and when requests arrive
 the kernel serves them first. The allocator's arenas (eight per CPU the
 process may use) are set before any thread starts; glibc's
-`MALLOC_ARENA_MAX` is not needed.
+`MALLOC_ARENA_MAX` is not needed. The static release binaries use mimalloc
+instead, which has a heap per thread and no arenas to cap. Either way,
+freed memory goes back to the system once requests stop.
 
 ## [defense]
 

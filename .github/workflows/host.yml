@@ -83,6 +83,31 @@ jobs:
           cache-key: host-memory
       - run: scripts/check-memory.sh
 
+  # The same limit for the binary a release ships: the static musl `cms`
+  # build, made by scripts/release.sh (a dry run: throwaway key, nothing
+  # published), with its own allocator (DECISIONS.md, "Allocator of the
+  # musl release binaries").
+  memory-budget-musl:
+    name: idle memory budget (static musl release binary)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB: ${{ vars.HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-memory-musl
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - run: |
+          scripts/release.sh --dry-run --skip-editor-check --presets cms \
+            --targets x86_64-unknown-linux-musl --out "$RUNNER_TEMP/release"
+      - run: scripts/check-memory.sh target/x86_64-unknown-linux-musl/release/engine
+
   # Process start to first byte under socket activation (a published page,
   # also with the database down) and to the first page rendered per request
   # with PostgreSQL warm must stay within budget (scripts/check-coldstart.sh;
