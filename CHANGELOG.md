@@ -101,8 +101,19 @@ change are in [DECISIONS.md](DECISIONS.md).
   load (DECISIONS.md, "Allocator of the musl release binaries"). `engine
   doctor`'s "allocator arenas" line says which allocator is in use. Builds
   for glibc are unchanged.
+- **Social cards in more scripts** (docs: "SEO and sharing"): Arabic letters
+  join and right-to-left titles start at the right edge, Hindi and Bengali
+  are drawn with bundled Noto Sans Bold fonts, a word wider than its box is
+  broken or shortened instead of running off the card, and a character no
+  built-in font has shows as one box. Every existing card is drawn again
+  once, at its page's next publish.
 
 ### Security
+- The memory a social card takes is bounded by the card's size: a title of
+  stacked combining marks no longer makes the drawing area grow with it.
+- The unmaintained `ttf-parser` (RUSTSEC-2026-0192) is out of the
+  dependency tree: social cards use `skrifa` and `harfrust` instead of
+  `fontdue`.
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.
 - **Uniform refusals**: sign-in, emailed codes, password reset, recovery

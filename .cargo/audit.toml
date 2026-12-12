@@ -9,11 +9,4 @@ ignore = [
     # across the crates; moving to jiff or time is a planned change of its
     # own, not a dependency bump. Added 2026-11-26 (v0.6).
     "RUSTSEC-2026-0543",
-    # ttf-parser 0.25 is unmaintained (informational, no vulnerability; no
-    # fixed release). It comes in through fontdue, the social-card
-    # rasteriser, which only ever parses the DejaVu font built into the
-    # binary (engine-core `cards`): never a site, content or uploaded file.
-    # Follow-up before v1.0: move cards to a maintained font stack
-    # (skrifa/fontations). Added 2026-11-30.
-    "RUSTSEC-2026-0192",
 ]
