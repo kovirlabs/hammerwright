@@ -345,10 +345,17 @@ async fn orphaned_file_folders_are_swept() {
         .await
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let store = MediaStore::new(t.db.clone(), MediaConfig::default(), dir.path().join("media"));
+    let store = MediaStore::new(
+        t.db.clone(),
+        MediaConfig::default(),
+        dir.path().join("media"),
+    );
     let photo = jpeg_with_gps(400, 300);
     let kept = store.upload(up(&photo, "kept.jpg")).await.unwrap();
-    let orphan = dir.path().join("media/public").join((kept.id + 1000).to_string());
+    let orphan = dir
+        .path()
+        .join("media/public")
+        .join((kept.id + 1000).to_string());
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::write(orphan.join("x.jpg"), b"x").unwrap();
     let private_orphan = dir.path().join("media/private/77777");
@@ -357,7 +364,13 @@ async fn orphaned_file_folders_are_swept() {
     let hour = std::time::Duration::from_secs(3600);
     assert_eq!(store.sweep_orphans(hour).await.unwrap(), 0);
     assert!(orphan.exists());
-    assert_eq!(store.sweep_orphans(std::time::Duration::ZERO).await.unwrap(), 2);
+    assert_eq!(
+        store
+            .sweep_orphans(std::time::Duration::ZERO)
+            .await
+            .unwrap(),
+        2
+    );
     assert!(!orphan.exists() && !private_orphan.exists());
     assert!(store.path(&kept).exists());
     t.cleanup().await;

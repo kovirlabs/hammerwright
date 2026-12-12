@@ -528,7 +528,11 @@ impl MediaStore {
         let Some(uid) = upload_id else {
             return Ok(None);
         };
-        match sql::BY_UPLOAD_ID.bind(uid).scalar_opt::<i64>(&self.db).await? {
+        match sql::BY_UPLOAD_ID
+            .bind(uid)
+            .scalar_opt::<i64>(&self.db)
+            .await?
+        {
             Some(id) => Ok(self.get(id).await?),
             None => Ok(None),
         }
@@ -552,7 +556,10 @@ impl MediaStore {
                 };
                 for entry in rd {
                     let entry = entry?;
-                    let Some(id) = entry.file_name().to_str().and_then(|n| n.parse::<i64>().ok())
+                    let Some(id) = entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|n| n.parse::<i64>().ok())
                     else {
                         continue;
                     };
@@ -573,8 +580,12 @@ impl MediaStore {
         let mut removed = 0;
         for batch in candidates.chunks(500) {
             let ids: Vec<i64> = batch.iter().map(|(id, _)| *id).collect();
-            let present: std::collections::HashSet<i64> =
-                sql::PRESENT.bind(ids).scalars::<i64>(&self.db).await?.into_iter().collect();
+            let present: std::collections::HashSet<i64> = sql::PRESENT
+                .bind(ids)
+                .scalars::<i64>(&self.db)
+                .await?
+                .into_iter()
+                .collect();
             for (id, path) in batch {
                 if !present.contains(id) {
                     tokio::fs::remove_dir_all(path).await?;
