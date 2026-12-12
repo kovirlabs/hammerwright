@@ -26,12 +26,26 @@
       - hammerwright_release_archive | length > 0
       - hammerwright_release_sha256 is match('^[0-9a-f]{64}$')
       - hammerwright_sites | map(attribute='name') | unique | length == hammerwright_sites | length
+      - hammerwright_sites | map(attribute='name') | map('replace', '-', '_') | unique | length == hammerwright_sites | length
       - hammerwright_sites | map(attribute='port') | unique | length == hammerwright_sites | length
       - hammerwright_sites | map(attribute='domain') | unique | length == hammerwright_sites | length
     fail_msg: >-
       Set hammerwright_release_archive and hammerwright_release_sha256 (64
       lowercase hex digits, from the release's SHA256SUMS); site names, ports
-      and domains must each be unique.
+      and domains must each be unique, and names also with `-` read as `_`
+      (my-blog and my_blog would share a database).
+    quiet: true
+
+- name: Refuse a release archive address other than https:// or a file
+  ansible.builtin.assert:
+    that:
+      - >-
+        hammerwright_release_archive is match('^https://')
+        or hammerwright_release_archive is not match('^[A-Za-z][A-Za-z0-9+.-]*:')
+    fail_msg: >-
+      hammerwright_release_archive must be an https:// URL or a file on this
+      machine (absolute, or relative to the folder you run the playbook
+      from), not {{ hammerwright_release_archive }}.
     quiet: true
 
 - name: Refuse a bad site entry

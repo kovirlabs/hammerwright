@@ -52,11 +52,16 @@ Use ansible-core 2.21 (the version pinned in `cloud-init/user-data.yml`):
 ```sh
 cd deploy/ingotyard
 cp inventory.example.yml inventory.yml     # the host, the release and the sites
-ansible-playbook -i inventory.yml site.yml
+ansible-playbook -i inventory.yml site.yml       # add -K if sudo asks for a password
 ```
 
+The playbook runs as root through `become`, so the login it uses on the
+server needs passwordless sudo, or run it with `-K`
+(`--ask-become-pass`) to type the sudo password.
+
 `hammerwright_release_archive` is an `https://` URL or a path on your
-machine; take `hammerwright_release_sha256` from the release's `SHA256SUMS`
+machine (a relative path is taken from the folder you run
+`ansible-playbook` in; `http://` and other addresses are refused); take `hammerwright_release_sha256` from the release's `SHA256SUMS`
 after checking its signature (`docs/content/docs/releases.md`). Use the
 `aarch64-unknown-linux-gnu` archive on ARM64; the role refuses an archive
 named for the other processor. Each site needs a `name` (1 to 19 of `a-z`,
@@ -113,8 +118,15 @@ sudo systemd-run --wait --pipe --collect --quiet \
   /usr/local/bin/engine user create --site /srv/hammerwright/blog --email you@example.org
 ```
 
-Set `base_url` in the site's `site.toml` to its address first, so the link
-names it. The link is printed once; nothing is emailed.
+A site the role made from a `preset` gets `base_url = "https://<domain>"`
+in its `site.toml` on that first run, so the link and passkeys name its
+address; later runs never change it (edit it by hand if the address
+changes). For a site whose files you put there yourself, set `base_url`
+before making the link. The link is printed once; nothing is emailed.
+
+A site name may hold `-`; its database and logins use `_` there
+(`my-blog` gets the database `my_blog` and the logins `my_blog_owner` and
+`my_blog_app`), so two names that differ only there are refused.
 
 ## Checked by
 

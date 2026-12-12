@@ -32,12 +32,16 @@
     mode: "0644"
   when: hammerwright_release_archive is match('^https://')
 
+# A relative path is taken from the folder the operator runs the playbook
+# from (not the role's files/, where Ansible would look first).
 - name: Copy the release archive
   ansible.builtin.copy:
-    src: "{{ hammerwright_release_archive }}"
+    src: >-
+      {{ hammerwright_release_archive if hammerwright_release_archive is match('^/')
+      else (lookup('ansible.builtin.env', 'PWD') ~ '/' ~ hammerwright_release_archive) }}
     dest: "/var/cache/hammerwright/{{ hammerwright_release_archive | basename }}"
     mode: "0644"
-  when: hammerwright_release_archive is not match('^[a-z]+://')
+  when: hammerwright_release_archive is not match('^https://')
 
 - name: Read the archive's checksum
   ansible.builtin.stat:

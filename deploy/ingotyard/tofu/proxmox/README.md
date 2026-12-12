@@ -213,14 +213,11 @@ ssh "deploy@$ADDR" sudo cat /var/lib/caddy/.local/share/caddy/pki/authorities/lo
 # then import caddy-test-root.crt as a trusted authority in your browser or system
 ```
 
-The `cms` preset's `site.toml` names `https://cms.example.org`; give it
-the site's address, so the setup link names it, and restart the site's
-engine:
+The role set the new site's `base_url` to `https://blog.hammerwright.test`
+(its domain), so the setup link names it. Make the first administrator:
 
 ```sh
 ssh "deploy@$ADDR"
-sudo sed -i 's|^base_url = .*|base_url = "https://blog.hammerwright.test"|' /srv/hammerwright/blog/site.toml
-sudo systemctl try-restart hammerwright-site@blog.service
 sudo systemd-run --wait --pipe --collect --quiet \
   -p User=hammerwright-blog -p Group=hammerwright-blog \
   -p EnvironmentFile=/etc/hammerwright/sites/blog.env \

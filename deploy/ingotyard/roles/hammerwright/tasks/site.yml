@@ -39,6 +39,17 @@
     chdir: "/srv/hammerwright/{{ site.name }}"
     creates: "/srv/hammerwright/{{ site.name }}/site.toml"
   when: site.preset is defined
+  register: hammerwright_new_site
+
+# Only right after `engine new` made the site: the setup link and passkeys
+# need the site's real address. A later run never changes it.
+- name: "{{ site.name }}: the new site's address"
+  ansible.builtin.lineinfile:
+    path: "/srv/hammerwright/{{ site.name }}/site.toml"
+    regexp: '^base_url\s*='
+    line: 'base_url = "https://{{ site.domain }}"'
+    firstmatch: true
+  when: site.preset is defined and hammerwright_new_site is changed
 
 # Made on the host once and never replaced; nothing secret is printed.
 - name: "{{ site.name }}: database logins and secrets"

@@ -3,9 +3,9 @@
 # A site's secrets and database logins, made on the host the first time and
 # never replaced ("Many sites on one host" in the deployment guide):
 #
-#   /etc/hammerwright/sites/<site>.env        ENGINE_DATABASE_URL (<site>_app),
+#   /etc/hammerwright/sites/<site>.env        ENGINE_DATABASE_URL (<name>_app; <name> is <site> with `-` as `_`),
 #                                             ENGINE_SECRET_KEY
-#   /etc/hammerwright/sites/<site>.owner.env  ENGINE_DATABASE_OWNER_URL (<site>_owner)
+#   /etc/hammerwright/sites/<site>.owner.env  ENGINE_DATABASE_OWNER_URL (<name>_owner)
 #
 # both root's, mode 0600, and the database with its two logins from
 # `engine migrate roles`. Nothing secret is printed, put on a command line
@@ -20,13 +20,17 @@ set -eu
 umask 077
 site=$1
 engine=$2
+# The database and its logins: PostgreSQL names take no `-` (engine migrate
+# roles allows a-z, 0-9 and _), so `my-blog` becomes `my_blog`. The role
+# refuses two sites whose names differ only there.
+name=$(printf '%s' "$site" | tr - _)
 dir=/etc/hammerwright/sites
 env=$dir/$site.env
 owner=$dir/$site.owner.env
 
 pg() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }
-roles=$(pg -tAc "SELECT count(*) FROM pg_roles WHERE rolname IN ('${site}_owner', '${site}_app')")
-db=$(pg -tAc "SELECT count(*) FROM pg_database WHERE datname = '$site'")
+roles=$(pg -tAc "SELECT count(*) FROM pg_roles WHERE rolname IN ('${name}_owner', '${name}_app')")
+db=$(pg -tAc "SELECT count(*) FROM pg_database WHERE datname = '$name'")
 changed=no
 
 if [ ! -e "$env" ] || [ ! -e "$owner" ]; then
@@ -44,9 +48,9 @@ if [ ! -e "$env" ] || [ ! -e "$owner" ]; then
   owner_pw=$(rnd 36)
   key=$(rnd 48)
   printf 'ENGINE_DATABASE_URL=postgres://%s_app:%s@127.0.0.1/%s\nENGINE_SECRET_KEY=%s\n' \
-    "$site" "$app_pw" "$site" "$key" >"$env.new"
+    "$name" "$app_pw" "$name" "$key" >"$env.new"
   printf 'ENGINE_DATABASE_OWNER_URL=postgres://%s_owner:%s@127.0.0.1/%s\n' \
-    "$site" "$owner_pw" "$site" >"$owner.new"
+    "$name" "$owner_pw" "$name" >"$owner.new"
   chmod 0600 "$env.new" "$owner.new"
   mv "$owner.new" "$owner"
   mv "$env.new" "$env"
@@ -59,9 +63,9 @@ if [ "$roles" = 0 ] && [ "$db" = 0 ]; then
   owner_pw=$(pw ENGINE_DATABASE_OWNER_URL "$owner")
   [ -n "$app_pw" ] && [ -n "$owner_pw" ] || { echo "site $site: no password in its env files" >&2; exit 3; }
   {
-    "$engine" migrate roles --name "$site"
-    printf 'ALTER ROLE "%s_app" PASSWORD '"'"'%s'"'"';\n' "$site" "$app_pw"
-    printf 'ALTER ROLE "%s_owner" PASSWORD '"'"'%s'"'"';\n' "$site" "$owner_pw"
+    "$engine" migrate roles --name "$name"
+    printf 'ALTER ROLE "%s_app" PASSWORD '"'"'%s'"'"';\n' "$name" "$app_pw"
+    printf 'ALTER ROLE "%s_owner" PASSWORD '"'"'%s'"'"';\n' "$name" "$owner_pw"
   } | pg >/dev/null
   changed=yes
 elif [ "$roles" != 2 ] || [ "$db" != 1 ]; then

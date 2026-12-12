@@ -5,7 +5,7 @@
 #
 #   - cloud-init/user-data.yml is valid against cloud-init's schema;
 #   - its ingotyard-apply script installs the pinned ansible-core and runs
-#     the role on the container itself, with two sites (alpha and beta) and
+#     the role on the container itself, with two sites (alpha and beta-two, a name with a `-`) and
 #     a release archive laid out as scripts/release.sh makes them;
 #   - both sites answer through Caddy over HTTPS (Caddy's local CA): a page
 #     and the engine's admin;
@@ -134,7 +134,7 @@ hammerwright:
     hammerwright_caddy_local_ca: true
     hammerwright_sites:
       - { name: alpha, domain: alpha.test, port: 4401, preset: cms }
-      - { name: beta, domain: beta.test, port: 4402, preset: cms }
+      - { name: beta-two, domain: beta-two.test, port: 4402, preset: cms }
 EOF
 
 apply() { ct env ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0 /usr/local/sbin/ingotyard-apply "$@"; }
@@ -159,7 +159,7 @@ until ct test -s "$CA" && [ "$(get alpha.test /)" = 200 ]; do
   [ "$i" -le 30 ] || fail "alpha.test / answers $(get alpha.test /)"
   sleep 1
 done
-for site in alpha beta; do
+for site in alpha beta-two; do
   code=$(get "$site.test" /)
   [ "$code" = 200 ] || fail "$site.test / answers $code"
   code=$(get "$site.test" /admin)
@@ -174,7 +174,7 @@ hsts=$(ct curl -sS -D - -o /dev/null --cacert "$CA" --resolve alpha.test:443:127
 ok "front-door.caddy's headers are on ($hsts)"
 
 # Each site's secrets are root's, and one site's user can't read the other's.
-for site in alpha beta; do
+for site in alpha beta-two; do
   for f in "$site.env" "$site.owner.env"; do
     m=$(ct stat -c '%a %U %G' "/etc/hammerwright/sites/$f")
     [ "$m" = "600 root root" ] || fail "/etc/hammerwright/sites/$f is $m"
@@ -183,8 +183,8 @@ done
 ok "the env files are root's, mode 0600"
 as() { u=$1; shift; ct runuser -u "hammerwright-$u" -- "$@" >/dev/null 2>&1; }
 as alpha ls /srv/hammerwright/alpha || fail "alpha can't read its own folder"
-as beta ls /srv/hammerwright/beta || fail "beta can't read its own folder"
-for pair in "alpha beta" "beta alpha"; do
+as beta-two ls /srv/hammerwright/beta-two || fail "beta-two can't read its own folder"
+for pair in "alpha beta-two" "beta-two alpha"; do
   set -- $pair
   ! as "$1" cat "/etc/hammerwright/sites/$2.env" || fail "$1 read $2.env"
   ! as "$1" cat "/etc/hammerwright/sites/$2.owner.env" || fail "$1 read $2.owner.env"
@@ -192,6 +192,21 @@ for pair in "alpha beta" "beta alpha"; do
   ! as "$1" cat "/srv/hammerwright/$2/site.toml" || fail "$1 read $2's site.toml"
 done
 ok "neither site's user can read the other's env files or folder"
+
+# The new sites' addresses come from their domains; a later run keeps a
+# hand-made change. beta-two's database and logins take `_` for `-`.
+for site in alpha beta-two; do
+  ct grep -qx "base_url = \"https://$site.test\"" "/srv/hammerwright/$site/site.toml" ||
+    fail "$site's base_url is not https://$site.test"
+done
+ct sed -i 's|^base_url = .*|base_url = "https://www.alpha.test"|' /srv/hammerwright/alpha/site.toml
+dbs=$(ct runuser -u postgres -- psql -X -tAc \
+  "SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname IN ('alpha', 'beta_two')")
+[ "$dbs" = "alpha beta_two" ] || fail "site databases: '$dbs', not 'alpha beta_two'"
+logins=$(ct runuser -u postgres -- psql -X -tAc \
+  "SELECT count(*) FROM pg_roles WHERE rolname IN ('beta_two_owner', 'beta_two_app')")
+[ "$logins" = 2 ] || fail "beta-two's logins: $logins of 2"
+ok "base_url set from the domain; beta-two's database and logins are beta_two*"
 
 # A second run changes nothing.
 apply >"$WORK/run2.log" 2>&1 || { tail -n 40 "$WORK/run2.log" >&2; fail "the second run failed"; }
@@ -212,6 +227,8 @@ link=$(ct systemd-run --wait --pipe --collect --quiet \
   { echo "$link" | tail -n 5 >&2; fail "engine user create failed"; }
 printf '%s' "$link" | grep -qE '/[^ ]*setup[^ ]*' || { echo "$link" | tail -n 5 >&2; fail "no setup link printed"; }
 ok "the README's command prints the first administrator's setup link"
+ct grep -qx 'base_url = "https://www.alpha.test"' /srv/hammerwright/alpha/site.toml ||
+  fail "a later run changed alpha's hand-made base_url"
 
 # A wrong or missing checksum is refused, before anything is unpacked.
 ct cp /usr/local/bin/engine /root/engine.before
