@@ -7778,6 +7778,15 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   per commit and this job is green only when they are. The load
   generator's smoke run (`bench/proving-ground/smoke.sh`, all four shapes,
   about five minutes) had no job before; it runs here.
+- **Found by the first run: zig's cache broke reproducibility.** Two clean
+  builds of one commit differed in one string, mimalloc's `__TIME__`. zig's
+  clang takes `__DATE__`/`__TIME__` from `SOURCE_DATE_EPOCH`, but zig's
+  global cache of C objects (`~/.cache/zig`) is keyed on the flags, not on
+  that variable, so the second build got mimalloc's object from a build at
+  the previous commit. release.sh now passes both as `-D` flags computed
+  from `SOURCE_DATE_EPOCH`, which puts them in the key. ci.yml's
+  `reproducible` could not see it: its runner starts with an empty zig
+  cache.
 - **Not checks:** `lxd init`, the hosts file and local CA, the payment
   sandbox, one cheap Android phone and the Raspberry Pi 5 16 KiB-page run
   change a real machine, use a real account or need hardware CI lacks;

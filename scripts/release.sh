@@ -177,6 +177,14 @@ for m in $MAPS; do
   CMAPS="$CMAPS -ffile-prefix-map=$m"
 done
 RUSTFLAGS="${RUSTFLAGS# }"
+# __DATE__ and __TIME__ (mimalloc's verbose messages print them) as flags:
+# zig's clang takes them from SOURCE_DATE_EPOCH, but zig's global cache of C
+# objects is keyed on the flags and not that variable, so a build could get
+# an object compiled at an earlier commit, with its time. In the flags they
+# are part of the key. Spaces are written \040: CFLAGS are split on them.
+C_DATE=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%b %e %Y' | sed 's/ /\\040/g')
+C_TIME=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%H:%M:%S')
+CMAPS="$CMAPS -Wno-builtin-macro-redefined -D__DATE__=\"$C_DATE\" -D__TIME__=\"$C_TIME\""
 export RUSTFLAGS
 # The build itself must not differ by machine: no incremental state, and
 # cargo's own fingerprints stay inside the target folder.
