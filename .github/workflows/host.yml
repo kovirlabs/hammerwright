@@ -449,3 +449,30 @@ jobs:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app
       - run: scripts/check-ingotyard.sh
+
+  # v0.1.0 prep acceptance (roadmap item 13; DECISIONS.md, "v0.1.0 prep
+  # acceptance"): the static musl binaries for both processors built twice
+  # and compared, mimalloc linked, D024's memory limit on the musl binary,
+  # the slice, upload, host-shell code, DKIM, language and card tests (none
+  # may skip), and the proving ground's load generator against a local
+  # engine (scripts/check-acceptance-v010-prep.sh --in-host). The checks
+  # that already have a job here run there once; this job waits for them,
+  # so it is green only when they are.
+  acceptance-v010-prep:
+    name: v0.1.0 prep acceptance (roadmap item 13)
+    needs: [slice, queries, layers, browser-checks, ingotyard]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB: ${{ vars.HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - run: scripts/check-acceptance-v010-prep.sh --in-host

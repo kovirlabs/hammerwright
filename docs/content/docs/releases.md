@@ -29,7 +29,8 @@ small server, so there is nothing to set; mimalloc's `MIMALLOC_*`
 environment variables still work, and `engine doctor` names the allocator
 in use. A build from source for glibc uses glibc's. The ARM64 binaries are
 built for kernels with 4 KiB and 16 KiB pages (Raspberry Pi 5), but have not
-been run on 16 KiB ones yet.
+been run on 16 KiB ones yet; that run is one of the steps done by hand on the
+[proving ground](/docs/proving-ground/#by-hand-on-the-test-host).
 
 ## Verifying a download
 

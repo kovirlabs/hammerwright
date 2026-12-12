@@ -560,6 +560,10 @@ runbook, from the archive to the first administrator's setup link, with the
 token's privileges. `scripts/check-ingotyard-tofu.sh` checks it with a
 mocked provider.
 
+What is checked before the proving ground and what a maintainer does there
+by hand (LXD, names and certificates, the payment sandbox, a phone, a
+Raspberry Pi 5) is in [Proving ground](/docs/proving-ground/).
+
 ## Start on demand
 
 An idle site can cost nothing but its socket. `deploy/systemd/` has the
