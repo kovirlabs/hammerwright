@@ -6,7 +6,11 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
-## [Unreleased]
+## [Unreleased] - v0.1.0 prep (roadmap item 13)
+
+The work that prepares the v0.1.0 proving ground. All of it is checked in
+one run by `scripts/check-acceptance-v010-prep.sh` (host job
+`acceptance-v010-prep`); docs: "Proving ground".
 
 ### Added
 - **Uploads from a phone** (D005): the media page sends files in parts,
@@ -47,7 +51,9 @@ change are in [DECISIONS.md](DECISIONS.md).
   with the slice's limits, `[reserve] site_memory_percent` in `host.toml`
   changes the share for all sites, and `engine doctor` shows it. Existing
   hosts: install the new units, run `engine host slice --write` and
-  `systemctl daemon-reload`, then restart the sites.
+  `systemctl daemon-reload`, then restart the sites. Interim, for the owner to
+  confirm. Not covered yet: several runaway sites together can still fill
+  the slice, and the kernel then chooses among all sites (v0.1.1).
 - **The storage floor** (D033): disk space that site writes never use, a
   twentieth of the disk (512 MiB to 5 GiB) or `[reserve] storage` in
   `host.toml`. Past it, publishing, uploads, form posts, inbound mail and
@@ -117,6 +123,17 @@ change are in [DECISIONS.md](DECISIONS.md).
   release archive to the first administrator's setup link, with the API
   token's privileges. Checked with a mocked provider; not yet applied to a
   real Proxmox server.
+
+- **The v0.1.0 prep acceptance** (docs: "Proving ground"):
+  `scripts/check-acceptance-v010-prep.sh` builds the static musl binaries
+  for x86-64 and ARM64 twice and compares them byte for byte, checks that
+  mimalloc is linked and the memory limit on the musl binary, and runs the
+  slice, refusal, layer, phone, upload, host-shell code, DKIM, language,
+  card and Ingotyard checks and the load generator's smoke run against a
+  local engine. A test that runs nothing or skips fails it. The steps a
+  maintainer takes by hand on the test host (LXD, names and certificates,
+  payment sandbox, one Android phone, a Raspberry Pi 5 with 16 KiB pages)
+  are listed in the same page.
 
 ### Changed
 - An editor's upload is answered with `503` (was `415`) when the malware

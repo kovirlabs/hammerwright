@@ -93,6 +93,13 @@ elsewhere() { # step job why
   echo "-- $1: $3; runs in host.yml job \`$2\`"
   covered="$covered $1->$2"
 }
+show_failure() {
+  if grep -Eq "panicked|^error|FAILED" "$LOG"; then
+    grep -E "panicked|^error|FAILED" "$LOG" | head -20 >&2
+  else
+    tail -n 5 "$LOG" >&2
+  fi
+}
 counted() { # name: the log must show at least one test passed and no skip
   if ! grep -Eq "test result: ok\. [1-9][0-9]* passed" "$LOG"; then
     fail "$1" "ran no test"
@@ -109,7 +116,7 @@ test_bin() {
   if cargo test -q -p "$1" --all-features --test "$2" -- --nocapture >"$LOG" 2>&1; then
     counted "$1/$2"
   else
-    grep -E "panicked|^error|FAILED" "$LOG" | head -20 >&2
+    show_failure
     fail "$1/$2" "failed"
   fi
 }
@@ -119,7 +126,7 @@ test_lib() {
   if cargo test -q -p "$1" --all-features --lib -- --nocapture "$2" >"$LOG" 2>&1; then
     counted "$1:$2"
   else
-    grep -E "panicked|^error|FAILED" "$LOG" | head -20 >&2
+    show_failure
     fail "$1:$2" "failed"
   fi
 }

@@ -6772,44 +6772,6 @@ Spec "Inbound email" and "Mail deliverability".
   listener behind a switch, the admin page for the suppression list,
   ClamAV on inbound attachments.
 
-### Mail: DKIM signing (v0.1.0 prep, 2026-12-10)
-D028 and D029; replaces "DKIM signing is not in chunk 1" above.
-- **Signer** (`engine_mail::dkim`): `rsa-sha256`, PKCS#1 v1.5 on `ring`
-  (constant time, already in the tree). Not lettre's `dkim` feature: it
-  needs the `rsa` crate (RUSTSEC-2023-0071). No advisory is ignored.
-- **What is signed:** the finished bytes. `Mailer::wire` formats the
-  message once, signs it and hands exactly those bytes to the relay
-  (`send_raw`) or to `engine dev`'s capture; nothing formats it again.
-- **Canonicalisation:** relaxed/relaxed only (RFC 6376, 3.4.2 and 3.4.4),
-  because relays refold headers and trim line ends. Simple is not written:
-  nothing needs it. Checked against the RFC 6376 examples, the RFC 8463
-  signed message, and a second implementation in `engine_mail::testing`
-  that verifies what Mailpit received.
-- **Signed fields:** From, To, Cc, Subject, Date, Message-ID, Reply-To,
-  MIME-Version, Content-Type, Content-Transfer-Encoding, List-Unsubscribe
-  and List-Unsubscribe-Post: what a reader sees or a mail program acts on,
-  every instance present. From is listed once more than it occurs, so an
-  added second From breaks the signature. Trace fields are left out
-  (relays add them). No `l=` (it would let text be appended) and no `x=`.
-- **Key:** imported, never made here (D029). One credential per selector,
-  `mail.dkim.<selector>`, in the site's encrypted credentials
-  (`engine_credentials`, sealed with the site key), like every other
-  secret the owner gives a site; a separate file or systemd credential
-  would have been a second scheme. Per selector, so the next key waits
-  beside the one in use. RSA 2048 to 4096 bits, PKCS#8 or PKCS#1; a test
-  signature at load finds damaged keys. `Debug` and errors never show key
-  material. Overwriting a selector's key with another needs `--replace`.
-- **Selector but no key:** a warning at start-up and in `engine doctor`,
-  and the mail goes out unsigned. Refusing to start was rejected: the
-  selector already had a meaning without a key (the relay signs, the
-  doctor checks its record), and a mail setting must not take a site down
-  or stop its password resets.
-- **Key present but unusable:** the site runs, `mail.send` jobs fail with
-  the reason and are retried, so nothing the owner meant to sign goes out
-  unsigned. A mailer with a selector that was never told its key
-  (`Mailer::set_signing`) also sends nothing: forgotten wiring can't pass
-  unnoticed.
-
 ### Notifications, new-device alerts, operator alerts (h2, chunk 2 of 2) (v0.9, 2026-12-08)
 
 - **Context:** job 190 (h2). One notification layer over h1's mail; D008
@@ -7159,6 +7121,60 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   developer account would keep admin rights); a separate "developer forms"
   page (one forms screen, two guards).
 - **Not here:** the Site maintenance page (v0.1.1).
+
+## v0.1.0 prep (roadmap item 13, 2026-12-06 to 2026-12-12)
+
+The work that prepares the v0.1.0 proving ground, on the `v0.1-prep`
+branch. Its entries, in order: federation-ready records (D004, D036, D040);
+the phone-first control room (D005); small query futures; the sites'
+slice, host reserve and storage floor (D033, D011); one site's memory
+ceiling (D042, **interim**: decided by the supervisor for the owner, who
+may confirm, change or revert it; its known gap is that several runaway
+sites together can still fill the slice and the kernel then chooses among
+all of them, which v0.1.1's supervisor covers); the phone release gates
+(D005, D034); uniform refusals; the per-layer speed budget; the host-shell
+code (D019); resumable uploads and the phone's side of them; DKIM signing
+(D028, D029); the static musl release binaries and their allocator (D041);
+shaped social cards and the sw/hi/bn catalogues (D034); Ingotyard and its
+Proxmox VE test host; and the acceptance that checks them together.
+
+### Mail: DKIM signing (v0.1.0 prep, 2026-12-10)
+D028 and D029; replaces "DKIM signing is not in chunk 1" above.
+- **Signer** (`engine_mail::dkim`): `rsa-sha256`, PKCS#1 v1.5 on `ring`
+  (constant time, already in the tree). Not lettre's `dkim` feature: it
+  needs the `rsa` crate (RUSTSEC-2023-0071). No advisory is ignored.
+- **What is signed:** the finished bytes. `Mailer::wire` formats the
+  message once, signs it and hands exactly those bytes to the relay
+  (`send_raw`) or to `engine dev`'s capture; nothing formats it again.
+- **Canonicalisation:** relaxed/relaxed only (RFC 6376, 3.4.2 and 3.4.4),
+  because relays refold headers and trim line ends. Simple is not written:
+  nothing needs it. Checked against the RFC 6376 examples, the RFC 8463
+  signed message, and a second implementation in `engine_mail::testing`
+  that verifies what Mailpit received.
+- **Signed fields:** From, To, Cc, Subject, Date, Message-ID, Reply-To,
+  MIME-Version, Content-Type, Content-Transfer-Encoding, List-Unsubscribe
+  and List-Unsubscribe-Post: what a reader sees or a mail program acts on,
+  every instance present. From is listed once more than it occurs, so an
+  added second From breaks the signature. Trace fields are left out
+  (relays add them). No `l=` (it would let text be appended) and no `x=`.
+- **Key:** imported, never made here (D029). One credential per selector,
+  `mail.dkim.<selector>`, in the site's encrypted credentials
+  (`engine_credentials`, sealed with the site key), like every other
+  secret the owner gives a site; a separate file or systemd credential
+  would have been a second scheme. Per selector, so the next key waits
+  beside the one in use. RSA 2048 to 4096 bits, PKCS#8 or PKCS#1; a test
+  signature at load finds damaged keys. `Debug` and errors never show key
+  material. Overwriting a selector's key with another needs `--replace`.
+- **Selector but no key:** a warning at start-up and in `engine doctor`,
+  and the mail goes out unsigned. Refusing to start was rejected: the
+  selector already had a meaning without a key (the relay signs, the
+  doctor checks its record), and a mail setting must not take a site down
+  or stop its password resets.
+- **Key present but unusable:** the site runs, `mail.send` jobs fail with
+  the reason and are retried, so nothing the owner meant to sign goes out
+  unsigned. A mailer with a selector that was never told its key
+  (`Mailer::set_signing`) also sends nothing: forgotten wiring can't pass
+  unnoticed.
 
 ### Federation-ready records, part 1: cell, record ids, clock (v0.1, 2026-12-06)
 
@@ -7735,3 +7751,34 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   `tofu output -raw` writes it); the release and sites as OpenTofu
   variables (changing a site would need an apply); a login password
   (keys only, passwordless sudo for the role's `become`).
+
+### v0.1.0 prep acceptance (roadmap item 13, 2026-12-12)
+- **Decision:** `scripts/check-acceptance-v010-prep.sh` checks every item
+  13 deliverable in one run, in the manner of the v0.0.9a acceptance: each
+  test binary or unit-test filter must run at least one test and print no
+  skip (D015). Locally it runs everything; a step this machine can't run
+  (the starvation check needs root on a throwaway machine) is printed with
+  the host.yml job that runs it.
+- **Release binaries:** `release.sh --dry-run` (cms preset, x86-64 and
+  ARM64) twice, from the work tree into `target/` and from a second
+  checkout at another path into an empty target folder: release.sh's
+  readelf checks prove them static, both binaries per target and all
+  archives must be byte-identical, mimalloc must be linked (its own
+  `mimalloc: ` messages are in the binary), and `check-memory.sh PATH`
+  holds the x86-64 binary to D024's 6,144 KiB. ci.yml's `reproducible`
+  compares only x86-64 static; this covers ARM64 and the preset the memory
+  limit is measured on. It needs a clean work tree, since the second
+  checkout is of HEAD.
+- **host.yml `acceptance-v010-prep`** runs it with `--in-host` and
+  `needs:` `slice`, `queries` (refusal timing), `layers`, `browser-checks`
+  (phone gates, upload e2e) and `ingotyard`, so those heavy checks run once
+  per commit and this job is green only when they are. The load
+  generator's smoke run (`bench/proving-ground/smoke.sh`, all four shapes,
+  about five minutes) had no job before; it runs here.
+- **Not checks:** `lxd init`, the hosts file and local CA, the payment
+  sandbox, one cheap Android phone and the Raspberry Pi 5 16 KiB-page run
+  change a real machine, use a real account or need hardware CI lacks;
+  they are listed for the maintainer in docs "Proving ground".
+- **Rejected:** reading ci.yml's results from the GitHub API: ci.yml does
+  not run on a pushed branch, and waiting on another workflow adds a token
+  permission for nothing the script can't build itself.
