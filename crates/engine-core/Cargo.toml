@@ -71,10 +71,8 @@ sha2.workspace = true
 hmac = "0.12"
 # Pre-compressed copies of published text files (`precompress`): written
 # with Google's Brotli and libdeflate (C, faster than the Rust ports on small
-# files, DECISIONS.md); read back (bucket targets) with the Rust decoders.
-brotli = "8"
+# files, DECISIONS.md). The Rust decoders only read them back in tests.
 brotlic = "0.8.4"
-flate2 = "1.1"
 libdeflater = "1.26"
 subtle = { version = "2", optional = true }
 # Social cards (`cards`): font outlines (skrifa) and shaping (harfrust) on
@@ -108,4 +106,6 @@ toml.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+brotli = "8"
+flate2 = "1.1"
 tempfile.workspace = true
