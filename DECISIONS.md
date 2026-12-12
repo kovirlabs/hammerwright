@@ -7629,3 +7629,55 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
 - **Rejected:** Devanagari digits by default for Hindi (not CLDR's
   default; most Hindi web text uses 0-9); one rule for Hindi shared with
   French (`i = 0,1` makes 1.5 `one`, which CLDR's Hindi rule does not).
+### Ingotyard: an Ansible role and cloud-init for Ubuntu LTS (roadmap item 13) (v0.1, 2026-12-11)
+- **What:** `deploy/ingotyard/` (MIT OR Apache-2.0, the Ingotyard
+  component's licence): the `hammerwright` role, an example playbook and
+  inventory, and `cloud-init/user-data.yml`, which installs a pinned
+  ansible-core (2.21.2) and runs the role on the server itself. A fresh
+  Ubuntu 26.04 LTS server (x86-64, ARM64) gets PostgreSQL, Caddy, the engine
+  and many sites, in the order of "Many sites on one host".
+  `scripts/check-ingotyard.sh` (host.yml `ingotyard`) runs it in a systemd
+  Ubuntu container with two sites.
+- **Where it lives (reversible default):** in this repository, beside the
+  units and Caddy files it copies, until it moves to the Ingotyard
+  repository. The role copies `deploy/systemd/` and the Caddy files from the
+  repository (`hammerwright_deploy_dir`) and keeps no second copies, so a
+  move must take them along or point at a Hammerwright checkout.
+- **Distribution values in one file:** `vars/<distribution>-<version>.yml`
+  (packages, service names, Caddy's repository); Debian and Rocky Linux
+  each add one in v0.1.4. An unlisted system is refused.
+- **Release archive:** a path or `https://` URL with a required SHA-256;
+  a missing, malformed or wrong checksum stops the run before anything is
+  unpacked, and a refused download is deleted. An archive named for the
+  other processor is refused. A new engine re-runs every site's migrations
+  (a marker in `/var/lib/hammerwright/migrated/<site>` holds the engine's
+  checksum they last ran with) and restarts running engines.
+- **Caddy 2.11.8 from Caddy's signed apt repository, held:** Ubuntu 26.04
+  ships 2.6.2, older than the shipped Caddy files are checked with. The
+  repository key is checked against a pinned fingerprint.
+- **Many sites behind one Caddy:** `hammerwright-site.caddy`'s routing is
+  now also `hammerwright_site_at <folder> <output> <engine>`;
+  `hammerwright_site` imports it with the environment's values (its
+  adapted JSON is byte-identical before and after, so the front-door,
+  caching and realtime checks are unaffected). `deploy/Caddyfile.sites` is
+  the multi-site Caddyfile: `admin off` (a site's process can't reconfigure
+  Caddy through a local admin port), so changes restart Caddy after
+  `caddy validate`. Caddy joins each site's group to read its published
+  files; no site user joins another's.
+- **Secrets on the host, once:** `files/site-secrets.sh` makes the two
+  database passwords and the site key from `/dev/urandom`, writes them only
+  to the 0600 env files, hands them to psql on standard input (never argv)
+  and runs under `no_log`. Existing files are never replaced; a database
+  without its env files is refused (a new site key would orphan the sealed
+  credentials).
+- **First build:** `engine serve` refuses a site without its output
+  folder, so a site with none gets one `engine build` as its user with its
+  env file (`systemd-run`, sandboxed like the units).
+- **No account (D008):** the README shows the `engine user create` command
+  that prints the single-use setup link; the check runs it.
+- **Rejected:** Ubuntu's Caddy 2.6 (too old); a Caddy per site (one front
+  door on 443); Caddy's admin API on localhost (any site could change it);
+  secrets made on the controller with Ansible's `password` lookup (they
+  would leave the host and sit on the operator's machine); Ansible
+  collections (`community.postgresql`): ansible-core alone keeps the pin to
+  one package.

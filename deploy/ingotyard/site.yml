@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The example playbook: every host in the `hammerwright` group becomes a
+# Hammerwright host with the sites its inventory lists.
+#   ansible-playbook -i inventory.yml site.yml
+- name: Hammerwright host
+  hosts: hammerwright
+  become: true
+  roles:
+    - hammerwright

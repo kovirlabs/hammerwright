@@ -1,0 +1,72 @@
+#cloud-config
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# A fresh Ubuntu 26.04 LTS server to a Hammerwright host on its first boot:
+# install a pinned ansible-core, fetch the Ingotyard role at a pinned
+# revision and run it on the server itself. Give this file as the server's
+# user data (most clouds take it at creation; or a NoCloud seed).
+#
+# It holds no secrets and must never be given any: user data is readable by
+# every process on most clouds (the metadata service). Each site's database
+# passwords and site key are made on the server by the role.
+#
+# Fill in /etc/ingotyard/inventory.yml below (the release archive, its
+# SHA-256 and the sites), and INGOTYARD_REF. The role refuses to run until
+# hammerwright_release_sha256 is set. To change the sites later, edit
+# /etc/ingotyard/inventory.yml on the server and run ingotyard-apply again.
+#
+# No account is made and no password is set: after the first boot, make
+# the first administrator's single-use setup link as the README shows.
+
+package_update: true
+packages:
+  - git
+  - python3-venv
+
+write_files:
+  - path: /etc/ingotyard/inventory.yml
+    owner: root:root
+    permissions: "0644"
+    content: |
+      hammerwright:
+        hosts:
+          localhost:
+            ansible_connection: local
+            ansible_python_interpreter: /usr/bin/python3
+        vars:
+          hammerwright_release_archive: https://github.com/kovirlabs/hammerwright/releases/download/v0.1.0/hammerwright-0.1.0-cms-x86_64-unknown-linux-gnu.tar.gz
+          hammerwright_release_sha256: "set-me-from-SHA256SUMS"
+          hammerwright_sites:
+            - name: blog
+              domain: blog.example.org
+              port: 4401
+              preset: cms
+
+  - path: /usr/local/sbin/ingotyard-apply
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Run the Ingotyard role on this server with /etc/ingotyard/inventory.yml.
+      # Safe to run again: a second run changes nothing unless the inventory did.
+      set -eu
+      # Pinned: change both on purpose, after reading the changelog.
+      ANSIBLE_CORE_VERSION=2.21.2
+      INGOTYARD_REPO=https://github.com/kovirlabs/hammerwright
+      INGOTYARD_REF=v0.1.0
+      DIR=/opt/ingotyard
+      SRC=$DIR/hammerwright
+      umask 022
+      if [ ! -x "$DIR/venv/bin/ansible-playbook" ]; then
+        python3 -m venv "$DIR/venv"
+        "$DIR/venv/bin/pip" install --quiet --disable-pip-version-check \
+          "ansible-core==$ANSIBLE_CORE_VERSION"
+      fi
+      if [ ! -d "$SRC/deploy/ingotyard" ]; then
+        git clone --quiet --depth 1 --branch "$INGOTYARD_REF" "$INGOTYARD_REPO" "$SRC"
+      fi
+      cd "$SRC/deploy/ingotyard"
+      exec "$DIR/venv/bin/ansible-playbook" -i /etc/ingotyard/inventory.yml site.yml "$@"
+
+runcmd:
+  - [/usr/local/sbin/ingotyard-apply]

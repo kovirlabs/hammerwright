@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# A fresh server to a Hammerwright host: PostgreSQL, Caddy, the engine from
+# a release archive, the units, then each site as "Many sites on one host"
+# in docs/content/docs/deployment.md lays it out.
+
+- name: Load the distribution's settings
+  ansible.builtin.include_vars: "{{ item }}"
+  with_first_found:
+    - files: ["{{ ansible_facts['distribution'] }}-{{ ansible_facts['distribution_version'] }}.yml"]
+      paths: ["{{ role_path }}/vars"]
+      skip: true
+
+- name: Refuse an unsupported system
+  ansible.builtin.assert:
+    that:
+      - hammerwright_os_family is defined
+      - ansible_facts['architecture'] in hammerwright_targets
+    fail_msg: >-
+      {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+      on {{ ansible_facts['architecture'] }} is not supported (Ubuntu 26.04 on x86-64 or ARM64).
+    quiet: true
+
+- name: Refuse a missing release or checksum, or a bad site list
+  ansible.builtin.assert:
+    that:
+      - hammerwright_release_archive | length > 0
+      - hammerwright_release_sha256 is match('^[0-9a-f]{64}$')
+      - hammerwright_sites | map(attribute='name') | unique | length == hammerwright_sites | length
+      - hammerwright_sites | map(attribute='port') | unique | length == hammerwright_sites | length
+      - hammerwright_sites | map(attribute='domain') | unique | length == hammerwright_sites | length
+    fail_msg: >-
+      Set hammerwright_release_archive and hammerwright_release_sha256 (64
+      lowercase hex digits, from the release's SHA256SUMS); site names, ports
+      and domains must each be unique.
+    quiet: true
+
+- name: Refuse a bad site entry
+  ansible.builtin.assert:
+    that:
+      - site.name is match('^[a-z][a-z0-9_-]{0,18}$')
+      - site.domain is defined and site.domain is match('^[A-Za-z0-9.-]+$')
+      - site.port is defined and site.port | int >= 1024 and site.port | int <= 65535
+    fail_msg: "site {{ site.name | default('?') }}: name (1 to 19 of a-z 0-9 _ -), domain and port (1024 to 65535) are required"
+    quiet: true
+  loop: "{{ hammerwright_sites }}"
+  loop_control:
+    loop_var: site
+    label: "{{ site.name | default('?') }}"
+
+- name: Packages
+  ansible.builtin.import_tasks: packages.yml
+
+- name: The engine
+  ansible.builtin.import_tasks: engine.yml
+
+- name: Units and Caddy files from the repository
+  ansible.builtin.import_tasks: files.yml
+
+- name: Sites
+  ansible.builtin.include_tasks: site.yml
+  loop: "{{ hammerwright_sites }}"
+  loop_control:
+    loop_var: site
+    label: "{{ site.name }}"
+
+# A broken Caddyfile would take every site down at the restart below.
+- name: Check Caddy's configuration
+  ansible.builtin.command:
+    argv: [caddy, validate, --adapter, caddyfile, --config, /etc/caddy/Caddyfile]
+  changed_when: false
+
+- name: Caddy is running
+  ansible.builtin.systemd_service:
+    name: caddy
+    enabled: true
+    state: started

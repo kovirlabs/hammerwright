@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Settings of the hammerwright role. Only the release and the sites must be
+# set; everything distribution-specific is in vars/<distribution>-<version>.yml.
+
+# The engine's release archive (scripts/release.sh:
+# hammerwright-<version>-<preset>-<target>.tar.gz), a path on the machine
+# running Ansible or an https:// URL, and its SHA-256 from SHA256SUMS.
+# Required: the role refuses a missing or wrong checksum.
+hammerwright_release_archive: ""
+hammerwright_release_sha256: ""
+
+# One entry per site ("Many sites on one host" in the deployment guide):
+#   - name: blog              # 1 to 19 of a-z 0-9 _ -, starting with a letter
+#     domain: blog.example.org
+#     port: 4401              # the site's socket on 127.0.0.1, one per site
+#     preset: cms             # optional: `engine new --preset` when the
+#                             # folder has no site.toml yet
+hammerwright_sites: []
+
+# Caddy's own certificate authority instead of ACME (tests and private
+# networks; browsers must be told to trust its root). Off: Caddy gets
+# public certificates, which needs ports 80 and 443 open and DNS in place.
+hammerwright_caddy_local_ca: false
+
+# The repository's deploy/ folder, where the units and Caddy files are
+# copied from (this role lives in deploy/ingotyard/roles/).
+hammerwright_deploy_dir: "{{ role_path }}/../../.."

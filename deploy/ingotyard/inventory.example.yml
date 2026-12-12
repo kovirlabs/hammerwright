@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# An example inventory: copy it to inventory.yml and fill in the release
+# and the sites. Nothing secret goes here; each site's secrets
+# are made on the host.
+hammerwright:
+  hosts:
+    web1.example.org:
+  vars:
+    # From the release page: the archive for the host's processor
+    # (x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu) and its line
+    # in SHA256SUMS, after checking SHA256SUMS's signature
+    # (docs/content/docs/releases.md). A path on this machine works too.
+    hammerwright_release_archive: https://github.com/kovirlabs/hammerwright/releases/download/v0.1.0/hammerwright-0.1.0-cms-x86_64-unknown-linux-gnu.tar.gz
+    hammerwright_release_sha256: "set-me-from-SHA256SUMS"
+    hammerwright_sites:
+      - name: blog
+        domain: blog.example.org
+        port: 4401
+        preset: cms
+      - name: shop
+        domain: shop.example.org
+        port: 4402

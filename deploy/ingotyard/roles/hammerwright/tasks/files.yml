@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The units and Caddy files are copied from the repository's deploy/ folder
+# (hammerwright_deploy_dir), never kept as second copies inside the role.
+- name: The systemd units
+  ansible.builtin.copy:
+    src: "{{ hammerwright_deploy_dir }}/systemd/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - hammerwright-site@.service
+    - hammerwright-site@.socket
+    - hammerwright-migrate@.service
+    - hammerwright-wake@.service
+    - hammerwright-wake@.timer
+  register: hammerwright_units
+
+# Now, not in a handler: the sites below start these units.
+- name: systemd reads the new units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: hammerwright_units is changed
+
+- name: Host folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/hammerwright, mode: "0755" }
+    - { path: /etc/hammerwright/sites, mode: "0700" }
+    - { path: /srv/hammerwright, mode: "0755" }
+    - { path: /etc/caddy/sites.d, mode: "0755" }
+    - { path: /etc/caddy/global.d, mode: "0755" }
+
+- name: The front door's Caddy files
+  ansible.builtin.copy:
+    src: "{{ hammerwright_deploy_dir }}/{{ item.src }}"
+    dest: "/etc/caddy/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { src: Caddyfile.sites, dest: Caddyfile }
+    - { src: front-door.caddy, dest: front-door.caddy }
+    - { src: hammerwright-site.caddy, dest: hammerwright-site.caddy }
+  notify: Restart Caddy
+
+- name: Caddy's local certificate authority
+  ansible.builtin.copy:
+    content: |
+      # Managed by the Ingotyard hammerwright role (hammerwright_caddy_local_ca).
+      local_certs
+      skip_install_trust
+    dest: /etc/caddy/global.d/local-ca.caddy
+    owner: root
+    group: root
+    mode: "0644"
+  when: hammerwright_caddy_local_ca | bool
+  notify: Restart Caddy
+
+- name: No local certificate authority
+  ansible.builtin.file:
+    path: /etc/caddy/global.d/local-ca.caddy
+    state: absent
+  when: not (hammerwright_caddy_local_ca | bool)
+  notify: Restart Caddy

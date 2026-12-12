@@ -92,6 +92,18 @@ change are in [DECISIONS.md](DECISIONS.md).
   output is unchanged.
 - The accessibility check's per-language admin run covers the three new
   languages and fails a page wider than a 360 px phone screen.
+- **Ingotyard: an Ansible role and cloud-init for Ubuntu LTS**
+  (`deploy/ingotyard/`, MIT OR Apache-2.0; `scripts/check-ingotyard.sh`,
+  host.yml job `ingotyard`): a fresh Ubuntu 26.04 server (x86-64 or ARM64)
+  becomes a Hammerwright host with PostgreSQL, Caddy 2.11.8, the engine from
+  a release archive checked against its SHA-256, the shipped units and
+  Caddy files, and many sites laid out as "Many sites on one host". Each
+  site's database logins and site key are made on the server once and
+  never printed or replaced. No account or password is made; the README
+  shows how to print the first administrator's setup link. The cloud-init
+  file installs a pinned ansible-core and runs the role locally.
+- `deploy/Caddyfile.sites`: one Caddy for many sites, a file per site in
+  `sites.d/`.
 
 ### Changed
 - An editor's upload is answered with `503` (was `415`) when the malware
@@ -116,6 +128,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   broken or shortened instead of running off the card, and a character no
   built-in font has shows as one box. Every existing card is drawn again
   once, at its page's next publish.
+- `deploy/hammerwright-site.caddy`: the routing is also a snippet that takes
+  the site's folder, output folder and engine address as arguments,
+  `hammerwright_site_at`; `hammerwright_site` now imports it with the
+  environment's values, and its Caddy configuration is unchanged.
 
 ### Security
 - The memory a social card takes is bounded by the card's size: a title of
