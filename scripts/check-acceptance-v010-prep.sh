@@ -8,8 +8,9 @@
 # Steps, in this order:
 #  1. release: the static musl binaries (cms preset) for x86-64 and ARM64,
 #     built by scripts/release.sh (dry run: throwaway key, nothing
-#     published) whose readelf checks prove them static; built again from a
-#     second checkout at another path into an empty target folder, both
+#     published) whose readelf checks prove them static, into an empty
+#     target folder; built again from a second checkout at another path
+#     into another empty target folder, both
 #     binaries and every archive byte-identical; mimalloc linked in both
 #     (D041); the x86-64 binary within D024's anonymous-memory limit
 #     (scripts/check-memory.sh PATH). Needs Docker (PostgreSQL) and a clean
@@ -155,7 +156,9 @@ release_step() {
   mkdir -p "$WORK"
   git clone -q --no-hardlinks "$ROOT" "$WORK/second"
   git -C "$WORK/second" checkout -q --detach "$(git rev-parse HEAD)"
-  if ! scripts/release.sh --dry-run --skip-editor-check --presets cms \
+  # Both into empty target folders: objects left in target/ by other
+  # builds (the C dependencies, other CFLAGS) are not a release build.
+  if ! CARGO_TARGET_DIR="$WORK/target-a" scripts/release.sh --dry-run --skip-editor-check --presets cms \
       --targets "$T" --out "$WORK/out-a" >"$LOG" 2>&1; then
     tail -n 30 "$LOG" >&2
     fail release "first build failed"
@@ -170,7 +173,7 @@ release_step() {
     return
   fi
   for t in $T; do
-    a=target/$t/release/engine b=$WORK/target-b/$t/release/engine
+    a=$WORK/target-a/$t/release/engine b=$WORK/target-b/$t/release/engine
     if cmp -s "$a" "$b"; then
       echo "   $t: identical ($(sha256sum "$a" | cut -c1-16))"
     else
@@ -182,8 +185,8 @@ release_step() {
   if ! cmp -s "$WORK/out-a/SHA256SUMS" "$WORK/out-b/SHA256SUMS"; then
     fail release "the release archives differ"
   fi
-  script release-memory scripts/check-memory.sh target/x86_64-unknown-linux-musl/release/engine
-  rm -rf "$WORK/second" "$WORK/target-b"
+  script release-memory scripts/check-memory.sh "$WORK/target-a/x86_64-unknown-linux-musl/release/engine"
+  rm -rf "$WORK/second" "$WORK/target-a" "$WORK/target-b"
 }
 release_step
 

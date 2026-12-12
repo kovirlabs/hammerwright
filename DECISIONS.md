@@ -7760,8 +7760,11 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   (the starvation check needs root on a throwaway machine) is printed with
   the host.yml job that runs it.
 - **Release binaries:** `release.sh --dry-run` (cms preset, x86-64 and
-  ARM64) twice, from the work tree into `target/` and from a second
-  checkout at another path into an empty target folder: release.sh's
+  ARM64) twice, from the work tree and from a second checkout at another
+  path, each into an empty target folder (the first run reused `target/`
+  and differed: objects left there by other builds, such as the C
+  dependencies under other CFLAGS, are not what a clean release build
+  makes): release.sh's
   readelf checks prove them static, both binaries per target and all
   archives must be byte-identical, mimalloc must be linked (its own
   `mimalloc: ` messages are in the binary), and `check-memory.sh PATH`
