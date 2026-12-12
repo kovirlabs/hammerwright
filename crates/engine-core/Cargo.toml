@@ -22,7 +22,7 @@ publish = ["content", "targets", "cards"]
 # fonts (DejaVu Sans Bold, Noto Sans Devanagari and Bengali Bold, gzip),
 # text shaped by harfrust, glyphs read by skrifa, written as PNG.
 # Switched on by `publish`.
-cards = ["dep:skrifa", "dep:harfrust", "dep:ab_glyph_rasterizer", "dep:unicode-bidi", "dep:unicode-segmentation", "dep:png"]
+cards = ["dep:flate2", "dep:skrifa", "dep:harfrust", "dep:ab_glyph_rasterizer", "dep:unicode-bidi", "dep:unicode-segmentation", "dep:png"]
 # `request` render mode: pages rendered per request, fragments cached in
 # memory (moka). Brings the HTTP helpers form posts need (`web`) and the App
 # UI components. `auth` and `forms` switch it on.
@@ -73,6 +73,8 @@ hmac = "0.12"
 # with Google's Brotli and libdeflate (C, faster than the Rust ports on small
 # files, DECISIONS.md). The Rust decoders only read them back in tests.
 brotlic = "0.8.4"
+# The social cards' bundled fonts are gzipped (`cards`).
+flate2 = { version = "1.1", optional = true }
 libdeflater = "1.26"
 subtle = { version = "2", optional = true }
 # Social cards (`cards`): font outlines (skrifa) and shaping (harfrust) on
