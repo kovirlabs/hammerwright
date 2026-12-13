@@ -73,7 +73,7 @@ async fn the_request_role_has_rows_only_and_sites_are_apart() {
         return;
     };
     let admin = pool(&admin_url).await.unwrap();
-    let tag = format!("wrought_test_roles_{}", std::process::id());
+    let tag = engine_db::testing::server_name("roles");
     let (a_name, b_name) = (format!("{tag}_a"), format!("{tag}_b"));
     for n in [&a_name, &b_name] {
         drop_site(&admin, n).await;

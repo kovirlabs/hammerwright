@@ -52,6 +52,16 @@ start_postgres() {
     fi
     sleep 0.25
   done
+  # Throwaway data: no durability. Every test's DROP DATABASE forces an
+  # immediate checkpoint; with fsync on, one took 9 s on a busy disk while
+  # two test runs shared the server, and new connections timed out behind
+  # it (DECISIONS.md, "Test databases on a shared server"). A reload, not a
+  # restart: the container keeps running (deploy/compose.postgres.yml sets
+  # the same for a new one).
+  psql_c -d postgres -Atc "ALTER SYSTEM SET fsync = off" \
+    -c "ALTER SYSTEM SET full_page_writes = off" \
+    -c "ALTER SYSTEM SET synchronous_commit = off" \
+    -c "SELECT pg_reload_conf()" >/dev/null
 }
 
 # Start the MinIO container (S3 tests) and wait until it answers.
@@ -70,19 +80,6 @@ minio_env() {
 # Whether the MinIO container answers.
 minio_up() {
   curl -fs -o /dev/null "http://127.0.0.1:${HAMMERWRIGHT_MINIO_PORT:-59000}/minio/health/live" 2>/dev/null
-}
-
-# Drop `wrought_test_<pid>_*` databases whose test process no longer runs.
-drop_stale_test_databases() {
-  dbs=$(psql_c -d postgres -Atc \
-    "SELECT datname FROM pg_database WHERE datname LIKE 'wrought\_test\_%'")
-  for db in $dbs; do
-    pid=$(echo "$db" | cut -d_ -f3)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      continue
-    fi
-    psql_c -d postgres -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)"
-  done
 }
 
 # Start the local OpenID Connect provider (Dex, deploy/compose.oidc.yml)

@@ -73,8 +73,6 @@ WORK=$ROOT/target/acceptance-v010-prep
 echo "== test services (PostgreSQL, Mailpit)"
 start_postgres
 compose_up deploy/compose.mailpit.yml
-drop_stale_test_databases
-
 export ENGINE_TEST_DATABASE_URL="postgres://wrought:wrought@127.0.0.1:${PORT}/wrought"
 export ENGINE_TEST_SMTP_URL="smtp://127.0.0.1:${SMTP_PORT}"
 export ENGINE_TEST_MAILPIT_URL="http://127.0.0.1:${MAILPIT_PORT}"

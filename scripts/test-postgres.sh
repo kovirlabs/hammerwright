@@ -18,9 +18,12 @@
 #     scripts/test-postgres.sh
 #
 # Each database test creates and drops its own `wrought_test_<pid>_*`
-# database, each bucket test its own `wrought-test-*` bucket. Leftovers of
-# runs whose process is gone are dropped first; databases of a run that is
-# still going are left alone, so two runs can overlap. Stop the containers
+# database (and roles), each bucket test its own `wrought-test-*` bucket.
+# Each test binary first drops the leftovers of test processes that are
+# gone; those of a run that is still going are left alone, so two runs
+# can share the server (crates/engine-db/src/testing.rs explains the
+# names and the connection budget; ENGINE_TEST_DB_CONCURRENCY caps the
+# databases per test binary). Stop the containers
 # afterwards with:
 #   docker compose -f deploy/compose.postgres.yml down
 #   docker compose -f deploy/compose.mailpit.yml down
@@ -44,8 +47,6 @@ start_postgres
 compose_up deploy/compose.mailpit.yml
 start_oidc
 start_minio
-
-drop_stale_test_databases
 
 # shellcheck disable=SC2046
 env -u DATABASE_URL \

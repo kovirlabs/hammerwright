@@ -7794,3 +7794,40 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
 - **Rejected:** reading ci.yml's results from the GitHub API: ci.yml does
   not run on a pushed branch, and waiting on another workflow adds a token
   permission for nothing the script can't build itself.
+
+### Test databases on a shared server (Q44, v0.1.1, 2026-12-13)
+- **Problem:** two full `cargo test --workspace` runs at once against
+  `wrought-test-postgres` failed at setup (`engine-media` `partial`:
+  "connecting to test database … pool timed out while waiting for an open
+  connection"; `engine-mail` `smtp`: "the database is unavailable") and
+  passed alone. Names did not collide and connections peaked at 44 of
+  300. The server log showed the cause: every test's `DROP DATABASE`
+  forces an immediate checkpoint, and with fsync on, one took 9 s (4.9 s
+  of fsync) on a busy disk; new connections waited behind it past the
+  pool's 10 s timeout.
+- **Decision:** the test server runs without durability (`fsync`,
+  `full_page_writes`, `synchronous_commit` off): in
+  `deploy/compose.postgres.yml` for a new container, and by `ALTER SYSTEM`
+  plus a reload in `start_postgres` for the running one (never a restart,
+  the container stays up). The data is throwaway. Benchmarks that use the
+  same server (`check-speed`, `check-memory`) now see a server that does
+  not wait on the disk, which is what they measure the engine against
+  anyway.
+- **Names:** every server-wide name a test makes is
+  `wrought_test_<pid>_…` (`engine_db::testing::server_name`); the roles
+  and containment tests used `wrought_test_<word>_<pid>`, which the old
+  shell sweep read as a dead pid and dropped under a live run. The sweep
+  moved into `TestDb::create` (once per test binary, databases then roles,
+  only those whose pid has no `/proc` entry), replacing
+  `drop_stale_test_databases` in `scripts/lib.sh`: one code path, and it
+  also covers a plain `cargo test`.
+- **Ports:** `fixed_port` (OIDC redirect URIs) claims its port with a lock
+  file in the temporary folder, held while the test runs; two runs had
+  both seen 31111 free and both bound it.
+- **Budget:** 6 test databases per binary × about 11 connections = about
+  70 per run; 300 holds three runs plus the check scripts
+  (`engine_db::testing` module doc, docs "Testing").
+- **Rejected:** reusing databases between tests to avoid the checkpoints
+  (breaks "a fresh, empty database" and adds a reset path); retrying the
+  connect in `TestDb::create` (hides the stall from setup, but the
+  engine processes the tests start hit the same stall).
