@@ -109,7 +109,8 @@ outside service from a task of its own.
 
 ## The slice, the reserve and the floor
 
-Four limits keep one site, or all of them, from taking the host down. They
+Four limits keep one site, or all of them, from taking the host down, and a
+supervisor shares the sites' part out between them. They
 belong to the hosting admin (`/etc/hammerwright/host.toml`); no site can
 change them.
 
@@ -119,6 +120,7 @@ change them.
 | One site's memory ceiling | a runaway site getting its neighbours killed | `[reserve] site_memory_percent`, `engine host slice --write` |
 | The reserve | the OS and the control room being left with too little | `[reserve]`, `engine host slice --write` |
 | The storage floor | sites filling the disk | a filesystem or quota of their own, and `[reserve] storage` |
+| The supervisor | a bursting site slowing its neighbours down | `[supervisor]`, `hammerwright-supervisor.service` and its polkit rule ([`engine host supervise`](/docs/cli/#engine-host-supervise)) |
 
 [The sites' slice and the host's reserve](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) is in the
 deployment guide, with [one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).

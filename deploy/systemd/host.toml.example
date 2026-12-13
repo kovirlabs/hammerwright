@@ -35,6 +35,24 @@ passwords = "allow"
 # their own: docs/content/docs/operations.md, "The storage floor".
 # storage = "5G"
 
+# The PSI supervisor (`engine host supervise`, hammerwright-supervisor.service).
+# Every running site gets the same nominal share, computed, never per site:
+# memory.low (protect_percent of the sites' memory, divided evenly; also the
+# MemoryLow= that `engine host slice --write` gives the slice), CPUWeight and
+# IOWeight. When a neighbour's pressure (PSI "some avg10") reaches
+# pressure_high, the site using the most is held back a step (memory.high,
+# or its weight halved); after quiet_seconds under pressure_low it is let go
+# a step. memory.high stays between the nominal share and the site's
+# ceiling. Each key left out takes the default shown.
+[supervisor]
+# protect_percent = 50
+# cpu_weight = 100
+# io_weight = 100
+# pressure_high = 10.0
+# pressure_low = 2.0
+# quiet_seconds = 30
+# interval_seconds = 2
+
 [defaults]
 # Exit the engine after this many seconds without a request or a running
 # job (0: never; the default). Needs socket activation

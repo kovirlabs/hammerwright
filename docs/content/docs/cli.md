@@ -144,6 +144,25 @@ site unit's has the most memory one site may use. `--write` puts them in
 `/etc/systemd/system` (or FOLDER) instead. See
 [the sites' slice](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) and
 [one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).
+The slice and `hammerwright.slice` also get `MemoryLow=`, the memory kept for
+the sites that the supervisor divides among them.
+
+## engine host supervise
+
+```sh
+engine host supervise
+```
+
+Run by `hammerwright-supervisor.service`, not by hand. Every running site gets
+the same nominal share (`memory.low`, `CPUWeight=`, `IOWeight=`). When a
+site's pressure (PSI) is high, the neighbour using the most of that resource
+is held back a step (`memory.high` or its weight); after a quiet period it is
+let go again, never below the nominal share and never above its ceiling. Each
+change is a journal line with its reason, set as runtime properties of
+`hammerwright-site@*.service` through one polkit rule
+(`deploy/polkit/50-hammerwright-supervisor.rules`). Settings: `[supervisor]`
+in the host file (`deploy/systemd/host.toml.example`). The control room's
+site panel shows each site's share and why.
 
 ## engine check
 

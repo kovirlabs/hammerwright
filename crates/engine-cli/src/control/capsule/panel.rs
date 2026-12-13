@@ -25,6 +25,7 @@ use super::web::{PASSKEY_FIELDS, Purpose, S, Session, assert, esc, page, refused
 use crate::control::key;
 use crate::control::levers::Lever;
 use crate::control::view::Panel;
+use engine_core::supervisor;
 
 // ----- icons --------------------------------------------------------------------------
 
@@ -257,6 +258,113 @@ fn meter(id: &str, max: f64, value: Option<f64>) -> String {
         ),
         _ => String::new(),
     }
+}
+
+/// A state older than this means the supervisor is not running.
+const SUPERVISOR_STALE: u64 = 120;
+
+/// The card for the PSI supervisor's state of `site` (D011): nominal or
+/// held back, and why. All text from the catalogue's `control-*` keys
+/// (D045).
+fn share_card(site: &str, state: Option<&supervisor::State>, now: u64) -> String {
+    use engine_core::i18n::{fluent::Arg, t};
+    let mut o = format!(
+        "<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">{}{}</h2>",
+        icon("gauge"),
+        esc(&t("control-supervisor", &[]))
+    );
+    let Some((st, s)) = state
+        .filter(|st| now.saturating_sub(st.at) <= SUPERVISOR_STALE)
+        .and_then(|st| Some((st, st.sites.get(site)?)))
+    else {
+        let _ = write!(
+            o,
+            "<p>{}</p></section>",
+            esc(&t("control-supervisor-off", &[]))
+        );
+        return o;
+    };
+    let num = |n: u64| Arg::Num(n as f64);
+    let res = |r: supervisor::Resource| {
+        t(
+            match r {
+                supervisor::Resource::Memory => "control-supervisor-memory",
+                supervisor::Resource::Cpu => "control-supervisor-cpu",
+                supervisor::Resource::Io => "control-supervisor-io",
+            },
+            &[],
+        )
+    };
+    let state_text = if s.tightened.is_empty() {
+        t("control-supervisor-nominal", &[])
+    } else {
+        let list: Vec<String> = s.tightened.iter().map(|r| res(*r)).collect();
+        t(
+            "control-supervisor-tightened",
+            &[("resources", Arg::Str(list.join(", ")))],
+        )
+    };
+    let high = match s.share.memory_high {
+        Some(h) => t("control-supervisor-mib", &[("mib", num(h >> 20))]),
+        None => t(
+            "control-supervisor-not-held",
+            &[("ceiling", num(st.ceiling >> 20))],
+        ),
+    };
+    let reason = match &s.reason {
+        supervisor::Reason::Nominal { sites } => t(
+            "control-supervisor-reason-nominal",
+            &[("sites", num(*sites as u64))],
+        ),
+        supervisor::Reason::Tightened {
+            resource,
+            pressure,
+            neighbour,
+        } => t(
+            "control-supervisor-reason-tightened",
+            &[
+                ("resource", Arg::Str(res(*resource))),
+                ("pressure", Arg::Num((pressure * 10.0).round() / 10.0)),
+                ("neighbour", Arg::Str(neighbour.clone())),
+            ],
+        ),
+        supervisor::Reason::Loosened {
+            resource,
+            quiet_seconds,
+        } => t(
+            "control-supervisor-reason-loosened",
+            &[
+                ("resource", Arg::Str(res(*resource))),
+                ("seconds", num(*quiet_seconds)),
+            ],
+        ),
+    };
+    let _ = write!(
+        o,
+        "<dl class=\"kv\"><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd>\
+         <dt>{}</dt><dd>{} / {}</dd><dt>{}</dt><dd>{}</dd></dl></section>",
+        esc(&t("control-supervisor-state", &[])),
+        esc(&state_text),
+        esc(&t("control-supervisor-memory-low", &[])),
+        esc(&t(
+            "control-supervisor-mib",
+            &[("mib", num(s.share.memory_low >> 20))]
+        )),
+        esc(&t("control-supervisor-memory-high", &[])),
+        esc(&high),
+        esc(&t("control-supervisor-weights", &[])),
+        s.share.cpu_weight,
+        s.share.io_weight,
+        esc(&t("control-supervisor-reason", &[])),
+        esc(&t(
+            "control-supervisor-why",
+            &[
+                ("reason", Arg::Str(reason)),
+                ("seconds", num(now.saturating_sub(s.since))),
+            ]
+        )),
+    );
+    o
 }
 
 fn render(site: &str, p: &Panel, sess: &Session) -> String {
@@ -531,6 +639,13 @@ fn render(site: &str, p: &Panel, sess: &Session) -> String {
         );
     }
     o.push_str("</ul></details></section>");
+
+    // The supervisor's share of the host (D011): read-only, no lever.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let state = supervisor::read_state(&supervisor::state_path());
+    o.push_str(&share_card(site, state.as_ref(), now));
 
     // Traffic graphs.
     let _ = write!(
@@ -996,4 +1111,78 @@ fn scan_cards(cards: &[super::scan::Card]) -> String {
         o.push_str("</ul>");
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::supervisor::{Reason, Resource, Share, SiteState, State};
+
+    fn state(at: u64) -> State {
+        let site = |high, tightened, reason| SiteState {
+            share: Share {
+                memory_low: 1024 << 20,
+                memory_high: high,
+                cpu_weight: 25,
+                io_weight: 100,
+            },
+            tightened,
+            reason,
+            since: at - 40,
+        };
+        State {
+            at,
+            ceiling: 3072 << 20,
+            cpu_weight: 100,
+            io_weight: 100,
+            sites: [
+                (
+                    "big".to_string(),
+                    site(
+                        Some(1876 << 20),
+                        vec![Resource::Memory, Resource::Cpu],
+                        Reason::Tightened {
+                            resource: Resource::Memory,
+                            pressure: 23.46,
+                            neighbour: "<small>".into(),
+                        },
+                    ),
+                ),
+                (
+                    "small".to_string(),
+                    site(None, vec![], Reason::Nominal { sites: 2 }),
+                ),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn the_share_card_shows_the_supervisors_state_read_only() {
+        let st = state(1_000);
+        let big = share_card("big", Some(&st), 1_010);
+        for want in [
+            "Share of the host",
+            "Held back: memory, CPU",
+            "1,024 MiB",
+            "1,876 MiB",
+            "25 / 100",
+            "memory pressure 23.5% on &lt;small&gt; while this site used the most (50 s ago)",
+        ] {
+            assert!(big.contains(want), "{want} in {big}");
+        }
+        assert!(!big.contains("<form") && !big.contains("<button"));
+        let small = share_card("small", Some(&st), 1_010);
+        assert!(small.contains("Nominal share"), "{small}");
+        assert!(small.contains("not held (ceiling 3,072 MiB)"), "{small}");
+        assert!(
+            small.contains("Nominal share of 2 running sites"),
+            "{small}"
+        );
+        // No supervisor, an old state, or a site it doesn't see.
+        for (st, site) in [(None, "big"), (Some(&st), "other")] {
+            assert!(share_card(site, st, 1_010).contains("No supervisor state"));
+        }
+        assert!(share_card("big", Some(&st), 5_000).contains("No supervisor state"));
+    }
 }

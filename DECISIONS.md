@@ -8205,3 +8205,59 @@ live in the control-room capsule only (D010). Code:
   slow 3G. The room has no translations (its pages say `lang="en"`), so
   right to left is its pages with `dir="rtl"` set: the layout an Arabic room
   would need. Translating the room is not decided.
+
+### The PSI supervisor: elastic shares between sites (D011, D033) (v0.1.1, 2026-12-13)
+
+D011's third point: one host, many sites, each with a nominal share it can
+burst past, held back only when a neighbour suffers. Code:
+`engine_core::supervisor`, `engine host supervise`,
+`deploy/systemd/hammerwright-supervisor.service`,
+`deploy/polkit/50-hammerwright-supervisor.rules`.
+- **Nominal share, computed:** every running `hammerwright-site@` unit gets
+  the same `memory.low` (`[supervisor] protect_percent` of the sites'
+  memory, default 50%, divided evenly, at most the ceiling), `CPUWeight=`
+  and `IOWeight=` (default 100). Recomputed when a site starts or stops;
+  nothing is set per site. `engine host slice --write` gives the slice and
+  `hammerwright.slice` the same total as `MemoryLow=`, because a child's
+  protection counts only within its parents'.
+- **Tightening:** each look (2 s) reads `memory|cpu|io.pressure`
+  (`some avg10`), `memory.current`, `cpu.stat` and `io.stat` of the slice
+  and each site. When a site's pressure reaches `pressure_high` (10%), the
+  other site using the most of that resource, and more than an even part,
+  is held back one step: `memory.high` a quarter of the room between the
+  nominal share and the ceiling below what it uses, or its weight halved.
+  At most one step per resource every 10 s, the time `avg10` needs to show
+  a step. Floors: `memory.high` never under the nominal `memory.low`; a
+  weight never under an eighth of the nominal one. A lone site, or sites
+  using the same, are never held back: there is no neighbour to protect.
+- **Hysteresis:** a resource counts as quiet when every site not held back
+  on it is under `pressure_low` (2%); after `quiet_seconds` (30) quiet, and
+  30 s after its last change, every held-back site is let go one step. A
+  pressure between the two thresholds does neither. `memory.high` going
+  past the ceiling (D042) becomes `infinity`; a weight stops at nominal.
+- **Logged with its reason:** each change is one journal line (unit,
+  properties, reason); the latest state, with the reason and when, is
+  `/run/hammerwright-supervisor/state.json`, which the control room's site
+  panel shows read-only ("Share of the host", `control-supervisor-*` keys,
+  D045). No lever: levers stay in the capsule (D010).
+- **How it runs (reversible default):** its own unit, in `system.slice`
+  beside the capsule, never in the sites' slice. Not root, no sudo: a
+  `DynamicUser=` named `hammerwright-supervisor`, no capabilities,
+  read-only cgroupfs, `AF_UNIX` only. It changes sites only through
+  `systemctl set-property --runtime`, allowed by one polkit rule:
+  `manage-units`, verb `set-property`, unit
+  `hammerwright-site@<name>.service`, that user. Runtime properties live in
+  `/run` and go at reboot, so a host always starts from the nominal shares.
+  Rejected: writing the cgroup files directly (systemd would overwrite them
+  at its next reload, and the unit would need write access to cgroupfs);
+  widening the room's sudoers list or a sudo group (D022, D025). A change
+  systemd refuses is logged and the site is set again from its nominal
+  share at the next look.
+- **Not covered yet:** only `hammerwright-site@` units are steered; a site's
+  `-pg@` and `-migrate@` keep the ceiling alone. The rule's exact match
+  under polkit and `DynamicUser=` needs a host run (polkit resolves the
+  dynamic user through nss-systemd); `scripts/check-slice.sh` does not run
+  the supervisor yet. Several runaway sites together are now held back one
+  by one while their neighbours feel it, but the kernel may still act
+  first in a fast storm (D042's remaining gap narrows, it does not close).
+
