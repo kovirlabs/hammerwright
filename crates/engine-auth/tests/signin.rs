@@ -345,3 +345,49 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
     assert_eq!(left, 0, "the spent sign-in is void");
     t.cleanup().await;
 }
+
+/// A browser that asks again for another address before the first answer
+/// is armed: the first address's code must not arm the newer request (the
+/// follow-up only arms the row still asked for its own address).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
+    let Some(mut t) = TestDb::create("auth_signin_rearm").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_auth::migrations())
+        .await
+        .unwrap();
+    let app = t.request_role().await.unwrap();
+    let mail = Arc::new(MemoryNotifier::default());
+    let cfg = AuthConfig {
+        admin_passkeys: 0,
+        ..Default::default()
+    };
+    let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
+    auth.create_user("hedy@example.org", "Hedy", None, &[])
+        .await
+        .unwrap();
+    let (b, ip) = (browser(), Some("192.0.2.20"));
+    auth.request_email_signin("hedy@example.org", &b, ip)
+        .await
+        .unwrap();
+    // Before the first follow-up has run (it waits a moment).
+    auth.request_email_signin("nobody@example.org", &b, ip)
+        .await
+        .unwrap();
+    // The older follow-up finds its request replaced: it arms nothing and
+    // mails nothing, so no code of Hedy's works in this browser.
+    assert!(take(&auth, &mail).await.is_empty());
+    let armed = query_i64(
+        &t.db,
+        "SELECT count(*) FROM engine_email_signins WHERE user_id IS NOT NULL",
+    )
+    .await
+    .unwrap();
+    assert_eq!(armed, 0, "the browser now asks for another address");
+    let email = query_text(&t.db, "SELECT email FROM engine_email_signins")
+        .await
+        .unwrap();
+    assert_eq!(email, "nobody@example.org");
+    t.cleanup().await;
+}

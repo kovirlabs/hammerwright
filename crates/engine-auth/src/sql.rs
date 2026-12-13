@@ -279,10 +279,12 @@ engine_db::statements! {
         VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (browser_hash) DO UPDATE SET link_hash = $2, code_hash = $3,
             email = $4, user_id = NULL, attempts = 0, expires_at = $5";
-    // The account's real link and code, once it is known to have one.
+    // The account's real link and code, once it is known to have one; only
+    // while the browser still asks for that address (a newer request for
+    // another one replaced the row).
     ARM_EMAIL_SIGNIN = "UPDATE engine_email_signins
         SET link_hash = $2, code_hash = $3, user_id = $4
-        WHERE browser_hash = $1 AND attempts < $5";
+        WHERE browser_hash = $1 AND attempts < $5 AND email = $6";
     PRUNE_EMAIL_SIGNINS = "DELETE FROM engine_email_signins WHERE expires_at < $1";
     TRY_EMAIL_CODE = "UPDATE engine_email_signins SET attempts = attempts + 1
         WHERE browser_hash = $1 AND expires_at > $2 AND attempts < $3

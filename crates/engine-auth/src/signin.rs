@@ -295,9 +295,11 @@ impl Auth {
                 .bind(code_hash(browser, &code))
                 .bind(user.id)
                 .bind(CODE_TRIES)
+                .bind(email)
                 .execute(self.db())
                 .await?;
-            // Voided by wrong codes before it was armed.
+            // Voided by wrong codes before it was armed, or replaced by a
+            // newer request for another address.
             if armed != 1 {
                 return Ok(());
             }

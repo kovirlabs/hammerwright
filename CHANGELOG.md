@@ -181,7 +181,9 @@ one run by `scripts/check-acceptance-v010-prep.sh` (host job
   account mail is prepared after the answer. With `[auth] verify_email` on,
   registering a taken address no longer says so: its owner gets the new
   `already_registered` message. Adds a migration
-  (`auth/0012_uniform_signin`).
+  (`auth/0012_uniform_signin`). An emailed sign-in is armed only while the
+  browser still asks for that address: asking again for another one in the
+  moment before the first is armed voids the first (review of 2026-12-13).
 - Pages with a form token are sent as `private, no-store, no-transform` and
   the shipped Caddyfile does not compress them (BREACH). Existing hosts:
   install the new `deploy/hammerwright-site.caddy`.
