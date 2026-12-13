@@ -514,7 +514,14 @@ time, and let go step by step once the pressure has stayed low for 30
 seconds. Install the unit and its polkit rule
 (`deploy/polkit/50-hammerwright-supervisor.rules` in
 `/etc/polkit-1/rules.d/`); the `[supervisor]` keys in the host file change
-the thresholds.
+the thresholds. It needs `polkitd` and nss-systemd (`libnss-systemd`, and
+`systemd` on the `passwd:` and `group:` lines of `/etc/nsswitch.conf`, as
+Ubuntu LTS ships them): its user is a systemd dynamic user, which the bus
+daemon and polkit must resolve before systemd takes a change from it.
+Without them every change fails and the journal says "not changed"; the
+supervisor then waits, doubling up to a minute, before it tries again. A
+host without polkit runs without the supervisor; the ceiling and the
+slice's limits still hold.
 
 - **What the site does when held back:** the supervisor writes each site's
   level (0 nominal, 1 to 3 held back) to

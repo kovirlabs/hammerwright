@@ -305,6 +305,54 @@ for s in $SITES; do
   done
   [ -d "$SUP_RUN/sites/$s" ] || { journalctl -q --no-pager -n 40 -u "$SUP_UNIT" >&2; fail_setup "the supervisor made no share folder for $s"; }
 done
+# The supervisor changes sites only through the system bus and the polkit
+# rule. Probe that path first, with the unit's own sandbox and dynamic user,
+# so a host where it cannot work fails here with the reason rather than as
+# a supervisor that never acts.
+# The [Service] lines of the shipped unit that shape the process.
+sup_props() {
+  sed -n '/^\[Service\]/,/^\[/p' "deploy/systemd/$SUP_UNIT" |
+    grep -E '^[A-Za-z]+=' |
+    grep -vE '^(Type|ExecStart|Restart|RestartSec|RuntimeDirectory[A-Za-z]*)='
+}
+# Asks systemd for a site unit's name over the bus, as the supervisor would.
+bus_probe() {
+  probe_n=$((${probe_n:-0} + 1))
+  set -- $(printf -- '-p %s ' "$@")
+  systemd-run --wait --pipe --collect --quiet --unit "hammerwright-busprobe-$probe_n" "$@" \
+    "$(command -v systemctl)" show -P Id "hammerwright-site@$QUIET.service" </dev/null 2>&1
+}
+props="$(sup_props)"
+if out="$(bus_probe $props)" && [ "$out" = "hammerwright-site@$QUIET.service" ]; then
+  ok "the supervisor's unit reaches systemd over the system bus"
+else
+  echo "   the probe said: $out" >&2
+  echo "   -- which line of the unit cuts it off (each one left out in turn):" >&2
+  for drop in $props; do
+    keep="$(printf '%s\n' $props | grep -vxF "$drop")"
+    r="$(bus_probe $keep | tail -n 1)"
+    echo "   without $drop: $r" >&2
+  done
+  echo "   DynamicUser=yes alone: $(bus_probe DynamicUser=yes User=hammerwright-supervisor | tail -n 1)" >&2
+  echo "   the sandbox as nobody: $(bus_probe $(printf '%s\n' $props | grep -vE '^(DynamicUser|User)=') User=nobody | tail -n 1)" >&2
+  echo "   -- the host" >&2
+  echo "   $(grep -E '^(passwd|group):' /etc/nsswitch.conf | tr '\n' ' ')" >&2
+  echo "   the supervisor's user: $(getent passwd hammerwright-supervisor || echo 'not resolved')" >&2
+  echo "   bus: dbus-broker $(systemctl is-active dbus-broker 2>&1), dbus $(systemctl is-active dbus 2>&1), $(dbus-daemon --version 2>/dev/null | head -n 1); $(systemctl --version | head -n 1)" >&2
+  journalctl -q --no-pager -n 30 -u dbus -u dbus-broker -u polkit --since "-5min" >&2 || true
+  fail_setup "the supervisor's unit cannot reach systemd over the system bus (see above): it could never change a site"
+fi
+if command -v pkcheck >/dev/null 2>&1; then
+  sup_pid="$(systemctl show -P MainPID "$SUP_UNIT")"
+  pk() {
+    pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$sup_pid" \
+      --detail unit "$1" --detail verb "$2" >/dev/null 2>&1
+  }
+  pk_refused() { ! pk "$@"; }
+  expect "polkit lets the supervisor set a site's properties" pk "hammerwright-site@$QUIET.service" set-property
+  expect "but not start or stop it" pk_refused "hammerwright-site@$QUIET.service" start
+  expect "nor set another unit's" pk_refused "$ROOM_UNIT" set-property
+fi
 sup_started="$(systemctl show -P InvocationID "$SUP_UNIT")"
 for s in $SITES; do
   port=$PORT_NOISY

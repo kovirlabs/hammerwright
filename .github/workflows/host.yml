@@ -403,8 +403,17 @@ jobs:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app,fault-injection
       # The PSI supervisor changes sites through polkit (D011): the runner
-      # image may not have it.
-      - run: command -v pkaction >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q polkitd; }
+      # image may not have it. Its user is a systemd dynamic user, which the
+      # bus daemon and polkit resolve only through nss-systemd (D047), as on
+      # an Ubuntu LTS host; the image may lack that too.
+      - run: |
+          need=""
+          command -v pkaction >/dev/null || need="$need polkitd"
+          ls /usr/lib/*/libnss_systemd.so.2 >/dev/null 2>&1 || need="$need libnss-systemd"
+          [ -z "$need" ] || { sudo apt-get update -q && sudo apt-get install -y -q $need; }
+          grep -qE '^passwd:.*\bsystemd\b' /etc/nsswitch.conf ||
+            sudo sed -i -E '/^(passwd|group):/ s/$/ systemd/' /etc/nsswitch.conf
+          grep -E '^(passwd|group):' /etc/nsswitch.conf
       # The runner's sudo ignores -E, so each variable the script reads is
       # passed through `env` (an empty one means the script's default).
       # Only GitHub's own machines are declared disposable. On a self-hosted

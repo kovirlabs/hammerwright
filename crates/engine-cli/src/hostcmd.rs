@@ -112,6 +112,7 @@ fn supervise() -> Result<()> {
     let mut warned = false;
     // One host alone: the interface a balancer across hosts would use.
     let mut balancer = supervisor::Local;
+    let mut backoff = supervisor::Backoff::new(settings.interval);
     let (shares_dir, sites_root) = (supervisor::shares_dir(), Path::new(supervisor::SITES_ROOT));
     loop {
         if slice.is_dir() && !supervisor::has_psi(&slice) && !warned {
@@ -124,12 +125,25 @@ fn supervise() -> Result<()> {
         let now = start.elapsed();
         let snap = supervisor::read(&slice);
         for c in sup.tick(&snap, now) {
+            if !backoff.ready(now) {
+                // Set again from its nominal share once systemd answers.
+                sup.forget(&c.site);
+                continue;
+            }
             let set = c.assignments();
             println!("supervisor: {} {} ({})", c.unit(), set.join(" "), c.reason);
-            if let Err(e) = set_property(&c.unit(), &set) {
-                eprintln!("supervisor: {} not changed: {e:#}", c.unit());
-                // Set again from its nominal share at the next look.
-                sup.forget(&c.site);
+            match set_property(&c.unit(), &set) {
+                Ok(()) => backoff.succeeded(),
+                Err(e) => {
+                    let wait = backoff.failed(now);
+                    eprintln!(
+                        "supervisor: {} not changed: {e:#}; changes wait {} s",
+                        c.unit(),
+                        wait.as_secs()
+                    );
+                    // Set again from its nominal share at the next try.
+                    sup.forget(&c.site);
+                }
             }
         }
         let wall = std::time::SystemTime::now()

@@ -8330,3 +8330,43 @@ the acceptance check. Code: `engine_core::supervisor` (`SiteShare`,
   same files, published files keep being served at full speed, which is
   intended (they are the cheapest work). Only `hammerwright-site@` units are
   steered.
+
+### The supervisor's bus path: a probe, nss-systemd, and a back-off (D011, D047) (v0.1.1, 2026-12-13)
+
+- **What failed:** on the host runner (run 49119705746) every
+  `systemctl set-property` from `hammerwright-supervisor.service` failed with
+  "Transport endpoint is not connected": the system bus closed the
+  connection before systemd or polkit saw the request (sd-bus reports
+  `ENOTCONN` when the bus drops a client during authentication or `Hello`).
+  The supervisor never acted, and nine slice checks failed.
+- **Likely cause, not yet proven:** the bus daemon checks every
+  connecting uid by name through NSS. If nss-systemd is missing, it can't
+  resolve a `DynamicUser=` uid and rejects the connection. polkit needs the
+  same lookup for `subject.user`. Nothing in the unit's sandbox touches
+  `/run/dbus/system_bus_socket`. `ProtectSystem=strict` does not stop a
+  connection to a socket, and the unit allows `AF_UNIX`. The runner could
+  not be reproduced locally (the factory host takes no units), so the
+  check now proves or disproves this on the next host run.
+- **Changes:** no unit line is relaxed, and the polkit rule is unchanged.
+  The host workflow installs `libnss-systemd` and adds `systemd` to
+  `nsswitch.conf` when the image lacks them, as on an Ubuntu LTS host.
+  The deployment docs list nss-systemd as a requirement next to `polkitd`.
+- **A probe that names the cause:** `scripts/check-slice.sh` asks systemd
+  for a site unit's name over the bus right after the supervisor starts.
+  It does this in a transient unit with the shipped unit's own `[Service]`
+  lines and dynamic user. If the probe fails, the check fails at once and
+  says why. It repeats the probe with each line left out, with
+  `DynamicUser=yes` alone, and with the sandbox as `nobody`. It also prints
+  the NSS lines, whether the dynamic user resolves, which bus daemon runs,
+  and the bus and polkit journals. Three new `pkcheck` checks confirm that
+  polkit lets the supervisor set a site's properties but not start one or
+  touch the capsule's unit. No existing check, limit or bound changed.
+- **Back-off:** a failed change now holds the supervisor's next tries back
+  (`Backoff`): one interval, then doubling up to 60 s, and the first change
+  that goes through ends it. Pressure is still read and the state written
+  meanwhile; sites that missed a change are set again from their nominal
+  share at the next try.
+- **If the probe shows a sandbox line instead:** relax only that one line,
+  with the reason in the unit file. If it shows the bus daemon rejecting
+  dynamic users even with nss-systemd, D047's dynamic user cannot work on
+  that host, and the owner must choose another way.

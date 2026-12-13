@@ -971,5 +971,59 @@ impl Balancer for Local {
     fn report(&mut self, _: &HostSummary) {}
 }
 
+/// When systemd cannot be reached (the bus is down, or refuses the
+/// supervisor's connection), changes wait instead of being tried again at
+/// every look: the wait doubles from one interval up to [`Backoff::MAX`],
+/// and one change that goes through ends it. Pressure is still read and
+/// the state still written meanwhile.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    interval: Duration,
+    wait: Duration,
+    until: Duration,
+}
+
+impl Backoff {
+    /// The longest wait between two tries.
+    pub const MAX: Duration = Duration::from_secs(60);
+
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            wait: Duration::ZERO,
+            until: Duration::ZERO,
+        }
+    }
+
+    /// Whether changes may be tried at `now` (time since the start).
+    pub fn ready(&self, now: Duration) -> bool {
+        now >= self.until
+    }
+
+    /// A change failed at `now`: wait longer before the next try. Returns
+    /// the wait.
+    pub fn failed(&mut self, now: Duration) -> Duration {
+        self.wait = if self.wait.is_zero() {
+            self.interval.max(Duration::from_secs(1))
+        } else {
+            (self.wait * 2).min(Self::MAX)
+        }
+        .min(Self::MAX);
+        self.until = now + self.wait;
+        self.wait
+    }
+
+    /// A change went through: try at every look again.
+    pub fn succeeded(&mut self) {
+        self.wait = Duration::ZERO;
+        self.until = Duration::ZERO;
+    }
+
+    /// Whether it is waiting after a failure.
+    pub fn backing_off(&self) -> bool {
+        !self.wait.is_zero()
+    }
+}
+
 #[cfg(test)]
 mod tests;

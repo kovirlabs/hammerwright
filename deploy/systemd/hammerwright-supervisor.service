@@ -22,6 +22,9 @@ After=hammerwright-sites.slice
 Type=exec
 ExecStart=/usr/local/bin/engine host supervise
 # Its own user, made by systemd while it runs; the polkit rule names it.
+# The bus daemon and polkit resolve it through nss-systemd, so the host
+# needs libnss-systemd and "systemd" in nsswitch.conf (Ubuntu LTS ships
+# both); without them the bus drops its connection and nothing changes.
 DynamicUser=yes
 User=hammerwright-supervisor
 # The state the control room reads (/run/hammerwright-supervisor/state.json).

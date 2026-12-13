@@ -376,3 +376,21 @@ fn a_memory_step_is_a_level() {
     assert_eq!(shares["busy"].tightened, [Resource::Memory]);
     assert!(shares["busy"].level >= 1);
 }
+
+#[test]
+fn a_failed_change_backs_off_doubling_up_to_a_minute_and_a_success_ends_it() {
+    let s = Duration::from_secs;
+    let mut b = Backoff::new(s(5));
+    assert!(b.ready(s(0)) && !b.backing_off());
+    assert_eq!(b.failed(s(10)), s(5));
+    assert!(!b.ready(s(14)) && b.ready(s(15)));
+    assert_eq!(b.failed(s(15)), s(10));
+    assert_eq!(b.failed(s(25)), s(20));
+    assert_eq!(b.failed(s(45)), s(40));
+    assert_eq!(b.failed(s(85)), Backoff::MAX);
+    assert_eq!(b.failed(s(145)), Backoff::MAX);
+    assert!(!b.ready(s(204)) && b.ready(s(205)));
+    b.succeeded();
+    assert!(b.ready(s(205)) && !b.backing_off());
+    assert_eq!(b.failed(s(300)), s(5));
+}
