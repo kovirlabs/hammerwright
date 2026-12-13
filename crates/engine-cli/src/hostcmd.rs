@@ -39,6 +39,14 @@ pub enum HostCmd {
         )]
         write: Option<PathBuf>,
     },
+    /// Share the sites' slice out elastically (D011): every running site
+    /// gets the same nominal memory.low, CPUWeight and IOWeight; when a
+    /// neighbour's pressure (PSI) is high, the site using the most is held
+    /// back a step (memory.high, weights), and let go again after a quiet
+    /// period. Runs as hammerwright-supervisor.service; each change is set
+    /// as runtime properties of hammerwright-site@*.service and logged
+    /// with its reason ([supervisor] in /etc/hammerwright/host.toml).
+    Supervise,
 }
 
 pub fn run(cmd: HostCmd) -> Result<()> {
@@ -59,6 +67,83 @@ pub fn run(cmd: HostCmd) -> Result<()> {
                 "Apply them with `systemctl daemon-reload`, then check them with `engine doctor`."
             );
         }
+        HostCmd::Supervise => supervise()?,
+    }
+    Ok(())
+}
+
+/// `engine host supervise`: look, decide, apply, write the state; forever.
+fn supervise() -> Result<()> {
+    use engine_core::supervisor::{self, Bounds, Supervisor};
+    let plan = host::slice_plan()?;
+    let settings = supervisor::settings()?;
+    let mut sup = Supervisor::new(
+        settings,
+        Bounds {
+            sites_memory: plan.sites.memory,
+            ceiling: plan.site_memory,
+        },
+    );
+    let slice = Path::new(CGROUP_ROOT)
+        .join(host::SITES_PARENT)
+        .join(SITES_SLICE);
+    let state = supervisor::state_path();
+    println!(
+        "supervisor: watching {} every {} s; nominal CPUWeight={} IOWeight={}, {}% of {} MiB          protected, ceiling {} MiB, pressure {}% / {}%, quiet {} s",
+        slice.display(),
+        settings.interval.as_secs(),
+        settings.cpu_weight,
+        settings.io_weight,
+        settings.protect_percent,
+        plan.sites.memory >> 20,
+        plan.site_memory >> 20,
+        settings.pressure_high,
+        settings.pressure_low,
+        settings.quiet.as_secs()
+    );
+    let start = std::time::Instant::now();
+    let mut warned = false;
+    loop {
+        if slice.is_dir() && !supervisor::has_psi(&slice) && !warned {
+            eprintln!(
+                "supervisor: WARNING the kernel reports no pressure (PSI) for {}: boot without                  psi=0; nothing is tightened meanwhile",
+                slice.display()
+            );
+            warned = true;
+        }
+        let now = start.elapsed();
+        for c in sup.tick(&supervisor::read(&slice), now) {
+            let set = c.assignments();
+            println!("supervisor: {} {} ({})", c.unit(), set.join(" "), c.reason);
+            if let Err(e) = set_property(&c.unit(), &set) {
+                eprintln!("supervisor: {} not changed: {e:#}", c.unit());
+                // Set again from its nominal share at the next look.
+                sup.forget(&c.site);
+            }
+        }
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Err(e) = supervisor::write_state(&state, &sup.state(now, wall)) {
+            eprintln!("supervisor: {e:#}");
+        }
+        std::thread::sleep(settings.interval);
+    }
+}
+
+/// Runtime properties (gone at reboot) of one site unit, through systemd
+/// and the polkit rule that allows only this (deploy/polkit).
+fn set_property(unit: &str, set: &[String]) -> Result<()> {
+    let out = std::process::Command::new("systemctl")
+        .args(["set-property", "--runtime", "--no-ask-password", unit])
+        .args(set)
+        .output()
+        .context("running systemctl")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "systemctl set-property: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -295,6 +380,7 @@ mod tests {
             reserve: share(1000, 40, 4096),
             sites: share(7000, 360, 28_672),
             site_memory: 5250 << 20,
+            protected: 3500 << 20,
         }
     }
 
@@ -404,6 +490,7 @@ mod tests {
         }
         let read = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap();
         assert!(read("hammerwright-sites.slice.d/50-reserve.conf").contains("\nMemoryMax=7000M\n"));
+        assert!(read("hammerwright.slice.d/50-reserve.conf").contains("\nMemoryLow=3500M\n"));
         for unit in SITE_UNITS {
             let dir = format!("{unit}.service.d");
             assert!(read(&format!("{dir}/50-ceiling.conf")).contains("\nMemoryMax=5250M\n"));

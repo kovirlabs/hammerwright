@@ -1,0 +1,62 @@
+# The per-host PSI supervisor (DECISIONS.md, "The PSI supervisor", D011).
+# It reads the pressure of the sites' slice and of each site, gives every
+# running site the same nominal share (memory.low, CPUWeight, IOWeight) and
+# holds back the site that bursts while a neighbour is under pressure,
+# letting it go again after a quiet period. Every change is in the journal
+# with its reason; the control room shows the state read-only.
+#
+# It runs outside the sites' slice, in the host's reserve beside the
+# control room. It is not root and has no sudo: the only thing it may
+# change is runtime properties of hammerwright-site@*.service, through the
+# polkit rule in deploy/polkit (nothing else, no other unit, no other verb).
+#
+#   cp hammerwright-supervisor.service /etc/systemd/system/
+#   cp ../polkit/50-hammerwright-supervisor.rules /etc/polkit-1/rules.d/
+#   engine host slice --write && systemctl daemon-reload
+#   systemctl enable --now hammerwright-supervisor
+[Unit]
+Description=Hammerwright sites' supervisor (pressure-driven shares)
+After=hammerwright-sites.slice
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/engine host supervise
+# Its own user, made by systemd while it runs; the polkit rule names it.
+DynamicUser=yes
+User=hammerwright-supervisor
+# The state the control room reads (/run/hammerwright-supervisor/state.json).
+RuntimeDirectory=hammerwright-supervisor
+RuntimeDirectoryMode=0755
+UMask=0022
+Restart=always
+RestartSec=2
+# Outside the sites' slice (D011, D033): it must keep running while the
+# sites are starved.
+Slice=system.slice
+CPUWeight=500
+MemoryLow=16M
+MemoryMax=64M
+TasksMax=16
+OOMScoreAdjust=-900
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+# cgroupfs read-only: it only reads it; systemd writes the properties.
+ProtectControlGroups=yes
+# The system bus only.
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

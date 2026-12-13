@@ -194,3 +194,38 @@ fn the_control_room_is_not_root() {
     // The scan reads /dev/kmsg: the kernel's logs must stay visible.
     assert!(!l.contains(&"ProtectKernelLogs=yes"));
 }
+
+#[test]
+fn the_supervisor_is_not_root_and_may_only_set_site_properties() {
+    let text = unit("hammerwright-supervisor.service");
+    let l = lines(&text);
+    for want in [
+        "ExecStart=/usr/local/bin/engine host supervise",
+        "DynamicUser=yes",
+        "User=hammerwright-supervisor",
+        "Slice=system.slice",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "ProtectControlGroups=yes",
+        "RestrictAddressFamilies=AF_UNIX",
+        "RuntimeDirectory=hammerwright-supervisor",
+    ] {
+        assert!(l.contains(&want), "missing {want}");
+    }
+    assert!(!l.iter().any(|x| x.starts_with("User=root")));
+    assert!(!l.iter().any(|x| x.starts_with("AmbientCapabilities=")));
+    // The one polkit rule: set-property, on a site's engine unit, for it.
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../deploy/polkit/50-hammerwright-supervisor.rules");
+    let rule = std::fs::read_to_string(p).unwrap();
+    assert_eq!(rule.matches("polkit.Result.YES").count(), 1);
+    for want in [
+        "subject.user == \"hammerwright-supervisor\"",
+        "action.lookup(\"verb\") == \"set-property\"",
+        "/^hammerwright-site@[A-Za-z0-9_-]+\\.service$/",
+    ] {
+        assert!(rule.contains(want), "missing {want}");
+    }
+    // And no sudo: the room's sudoers list is not widened for it (D022).
+    assert!(!l.iter().any(|x| x.contains("sudo")));
+}

@@ -29,6 +29,15 @@
 //! tasks = 4096
 //! storage = "10G"                   # disk space site writes can't use
 //! site_memory_percent = 75          # one site's share of the sites' memory
+//!
+//! [supervisor]                      # `engine host supervise` (D011); each
+//! protect_percent = 50              # key wins over its default
+//! cpu_weight = 100
+//! io_weight = 100
+//! pressure_high = 10.0              # PSI "some avg10", percent
+//! pressure_low = 2.0
+//! quiet_seconds = 30
+//! interval_seconds = 2
 //! ```
 //!
 //! `ENGINE_IDLE_EXIT_SECONDS` in the environment wins over the file. A
@@ -77,13 +86,16 @@ pub const DEFAULT_WAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HostFile {
+pub(crate) struct HostFile {
     #[serde(default)]
     defaults: Level,
     #[serde(default)]
     auth: HostAuth,
     #[serde(default)]
     reserve: ReserveConfig,
+    /// The PSI supervisor's settings ([`crate::supervisor`]).
+    #[serde(default)]
+    pub(crate) supervisor: crate::supervisor::SupervisorConfig,
     #[serde(default)]
     sites: std::collections::BTreeMap<String, Level>,
 }
@@ -144,7 +156,7 @@ pub struct DbSleep {
     pub wake_timeout: Duration,
 }
 
-fn host_file() -> Result<Option<(PathBuf, String)>> {
+pub(crate) fn host_file() -> Result<Option<(PathBuf, String)>> {
     let path = std::env::var_os(HOST_CONFIG_ENV)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_PATH));
@@ -254,6 +266,8 @@ fn live_keeps_awake_from(text: &str, site: Option<&str>) -> Result<bool> {
 /// host together never get more than the host minus its reserve
 /// (DECISIONS.md, "The sites' slice and the host reserve", D033).
 pub const SITES_SLICE: &str = "hammerwright-sites.slice";
+/// Its parent: systemd nests slices by dashes.
+pub const SITES_PARENT: &str = "hammerwright.slice";
 
 /// The site units, as template names (`deploy/systemd`): all of them run in
 /// [`SITES_SLICE`], each under the memory ceiling of one site.
@@ -339,6 +353,11 @@ pub struct SlicePlan {
     /// `sites.memory`, so a runaway site is stopped at its own limit, where
     /// the kernel can only kill inside it (D042). A safety net, not a quota.
     pub site_memory: u64,
+    /// The memory the sites keep under the host's memory pressure
+    /// (`MemoryLow=` of the slice and of its parent), which the PSI
+    /// supervisor divides among the running sites as their `memory.low`.
+    /// A child's `memory.low` protects only within its parents' (D011).
+    pub protected: u64,
 }
 
 /// The reserve of a machine of this size, when `[reserve]` says nothing:
@@ -515,6 +534,9 @@ fn slice_plan_from(text: &str, host: Share) -> Result<SlicePlan> {
             sites.memory,
             set.site_memory_percent.unwrap_or(DEFAULT_SITE_PERCENT),
         )?,
+        protected: sites.memory / MIB * crate::supervisor::settings_text(text)?.protect_percent
+            / 100
+            * MIB,
     })
 }
 
@@ -542,11 +564,13 @@ impl SlicePlan {
              [Slice]\n\
              MemoryMax={}M\n\
              MemorySwapMax=0\n\
+             MemoryLow={}M\n\
              CPUQuota={}%\n\
              TasksMax={}\n",
             self.host,
             self.reserve,
             self.sites.memory / MIB,
+            self.protected / MIB,
             self.sites.cpu_percent,
             self.sites.tasks
         )
@@ -579,7 +603,24 @@ impl SlicePlan {
                 self.unit_drop_in(),
             )
         }));
+        files.push((
+            format!("{SITES_PARENT}.d/50-reserve.conf"),
+            self.parent_drop_in(),
+        ));
         files
+    }
+
+    /// The drop-in for [`SITES_PARENT`]: the same protection, since a
+    /// slice's `memory.low` counts only within its parent's.
+    pub fn parent_drop_in(&self) -> String {
+        format!(
+            "# Written by `engine host slice`; a change made here is lost at its next run.\n\
+             # Change [supervisor] protect_percent in the host file\n\
+             # (/etc/hammerwright/host.toml) instead.\n\
+             [Slice]\n\
+             MemoryLow={}M\n",
+            self.protected / MIB
+        )
     }
 }
 
@@ -832,7 +873,24 @@ db_sleep_seconds = 120
                 p.drop_in()
             )
         );
-        let units: Vec<&str> = files[1..].iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(files.len(), 6);
+        assert_eq!(
+            files[5],
+            (
+                "hammerwright.slice.d/50-reserve.conf".to_string(),
+                p.parent_drop_in()
+            )
+        );
+        // Half the sites' memory is kept for them, in the slice and above it.
+        assert!(
+            p.drop_in()
+                .contains(&format!("\nMemoryLow={}M\n", p.sites.memory / MIB / 2))
+        );
+        assert!(
+            p.parent_drop_in()
+                .ends_with(&format!("\nMemoryLow={}M\n", p.protected / MIB))
+        );
+        let units: Vec<&str> = files[1..5].iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             units,
             [
@@ -842,7 +900,7 @@ db_sleep_seconds = 120
                 "hammerwright-pg@.service.d/50-ceiling.conf",
             ]
         );
-        for (_, text) in &files[1..] {
+        for (_, text) in &files[1..5] {
             let set: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
             assert_eq!(set, ["[Service]", "MemoryMax=5286M", "MemorySwapMax=0"]);
         }

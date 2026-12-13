@@ -48,6 +48,7 @@ pub mod securitytxt;
 pub mod seo;
 pub mod serve;
 pub mod storage;
+pub mod supervisor;
 pub mod tags;
 #[cfg(feature = "targets")]
 pub mod target;
