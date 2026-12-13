@@ -376,8 +376,15 @@ async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
         .await
         .unwrap();
     // The older follow-up finds its request replaced: it arms nothing and
-    // mails nothing, so no code of Hedy's works in this browser.
-    assert!(take(&auth, &mail).await.is_empty());
+    // mails nothing. (On a slow machine it may run before the second
+    // request; then that request voids it.) No code of Hedy's works here.
+    for m in take(&auth, &mail).await {
+        let code = m.data["code"].as_str().unwrap().to_string();
+        assert_eq!(
+            auth.email_code_login(&b, &code, ip).await.unwrap(),
+            LoginResult::Invalid
+        );
+    }
     let armed = query_i64(
         &t.db,
         "SELECT count(*) FROM engine_email_signins WHERE user_id IS NOT NULL",
