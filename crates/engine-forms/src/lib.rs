@@ -55,7 +55,8 @@ pub use store::{FormStore, SaveError, Submission, hold_reason};
 
 /// The `forms` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![
+    let mut all = engine_db::records::migrations();
+    all.extend([
         Migration::new(
             "forms/0001_forms",
             include_str!("../migrations/postgres/0001_forms.sql"),
@@ -68,7 +69,12 @@ pub fn migrations() -> Vec<Migration> {
             "forms/0003_moderation",
             include_str!("../migrations/postgres/0003_moderation.sql"),
         ),
-    ]
+        Migration::new(
+            "forms/0004_records",
+            include_str!("../migrations/postgres/0004_records.sql"),
+        ),
+    ]);
+    all
 }
 
 /// The Forms components.

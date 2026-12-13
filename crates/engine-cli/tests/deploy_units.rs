@@ -1,7 +1,8 @@
 //! The systemd units of a many-site host (`deploy/systemd`) keep sites
 //! apart (DECISIONS.md, "Many sites on one host"): a user per site, the
 //! other sites' folders and secrets hidden, other users' processes hidden,
-//! and the owner login of the database only in the migrate unit.
+//! the owner login of the database only in the migrate unit, and every site
+//! unit, but nothing of the host's own, in the slice with the hard limits.
 
 fn unit(name: &str) -> String {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -34,6 +35,7 @@ fn each_site_runs_apart_from_the_others() {
             "ProtectProc=invisible",
             "NoNewPrivileges=yes",
             "ProtectSystem=strict",
+            "TemporaryFileSystem=/tmp:mode=1777,size=64M /var/tmp:mode=1777,size=64M",
             "EnvironmentFile=/etc/hammerwright/sites/%i.env",
         ] {
             assert!(l.contains(&want), "{name} lacks {want}");
@@ -52,4 +54,115 @@ fn only_the_migrate_unit_has_the_owner_login() {
     let serve = unit("hammerwright-site@.service");
     assert!(!serve.contains(".owner.env"));
     assert!(!serve.contains("ENGINE_DATABASE_OWNER_URL"));
+}
+
+/// The control room's files must be writable when the sites' filesystem is
+/// full, so they can't be in the site's folder (D033).
+#[test]
+fn the_control_rooms_state_is_outside_the_sites_folder() {
+    let text = unit("hammerwright-site@.service");
+    let l = lines(&text);
+    let state = l
+        .iter()
+        .find_map(|x| x.strip_prefix("StateDirectory="))
+        .expect("a StateDirectory=");
+    let root = engine_core::host::control_state_root();
+    assert_eq!(
+        std::path::Path::new("/var/lib").join(state),
+        root.join("%i")
+    );
+    assert!(!root.starts_with("/srv"));
+    assert!(l.contains(&"StateDirectoryMode=0700"));
+}
+
+/// Every template service is a site's (one instance per site); a service
+/// without an instance is the host's own (the control room) and must keep
+/// running when the slice is full.
+#[test]
+fn every_site_unit_and_no_host_unit_is_in_the_sites_slice() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/systemd");
+    let mut sites = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        if !name.ends_with(".service") {
+            continue;
+        }
+        let text = unit(&name);
+        let slices: Vec<&str> = lines(&text)
+            .into_iter()
+            .filter(|l| l.starts_with("Slice="))
+            .collect();
+        if name.contains("@.") {
+            assert_eq!(slices, ["Slice=hammerwright-sites.slice"], "{name}");
+            sites.push(name);
+        } else {
+            assert!(
+                slices.iter().all(|s| *s == "Slice=system.slice"),
+                "{name}: {slices:?}"
+            );
+        }
+    }
+    sites.sort();
+    assert_eq!(
+        sites,
+        [
+            "hammerwright-migrate@.service",
+            "hammerwright-pg@.service",
+            "hammerwright-site@.service",
+            "hammerwright-wake@.service",
+        ]
+    );
+}
+
+#[test]
+fn the_slice_is_limited_even_before_its_drop_in() {
+    let text = unit("hammerwright-sites.slice");
+    let l = lines(&text);
+    assert!(l.contains(&"[Slice]"));
+    for key in ["MemoryMax=", "TasksMax="] {
+        assert!(
+            l.iter().any(|x| x.starts_with(key) && x.ends_with('%')),
+            "{key}"
+        );
+    }
+    // Or the memory limit only moves the load to the host's swap.
+    assert!(l.contains(&"MemorySwapMax=0"));
+}
+
+/// Below the slice's limit even before `engine host slice --write`, so a
+/// runaway site is killed inside its own unit (D042).
+#[test]
+fn every_site_unit_has_a_memory_ceiling_below_the_slice() {
+    let percent = |text: &str| -> u64 {
+        lines(text)
+            .iter()
+            .find_map(|l| l.strip_prefix("MemoryMax=")?.strip_suffix('%'))
+            .expect("MemoryMax= in percent")
+            .parse()
+            .unwrap()
+    };
+    let slice = percent(&unit("hammerwright-sites.slice"));
+    for name in engine_core::host::SITE_UNITS {
+        let text = unit(&format!("{name}.service"));
+        // Percent of the machine, as the slice's: three quarters of it.
+        assert_eq!(percent(&text) * 100, slice * 75, "{name}");
+        assert!(lines(&text).contains(&"MemorySwapMax=0"), "{name}");
+    }
+    // Killed as a whole; PostgreSQL recovers from a killed backend itself.
+    for (name, policy) in [
+        ("hammerwright-site@.service", "OOMPolicy=kill"),
+        ("hammerwright-migrate@.service", "OOMPolicy=kill"),
+        ("hammerwright-pg@.service", "OOMPolicy=continue"),
+    ] {
+        assert!(lines(&unit(name)).contains(&policy), "{name}");
+    }
+    // No named shared memory left behind by a site's own user. Not for the
+    // databases: they all run as `postgres`.
+    for name in [
+        "hammerwright-site@.service",
+        "hammerwright-migrate@.service",
+    ] {
+        assert!(lines(&unit(name)).contains(&"RemoveIPC=yes"), "{name}");
+    }
+    assert!(!unit("hammerwright-pg@.service").contains("RemoveIPC"));
 }

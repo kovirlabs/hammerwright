@@ -24,14 +24,86 @@ pub fn get() -> Resources {
 }
 
 fn detect() -> Resources {
-    // `available_parallelism` already honours the affinity mask and a
-    // cgroup quota.
-    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let cpus = match cpu_quota() {
+        Some(q) => cpus_for(allowed_cpus(), q),
+        // The affinity mask, and a cgroup v1 quota.
+        None => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    };
     let machine = meminfo_total().unwrap_or(1 << 30);
     let memory = cgroup_memory_limit()
         .map(|l| l.min(machine))
         .unwrap_or(machine);
     Resources { cpus, memory }
+}
+
+/// A quota's part of a CPU counts as a whole one: the sites' slice of a
+/// 4-CPU host has 3.6 (DECISIONS.md, D033), and three threads could never
+/// use it all. (`available_parallelism` rounds down.)
+fn cpus_for(allowed: usize, quota: f64) -> usize {
+    allowed.min(quota.ceil() as usize).max(1)
+}
+
+/// The lowest cgroup v2 CPU quota on this process's group or a parent, in
+/// CPUs (`None`: none, or cgroup v1).
+fn cpu_quota() -> Option<f64> {
+    let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = cg.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    std::path::Path::new("/sys/fs/cgroup")
+        .join(path)
+        .ancestors()
+        .take_while(|p| p.starts_with("/sys/fs/cgroup"))
+        .filter_map(|p| parse_cpu_max(&std::fs::read_to_string(p.join("cpu.max")).ok()?))
+        .reduce(f64::min)
+}
+
+/// A `cpu.max` file (`360000 100000`) in CPUs; `None` for `max`.
+pub fn parse_cpu_max(s: &str) -> Option<f64> {
+    let (quota, period) = s.trim().split_once(' ')?;
+    let (quota, period): (f64, f64) = (quota.parse().ok()?, period.parse().ok()?);
+    (period > 0.0).then(|| quota / period)
+}
+
+/// The CPUs in this process's affinity mask.
+fn allowed_cpus() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: cpu_set_t is plain bits, and sched_getaffinity writes only
+        // the set it is given, up to the size it is given.
+        let n = unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            match libc::sched_getaffinity(0, std::mem::size_of_val(&set), &mut set) {
+                0 => libc::CPU_COUNT(&set),
+                _ => 0,
+            }
+        };
+        if n > 0 {
+            return n as usize;
+        }
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// The whole machine, whatever this process may use of it: what the host's
+/// reserve is taken from (`crate::host`).
+pub fn machine() -> anyhow::Result<crate::host::Share> {
+    use anyhow::Context;
+    let number = |path: &str| -> anyhow::Result<u64> {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("reading {path}"))?
+            .trim()
+            .parse()
+            .with_context(|| format!("reading {path}"))
+    };
+    let cpus = std::fs::read_to_string("/sys/devices/system/cpu/online")
+        .ok()
+        .and_then(|s| count_cpu_list(s.trim()))
+        .context("counting the CPUs in /sys/devices/system/cpu/online")?;
+    Ok(crate::host::Share {
+        memory: meminfo_total().context("reading MemTotal in /proc/meminfo")?,
+        cpu_percent: cpus as u64 * 100,
+        // Whichever the kernel reaches first.
+        tasks: number("/proc/sys/kernel/pid_max")?.min(number("/proc/sys/kernel/threads-max")?),
+    })
 }
 
 /// Where the figures come from, for `engine doctor`.
@@ -177,6 +249,24 @@ mod tests {
         assert_eq!(super::count_cpu_list("0-3,8,10-11"), Some(7));
         assert_eq!(super::count_cpu_list("0"), Some(1));
         assert_eq!(super::count_cpu_list("x"), None);
+    }
+
+    #[test]
+    fn part_of_a_cpu_in_a_quota_counts_as_one() {
+        use super::{cpus_for, parse_cpu_max};
+        assert_eq!(parse_cpu_max("max 100000\n"), None);
+        assert_eq!(parse_cpu_max("360000 100000\n"), Some(3.6));
+        assert_eq!(cpus_for(4, 3.6), 4);
+        assert_eq!(cpus_for(4, 2.0), 2);
+        assert_eq!(cpus_for(2, 3.6), 2);
+        assert_eq!(cpus_for(4, 0.25), 1);
+    }
+
+    #[test]
+    fn reads_the_whole_machine() {
+        let m = super::machine().unwrap();
+        assert!(m.memory >= super::get().memory);
+        assert!(m.cpu_percent >= 100 && m.tasks > 0);
     }
 
     #[test]

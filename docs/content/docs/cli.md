@@ -124,8 +124,26 @@ Prints what the engine detected (the CPUs it may run on and its memory,
 after any container quota or limit) and every limit sized from them:
 worker and blocking threads, database connections (also the renders at
 once), job workers, image variants at once, the caches in MiB and the
-allocator's arenas. Each line gives the value, the formula, and, when the
+allocator's arenas ("none" in the static release binaries, whose allocator
+has no arenas). Each line gives the value, the formula, and, when the
 site's configuration set it, which key did. See [limits](/docs/site-config/#limits).
+It also compares the limits of the sites' slice, and the memory ceiling of
+each running site unit, with the planned ones, and warns about any site unit
+outside the slice or without a ceiling.
+
+## engine host slice
+
+```sh
+engine host slice [--write [FOLDER]]
+```
+
+For the host's admin: prints the systemd drop-ins that limit the sites. The
+slice's has the most memory, CPU and tasks all sites of this machine may use
+together, which is the machine minus the host's reserve, and no swap. Each
+site unit's has the most memory one site may use. `--write` puts them in
+`/etc/systemd/system` (or FOLDER) instead. See
+[the sites' slice](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) and
+[one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).
 
 ## engine check
 
@@ -203,6 +221,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
 | `engine audit prune` | remove entries older than `[audit] retention_days` |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
+| `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
 | `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
@@ -223,6 +242,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine user setup-link --email e` | print a single-use link (one hour) that adds a passkey and signs in |
 | `engine user reset-link --email e` | print a single-use link (one hour) to set the password |
 | `engine user set --email e [--role r]... [--no-roles] [--active true/false]` | change roles, block or unblock |
+| `engine user role-code --email e [--for e2]` | print a one-time code (10 minutes) that confirms the role change the site's single administrator `e` has waiting, after their passkey; shows the account and roles first; audited, and administrators are alerted (see [admin](/docs/admin/#privileged-role-changes)) |
 | `engine user totp-off --email e` | turn off two-factor sign-in (lost authenticator) |
 | `engine user passwords [on\|off] [--accept-risk]` | show or change password sign-in (off by default, never for administrators; audited) |
 | `engine user breached-import <list> <out> [--min-count n]` | make the breached-password file `[auth] breached_passwords` reads |

@@ -82,7 +82,7 @@ pub fn site_key(site: &Path) -> Result<Option<SiteKey>> {
     SiteKey::load(file.as_deref())
 }
 
-fn need_key(site: &Path) -> Result<SiteKey> {
+pub(crate) fn need_key(site: &Path) -> Result<SiteKey> {
     site_key(site)?.with_context(|| {
         format!(
             "credentials are encrypted with the site key: set {KEY_ENV} (32+ random \
@@ -148,20 +148,7 @@ pub fn credentials_cmd(cmd: CredentialsCmd) -> Result<()> {
             let value = value.strip_suffix('\n').unwrap_or(&value).to_string();
             let c = connect(&site.site)?;
             c.ensure_migrated()?;
-            let all =
-                c.rt.block_on(credentials::Credentials::load(&c.db, Some(&key)))?;
-            let mut wanted: BTreeMap<String, String> = all
-                .names()
-                .map(|n| {
-                    (
-                        n.to_string(),
-                        all.get(n).expect("listed").expose().to_string(),
-                    )
-                })
-                .collect();
-            wanted.insert(name, value);
-            let ch =
-                c.rt.block_on(credentials::replace_all(&c.db, &key, &wanted))?;
+            let ch = put(&c, &key, &name, value)?;
             report(&ch);
         }
         CredentialsCmd::Remove { site, name } => {
@@ -189,6 +176,28 @@ pub fn credentials_cmd(cmd: CredentialsCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Add or change one credential; the others stay as they are.
+pub(crate) fn put(
+    c: &crate::db::Conn,
+    key: &SiteKey,
+    name: &str,
+    value: String,
+) -> Result<credentials::Changes> {
+    let all =
+        c.rt.block_on(credentials::Credentials::load(&c.db, Some(key)))?;
+    let mut wanted: BTreeMap<String, String> = all
+        .names()
+        .map(|n| {
+            (
+                n.to_string(),
+                all.get(n).expect("listed").expose().to_string(),
+            )
+        })
+        .collect();
+    wanted.insert(name.to_string(), value);
+    c.rt.block_on(credentials::replace_all(&c.db, key, &wanted))
 }
 
 fn report(ch: &credentials::Changes) {

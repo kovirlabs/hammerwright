@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copy to terraform.tfvars (git-ignored) and fill in. Placeholders only:
+# nothing secret belongs here. The endpoint and API token come from the
+# environment (PROXMOX_VE_ENDPOINT, PROXMOX_VE_API_TOKEN).
+
+node_name = "pve1"
+
+# vm_name = "hammerwright-test"
+# vm_id   = 9100              # set it to scope the token to /vms/9100
+# pool_id = "hammerwright"    # or a pool, to scope the token to /pool/hammerwright
+
+# cores      = 2
+# memory_mib = 4096
+# disk_gib   = 20
+
+# disk_datastore_id  = "local-lvm"
+# image_datastore_id = "local"   # must allow the Import content type
+# seed_datastore_id  = "local"   # must allow the ISO image content type
+
+# bridge  = "vmbr0"
+# vlan_id = 20
+
+# DHCP (the default), or a static address:
+# ipv4_address = "192.0.2.50/24"
+# ipv4_gateway = "192.0.2.1"
+# dns_servers  = ["192.0.2.1"]
+# dns_search   = ["example.internal"]
+
+# login_user = "deploy"
+ssh_public_keys = [
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample you@example.org",
+]

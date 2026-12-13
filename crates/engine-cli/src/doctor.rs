@@ -35,6 +35,8 @@ pub fn run(site: &Path) -> Result<()> {
             &sections
         )
     );
+    print!("{}", crate::hostcmd::doctor_report());
+    print!("{}", crate::hostcmd::storage_report(site));
     if let Some(hooks) = hooks.as_ref().filter(|h| !h.is_empty()) {
         print!("{}", webhooks_report(hooks));
     }
@@ -48,7 +50,7 @@ pub fn run(site: &Path) -> Result<()> {
     // The sending domain's SPF, DKIM and DMARC records.
     #[cfg(feature = "mail")]
     if mail.is_some() {
-        print!("{}", crate::mail::doctor_report(mail.as_ref()));
+        print!("{}", crate::mail::doctor_report(site, mail.as_ref()));
     }
     if let Some(i) = &i18n {
         print!("{}", i18n_report(i));
@@ -525,10 +527,10 @@ fn report(
         };
         out.push_str(&format!("  {:<54} {:>12}   {why}\n", e.name, e.value));
     }
+    let (arenas, why) = engine_core::memory::describe(8 * engine_core::resources::get().cpus);
     out.push_str(&format!(
-        "  {:<54} {:>12}   auto: eight per CPU (glibc's rule, on the CPUs this process may use)\n",
-        "allocator arenas",
-        8 * engine_core::resources::get().cpus
+        "  {:<54} {arenas:>12}   {why}\n",
+        "allocator arenas"
     ));
     out.push_str(
         "\nBackground work (image variants, compressing a bulk publish) runs at nice \

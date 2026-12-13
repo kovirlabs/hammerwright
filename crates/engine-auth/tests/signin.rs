@@ -20,7 +20,8 @@ fn browser() -> String {
     engine_auth::secret::token()
 }
 
-fn take(n: &MemoryNotifier) -> Vec<Message> {
+async fn take(auth: &Auth, n: &MemoryNotifier) -> Vec<Message> {
+    auth.settle().await;
     std::mem::take(&mut *n.sent.lock().unwrap())
 }
 
@@ -74,12 +75,12 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("nobody@example.org", &b0, ip)
         .await
         .unwrap();
-    assert!(take(&mail).is_empty());
+    assert!(take(&auth, &mail).await.is_empty());
     let b1 = browser();
     auth.request_email_signin(" ADA@example.org", &b1, ip)
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].template, "sign_in_code");
     let code = sent[0].data["code"].as_str().unwrap().to_string();
@@ -126,7 +127,7 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("ada@example.org", &b2, Some("192.0.2.2"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     let token = sent[0].data["link"]
         .as_str()
         .unwrap()
@@ -148,7 +149,10 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("ada@example.org", &b3, Some("192.0.2.3"))
         .await
         .unwrap();
-    let code = take(&mail)[0].data["code"].as_str().unwrap().to_string();
+    let code = take(&auth, &mail).await[0].data["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let wrong = if code == "999999" { "888888" } else { "999999" };
     for _ in 0..5 {
         auth.email_code_login(&b3, wrong, Some("192.0.2.3"))
@@ -167,7 +171,7 @@ async fn emailed_codes_throttles_and_holds() {
     auth.request_email_signin("ada@example.org", &b4, Some("198.51.100.4"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1, "only the owner's notice: {sent:?}");
     assert_eq!(sent[0].template, "sign_in_hold");
     assert_eq!(sent[0].data["reason"], reason::ACCOUNT_REQUESTS);
@@ -213,19 +217,22 @@ async fn emailed_codes_throttles_and_holds() {
             .as_deref(),
         Some(reason::ACCOUNT_FAILURES)
     );
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].template, "sign_in_hold");
     assert_eq!(sent[0].data["reason"], reason::ACCOUNT_FAILURES);
     auth.login("ada@example.org", "wrong", Some("203.0.113.100"))
         .await
         .unwrap();
-    assert!(take(&mail).is_empty(), "told once per hold");
+    assert!(take(&auth, &mail).await.is_empty(), "told once per hold");
     let b5 = browser();
     auth.request_email_signin("ada@example.org", &b5, Some("203.0.113.101"))
         .await
         .unwrap();
-    let code = take(&mail)[0].data["code"].as_str().unwrap().to_string();
+    let code = take(&auth, &mail).await[0].data["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
     ok(auth
         .email_code_login(&b5, &code, Some("203.0.113.101"))
         .await
@@ -254,12 +261,12 @@ async fn emailed_codes_throttles_and_holds() {
             .as_deref(),
         Some(reason::REVIEW)
     );
-    take(&mail);
+    take(&auth, &mail).await;
     let b6 = browser();
     auth.request_email_signin("ada@example.org", &b6, Some("203.0.113.103"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].data["passkey_only"], true);
     assert!(sent[0].data.get("code").is_none());
@@ -315,7 +322,7 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
     auth.request_email_signin("grace@example.org", &b, Some("192.0.2.9"))
         .await
         .unwrap();
-    let sent = take(&mail);
+    let sent = take(&auth, &mail).await;
     assert_eq!(sent.len(), 1, "a code was sent");
     let code = sent[0].data["code"].as_str().unwrap().to_string();
     // Every try already taken by guesses still in flight (their wrong
@@ -336,5 +343,58 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
         .await
         .unwrap();
     assert_eq!(left, 0, "the spent sign-in is void");
+    t.cleanup().await;
+}
+
+/// A browser that asks again for another address before the first answer
+/// is armed: the first address's code must not arm the newer request (the
+/// follow-up only arms the row still asked for its own address).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
+    let Some(mut t) = TestDb::create("auth_signin_rearm").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_auth::migrations())
+        .await
+        .unwrap();
+    let app = t.request_role().await.unwrap();
+    let mail = Arc::new(MemoryNotifier::default());
+    let cfg = AuthConfig {
+        admin_passkeys: 0,
+        ..Default::default()
+    };
+    let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
+    auth.create_user("hedy@example.org", "Hedy", None, &[])
+        .await
+        .unwrap();
+    let (b, ip) = (browser(), Some("192.0.2.20"));
+    auth.request_email_signin("hedy@example.org", &b, ip)
+        .await
+        .unwrap();
+    // Before the first follow-up has run (it waits a moment).
+    auth.request_email_signin("nobody@example.org", &b, ip)
+        .await
+        .unwrap();
+    // The older follow-up finds its request replaced: it arms nothing and
+    // mails nothing. (On a slow machine it may run before the second
+    // request; then that request voids it.) No code of Hedy's works here.
+    for m in take(&auth, &mail).await {
+        let code = m.data["code"].as_str().unwrap().to_string();
+        assert_eq!(
+            auth.email_code_login(&b, &code, ip).await.unwrap(),
+            LoginResult::Invalid
+        );
+    }
+    let armed = query_i64(
+        &t.db,
+        "SELECT count(*) FROM engine_email_signins WHERE user_id IS NOT NULL",
+    )
+    .await
+    .unwrap();
+    assert_eq!(armed, 0, "the browser now asks for another address");
+    let email = query_text(&t.db, "SELECT email FROM engine_email_signins")
+        .await
+        .unwrap();
+    assert_eq!(email, "nobody@example.org");
     t.cleanup().await;
 }

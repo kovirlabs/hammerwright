@@ -1,0 +1,291 @@
+# A Hammerwright test host on Proxmox VE, with OpenTofu
+
+An OpenTofu configuration that makes one VM on a Proxmox VE server from the
+Ubuntu 26.04 LTS cloud image, ready for the Ingotyard role
+(`deploy/ingotyard/site.yml`): a login user with your SSH keys
+(passwordless sudo, no password at all), qemu-guest-agent, and the size,
+node, datastores, bridge, VLAN and address you choose. Its outputs are the
+VM's address and an Ansible inventory for the role. It installs nothing of
+Hammerwright itself: you run the role from your machine afterwards.
+
+Licensed MIT OR Apache-2.0, like the rest of `deploy/ingotyard/`.
+
+- Provider: [`bpg/proxmox`](https://search.opentofu.org/provider/bpg/proxmox)
+  0.125.2, pinned in `versions.tf`, checksums in `.terraform.lock.hcl`
+  (Linux and macOS on x86-64 and ARM64, Windows on x86-64).
+- OpenTofu 1.8 or later; checked with 1.13.11.
+- Proxmox VE 9 (8.4 works with the privilege change noted below; older
+  versions lack the Import content type).
+- The image: `release-20261129` of Ubuntu 26.04 LTS for x86-64, pinned by
+  URL and SHA-256 in `variables.tf`. Proxmox downloads it itself and
+  refuses it if the checksum differs.
+
+## How it works
+
+1. Proxmox downloads the pinned image to `image_datastore_id` as Import
+   content (`proxmox_download_file`), or you name one already there
+   (`image_file_id`).
+2. The VM is made, stopped, with that image as its disk, grown to
+   `disk_gib`.
+3. `proxmox_cloudinit_bootstrap` puts the cloud-init seed (user data and
+   network config) on a small ISO in `seed_datastore_id`, starts the VM,
+   waits through the guest agent until cloud-init has finished (packages
+   installed), then ejects and deletes the ISO. The VM is left with no
+   cloud-init drive.
+
+Every step is a Proxmox API call: the provider needs no SSH access to the
+nodes, and the API token is the only credential.
+
+## Why Ansible from your machine (and not cloud-init running the role)
+
+Two flows were possible:
+
+- **(a) OpenTofu makes a plain VM; you run the role from your machine.**
+  This is what is here. It works today, with no published release: the
+  role takes a release archive from a path on your machine, so you build
+  one from this checkout and hand it over. It also gives the clearest
+  failures (Ansible's output on your terminal, not in the VM's
+  `/var/log/cloud-init-output.log`), and running the playbook again after
+  a change is one command.
+- **(b) The VM's cloud-init runs the role itself**
+  (`deploy/ingotyard/cloud-init/user-data.yml`). That file clones this
+  repository at the tag `v0.1.0` and downloads the release archive from
+  GitHub, neither of which exists yet, and it can't take an archive from
+  your machine. Once `v0.1.0` is released, (b) is a small change: give that
+  file as `user_data` (plus the login user) and drop the Ansible step.
+  It is not done yet because it could not be run.
+
+## What you need
+
+- On your machine: OpenTofu, ansible-core 2.21 (`pip install
+  'ansible-core==2.21.2'`), an SSH key, and, to build the release archive,
+  this repository's Rust toolchain (`rustup` reads `rust-toolchain.toml`)
+  and OpenSSH 8.1 or later. Build on Linux x86-64 with glibc 2.43 or older
+  (Ubuntu 26.04 or earlier): the engine must run on the VM's Ubuntu 26.04.
+- On Proxmox, once:
+  - the datastore for the image (`local` by default) allows the **Import**
+    content type (Datacenter > Storage > Edit > Content), and the one for
+    the seed (`local` by default) allows **ISO image**;
+  - an API token with the role below.
+
+### The API token (least privilege)
+
+One role, granted to the token only on the paths it needs. Proxmox VE 9:
+
+```sh
+pveum role add HammerwrightTofu -privs "VM.Allocate,VM.Audit,VM.Config.CDROM,VM.Config.CPU,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,VM.GuestAgent.Audit,VM.GuestAgent.FileRead,Datastore.Audit,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Allocate,Sys.Audit,Sys.Modify,SDN.Use,SDN.Audit"
+
+pveum user add tofu@pve --comment "OpenTofu: Hammerwright test hosts"
+pveum user token add tofu@pve hammerwright --privsep 1   # prints the secret once
+pveum pool add hammerwright
+
+T='tofu@pve!hammerwright'
+pveum acl modify /pool/hammerwright         --tokens "$T" --roles HammerwrightTofu  # the VM (set pool_id = "hammerwright")
+pveum acl modify /storage/local             --tokens "$T" --roles HammerwrightTofu  # image and seed ISO
+pveum acl modify /storage/local-lvm         --tokens "$T" --roles HammerwrightTofu  # the VM's disk
+pveum acl modify /nodes/pve1                --tokens "$T" --roles HammerwrightTofu  # the image download
+pveum acl modify /sdn/zones/localnetwork/vmbr0 --tokens "$T" --roles HammerwrightTofu  # the bridge
+```
+
+A privilege-separated token (`--privsep 1`) has only what is granted to the
+token itself, never more than its user. What each part is for:
+
+| Privileges | On | For |
+|---|---|---|
+| `VM.Allocate`, `VM.Audit`, `VM.Config.*`, `VM.PowerMgmt` | `/pool/hammerwright` (or `/vms/<vm_id>`) | make, change, start, stop and remove the VM |
+| `VM.GuestAgent.Audit`, `VM.GuestAgent.FileRead` | the same | read the VM's addresses, and cloud-init's result file while bootstrapping |
+| `Datastore.AllocateTemplate`, `Datastore.Allocate`, `Datastore.Audit` | the image and seed datastore | download the image, upload the seed ISO, delete both later |
+| `Datastore.AllocateSpace`, `Datastore.Audit` | the disk datastore | the VM's disk |
+| `Sys.Audit`, `Sys.Modify` | `/nodes/<node>` | the image download (Proxmox's `download-url` asks for both) |
+| `SDN.Use`, `SDN.Audit` | `/sdn/zones/localnetwork/<bridge>` | attach the VM to the bridge |
+
+`Sys.Modify` on the node is the broadest of these. To leave it out, upload
+the image once by hand (Datacenter > Storage > `local` > Import > Download
+from URL, with the URL and SHA-256 from `variables.tf`), set
+`image_file_id = "local:import/<file>.qcow2"`, and drop the `/nodes/...`
+grant and `Sys.Modify` from the role.
+
+On Proxmox VE 8.4, replace `VM.GuestAgent.Audit,VM.GuestAgent.FileRead`
+with `VM.Monitor` (the guest agent privileges arrived in 9.0). Without a
+pool, grant the first line on `/vms/<vm_id>` and set `vm_id`. These lists
+are from the Proxmox and provider documentation and have not yet been tried
+against a real server: if Proxmox refuses a call, its error names the
+missing privilege.
+
+## Runbook: from a fresh checkout to a running site
+
+Placeholders: the node `pve1`, the Proxmox address
+`pve.example.internal`, the site name `blog.hammerwright.test`. Replace
+them with yours.
+
+### 1. Build the release archive
+
+From the repository's root:
+
+```sh
+git clone https://github.com/kovirlabs/hammerwright.git && cd hammerwright
+scripts/release.sh --dry-run --presets cms
+```
+
+This builds `engine` with the `cms` preset for this machine's processor
+(x86-64 here; a first release build takes about half an hour) and writes,
+in `dist/`:
+
+```text
+hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-gnu.tar.gz   (the version is Cargo.toml's)
+hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-gnu.tar.gz.sig
+SHA256SUMS, SHA256SUMS.sig, DRY-RUN, allowed_signers.dry-run
+```
+
+`--dry-run` signs with a throwaway key (there is no release key on your
+machine); the files are for this test only and must never be published.
+The checksum is what the role checks:
+
+```sh
+ARCHIVE=$PWD/$(ls dist/hammerwright-*-cms-x86_64-unknown-linux-gnu.tar.gz)
+SHA256=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
+(cd dist && sha256sum -c --ignore-missing SHA256SUMS)
+```
+
+### 2. Make the VM
+
+```sh
+cd deploy/ingotyard/tofu/proxmox
+cp terraform.tfvars.example terraform.tfvars    # node, sizes, network, your public key
+export PROXMOX_VE_ENDPOINT=https://pve.example.internal:8006/
+export PROXMOX_VE_API_TOKEN='tofu@pve!hammerwright=<the secret>'   # better: from your password manager
+tofu init
+tofu plan -out vm.tfplan
+tofu apply vm.tfplan
+```
+
+`apply` takes a few minutes: the image download, then the first boot with
+its package installs. Leave `PROXMOX_VE_INSECURE` unset if Proxmox has a
+certificate your machine trusts; set it to `true` only for a self-signed
+one you can't replace.
+
+```sh
+ADDR=$(tofu output -raw address)
+tofu output -raw ansible_inventory > hosts.yml
+ssh -o StrictHostKeyChecking=accept-new "deploy@$ADDR" true   # record the host key
+```
+
+`deploy` is `login_user`'s default. With DHCP, the address is the one the
+guest agent reports; if there is none yet, run `tofu refresh` and ask
+again.
+
+### 3. Install Hammerwright with the role
+
+The release and the sites go in a second file beside `hosts.yml` (both are
+git-ignored), so the inventory never needs editing:
+
+```sh
+cat > test-host.yml <<EOF
+hammerwright_release_archive: $ARCHIVE
+hammerwright_release_sha256: "$SHA256"
+# A test on a private network: Caddy's own certificate authority, no ACME.
+hammerwright_caddy_local_ca: true
+hammerwright_sites:
+  - name: blog
+    domain: blog.hammerwright.test
+    port: 4401
+    preset: cms
+EOF
+
+cd ../..        # deploy/ingotyard, where ansible.cfg is
+ansible-playbook -i tofu/proxmox/hosts.yml -e @tofu/proxmox/test-host.yml site.yml
+```
+
+Give `hammerwright_release_archive` as an absolute path: Ansible looks a
+relative one up in the role's folder, not in yours. Running the playbook
+again changes nothing; a new archive (and its checksum) upgrades the
+engine.
+
+### 4. Open the site and make the first administrator
+
+On the machine with your browser, point the name at the VM and trust
+Caddy's local certificate authority (passkeys need a secure page, so a
+certificate warning is not enough):
+
+```sh
+echo "$ADDR blog.hammerwright.test" | sudo tee -a /etc/hosts
+ssh "deploy@$ADDR" sudo cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt > caddy-test-root.crt
+# then import caddy-test-root.crt as a trusted authority in your browser or system
+```
+
+The role set the new site's `base_url` to `https://blog.hammerwright.test`
+(its domain), so the setup link names it. Make the first administrator:
+
+```sh
+ssh "deploy@$ADDR"
+sudo systemd-run --wait --pipe --collect --quiet \
+  -p User=hammerwright-blog -p Group=hammerwright-blog \
+  -p EnvironmentFile=/etc/hammerwright/sites/blog.env \
+  -p Environment=ENGINE_SITE_ID=blog -p WorkingDirectory=/srv/hammerwright/blog \
+  /usr/local/bin/engine user create --site /srv/hammerwright/blog --email you@example.org
+```
+
+The last command prints the single-use setup link (valid one hour); open
+it in the browser and register a passkey. Nothing is emailed.
+
+### 5. Remove it
+
+```sh
+cd tofu/proxmox        # from deploy/ingotyard
+tofu destroy
+```
+
+This stops and deletes the VM and its disk and deletes the downloaded
+image (not an image named by `image_file_id`). Remove the `/etc/hosts`
+line and the trusted certificate on your machine, and
+`ssh-keygen -R <address>`.
+
+To start over with a fresh VM but the same settings:
+`tofu apply -replace=proxmox_virtual_environment_vm.host`. Changing the
+user data or network settings of an existing VM also needs this: cloud-init
+reads its seed only on the first boot, so `apply` refuses such a change
+otherwise.
+
+## Credentials and state
+
+- **Credentials** come only from the environment: `PROXMOX_VE_ENDPOINT`
+  and `PROXMOX_VE_API_TOKEN` (the provider's own variables). No file here
+  holds or asks for a secret; `terraform.tfvars` holds only names, sizes,
+  addresses and public keys. Don't put the token in it.
+- **State** stays local (`terraform.tfstate`, git-ignored). It holds no
+  secret and not the token or endpoint, but it does describe your network:
+  the node, datastore and bridge names, the VLAN, the VM's ID, MAC and
+  addresses (gateway and name servers with a static address), the login
+  user and its public keys, and the cloud-init user data (the same
+  things). Keep it out of the repository and of public pastes. The guest
+  keeps a copy of the user data under `/var/lib/cloud`.
+- The seed ISO is on `seed_datastore_id` only during the first boot (or
+  after a failed one); anyone who can read ISOs there can read it then.
+
+## Checked by
+
+`scripts/check-ingotyard-tofu.sh` (ci.yml job `ingotyard-tofu`), without
+any Proxmox: `tofu fmt -check`, `tofu init -backend=false` against the lock
+file, `tofu validate`, and `tests/vm.tftest.hcl` with a mocked provider,
+which asserts the pinned image and checksum, the disk, sizes, network and
+guest agent, the cloud-init user and network data (DHCP and a static
+address on a VLAN), the address and inventory outputs, and the refusals.
+
+Verified so far:
+
+- the configuration, the lock file and the mocked tests (the check above);
+- step 1: `scripts/release.sh --dry-run --presets cms` builds
+  `hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-gnu.tar.gz`, and the
+  `SHA256SUMS` check passes;
+- the user data and both network configs (DHCP, static) this
+  configuration renders are valid against cloud-init 26.2's schema
+  (checked by hand with `cloud-init schema`; the CI check asserts their
+  content instead);
+- step 3's commands parse (`ansible-playbook --syntax-check` with a
+  `hosts.yml` and `test-host.yml` of this shape); the role itself is run
+  end to end by `scripts/check-ingotyard.sh` in an Ubuntu 26.04 container.
+
+Not verified, because it needs a real Proxmox VE server: `tofu apply`
+and `destroy`, the image download and import, the bootstrap through the
+guest agent, the address the agent reports, and the token's privilege
+list. The first run on a real server is the test of those.

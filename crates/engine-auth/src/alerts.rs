@@ -40,6 +40,9 @@ pub mod kind {
     /// An upgraded account chose its one role (R14, D039; `detail`:
     /// `user_id`, `role`, `from`).
     pub const ROLE_CHOSEN: &str = "role_chosen";
+    /// The storage floor was reached: site writes are refused (D033;
+    /// `detail`: `free_mib`, `floor_mib`).
+    pub const STORAGE_FULL: &str = "storage_full";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

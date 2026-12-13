@@ -8,7 +8,7 @@ use std::sync::Arc;
 use engine_auth::notify::MemoryNotifier;
 use engine_auth::roles::RoleChange;
 use engine_auth::webauthn::softkey::SoftKey;
-use engine_auth::{Action, Auth, AuthConfig, AuthError, Proof, Session, Stage, User};
+use engine_auth::{Action, Auth, AuthConfig, AuthError, LoginResult, Proof, Session, Stage, User};
 use engine_db::migrate;
 use engine_db::testing::TestDb;
 use engine_lifecycle::Actor;
@@ -348,6 +348,266 @@ async fn one_role_per_account() {
     .await
     .unwrap();
     assert_eq!(audited, 1);
+    drop(auth);
+    t.cleanup().await;
+}
+
+async fn count(t: &TestDb, sql: &'static str) -> i64 {
+    engine_db::sql::query(sql).scalar(&t.db).await.unwrap()
+}
+
+async fn exec(t: &TestDb, sql: &'static str) {
+    engine_db::sql::query(sql).execute(&t.db).await.unwrap();
+}
+
+/// The session of `u`, re-checked just now with its passkey `k`.
+async fn checked(auth: &Auth, u: &User, k: &mut SoftKey) -> (String, Session) {
+    let (tok, s) = session(auth, u).await;
+    let cred = assert_with(auth, u, k).await;
+    assert!(auth.recheck(&s, Proof::Passkey(&cred), None).await.unwrap());
+    let s = reread(auth, &tok).await;
+    (tok, s)
+}
+
+async fn with_code(
+    auth: &Auth,
+    s: &Session,
+    of: &User,
+    code: &str,
+    ip: Option<&str>,
+) -> Result<RoleChange, AuthError> {
+    auth.confirm_role_change(s, of.id, Proof::HostCode(code), ip, &actor(&s.user))
+        .await
+}
+
+fn refused<T: std::fmt::Debug>(r: Result<T, AuthError>, with: &str) {
+    match r {
+        Err(AuthError::Invalid(e)) if format!("{e:?}").contains(with) => {}
+        other => panic!("expected a refusal with `{with}`: {other:?}"),
+    }
+}
+
+/// D019: a code from the host shell is a single administrator's second
+/// credential, for one waiting change only.
+#[tokio::test(flavor = "multi_thread")]
+async fn host_code_confirms_one_change() {
+    let Some((t, auth)) = setup("auth_host_code").await else {
+        return;
+    };
+    let cli = Actor::cli(Some("operator".into()));
+    let sup = user(&auth, "sup@example.org", &["super_admin"]).await;
+    let mut k = key(&auth, &sup).await;
+    let sup = auth.user(sup.id).await.unwrap().unwrap();
+    let ed = user(&auth, "ed@example.org", &["editor"]).await;
+    let other = user(&auth, "other@example.org", &["editor"]).await;
+    let dev = || vec!["developer".to_string()];
+
+    // Nothing waiting: no code.
+    let r = auth.issue_host_code(&sup, ed.id, &cli).await;
+    assert!(matches!(r, Err(AuthError::NotFound)));
+    let (_, s) = checked(&auth, &sup, &mut k).await;
+    let c = auth.request_role_change(&s, ed.id, &dev()).await.unwrap();
+    assert_eq!(c, RoleChange::SecondCredential);
+    // Only for the account that asked.
+    let r = auth.issue_host_code(&other, ed.id, &cli).await;
+    refused(r.map(|c| c.roles), "someone else");
+
+    // Good path: issued, audited, alerted, stored as a hash only.
+    let h = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap();
+    assert_eq!((h.from, h.roles), (vec!["editor".to_string()], dev()));
+    let stored: Vec<u8> = engine_db::sql::query("SELECT host_code_hash FROM engine_role_requests")
+        .scalar(&t.db)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 32);
+    let code = h.code;
+    // It is no credential of the account: not for a re-check (typed as
+    // either kind), not as a recovery code, and trying doesn't use it up.
+    for p in [Proof::HostCode(&code), Proof::Code(&code)] {
+        assert!(!auth.recheck(&s, p, None).await.unwrap());
+    }
+    let r = auth
+        .confirm_role_change(&s, ed.id, Proof::Code(&code), None, &actor(&sup))
+        .await;
+    refused(r, "not accepted");
+    assert!(!matches!(
+        auth.recovery_login("sup@example.org", &code, None)
+            .await
+            .unwrap(),
+        LoginResult::Ok(_)
+    ));
+    // A wrong code counts against the address.
+    let ip = Some("192.0.2.7");
+    refused(
+        with_code(&auth, &s, &ed, "AAAA-BBBB-CCCC-DDDD", ip).await,
+        "not accepted",
+    );
+    assert_eq!(
+        count(
+            &t,
+            "SELECT count(*) FROM engine_auth_events WHERE key = 'ip:192.0.2.7'"
+        )
+        .await,
+        1
+    );
+    // Over the limit even the right code is refused, and stays unused.
+    for _ in 1..AuthConfig::default().max_failures_per_address {
+        let _ = with_code(&auth, &s, &ed, "AAAA-BBBB-CCCC-DDDD", ip).await;
+    }
+    refused(with_code(&auth, &s, &ed, &code, ip).await, "not accepted");
+    // Typed loosely, from another address.
+    let typed = code.to_lowercase().replace('-', " ");
+    let c = with_code(&auth, &s, &ed, &typed, Some("192.0.2.8"))
+        .await
+        .unwrap();
+    assert_eq!(c, RoleChange::Applied);
+    assert_eq!(roles_of(&auth.user(ed.id).await.unwrap().unwrap()), dev());
+    assert_eq!(
+        count(
+            &t,
+            "SELECT count(*) FROM engine_audit WHERE object_type = 'role_code' \
+             AND actor_kind = 'cli' AND action = 'create'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &t,
+            "SELECT count(*) FROM engine_audit WHERE object_type = 'user_roles' \
+             AND note = 'confirmed with a passkey and a host-shell code'"
+        )
+        .await,
+        1
+    );
+    let alerts = auth.alerts_after(0, 100).await.unwrap();
+    let what: Vec<_> = alerts
+        .iter()
+        .filter(|a| a.kind == "break_glass")
+        .map(|a| a.detail["what"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(what, ["role_code_issued", "role_code_used"]);
+    assert!(!format!("{alerts:?}").contains(&code));
+
+    // Replay: gone with the request, and no use for a new, equal one.
+    let r = with_code(&auth, &s, &ed, &code, None).await;
+    assert!(matches!(r, Err(AuthError::NotFound)), "{r:?}");
+    auth.request_role_change(&s, ed.id, &["editor".into()])
+        .await
+        .unwrap();
+    refused(with_code(&auth, &s, &ed, &code, None).await, "not accepted");
+
+    // Another waiting change doesn't take this one's code.
+    let code = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap().code;
+    auth.request_role_change(&s, other.id, &dev())
+        .await
+        .unwrap();
+    refused(
+        with_code(&auth, &s, &other, &code, None).await,
+        "not accepted",
+    );
+    // Nor does a newer code leave the older one working.
+    let newer = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap().code;
+    refused(with_code(&auth, &s, &ed, &code, None).await, "not accepted");
+    // Changed roles, then the same roles asked for again: worthless.
+    auth.request_role_change(&s, ed.id, &["admin".into()])
+        .await
+        .unwrap();
+    refused(
+        with_code(&auth, &s, &ed, &newer, None).await,
+        "not accepted",
+    );
+    auth.request_role_change(&s, ed.id, &["editor".into()])
+        .await
+        .unwrap();
+    refused(
+        with_code(&auth, &s, &ed, &newer, None).await,
+        "not accepted",
+    );
+
+    // Expired.
+    let code = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap().code;
+    exec(
+        &t,
+        "UPDATE engine_role_requests SET host_code_expires_at = now() - interval '1 second' \
+         WHERE host_code_hash IS NOT NULL",
+    )
+    .await;
+    refused(with_code(&auth, &s, &ed, &code, None).await, "not accepted");
+    assert_eq!(roles_of(&auth.user(ed.id).await.unwrap().unwrap()), dev());
+    drop(auth);
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_code_needs_a_passkey_and_a_single_administrator() {
+    let Some((t, auth)) = setup("auth_host_code_rules").await else {
+        return;
+    };
+    let cli = Actor::cli(Some("operator".into()));
+    let sup = user(&auth, "sup@example.org", &["super_admin"]).await;
+    let mut k = key(&auth, &sup).await;
+    let sup = auth.user(sup.id).await.unwrap().unwrap();
+    let ed = user(&auth, "ed@example.org", &["editor"]).await;
+    let dev = ["developer".to_string()];
+    let (tok, s) = checked(&auth, &sup, &mut k).await;
+    auth.request_role_change(&s, ed.id, &dev).await.unwrap();
+    let code = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap().code;
+
+    // After a recovery code (or a bare sign-in) it is refused, unused.
+    let codes = auth.new_recovery_codes(sup.id).await.unwrap();
+    assert!(
+        auth.recheck(&s, Proof::Code(&codes[0]), None)
+            .await
+            .unwrap()
+    );
+    let by_code = reread(&auth, &tok).await;
+    refused(
+        with_code(&auth, &by_code, &ed, &code, None).await,
+        "passkey",
+    );
+    let (_, bare) = session(&auth, &sup).await;
+    assert!(with_code(&auth, &bare, &ed, &code, None).await.is_err());
+
+    // A second administrator who could approve: neither issued nor taken.
+    let sup2 = user(&auth, "sup2@example.org", &["super_admin"]).await;
+    refused(
+        with_code(&auth, &s, &ed, &code, None).await,
+        "another administrator",
+    );
+    let r = auth.issue_host_code(&sup, ed.id, &cli).await;
+    refused(r.map(|c| c.roles), "another administrator");
+    assert_eq!(
+        roles_of(&auth.user(ed.id).await.unwrap().unwrap()),
+        ["editor"]
+    );
+    engine_db::sql::query("UPDATE engine_users SET active = false WHERE id = $1")
+        .bind(sup2.id)
+        .execute(&t.db)
+        .await
+        .unwrap();
+
+    // Alone again: of parallel posts of the one code, one wins.
+    let code = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap().code;
+    let tries: Vec<_> = (0..6)
+        .map(|_| {
+            let (auth, s, ed, code) = (auth.clone(), s.clone(), ed.clone(), code.clone());
+            tokio::spawn(async move { with_code(&auth, &s, &ed, &code, None).await })
+        })
+        .collect();
+    let mut won = 0;
+    for h in tries {
+        won += usize::from(h.await.unwrap().is_ok());
+    }
+    assert_eq!(won, 1);
+    assert_eq!(
+        count(
+            &t,
+            "SELECT count(*) FROM engine_audit WHERE object_type = 'user_roles'"
+        )
+        .await,
+        1
+    );
     drop(auth);
     t.cleanup().await;
 }

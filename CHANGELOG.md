@@ -6,11 +6,187 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
-## [Unreleased]
+## [Unreleased] - v0.1.0 prep (roadmap item 13)
+
+The work that prepares the v0.1.0 proving ground. All of it is checked in
+one run by `scripts/check-acceptance-v010-prep.sh` (host job
+`acceptance-v010-prep`); docs: "Proving ground".
+
+### Added
+- **Uploads from a phone** (D005): the media page sends files in parts,
+  continues after a lost connection or a reload, and has a progress bar with
+  Pause, Continue and Cancel. Large JPEG, PNG and WebP photos are made smaller
+  on the device first, to the `[media]` limits (`widths`, `max_megapixels`,
+  `jpeg_quality`), unless "Send the original" is ticked. Signing out clears
+  the one cookie this needs. The form still works without JavaScript.
+- **Uploads that continue** (D005, server side): the admin's media library
+  takes a file in parts at `/admin/api/media/uploads/` and goes on after a
+  lost connection or a restart (tus 1.0 with creation, expiration and
+  termination, and a `finish/` that runs every upload check). 10 unfinished
+  uploads per account, 100 per site, removed after 24 idle hours.
+- **A host-shell code for a single administrator's role change** (D019):
+  `engine user role-code` prints a one-time code (10 minutes) that confirms
+  one waiting privileged role change after the administrator's passkey, in
+  place of a second passkey or a recovery code. It is refused when another
+  administrator could approve, and works for nothing else. Making and using
+  one are audited and raise a `break_glass` alert. Run `engine migrate`
+  (`roles/0005_host_code`).
+- **A speed budget per layer** (`bench/layer-budget.toml`,
+  `scripts/check-layers.sh`, host CI): what the client address, rate limit,
+  compartment, session, access check, CSRF, organisation scope, rendering
+  and the other layers of a request cost in microseconds, each with a limit,
+  and how much of a whole signed-in request they explain.
+- **The sites' slice** (D033): every site unit runs in
+  `hammerwright-sites.slice`, whose hard memory, CPU and task limits are the
+  machine minus a reserve for the OS and the control room. The reserve is
+  computed from the hardware or set in `[reserve]` in `host.toml`;
+  `engine host slice --write` writes the limits and `engine doctor` checks
+  them. The sites get none of the host's swap (`MemorySwapMax=0`), so the
+  memory limit is a hard one. Existing hosts: install the slice and the new
+  units, then restart the sites. A fractional CPU quota now counts as a whole
+  CPU when the engine sizes its threads.
+- **A memory ceiling per site** (D042, interim): each site unit may use at
+  most 75% of the sites' memory, so a runaway site is killed and restarted by
+  itself and its neighbours are not. `engine host slice --write` writes it
+  with the slice's limits, `[reserve] site_memory_percent` in `host.toml`
+  changes the share for all sites, and `engine doctor` shows it. Existing
+  hosts: install the new units, run `engine host slice --write` and
+  `systemctl daemon-reload`, then restart the sites. Interim, for the owner to
+  confirm. Not covered yet: several runaway sites together can still fill
+  the slice, and the kernel then chooses among all sites (v0.1.1).
+- **The storage floor** (D033): disk space that site writes never use, a
+  twentieth of the disk (512 MiB to 5 GiB) or `[reserve] storage` in
+  `host.toml`. Past it, publishing, uploads, form posts, inbound mail and
+  saved content are refused with `507` and administrators get a
+  `storage_full` alert; pages, sign-in and deleting keep working. Give the
+  sites a filesystem or quota of their own as well (docs, "Agency
+  operations"). `engine doctor` shows the floor, the free space and the
+  headroom. The control room's files move from `.engine/` to
+  `/var/lib/hammerwright/sites/<site>`, and a site's `/tmp` is in memory.
+  Existing hosts: install the new `hammerwright-site@` and
+  `hammerwright-migrate@` units, then restart the sites.
+- **`scripts/check-slice.sh`** (host CI): one site takes all the CPU,
+  memory, tasks and disk it can while its neighbour must keep answering.
+  The load starts again whatever the kernel kills of it, and must still be
+  working at the end.
+- **Federation-ready records, part 1** (D004): each site has a cell
+  identity, and terms, redirects, media, form entries and content types
+  get `record_id` (UUIDv7), `origin_cell`, a hybrid-logical-clock `hlc`,
+  `deleted`, `owner` and `published`. A trigger stamps every write, and
+  existing rows are backfilled by reversible migrations
+  (`content/0004_records`, `media/0004_records`, `forms/0004_records`).
+- **Organisations as records** (D036): organisations and memberships get
+  the same records columns and enter the sync format
+  (`organisations/0003_records`); invitations, accounts, sessions, jobs
+  and the audit log stay cell-local. Row-level security is unchanged.
+- **DKIM signatures on outgoing mail** (docs: "Jobs and mail", Signing
+  mail): with `[mail] dkim_selector` set and a key imported, every message
+  is signed (`rsa-sha256`, relaxed/relaxed) over the bytes the relay gets.
+  `engine mail dkim-key` imports an RSA key you made with `openssl`, stores
+  it with the site's encrypted credentials and prints the DNS record;
+  `engine doctor` compares the published key with the stored one. A
+  selector without a key is warned about at start-up and by `engine
+  doctor`.
+- `scripts/check-memory.sh PATH` checks an `engine` binary already built, and
+  host CI runs it on the static musl release binary.
+- **Swahili, Hindi and Bengali** catalogues for the engine's own text
+  (`sw`, `hi`, `bn`; the same messages Spanish covers), machine-drafted
+  first passes that need a fluent speaker's review (D034). Their CLDR
+  plural rules (Hindi and Bengali: `one` for 0, fractions below 1 and 1)
+  and formats: dates, numbers, money, Bengali digits, and lakh/crore
+  grouping (`12,34,567`) for Hindi and Bengali. Other languages' number
+  output is unchanged.
+- The accessibility check's per-language admin run covers the three new
+  languages and fails a page wider than a 360 px phone screen.
+- **Ingotyard: an Ansible role and cloud-init for Ubuntu LTS**
+  (`deploy/ingotyard/`, MIT OR Apache-2.0; `scripts/check-ingotyard.sh`,
+  host.yml job `ingotyard`): a fresh Ubuntu 26.04 server (x86-64 or ARM64)
+  becomes a Hammerwright host with PostgreSQL, Caddy 2.11.8, the engine from
+  a release archive checked against its SHA-256, the shipped units and
+  Caddy files, and many sites laid out as "Many sites on one host". Each
+  site's database logins and site key are made on the server once and
+  never printed or replaced. No account or password is made; the README
+  shows how to print the first administrator's setup link. The cloud-init
+  file installs a pinned ansible-core and runs the role locally.
+- `deploy/Caddyfile.sites`: one Caddy for many sites, a file per site in
+  `sites.d/`.
+- **Ingotyard: a Proxmox VE test host with OpenTofu**
+  (`deploy/ingotyard/tofu/proxmox/`, MIT OR Apache-2.0;
+  `scripts/check-ingotyard-tofu.sh`, ci.yml job `ingotyard-tofu`): one
+  Ubuntu 26.04 VM from the cloud image pinned by URL and SHA-256, with a
+  login user for your SSH key and qemu-guest-agent set up by cloud-init,
+  sized and placed by variables (node, datastores, bridge, VLAN, DHCP or a
+  static address). Provider `bpg/proxmox` 0.125.2, pinned and locked; the
+  endpoint and API token come only from the environment, and everything
+  goes through the Proxmox API. Outputs the VM's address and an Ansible
+  inventory for `site.yml`. The README is a runbook from a locally built
+  release archive to the first administrator's setup link, with the API
+  token's privileges. Checked with a mocked provider; not yet applied to a
+  real Proxmox server.
+
+- **The v0.1.0 prep acceptance** (docs: "Proving ground"):
+  `scripts/check-acceptance-v010-prep.sh` builds the static musl binaries
+  for x86-64 and ARM64 twice and compares them byte for byte, checks that
+  mimalloc is linked and the memory limit on the musl binary, and runs the
+  slice, refusal, layer, phone, upload, host-shell code, DKIM, language,
+  card and Ingotyard checks and the load generator's smoke run against a
+  local engine. A test that runs nothing or skips fails it. The steps a
+  maintainer takes by hand on the test host (LXD, names and certificates,
+  payment sandbox, one Android phone, a Raspberry Pi 5 with 16 KiB pages)
+  are listed in the same page.
+  The smoke run's check reads each result's new run-wide `counts`: the
+  spike's only sign-up and its sign-in can finish in the `before` phase's
+  3 s settling time, which no phase counts, so a fast runner failed it.
+
+### Changed
+- An editor's upload is answered with `503` (was `415`) when the malware
+  scan can't check it at the moment.
+- **The engine's own pages are lighter:** `/_engine/ui/` files (styles,
+  scripts, the visual editor) are sent Brotli- or gzip-compressed. A first
+  visit to an admin page takes about 50 KB instead of 160 KB.
+- **The phone check is a release gate** (D005, D034): `scripts/check-phone.sh`
+  runs in host CI and also fails on page size, on slow 3G load times and on
+  the Arabic pages. Short checkbox labels, list checkboxes, short links and
+  the editor's toolbar buttons are now at least 44 px wide.
+- **Release binaries are static** (docs: "Releases"): x86-64 and ARM64 Linux,
+  musl, no C library or other package needed, and reproducible byte for byte.
+- **The static binaries use mimalloc**: about a third more requests a second
+  than with musl's allocator, and 10 MiB instead of 26 MiB kept after a heavy
+  load (DECISIONS.md, "Allocator of the musl release binaries"). `engine
+  doctor`'s "allocator arenas" line says which allocator is in use. Builds
+  for glibc are unchanged.
+- **Social cards in more scripts** (docs: "SEO and sharing"): Arabic letters
+  join and right-to-left titles start at the right edge, Hindi and Bengali
+  are drawn with bundled Noto Sans Bold fonts, a word wider than its box is
+  broken or shortened instead of running off the card, and a character no
+  built-in font has shows as one box. Every existing card is drawn again
+  once, at its page's next publish.
+- `deploy/hammerwright-site.caddy`: the routing is also a snippet that takes
+  the site's folder, output folder and engine address as arguments,
+  `hammerwright_site_at`; `hammerwright_site` now imports it with the
+  environment's values, and its Caddy configuration is unchanged.
 
 ### Security
+- The memory a social card takes is bounded by the card's size: a title of
+  stacked combining marks no longer makes the drawing area grow with it.
+- The unmaintained `ttf-parser` (RUSTSEC-2026-0192) is out of the
+  dependency tree: social cards use `skrifa` and `harfrust` instead of
+  `fontdue`.
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.
+- **Uniform refusals**: sign-in, emailed codes, password reset, recovery
+  codes and registration answer the same, in the same time, whether or not
+  an address has an account. Accounts with only a passkey no longer answer
+  a password faster, wrong emailed codes count for every address, and
+  account mail is prepared after the answer. With `[auth] verify_email` on,
+  registering a taken address no longer says so: its owner gets the new
+  `already_registered` message. Adds a migration
+  (`auth/0012_uniform_signin`). An emailed sign-in is armed only while the
+  browser still asks for that address: asking again for another one in the
+  moment before the first is armed voids the first (review of 2026-12-13).
+- Pages with a form token are sent as `private, no-store, no-transform` and
+  the shipped Caddyfile does not compress them (BREACH). Existing hosts:
+  install the new `deploy/hammerwright-site.caddy`.
 
 ## [0.0.9-alpha] - pending release (tag `v0.0.9a`) "many sites"
 

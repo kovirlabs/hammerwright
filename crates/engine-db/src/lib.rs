@@ -13,12 +13,14 @@
 pub mod config;
 pub mod health;
 pub mod migrate;
+pub mod records;
 pub mod roles;
 pub mod scope;
 #[doc(hidden)]
 pub mod share;
 pub mod sleep;
 pub mod sql;
+pub mod sync_format;
 pub mod testing;
 mod time;
 

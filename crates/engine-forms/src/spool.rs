@@ -247,7 +247,9 @@ impl Spool {
                 Err(now) => used = now,
             }
         }
-        let r = self.write(post, bytes);
+        let r = engine_core::storage::admit(&self.dir, len)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| self.write(post, bytes));
         if r.is_err() {
             self.used.fetch_sub(len, Ordering::AcqRel);
         }

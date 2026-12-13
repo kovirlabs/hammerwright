@@ -10,9 +10,9 @@
 {% for ty in types %}
 <tr>
 <th scope="row"><a href="/admin/content/{{ ty.name }}/">{{ ty.label }}</a></th>
-<td>{{ ty.count }}</td>
-<td>{{ ty.drafts }}</td>
-<td>{% if ty.can_create and not (ty.singleton and ty.count) %}<a href="/admin/content/{{ ty.name }}/new/">{{ t("admin-new-item", type=ty.label | lower) }}</a>{% endif %}</td>
+<td data-label="{{ t('items') }}">{{ ty.count }}</td>
+<td data-label="{{ t('admin-drafts') }}">{{ ty.drafts }}</td>
+<td data-label="">{% if ty.can_create and not (ty.singleton and ty.count) %}<a href="/admin/content/{{ ty.name }}/new/">{{ t("admin-new-item", type=ty.label | lower) }}</a>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>

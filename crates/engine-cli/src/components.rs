@@ -11,7 +11,9 @@ use engine_core::components::{Catalogue, GROUPS};
 use include_dir::Dir;
 
 /// The component template folders of the compiled features (core's own
-/// are added by the catalogue).
+/// are added by the catalogue). One `push` per compiled feature, hence the
+/// allow: which ones exist depends on the preset.
+#[allow(clippy::vec_init_then_push)]
 pub fn feature_dirs() -> Vec<&'static Dir<'static>> {
     #[allow(unused_mut)]
     let mut v: Vec<&'static Dir<'static>> = Vec::new();

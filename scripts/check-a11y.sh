@@ -28,7 +28,7 @@
 # @axe-core/playwright (pinned below) and Playwright's headless Chromium are
 # installed into target/a11y-tools (override with HAMMERWRIGHT_A11Y_TOOLS);
 # TagCheck runs through `engine check` (npx @kovirlabs/tagcheck@0.1.3).
-# Ports 59310.. on 127.0.0.1 (HAMMERWRIGHT_A11Y_PORT). Exit code 1 when either
+# Ports 29310.. on 127.0.0.1 (HAMMERWRIGHT_A11Y_PORT). Exit code 1 when either
 # checker reports a problem. HAMMERWRIGHT_A11Y_INSTALL_ONLY=1 installs the tools
 # and stops.
 set -eu
@@ -55,7 +55,7 @@ AXE_PLAYWRIGHT_VERSION=4.14.1
 
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/a11y-work
-PORT=${HAMMERWRIGHT_A11Y_PORT:-59310}
+PORT=${HAMMERWRIGHT_A11Y_PORT:-29310}
 export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 . scripts/lib.sh
 
@@ -252,6 +252,35 @@ check_site() {
       POSTS=""
       EPOSTS=""
     fi
+    # The jobs screen's confirmation page for everything matching (a POST;
+    # the first one changes nothing), with dead jobs to list.
+    if [ "$name" = cms-site ]; then
+      JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
+        SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2)"
+      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+        psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
+      else
+        psql_c -d "${CHECK_DB_URL##*/}" -c "$JOBS_SQL" >/dev/null </dev/null
+      fi
+      printf '%s\n' '/admin/jobs/?status=dead&select=1 >> button[value="retry-all"]' \
+        '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/admin-paths.txt"
+      # A role change waiting for a second credential (D039): the list and
+      # the single administrator's confirmation page, with the host-shell
+      # code's command. Written straight to the table, so nothing changes
+      # the developer's role.
+      ROLE_SQL="INSERT INTO engine_role_requests (user_id, roles, requested_by, created_at, expires_at)
+        SELECT d.id, ARRAY['admin'], a.id, now(), now() + interval '1 day'
+        FROM engine_users d, engine_users a
+        WHERE d.email = 'a11y-dev@example.org' AND a.email = 'a11y@example.org'
+        RETURNING user_id"
+      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+        DEV_ID=$(psql "$CHECK_DB_URL" -qtA -v ON_ERROR_STOP=1 -c "$ROLE_SQL" </dev/null)
+      else
+        DEV_ID=$(psql_c -d "${CHECK_DB_URL##*/}" -tA -c "$ROLE_SQL" </dev/null)
+      fi
+      [ -n "$DEV_ID" ] || fail "$name: no waiting role change"
+      printf '/admin/role-requests/\n/admin/role-requests/%s/confirm/\n' "$DEV_ID" >> "$site/admin-paths.txt"
+    fi
     # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
       --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" --control-link "$LINK" \
@@ -267,8 +296,10 @@ check_site() {
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
     # The admin in each of the engine's other languages (machine-drafted
     # catalogues), Arabic right to left. The switcher's link sets the
-    # language for the rest of the run.
-    for lang in es fr pt zh-Hans ar; do
+    # language for the rest of the run. Each page is also checked at a
+    # 360 px phone width (longer words, Devanagari and Bengali line
+    # heights in the phone's own fonts); screenshots in shots-360/.
+    for lang in es fr pt zh-Hans sw hi bn ar; do
       echo "== $name admin in $lang"
       printf '%s\n' "/_engine/lang/?set=$lang&next=/admin/" "/admin/?l=$lang" \
         "/account/profile/?l=$lang" "/admin/users/?l=$lang" > "$site/admin-$lang-paths.txt"
@@ -277,10 +308,10 @@ check_site() {
         "/admin/content/article/1/revisions/?l=$lang" > "$site/editor-$lang-paths.txt"
       node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-$lang-paths.txt" \
         --login a11y@example.org --passkey "$site/a11y.passkey" --expect-lang "$lang" \
-        --save "$site/admin-html-$lang" || fail "$name: axe (admin in $lang)"
+        --save "$site/admin-html-$lang" --shots "$site/shots-360" || fail "$name: axe (admin in $lang)"
       node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-$lang-paths.txt" \
         --login a11y-editor@example.org --passkey "$site/a11y-editor.passkey" --expect-lang "$lang" \
-        --save "$site/admin-html-$lang" || fail "$name: axe (editor in $lang)"
+        --save "$site/admin-html-$lang" --shots "$site/shots-360" || fail "$name: axe (editor in $lang)"
       "$E" check --dir "$site/admin-html-$lang" || fail "$name: TagCheck (admin in $lang)"
     done
   fi

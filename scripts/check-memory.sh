@@ -11,11 +11,18 @@
 # (D024).
 #
 #   scripts/check-memory.sh            # uses wrought-test-postgres (55432)
+#   scripts/check-memory.sh PATH       # an `engine` binary already built
+#                                      # (cms preset), e.g. the musl release
 #
 # The budget was recorded with the release build on the factory host and
 # the host.yml runner (DECISIONS.md, "Engine memory budget"); raise it only
 # with a reason there.
 set -eu
+ENGINE=""
+if [ $# -gt 0 ]; then
+  ENGINE=$(realpath "$1")
+  [ -x "$ENGINE" ] || { echo "check-memory: $1 is not an executable" >&2; exit 2; }
+fi
 cd "$(dirname "$0")/.."
 PORT="${HAMMERWRIGHT_PG_PORT:-55432}"
 ANON_BUDGET_KIB="${HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB:-6144}"
@@ -34,8 +41,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-cargo build --release -q -p engine-cli --features cms
-ENGINE="$PWD/target/release/engine"
+if [ -z "$ENGINE" ]; then
+  cargo build --release -q -p engine-cli --features cms
+  ENGINE="$PWD/target/release/engine"
+fi
 cp -r examples/cms-site "$WORK/site"
 rm -rf "$WORK/site/public" "$WORK/site/data"
 export ENGINE_DATABASE_URL="postgres://wrought:wrought@127.0.0.1:${PORT}/$DB"

@@ -67,6 +67,33 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+  # engine-cli's musl-only code (src/allocator.rs: mimalloc for the static
+  # release binaries) is compiled only for musl targets. The C build
+  # scripts need the release's pinned zig (scripts/release-tools.sh).
+  clippy-musl:
+    name: clippy (musl target, app preset)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: clippy-musl
+          components: clippy
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - run: scripts/release-tools.sh
+      - run: rustup target add x86_64-unknown-linux-musl
+      # -mevex512: as scripts/release.sh, for libdeflate's AVX-512 functions.
+      - run: |
+          cargo-zigbuild clippy --locked -p engine-cli --target x86_64-unknown-linux-musl \
+            --features app -- -D warnings
+        env:
+          CFLAGS_x86_64_unknown_linux_musl: -mevex512
+
   test-default:
     name: cargo test (static, no database)
     runs-on: ubuntu-latest
@@ -196,6 +223,30 @@ jobs:
       - uses: actions/checkout@v5
       # The runner's own Python 3 (3.11+ has tomllib); nothing to install.
       - run: python3 -I scripts/check-manifest.py
+
+  # The OpenTofu configuration for a Proxmox VE test host
+  # (deploy/ingotyard/tofu/proxmox): format, the pinned provider against its
+  # lock file, validate, and its tests with a mocked provider. No Proxmox,
+  # no credentials; it downloads OpenTofu (pinned, checked by SHA-256) and
+  # the provider from registry.opentofu.org.
+  ingotyard-tofu:
+    name: Ingotyard OpenTofu for Proxmox VE (mocked provider)
+    runs-on: ubuntu-latest
+    env:
+      TOFU_VERSION: "1.13.11"
+      # tofu_1.13.11_linux_amd64.tar.gz in the release's SHA256SUMS.
+      TOFU_SHA256: a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install OpenTofu
+        run: |
+          f="$RUNNER_TEMP/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$f" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz"
+          echo "$TOFU_SHA256  $f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/tofu"
+          tar -C "$RUNNER_TEMP/tofu" -xzf "$f" tofu
+          echo "$RUNNER_TEMP/tofu" >> "$GITHUB_PATH"
+      - run: scripts/check-ingotyard-tofu.sh
 
   # Developer Certificate of Origin (CONTRIBUTING.md, "Licensing of
   # contributions"): every commit of a pull request from a fork needs a
@@ -335,3 +386,65 @@ jobs:
           export PATH="$RUNNER_TEMP/nonode"
           ! command -v node
           cargo build --locked -p engine-cli --features cms
+
+  # Release builds are reproducible: the static preset for x86_64 musl,
+  # built twice by scripts/release.sh (the same flags a release uses) from
+  # two checkouts at different paths into two clean target folders, must
+  # give byte-identical binaries and archives. Dry run: a throwaway key,
+  # no secrets; the editor bundle has its own job.
+  reproducible:
+    name: release build is reproducible
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Toolchain and registry only: both target folders start empty.
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: reproducible
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - name: Second checkout at another path
+        run: |
+          mkdir -p "$RUNNER_TEMP/second"
+          git clone -q --no-hardlinks "$GITHUB_WORKSPACE" "$RUNNER_TEMP/second/hw"
+          git -C "$RUNNER_TEMP/second/hw" checkout -q --detach "$(git rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/second/hw" rev-parse HEAD)" = "$(git rev-parse HEAD)"
+      - name: Build twice
+        run: |
+          set -eu
+          build() { # checkout name
+            (cd "$1" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$2" \
+              scripts/release.sh --dry-run --skip-editor-check --presets static \
+                --targets x86_64-unknown-linux-musl --out "$RUNNER_TEMP/out-$2")
+          }
+          build "$GITHUB_WORKSPACE" a
+          build "$RUNNER_TEMP/second/hw" b
+      - name: Compare
+        run: |
+          set -u
+          T=x86_64-unknown-linux-musl
+          A="$RUNNER_TEMP/target-a/$T/release/engine" B="$RUNNER_TEMP/target-b/$T/release/engine"
+          sha256sum "$A" "$B" "$RUNNER_TEMP"/out-a/*.tar.gz "$RUNNER_TEMP"/out-b/*.tar.gz
+          fail=0
+          if ! cmp -s "$A" "$B"; then
+            fail=1
+            echo "::error::the two engine binaries differ"
+            cmp -l "$A" "$B" | head -n 40
+            cmp -l "$A" "$B" | wc -l
+            readelf -SW "$A" > "$RUNNER_TEMP/sec-a"; readelf -SW "$B" > "$RUNNER_TEMP/sec-b"
+            diff "$RUNNER_TEMP/sec-a" "$RUNNER_TEMP/sec-b" | head -n 40 || true
+            command -v diffoscope >/dev/null && diffoscope --max-report-size 200000 "$A" "$B" | head -n 200
+          fi
+          if ! diff <(cut -d' ' -f1 "$RUNNER_TEMP/out-a/SHA256SUMS") <(cut -d' ' -f1 "$RUNNER_TEMP/out-b/SHA256SUMS"); then
+            fail=1
+            echo "::error::the release archives differ"
+            for f in "$RUNNER_TEMP"/out-a/*.tar.gz; do
+              n=$(basename "$f")
+              cmp "$f" "$RUNNER_TEMP/out-b/$n" || diff <(tar -tvzf "$f") <(tar -tvzf "$RUNNER_TEMP/out-b/$n") | head -n 40
+            done
+          fi
+          exit "$fail"

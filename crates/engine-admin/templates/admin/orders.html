@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>{{ t("admin-orders") }}</h1>
 <p>{{ t("admin-orders-from-the-shop-payments-are") }} <em>{{ t("admin-flagged") }}</em> {{ t("admin-when-the-money-received-does-not") }}</p>
@@ -23,12 +24,5 @@
 <li>No {% if status != "all" %}{{ status }} {% endif %}orders.</li>
 {% endfor %}
 </ul>
-{% if pager.pages > 1 %}
-<nav aria-label="{{ t('admin-pages') }}">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
-</ul>
-</nav>
-{% endif %}
+{{ kit.pager(pager) }}
 {% endblock %}

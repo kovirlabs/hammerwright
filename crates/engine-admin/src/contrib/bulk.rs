@@ -316,6 +316,8 @@ pub(crate) fn why(e: SaveError) -> String {
             eprintln!("admin: bulk action: {e:#}");
             if engine_db::health::is_unavailable_any(&e) {
                 "The database could not be reached; it was not changed.".into()
+            } else if engine_core::storage::is_full(&e) {
+                "The server is out of storage space; it was not changed.".into()
             } else {
                 "The server could not save it; it was not changed.".into()
             }

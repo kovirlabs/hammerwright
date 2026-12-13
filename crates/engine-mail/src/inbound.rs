@@ -167,6 +167,8 @@ pub async fn receive(jobs: &Jobs, cfg: &InboundConfig, d: Delivery) -> Result<Ou
     if d.raw.len() > cfg.max_bytes {
         return Err(Refused::TooLarge { max: cfg.max_bytes }.into());
     }
+    // Not a permanent refusal: the sender tries again later.
+    engine_core::storage::admit_data()?;
     let mut recipients: Vec<String> = d
         .recipients
         .iter()

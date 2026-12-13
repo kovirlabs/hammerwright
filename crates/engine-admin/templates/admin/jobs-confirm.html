@@ -1,0 +1,29 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if changed %}<p role="alert"><strong>The matching jobs changed since you looked, so nothing was {% if verb == "retry" %}retried{% else %}deleted{% endif %}. Here they are again.</strong></p>{% endif %}
+<p>Filter: <strong>{% if status == "all" %}All jobs{% else %}{{ status | capitalize }}{% endif %}</strong></p>
+{% if total > 0 %}
+<p>{% if verb == "retry" %}{{ total }} dead job{% if total != 1 %}s{% endif %} will be queued again with a fresh set of attempts.{% else %}{{ total }} job{% if total != 1 %}s{% endif %} will be deleted for good. Running jobs are left alone. Queued jobs that are deleted never run: a queued email is never sent.{% endif %}</p>
+<table>
+<caption>Jobs affected, by kind</caption>
+<thead><tr><th scope="col">Kind</th><th scope="col">Jobs</th></tr></thead>
+<tbody>
+{% for k in kinds %}
+<tr><th scope="row"><code>{{ k.kind }}</code></th><td data-label="Jobs">{{ k.n }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+<form method="post" action="/admin/jobs/bulk/" class="kit-actions">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="status" value="{{ status }}">
+<input type="hidden" name="action" value="{{ action }}">
+<input type="hidden" name="confirm" value="{{ stamp }}">
+<button type="submit"><span aria-hidden="true">{% if verb == "retry" %}↻{% else %}✕{% endif %}</span> {% if verb == "retry" %}Retry {{ total }} job{% if total != 1 %}s{% endif %}{% else %}Delete {{ total }} job{% if total != 1 %}s{% endif %}{% endif %}</button>
+<a href="/admin/jobs/?status={{ status }}&select=1" class="kit-tap"><span aria-hidden="true">←</span> Cancel</a>
+</form>
+{% else %}
+<p>No jobs match{% if verb == "retry" %}: only dead jobs can be retried{% else %}: running jobs are never deleted{% endif %}. Nothing was changed.</p>
+<p><a href="/admin/jobs/?status={{ status }}" class="kit-tap"><span aria-hidden="true">←</span> Back to jobs</a></p>
+{% endif %}
+{% endblock %}

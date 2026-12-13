@@ -516,7 +516,8 @@ and README at the start of v0.2.
   `default_roles` (never `admin`), has a honeypot, is limited per address
   (`max_registrations_per_address`, 5/hour) and sends a `welcome` mail. It
   says when an address is taken (account enumeration is inherent to open
-  registration). No email verification yet (noted for later).
+  registration; since v0.1 only with `verify_email = false`, see "Uniform
+  refusals on account pages"). No email verification yet (noted for later).
 - `/account/profile/` lets any signed-in user change name and password.
   Members without admin rights land on the site after sign-in, not on a 403
   in the admin.
@@ -2340,6 +2341,10 @@ below is one of them.
   that is free. **Guard:** `common::fixed_port` refuses (panics on) any
   fixed test port inside `/proc/sys/net/ipv4/ip_local_port_range`, so a
   future fixed port in that range fails every run, not one in fifty.
+- **Same race in the check scripts (2026-12-09):** `check-a11y.sh` failed on
+  CI when `engine serve` could not bind 59310. Every fixed port a check
+  script starts the engine or Caddy on moved from 58xxx/59xxx to 28xxx/29xxx
+  (59310 is now 29310); the `HAMMERWRIGHT_*_PORT` overrides are unchanged.
 - **Not proven:** the owner's failing run (exit 1 from the Postgres script)
   left no log. Exit 1, not cargo's 101, points at the script's own steps
   (container start); those did not fail in the reproduction. The port race
@@ -3132,7 +3137,7 @@ below is one of them.
 - **Verified** by `scripts/check-front-door.sh` (host.yml job
   `front-door`): `engine serve` on the cms example (SQLite) behind the
   shipped `Caddyfile.tls` in a `wrought-test-front-door` container
-  (host network, bound to 127.0.0.1, ports 59443/59480; read-only root,
+  (host network, bound to 127.0.0.1, ports 29443/29480; read-only root,
   `/data` on tmpfs), switched by a test-only `global.d` file to
   `local_certs` (Caddy's internal CA: no ACME, no public calls; its keys
   vanish with the container, nothing generated is kept or committed).
@@ -5458,18 +5463,17 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
   or records one the tag index did not hold (one `count` over the
   batch's paths), from the tag index plus the `build` routes: one query,
   no render.
-- **Social cards: fontdue, a bundled font and the png crate.** The ask
+- **Social cards: bundled fonts and the png crate** (text drawing replaced
+  on 2026-12-11, D034: see "Social cards: shaped text"). The ask
   was "SVG to PNG with a pure-Rust rasteriser if cheap". resvg is pure
   Rust but not cheap here: some thirty crates (usvg, fontdb, rustybuzz,
   tiny-skia...) and it still needs fonts, which containers lack. A card
   is a background, rectangles and wrapped text, so the card template is
   a small TOML file (`cards/default.toml`, every string a template
-  expression) drawn by the engine: DejaVu Sans Bold (Latin, Greek,
-  Cyrillic; Bitstream Vera licence, shipped with its notice) stored
-  gzip-compressed (354 KB) and inflated once, glyphs by `fontdue` (one
-  crate plus ttf-parser), PNG by `png` (already in the tree through
-  `image`), fast compression. Behind engine-core's `cards` feature,
-  which `publish` brings: the static preset has no font in its binary.
+  expression) drawn by the engine, PNG by `png` (already in the tree
+  through `image`), fast compression. Behind engine-core's `cards`
+  feature, which `publish` brings: the static preset has no font in its
+  binary.
   - **Drawn once per change.** The PNG carries a hash of its spec (a
     `tEXt` chunk in its first bytes). The publisher reads the first 128
     bytes of the published card (disk) and skips an unchanged one; a
@@ -5644,13 +5648,10 @@ csv, exchange}`, `engine_auth::objects`, `engine-admin/src/contrib/`,
     800 / 1855 (file 6567); after, two runs back to back: file 7360 /
     7499, render 1075 / 1188, search 2352 / 2321 req/s. Idle memory
     (`scripts/check-memory.sh`) 26,456 KiB, from 28,572.
-- **ttf-parser unmaintained (2026-11-30, owner).** RUSTSEC-2026-0192
-  (informational, no vulnerability, no fixed release) reaches the cards
-  through fontdue. Ignored in `.cargo/audit.toml` and `deny.toml` because
-  the only font ever parsed is the DejaVu file built into the binary: no
-  setting, card template, content or upload can name another font. The
-  follow-up, before v1.0, is to move the card rasteriser to a maintained
-  font stack (`skrifa`/fontations).
+- **ttf-parser unmaintained (2026-11-30, owner; closed 2026-12-11).**
+  RUSTSEC-2026-0192 was ignored while fontdue drew the cards. The cards
+  moved to `skrifa` (D034), ttf-parser left `Cargo.lock` and the ignores
+  left `.cargo/audit.toml` and `deny.toml`.
 - **Not done here:** CSV of app models from the command line (the admin
   has it); a card for pages that are only rendered per request; feeds of
   Markdown sections (types and named queries only); redirects as bucket
@@ -6515,9 +6516,7 @@ organisation, a second lock behind the engine's checks.
   checks do content work as `editor` accounts and back-end work as
   `admin` or the first account (`super_admin`); check-a11y.sh signs in
   both and splits the admin pages between them.
-- **Rejected:** a host-shell confirmation code as the single admin's
-  second credential (R15 rec; needs a CLI round-trip, kept for later);
-  TOTP as a second credential (privileged roles never use TOTP, D012);
+- **Rejected:** TOTP as a second credential (privileged roles never use TOTP, D012);
   letting privileged accounts keep content rights (R14: no content).
 
 ### Passwords + TOTP as one site policy with a step-up switch; passkey or provider first at sign-up (D012) (v0.9, 2026-12-06)
@@ -7122,3 +7121,676 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   developer account would keep admin rights); a separate "developer forms"
   page (one forms screen, two guards).
 - **Not here:** the Site maintenance page (v0.1.1).
+
+## v0.1.0 prep (roadmap item 13, 2026-12-06 to 2026-12-12)
+
+The work that prepares the v0.1.0 proving ground, on the `v0.1-prep`
+branch. Its entries, in order: federation-ready records (D004, D036, D040);
+the phone-first control room (D005); small query futures; the sites'
+slice, host reserve and storage floor (D033, D011); one site's memory
+ceiling (D042, **interim**: decided by the supervisor for the owner, who
+may confirm, change or revert it; its known gap is that several runaway
+sites together can still fill the slice and the kernel then chooses among
+all of them, which v0.1.1's supervisor covers); the phone release gates
+(D005, D034); uniform refusals; the per-layer speed budget; the host-shell
+code (D019); resumable uploads and the phone's side of them; DKIM signing
+(D028, D029); the static musl release binaries and their allocator (D041);
+shaped social cards and the sw/hi/bn catalogues (D034); Ingotyard and its
+Proxmox VE test host; and the acceptance that checks them together.
+
+### Mail: DKIM signing (v0.1.0 prep, 2026-12-10)
+D028 and D029; replaces "DKIM signing is not in chunk 1" above.
+- **Signer** (`engine_mail::dkim`): `rsa-sha256`, PKCS#1 v1.5 on `ring`
+  (constant time, already in the tree). Not lettre's `dkim` feature: it
+  needs the `rsa` crate (RUSTSEC-2023-0071). No advisory is ignored.
+- **What is signed:** the finished bytes. `Mailer::wire` formats the
+  message once, signs it and hands exactly those bytes to the relay
+  (`send_raw`) or to `engine dev`'s capture; nothing formats it again.
+- **Canonicalisation:** relaxed/relaxed only (RFC 6376, 3.4.2 and 3.4.4),
+  because relays refold headers and trim line ends. Simple is not written:
+  nothing needs it. Checked against the RFC 6376 examples, the RFC 8463
+  signed message, and a second implementation in `engine_mail::testing`
+  that verifies what Mailpit received.
+- **Signed fields:** From, To, Cc, Subject, Date, Message-ID, Reply-To,
+  MIME-Version, Content-Type, Content-Transfer-Encoding, List-Unsubscribe
+  and List-Unsubscribe-Post: what a reader sees or a mail program acts on,
+  every instance present. From is listed once more than it occurs, so an
+  added second From breaks the signature. Trace fields are left out
+  (relays add them). No `l=` (it would let text be appended) and no `x=`.
+- **Key:** imported, never made here (D029). One credential per selector,
+  `mail.dkim.<selector>`, in the site's encrypted credentials
+  (`engine_credentials`, sealed with the site key), like every other
+  secret the owner gives a site; a separate file or systemd credential
+  would have been a second scheme. Per selector, so the next key waits
+  beside the one in use. RSA 2048 to 4096 bits, PKCS#8 or PKCS#1; a test
+  signature at load finds damaged keys. `Debug` and errors never show key
+  material. Overwriting a selector's key with another needs `--replace`.
+- **Selector but no key:** a warning at start-up and in `engine doctor`,
+  and the mail goes out unsigned. Refusing to start was rejected: the
+  selector already had a meaning without a key (the relay signs, the
+  doctor checks its record), and a mail setting must not take a site down
+  or stop its password resets.
+- **Key present but unusable:** the site runs, `mail.send` jobs fail with
+  the reason and are retried, so nothing the owner meant to sign goes out
+  unsigned. A mailer with a selector that was never told its key
+  (`Mailer::set_signing`) also sends nothing: forgotten wiring can't pass
+  unnoticed.
+
+### Federation-ready records, part 1: cell, record ids, clock (v0.1, 2026-12-06)
+
+D004 makes a site's data syncable later without changing its tables
+again. This part adds the identity and the clock; delete markers in
+every read path, the purge command and the signed sync format come next.
+
+- **The cell.** `records/0001_cell` generates the site's identity once
+  (`engine_cell`, a UUIDv7) with the site's owning organisation (`owner`,
+  NULL while the site belongs to none). A restored backup is the same
+  cell; a copy turned into a new site will need a new identity (not built).
+- **Records columns** on every site-data table: terms, redirects, media,
+  form entries and each content type's table (settings have no table yet;
+  they live in the site's files). `record_id` uuid (UUIDv7, unique, the
+  identity for sync and the API), `origin_cell`, `hlc`, `deleted`,
+  `owner` (bigint, the organisation key `engine_org_id()` uses) and
+  `published`. `bigserial id` stays the local join key; no foreign key
+  moves. Content's `published` is a generated column (`status =
+  'published'`) and media's (`NOT private`), so there is one source of
+  truth and no handler changes; terms and redirects default to true, form
+  entries to false. Cell-local tables (sessions, jobs, rate limits,
+  webhook deliveries, audit) are left alone.
+- **One code path for the stamp.** A `BEFORE INSERT OR UPDATE` trigger
+  (`engine_record_stamp`) fills the columns on every write, whatever wrote
+  it: new rows get an id, this cell, the owner and a timestamp unless the
+  writer gave them (a sync apply will); an update keeps the id and origin
+  and moves the clock past the row's last value. Rejected: setting them in
+  each store's SQL (several paths to keep in step) and column defaults
+  (cannot keep an update's clock above the old row's).
+- **The hybrid logical clock** is one bigint, Unix ms << 16 | counter,
+  sorting in time order (`engine_db::records::Hlc`). It is a PostgreSQL
+  sequence: persisted and never going back across restarts or crashes,
+  even if the wall clock steps back. Most calls are one `nextval`; when
+  the wall clock passes the counter, the jump takes a session advisory
+  lock for one `setval` and releases it at once, never held to the end of
+  the transaction, so writers do not queue. `engine_hlc_observe(remote)`
+  is the receive rule for sync. Two rows can, very rarely, share a value
+  (only after 65536 writes in one millisecond); order ties by
+  `(hlc, origin_cell, record_id)`. Rejected: a clock row updated per write
+  (its row lock serialises every writing transaction until commit) and an
+  in-process clock (two processes of one site during a handover would
+  disagree).
+- **UUIDv7 in SQL** (`engine_uuidv7()`), since the target PostgreSQL 17
+  has no `uuidv7()`; one code path on 18 too. Backfilled ids carry the
+  row's `created_at`, backfilled clocks its `updated_at`.
+- **Backfill** is `engine_records_adopt(table, …)`, run by the owner login
+  in each feature's migration (`content/0004_records`,
+  `media/0004_records`, `forms/0004_records`), with down steps
+  (`engine_records_drop`), so `engine migrate rollback` undoes it. User
+  triggers are off during the backfill update, so it writes no change-log
+  rows and re-renders nothing. Content tables made by a site's older
+  generated migrations (after the engine's) are adopted by
+  `engine_records_ensure()`, which `migrate::apply` calls after every run
+  (a catalog read when nothing is missing); `engine types sync` now
+  writes the adopt call into new migrations.
+- **Branch.** This work is stacked on the v0.9 stack (`v0.9-auth`), not on
+  `main`, because the redirects table and organisations exist only there.
+
+### The sync record format (v0.1, 2026-12-06)
+
+`engine_db::sync_format` defines what a records row looks like between
+cells (D004); no network sync yet.
+
+- **Record:** table, `record_id`, `origin_cell`, `hlc`, `deleted`,
+  `owner`, `published`, the row's fields as JSON (`payload`) and
+  `payload_hash` (hex SHA-256 of the payload's canonical JSON: keys
+  sorted, no spaces, so the hash does not depend on `serde_json`'s map
+  order). A delete marker has no payload and no hash; sealing or opening
+  one with content fails, so a marker never carries what was deleted.
+- **Envelope:** `format` (1), the sending `cell`, the record and an
+  Ed25519 signature (ring, already in the tree) over the envelope's
+  canonical JSON without the signature. Opening refuses an unknown
+  format, a payload that doesn't match its hash and a signature that
+  doesn't match the cell's public key. Signing goes through a
+  `CellSigner` trait: where a cell keeps its key (D010's capsule store or
+  the site's key store) is not decided here, and the tests use a
+  throwaway in-memory key.
+- **Order:** last writer wins by `(hlc, origin_cell, record_id)`.
+- JSON, not a binary format: readable, the same in the API, and fast
+  enough for records of a few kilobytes. A later format version can
+  change that; `format` is checked first.
+
+### Organisations are records too (D036) (v0.1, 2026-12-09)
+
+- **Decision:** `organisations/0003_records` makes `engine_organisations`
+  and `engine_org_members` records tables with `engine_records_adopt`
+  (record id, origin cell, clock, delete marker, site owner, published),
+  so they travel in the versioned sync format like terms, media and
+  content. Both default to unpublished. Memberships have no change time:
+  their id and clock come from `joined_at`. `owner` is the site's owning
+  organisation, as on every records table, not the row's `org_id`.
+- **Not records:** invitations stay cell-local, like the other one-time
+  links (emailed sign-in, verification): a pending token hash should not
+  travel, and an invitation lives for days. Accounts wait for the v0.1.3
+  site/user database split; sessions, jobs and the audit log stay in
+  their cell (owner's answer on issue #8).
+- **Row-level security** is unchanged: the policies key on `org_id`, the
+  stamp trigger only reads `engine_cell`, and the request role's writes
+  are stamped under its policies (`engine-auth` test `org_records`).
+- **Order:** the `organisations` feature lists the shared
+  `records/0001_cell` before its own migration, after every v0.9 auth
+  migration, so a fresh database and an upgraded v0.0.9a one both run it
+  last.
+
+### The control room is phone first: one component kit, container queries (D005, 2026-12-06)
+
+The existing admin is reworked phone first without new screens, URLs or wording changes (the one addition is bulk actions on the jobs screen).
+- **One kit:** `crates/engine-auth/assets/kit.css` (served as `kit-<fnv32>.css`, loaded by `engine/base.html` after TagBrush on every engine page) and the macros in `engine/kit/macros.html` (pager, row checkbox, bulk bar). It lives in engine-auth, next to the shared layout, so sign-in, the admin and the later Pi and server recovery pages share it. No second stylesheet or device-specific template.
+- **Container queries, never device detection:** the narrow layout is the base and wider layouts come from `@container kit-main (min-width: …)` on `<main>`. A browser without container queries gets one plain column that works. Tables are cards by default: each row is a card, each `<td>` is labelled from `data-label` (its column heading), and the visually hidden `<thead>` stays for screen readers. They are tables again from 42rem of `<main>`.
+- **Tap targets:** at least 2.75rem (44 CSS px) for buttons, fields, nav links and row headings, and a checkbox with its label makes one 44 px row. Inline links in sentences are exempt (WCAG 2.5.8). The editor's preview no longer depends on hover: blocks always show a faint outline, a tap selects, and the toolbar buttons are 44 px with text beside each icon.
+- **Keyboard:** `interactive-widget=resizes-content` in the viewport, plus `scroll-margin`/`scroll-padding` so the focused field stays above the on-screen keyboard and clear of the sticky bulk bar. Where a list is known, a `<datalist>` offers picks (token expiry days, a form's field names).
+- **Bulk actions (jobs):** a server-rendered select mode (`?select=1`, no JavaScript needed) puts a checkbox on each job and a sticky bar that applies retry or delete to the ticked jobs at once (`Jobs::retry_many`/`delete_many` on their ids, the same statements as the single-job retry and delete), or with `retry-all`/`delete-all` to everything the status filter shows, after a confirmation page (below).
+- **Checked by** `scripts/check-phone.sh` (`scripts/a11y/phone-check.mjs`): every admin page at 360 and 390 px, LTR and RTL, with screenshots, failing on a tap target under 44 px or sideways scrolling (now a release gate with size and slow-3G limits and real Arabic pages: "Phone-first release gates", below). The kit uses logical properties only, so translation needs no new CSS.
+
+### Everything-matching job actions confirm first (Q20, 2026-12-07)
+
+"Retry every dead one" and "Delete all but running" can reach many jobs, queued emails included when the filter is All, so they take two POSTs; ticked-job actions stay one step.
+- **First POST changes nothing:** `/admin/jobs/bulk/` with `retry-all`/`delete-all` renders `admin/jobs-confirm.html`: the filter, the count, and the kinds affected with their counts (`Jobs::matching`, one `GROUP BY GROUPING SETS ((kind), ())` statement). No JavaScript; kit buttons with an icon beside the text; Cancel goes back to select mode.
+- **Second POST acts on exactly what was shown:** the page carries `confirm`, a stamp (md5 of the matching ids in order; not a secret), with `_csrf`, `status` and `action`. `Jobs::apply_matching` is one statement: it locks the matching rows (`FOR UPDATE`), compares their stamp, and retries or deletes those rows only if it matches. A job that joined, left or changed status since (a worker claiming it, a new email queued) makes the stamp differ: nothing changes and the page is shown again (409) with the new count. Jobs queued after the lock are never swept in.
+- **One code path:** `Pick` is gone. `retry_many`/`delete_many` take ids; "everything matching" exists only as `matching` + `apply_matching`.
+- **Checks:** `scripts/check-phone.sh` and `check-a11y.sh` (cms-site) visit the confirmation page with a paths line `PATH >> SELECTOR` (open PATH, click the submit button, check the page it leads to); the click is a DOM click, because headless Chromium may run no animation frames and Playwright's stable-element wait would never end.
+- **Strings:** English in the template. This branch has no message catalogue yet; v0.9-i18n moves them with the rest of the admin.
+
+### Small query futures: the checkout boxes `acquire` (v0.1, 2026-12-09)
+
+`engine-auth --test orgs` (`members_invitations_and_handover`) overflowed the 2 MB test-thread stack after `migrate::apply_with` gained two queries (`engine_records_ensure`). The cause was the size of every query's future, not the stack.
+- **Measured (debug):** `pg_checkout` was 10 KB, because `fail_fast` held the pool's 2.4 KB `acquire` future in several slots (argument, `pin!`, `select!`) and two 2.1 KB `check_recent` probes. Every `Query` future embeds a checkout, so each was 11 KB, and every caller's future held that again. Unoptimised builds keep a stack slot per awaited future, so a test of about 130 awaits needed a 1.5 MB poll frame.
+- **Now:** `pg_checkout` and `Tx::begin` pass `Box::pin(acquire)`, and the probes run as `Box::pin(check_recent(..))`, but only on the slow or failed path. A checkout's future is 680 bytes and a query's about 3 KB; the test runs in 768 KB.
+- **Cost:** one small allocation (about 2.4 KB) per checkout, which is nothing next to the round trip it waits for. In return, every in-flight request holds less memory. The stack size is not raised anywhere (no `RUST_MIN_STACK`, no bigger-stack threads).
+- **Guarded by** `engine-db` unit test `a_checkout_future_stays_small` (≤ 1 KB).
+
+### The sites' slice and the host reserve (D033, D011) (v0.1, 2026-12-09)
+
+One site, or all of them, must not be able to starve the OS and the control room. D011 asked for a parent slice with hard limits; the owner brought it forward from v0.1.1. The PSI supervisor stays there.
+- **One slice:** `hammerwright-site@`, `-migrate@`, `-wake@` and `-pg@` name `Slice=hammerwright-sites.slice`. systemd nests by dashes, so its cgroup is `hammerwright.slice/hammerwright-sites.slice`. The host's own services stay in `system.slice`. `deploy_units.rs` reads every service in `deploy/systemd`: a template is a site's and must name the slice, anything else must not.
+- **Limits are the machine minus a reserve** (`engine_core::host`, pure functions): memory 1/8 (512 MiB to 8 GiB), CPU 1/10 (0.25 to 2 CPUs), tasks 1/8 (4096 to 32768), never over half the machine by default. The total for tasks is the lower of `pid_max` and `threads-max`, because a small machine reaches the second first. The figures are the whole machine's, not those of the process that asks.
+- **`[reserve]` in `host.toml` wins per key.** `engine host slice` refuses less than 256 MiB, 0.1 CPU or 512 tasks, and a reserve that leaves the sites under 128 MiB, 0.25 CPU or 256 tasks. The sizes are checked only there, so a wrong one never stops a site's engine.
+- **A drop-in, not a generated unit:** `engine host slice --write` writes `50-reserve.conf`; the shipped slice carries `MemoryMax=80%` and `TasksMax=80%`, so it is never unlimited before that. `CPUQuota=` can't be given as a share of the machine, so the CPU limit needs the drop-in.
+- **No swap for the sites:** `MemorySwapMax=0` in the shipped slice and in the drop-in (for hosts with an older unit), with no setting for it. With `MemoryMax=` alone, the kernel can move the sites' memory to the host's swap at the limit, so a hard limit would only move the load to the host's swap and disk, which the reserve is there to protect. The cost: sites at the limit are killed rather than slowed down. The first full run of `scripts/check-slice.sh` on a host found it: the slice reached `memory.max` and nothing was killed. The earlier container trials had a swap limit of their own and missed it.
+- **`engine doctor` reads cgroupfs** (no `systemctl`, no root): the limits in force against the plan (1% slack, because `MemTotal` moves with the kernel), running site units outside the slice, and installed unit files that don't name it.
+- **CPU quotas round up:** `resources::get().cpus` took `available_parallelism`, which rounds a quota down. With the slice, every host has a fractional quota: a 4-CPU Pi (3.6) would have run 3 workers and a 2-CPU host (1.75) one, leaving CPU no thread could use. The engine now reads the cgroup v2 quota itself and rounds up, within the affinity mask. A container limited to 1.5 CPUs gets 2 workers instead of 1.
+- **Not covered:** a PostgreSQL server shared by the sites is outside the slice, and its memory has to be added to `[reserve]`. Between sites there is only the kernel's even CPU sharing; one site could use all of the slice's memory ("One site's memory ceiling", below, now bounds it). The storage floor is the next entry.
+
+### The storage floor, and one site can't starve the rest (D033, D011) (v0.1, 2026-12-10)
+
+Sites must not be able to fill the disk the OS and the control room write to, and a check must show that one busy site can't starve its neighbours.
+- **The wall is the filesystem's:** the sites' folders on a filesystem of their own (preferred: any filesystem, nothing to keep in step) or under one XFS/ext4 project quota. The engine doesn't set either up: partitioning is the admin's. `engine doctor` tells which one holds by comparing device and size with the state folder (a project quota shows as a smaller filesystem) and warns when there is none. ext4's root-reserved blocks were not chosen: they exist on ext4 only, and a site's own control-room files could not use them.
+- **The engine's check is the backstop:** `engine_core::storage::admit` before every write that adds data: published files and whole builds, uploads, the form spool, form posts, inbound mail, saved content. It calls `statvfs` each time (about a microsecond) instead of caching, because a fast writer would pass the floor within any cache's lifetime. Deletes, sign-in, jobs, payments and the control room never ask.
+- **The database is judged by the site's folder:** the engine can't see PostgreSQL's data folder. On a host set up as documented both are on the same filesystem or quota.
+- **Default 1/20 of the filesystem, 512 MiB to 5 GiB, at most a quarter.** A wrong `[reserve] storage` warns and uses the default: it neither stops a site nor leaves it without a floor.
+- **`507`, neutral for compartments:** the first version counted it as a failure of the feature, so refused saves would have switched the API or the admin off for readers too.
+- **Publishing waits:** a batch that meets the floor removes pages that are gone, renders nothing more and keeps its cursor, so nothing is lost and the safety poll publishes it once there is room. Before, a page that could not be written was reported and its change skipped.
+- **One alert** (`storage_full`, critical) when the floor is reached, from a 5-second look in `engine serve`; it counts as over only a tenth above the floor. It waits until the database takes it.
+- **Control-room files outside the sites' path:** `/var/lib/hammerwright/sites/<site>` (`StateDirectory=`), found from the site folder's name with no setting, so `engine control` in a shell finds the same one. Used only if it is a real folder owned by the site folder's owner. Files from `.engine/` are moved at start.
+- **`/tmp` in memory:** `PrivateTmp=` keeps a unit's `/tmp` and `/var/tmp` on the host's disk, a way round the wall. The site units mount 64 MiB tmpfs ones, counted in the slice.
+- **The check** (`scripts/check-slice.sh`, host CI) installs the shipped units on a throwaway machine. Bounds: p95 500 ms and worst 5 s for a published page, on 4 shared CPUs with a debug engine. Memory kills are compared with the whole machine's `oom_kill`, so one outside the slice fails it. The workflow declares only GitHub-hosted runners disposable (`HAMMERWRIGHT_SLICE_HOST`), passed through `sudo env` because the runner's sudo ignores `-E`; on a self-hosted runner the script refuses and the job fails.
+- **Not covered (then):** inside the slice, nothing protected one site's memory from another; the next entry adds a ceiling per site. In a trial with many small processes holding the slice's memory, the kernel killed the neighbour's engine, the largest process left (systemd restarts it, and its socket holds new connections), and under a memory storm the neighbour's database connections timed out while its published pages were served. Per-site `memory.low` and the supervisor (v0.1.1) are for that. A shared PostgreSQL server's disk is not behind the wall either.
+
+### One site's memory ceiling (D042, D033, D011) (v0.1, 2026-12-10)
+
+**Interim: decided by the supervisor standing in for the owner (D042), for the owner to confirm, change or revert.** It amends D011's "no fixed per-site limits" for memory only.
+
+The first full run of `scripts/check-slice.sh` with no swap showed the kernel killing the quiet neighbour's engine (9.4 MiB) while another site filled the slice. With one limit, on the slice, every site is a candidate for the kill.
+- **A ceiling on every site unit, below the slice's limit:** `MemoryMax=` at 75% of the slice's, and `MemorySwapMax=0`. A runaway site reaches its own limit first, and the kernel then chooses only among the processes of that unit. It is a safety net, not a quota or a nominal share: a site still bursts up to it.
+- **Computed, the same for every site** (`engine_core::host`, `SlicePlan::site_memory`): `engine host slice --write` writes `<unit>@.service.d/50-ceiling.conf` beside the slice's drop-in. `[reserve] site_memory_percent` (10 to 95) changes the share; less than 64 MiB is refused. D011 was against fixed limits because they need tuning per site, and this one has nothing to tune.
+- **All four site units have it:** `-site@` and `-migrate@` run the site's code, `-pg@` its queries. `-wake@` only calls `systemctl`; it has the ceiling so that the rule is "every unit in the slice". No template-wide drop-in (`hammerwright-.service.d`): it would reach the host's own services too. Before the drop-in is written the shipped units say `MemoryMax=60%`, three quarters of the slice's own 80%.
+- **At the ceiling the unit is killed as a whole** (`OOMPolicy=kill`, so `memory.oom.group`) for `-site@` and `-migrate@`. The engine is one process, so a leak in it ends the unit either way. A group kill matters when there are others: the hook that wakes the database, or what a taken-over site started. Killing only the largest could leave the engine without a part of itself, or the engine dead and the culprit alive. systemd's default (`stop`) does end the unit, but politely, with up to 60 s at the limit. `Restart=on-failure` brings the engine back and the socket holds new connections meanwhile. A site that reaches its ceiling again at once, five times in ten seconds, stays down (systemd's start limit), as with any crash loop.
+- **PostgreSQL is the exception** (`OOMPolicy=continue` for `-pg@`): its postmaster handles a killed backend itself, by ending the other sessions and recovering from the log. A group kill would hit the postmaster, and the default would stop the whole server.
+- **No kill priorities:** D042 rules out `OOMScoreAdjust=` to protect engines. The `-900` of `-pg@` is older and unchanged.
+- **The engine sizes itself from the ceiling:** `resources` takes the lowest `memory.max` up the tree, so caches and pools are sized for what one site may use and not for the whole slice.
+- **Shared memory.** The check's load takes anonymous shared memory (`mmap(MAP_SHARED)`). It has no name, so it goes with its last process; but the kernel's OOM reaper can't free shared pages early, so they stay charged until the killed process gets CPU time to exit, and meanwhile the kernel may look for another victim. That is a likely reason why the neighbour was chosen (not proven). Those pages are now charged to the unit that took them, so the next victim is in the same site. Shared memory with a name (`/dev/shm`, System V) does outlive its processes: while the unit runs it counts against the ceiling, but after a restart it would count only against the slice, and a site could fill that in rounds. `RemoveIPC=yes` in `-site@` and `-migrate@` has systemd delete it when the user's last unit stops. Not for `-pg@`: every database runs as `postgres`, so one stopping would delete what another uses. The units' `/tmp` goes with the unit's mount namespace.
+- **`engine doctor`** lists the ceiling of every running site unit beside the slice's limits, and warns when one has none or not the planned one.
+- **The check is as strict as before.** Its transient units get the properties read from the drop-in the engine wrote, but not `OOMPolicy=kill`, which would end the load at its first kill. New: both site units have the ceiling; the load was stopped at it; the kernel killed in the load's unit and in neither engine's; both engines are the same start of the unit as before (`InvocationID`).
+- **The check's load starts itself again**, since the first run under the ceiling (host run 48485165176). The neighbour was never disturbed (2726 requests, worst 35 ms), but the load's own unit ended early: the kernel now picks every victim inside it, and the load only survived losing a memory grabber. Now a small shell (`scripts/slice/load.sh`) is the unit's main process and starts `load.py` again when it ends, `load.py` replaces any worker that dies, and its processes end with their parent, so leftovers can't hold the unit's tasks. A refill of the disk goes on with new files and frees nothing. This makes the load harder to stop, not easier: it takes the same memory, CPU, tasks and disk, under the same limits and for the same time, with no kill priority added (D042). systemd's `Restart=` was not used, because a new start could reset the cgroup counters the check reads. The check is stricter too: memory, forks and disk must each still report in the last third of the window, and how often something was started again is printed. If the unit has ended, the check says that nothing was measured and fails, and any failure prints the journals of the load's units.
+- **Not covered:** several runaway sites together can still fill the slice, and then the kernel chooses among all sites. The ceiling is per unit, so one site's engine and its own PostgreSQL (or a migration), both running away, can do the same. A site just under its ceiling leaves the others a quarter of the slice, which may be too little for many sites. Named shared memory left by a site's own PostgreSQL is cleared only when that server starts again. v0.1.1's `memory.low` and supervisor are for the first three (D011, D033).
+
+### Phone-first release gates (D005, D034) (v0.1, 2026-12-10)
+
+`scripts/check-phone.sh` runs in host CI (`browser-checks`) and fails the build. It covers every admin page at 360 and 390 px, in English and Arabic, as an administrator, an editor and signed out (83 pages, 332 views).
+- **The older check passed too easily.** It measured sizes with a warm browser cache, so scripts counted as 0 KB, and only as an administrator, who has no content rights (R14): the content pages, media and the visual editor were never opened. Right-to-left was `dir="rtl"` set on the English page. Now sizes are a first visit's (cache emptied), an editor is crawled too, and Arabic is chosen with the language switcher's link; a view that isn't `lang="ar" dir="rtl"` fails.
+- **Size budget: 100 KB transferred, 30 KB of JavaScript,** for every request of the page. Measured with an empty cache, admin pages were about 160 KB with 85 KB of JavaScript, because `/_engine/ui/` files went out uncompressed. They are now sent in Brotli or gzip. The largest page is now 68.4 KB (a media item) and the most JavaScript 29.3 KB (`/admin/security/`), so there is hardly room for another script on every page; that is intended.
+- **One page has its own limit** (`PAGE_LIMITS` in `phone-check.mjs`): the visual editor, 300 KB and 215 KB of JavaScript, measured at 269.1 and 196.6. Its bundle is Svelte and TipTap, and it loads the site's page in a preview frame. The plain edit form stays within the general budget.
+- **UI files are compressed once, on first request, and kept** (`Served` in engine-auth), off the request threads and with the same encoders and levels as published files. Rejected: compressing per request; compressing in the build scripts (a C or slow unoptimised encoder for every build, for files of which most processes serve a few); committed `.br` files (they go stale). HTML of the engine's own pages stays uncompressed: it is 2 to 12 KB and carries CSRF tokens next to reflected input (BREACH).
+- **Slow 3G on a low-end phone:** Chrome DevTools' "Slow 3G" (2 s latency, 51,200 bytes/s) and 6x CPU slowdown, first visit, median of 3 loads. Limits for first contentful paint and the load event: 6.0 s for sign-in, 6.5 s for the dashboard, content list, edit form and jobs. Measured in two sets of 5 loads, the second with the server and browser held to 2 CPUs (medians, paint / load in ms):
+
+  | Page | 24 CPUs | 2 CPUs | Before compression |
+  | --- | --- | --- | --- |
+  | sign-in | 4832 / 4911 | 4844 / 4997 | 6604 / 6639 |
+  | dashboard | 5116 / 5307 | 5064 / 5301 | 7684 / 7722 |
+  | content list | 5184 / 5420 | 5148 / 5490 | 7556 / 7810 |
+  | edit form | 5112 / 5298 | 5080 / 5367 | 7640 / 7697 |
+  | jobs | 5120 / 5320 | 5092 / 5333 | 7592 / 7766 |
+
+  The throttled network decides these times, not the machine, so about 20% headroom is enough and the uncompressed files would have failed every page.
+- **Tap targets:** 44 px now holds for width as well as height, in the kit: checkbox labels, buttons, selects and links that stand alone.
+- **By hand:** one cheap real Android phone is a step in the release checklist (docs, "How releases are made"), not a CI gate (D034).
+
+### Uniform refusals on account pages (v0.1, 2026-12-11)
+
+An outsider must not learn from an answer's status, headers, body, size or time whether an account, a token or a private page exists. Uniform timing means equal work, never a random sleep (security notes, section 6).
+
+| Refusal | What differed | Now |
+| --- | --- | --- |
+| Password sign-in | Accounts with no usable password (passkey only, the usual kind) skipped the hash: about 30 ms faster than an unknown address. The right password of a privileged account did more queries and cleared the failure count. | `password::verify_account` always computes one hash, and the privilege is read by one query for every address before it. |
+| Sign-in over a limit | Refused before the hash, for every address alike (limits are kept per address, with or without an account). The new hold's notice was sent before the answer, only for accounts. | No hash there on purpose: a limit that still costs 19 MiB a try is none. The notice goes out after the answer. |
+| Emailed code or link, asking | Only accounts got a stored row and a queued mail. | Every address gets the row (random hashes, no account); the account is looked up after the answer. |
+| Emailed code, typing it | Without an account (or for a passkey-only one) wrong codes were not counted, so after five of them the password page said "on hold" only for real accounts. | The row holds the address asked for; wrong codes count against it either way. |
+| Emailed link | Unknown, used and expired were already one answer. "Opened in another browser" needs the live link. | No change. |
+| Password reset, asking | Only accounts got a token and a mail. | After the answer. |
+| Reset, confirm, setup and invitation links | Unknown, used and expired were already one answer (lookup by SHA-256 of a 256-bit token). | No change; now tested. |
+| Registration, taken address | `verify_email = true`: "already used". | The same "check your email" page. The account is made after the answer; the owner of a taken address gets `already_registered`. |
+| Registration, taken address | `verify_email = false`: "already used". | No change: the visitor is signed in at once, so the two cases can't look alike. Documented. |
+| Recovery code | One query for any wrong code; same answer. | No change; now tested. |
+| Passkey options | No account is asked for and `allowCredentials` is empty. | No change; now tested. |
+| Passkey sign-in | A passkey not on file was refused before the signature check. | Checked against a key nobody holds, then refused. |
+| Admin gate | The session is checked before anything is looked up. | No change; now tested for an item that exists and one that doesn't. |
+| Draft page | The same 404 as any miss. | No change; now tested. |
+
+- **Account mail was queued, not sent inline** (`MailNotifier` writes a job), but looking the account up, storing the token, rendering and the insert were all in the request, and only for accounts.
+- **`Auth::later` runs that work after the answer,** in the same process: at most 256 pieces waiting (a full queue makes every request wait alike), two at a time so they don't take the request path's connections, and 50 ms after the request. The delay is fixed and is not in the answer: without it the follow-up shared the CPU with the page being rendered, and registering a new address measured 1 to 2 ms slower. It keeps the request's language. `engine serve` waits up to 10 s for it when stopping.
+- **Rejected: a durable job for every address.** It would put the browser's secret or the password hash in the jobs table and write a job for every address anyone types. The price of the choice: a crash within that moment loses a mail, and the visitor asks again.
+- **No mail and no usable token for an address without an account.** The stored row of an emailed sign-in has no account and two random hashes, and the statements that use it up ask for an account too.
+- **Comparisons:** tokens are found by the SHA-256 of what was sent; emailed codes, CSRF tokens and door MACs are compared with `subtle`.
+- **Compression (BREACH):** the engine never compresses a page per request, but the shipped Caddyfile did (`encode zstd gzip` for everything passed to the engine). Every personal answer is now `private, no-store, no-transform`, which Caddy's `encode` respects, and the Caddyfile leaves `/admin` and `/account` out as well. Public pages the engine renders (search, misses, links with a query string) are still compressed, and published files keep their stored copies.
+- **Tests:** `crates/engine-cli/tests/refusals.rs` compares status, headers and body for four kinds of account (password, passkey only, switched off, administrator) with none. The timing half is ignored in the suite and runs from `scripts/check-refusals.sh` in host CI, pinned to two CPUs: 60 rounds in random order, medians, and a tolerance of five standard errors plus what two sets of unknown addresses differ by plus 0.25 ms. It waits for no disk (`synchronous_commit = off`), or the disk's noise would hide an extra statement. Measured on the development machine (debug build): differences up to 0.9 ms for pages that hash a password (tolerance 3 to 5 ms) and up to 0.45 ms for the rest (1 to 3 ms). With the dummy hash removed the password page differs by 32 ms and the test fails.
+- **Left:** the follow-up itself is more work for an account than without one. Someone who sends many requests of their own in the 50 ms after asking might see it as load on a very small, idle machine. An invitation's page says whether the invited address has an account, but only to whoever holds the link. The first use of a passkey's key type other than P-256 takes some microseconds more or less than the dummy; finding it needs a random credential id of at least 16 bytes.
+
+### Per-layer speed budget (v0.1, 2026-12-11)
+
+R22 wants security checks priced in microseconds, with a budget per layer in host CI. `bench/layer-budget.toml` is the ledger (layer, what it protects, median, limit, date, machine), `crates/engine-cli/tests/layers.rs` measures, and `scripts/check-layers.sh` runs it in host CI (`layers`). The p99 target of R22 belongs to the v0.2.0 gate and is neither measured nor claimed here.
+- **No timers in the engine, and no off switch.** The middleware of `engine_core::serve::router` is priced by building the router with and without one part of its `ServeConfig`, in front of a handler that answers at once. `language` and `compartment` wrap a plain route the same way. Session, access, CSRF, organisation scope and rendering are called directly. The test client (feature `testing`, never in a production binary) gained access to its router and renderer for this; nothing else in the engine changed.
+- **How:** release build, test process pinned to one CPU, PostgreSQL not pinned, one warm-up and five measured runs; the median run is judged. In-memory layers: 150 pairs of 100-request batches next to each other, alternating order, median difference. Layers that ask the database: 400 calls.
+- **Figures** in microseconds (Xeon Silver 4214 at 2.20 GHz, the middle of six runs of the script):
+
+  | Layer | Median | Limit |
+  | --- | --- | --- |
+  | user-content origin | 0.51 | 1.5 |
+  | admin door | 0.56 | 1.5 |
+  | rate limit and 32 blocked networks | 1.10 | 2.5 |
+  | "under attack" pass (lever on) | 3.23 | 6.5 |
+  | client address | 0.99 | 2.0 |
+  | cache safety, request count, hand-over | 1.25 | 2.5 |
+  | language (feature routes only) | 0.68 | 1.5 |
+  | compartment | 0.90 | 2.0 |
+  | session and account (2 queries) | 842 | 1,700 |
+  | access check (roles) | 487 | 1,000 |
+  | CSRF check | 0.19 | 0.5 |
+  | organisation scope, rows filtered | 704 | 1,450 |
+  | render (small-app's account page) | 880 | 1,800 |
+  | response headers | 0.34 | 1.0 |
+  | whole page, `GET /me/` | 2,434 | 4,900 |
+  | whole form, site handler with CSRF and organisation | 2,132 | 4,300 |
+
+- **Reading it:** the in-memory security layers together cost under 10 microseconds. The time goes to the database's round trips: session and access are over half of the signed-in page.
+- **Limits are twice the median,** rounded up. In-memory layers move by up to 15% between runs; those that ask the database moved by up to 40% with the machine's other load, so a much smaller margin could fail without a cause. A regression below 2x passes: compare the table's `ledger` column when a layer is touched.
+- **The gap.** Of both whole requests the listed layers explain about 98%; 42 and 31 microseconds are left (routing, the hand-over between tasks, the form's body, noise). The limit is 250, about half of what one query costs here, so an unlisted layer that asks the database fails the check: with `access-check` taken off the page's list the gap is 583. An unlisted layer that costs a few microseconds in memory is **not** caught; that stays a matter of review. Database layers are taken off call by call, timed beside the request: with separate loops the database's drift put the gap anywhere from -490 to 320.
+- **Organisation scope has two figures:** the price is measured as the request role, where the row policies filter. The gap of the form uses the same call on the test server's own database, whose owner is not filtered.
+- **Not in it:** HTTP parsing, the socket, TLS and Caddy (the requests go straight into the router), and layers that only act on refusals.
+- **The lists must match.** The normal suite fails when the ledger and the harness name different layers, and so does the script.
+- **Other runners:** `HAMMERWRIGHT_LAYERS_SCALE` (a repository variable) multiplies every limit, `HAMMERWRIGHT_LAYERS_LIMIT_<NAME>` sets one. Not yet run on GitHub: unknown whether the defaults hold there.
+
+### Host-shell code as a single administrator's second credential (D019; R15) (v0.1, 2026-12-11)
+
+- **Context:** R15's recommendation, left for later by g2a. A single administrator with one passkey and no recovery codes at hand could not confirm a privileged role change in the admin.
+- **`engine user role-code --email ADMIN [--for ACCOUNT]`** prints what the change is (account, roles before and after), then a code of 80 random bits, valid 10 minutes. It is issued only for a change ADMIN asked for that is still waiting, while ADMIN may make it and nobody else could approve it. `--for` is needed only when several of ADMIN's changes wait.
+- **The hash is on the request's own row** (`roles/0005_host_code`: `host_code_hash`, `host_code_expires_at` on `engine_role_requests`), not in a table of its own. The row already holds who asked, the account and the exact roles. Asking again clears the code, even for the same roles, and applying or withdrawing the change deletes it with the row, so there is no binding to keep in step and nothing to prune. The statement that uses the code compares all three again. No new grant: the request role has row rights on the table.
+- **One transaction** uses up the code, sets the roles, deletes the request and writes the audit row. Of parallel posts one updates the row and the others find no code. If the change is refused (it would leave no administrator), the code is not used up either.
+- **Only `confirm_role_change` takes `Proof::HostCode`,** and only after a passkey check within 5 minutes. `check_credential`, behind `/account/recheck/`, refuses it always; sign-in, publishing and the password policy never look at the column. Wrong codes count against the client address, as recovery codes do.
+- **Audit and alerts:** making one is a `role_code` row (actor `cli`); using one is the `user_roles` row with the note "confirmed with a passkey and a host-shell code". Each raises a critical `break_glass` alert (`what`: `role_code_issued`, `role_code_used`), never folded into an earlier one.
+- **No script added.** The confirmation page has plain forms and stays at 29.3 of 30 KB of JavaScript; `scripts/check-phone.sh` now opens it at 360 and 390 px with a change waiting.
+- **The command on the page is quoted for the shell.** An email address may hold `$`, a backquote or a quote, and the page invites copying it into a shell on the server.
+- **What it doesn't protect against:** whoever has the host shell can already set roles with `engine user set`. The code adds no right there; it lets the change go through the admin, with its passkey check.
+- **Rejected:** a code not tied to a change (it would be a general second credential); accepting it after a recovery code (neither would be a passkey); a script to copy the command (`/admin/security/` is near its JavaScript budget, and the text can be selected).
+
+### Resumable uploads: tus on files, checked at every write (D005) (v0.1, 2026-12-11)
+
+An editor on a bad phone connection must be able to continue an upload. This is the server side for the admin's media library (`engine_media::partial`, routes in `engine-admin/src/media.rs`); the browser script comes next.
+- **A subset of tus 1.0:** core, creation, expiration, termination. Not the IETF draft: it still changes between versions and leans on `104` interim responses, which our HTTP stack doesn't send. Left out: checksum, concatenation, deferred length, creation with upload, and `OPTIONS` discovery (it would be a route without the gate).
+- **`finish/` is ours.** In tus the last `PATCH` completes the file. Here completing means a scan, a re-encode and a library number, which can take long and whose answer can be lost. A request of its own takes the alt text and can be repeated: it returns the same file.
+- **The state is the folder,** `<media>/partial/<128 random bits>/`, no table: the length of `part` is the offset, so a crash leaves nothing to reconcile, and a part costs no database query beyond the session's. Not synced to the disk per part: after a power cut the offset may be lower, which the client asks for anyway.
+- **Compare under a lock at each write,** not one lock per request. Each write (128 KiB or less) goes in only if the file ends where it begins. A retry, parallel appends, and a dead connection that wakes up are all the same case. A lock per request was rejected: the server may hold a dead phone connection for up to 20 s, and the phone coming back would be refused that long. `flock` also covers the two engines of a hand-over and dies with its process.
+- **Appends and finishing run to their end when the request is gone** (a task in the same compartment): the last bytes read are kept, and a finish whose phone vanished is found done by the next try.
+- **An append ends after 20 s of silence or 60 s in all** and answers with the offset reached. The admin's compartment ends requests at 120 s and counts that as a failure of the feature, so slow phones would have switched the admin off for everyone.
+- **Nothing is looked at before `finish/`,** which calls `MediaStore::upload`: one way into the library. A refused file is deleted at once.
+- **`MediaError::Later`** (`503`) for "the scanner can't be reached". It was `Refused` (`415`), which would have thrown a complete upload away for a restart of clamd.
+- **Limits are constants** (10 per account, 100 per site, 24 h, 15 min when empty), not settings: nobody has asked to change them. The site's limit isn't a disk quota; the storage floor is asked at creation, for the whole file, and before each write.
+- **At the account's limit the longest idle upload makes way after an hour.** Else an editor whose answers got lost ten times would be locked out for a day.
+- **Another account's id gets the unknown id's answer,** and ids can't be guessed. `HEAD` needs the CSRF token too, so all five requests share one gate.
+- **Finish is idempotent across a crash** (v0.1.0 prep, 2026-12-12): `engine_media.upload_id` (`<account>:<upload id>`, unique where not null, migration `media/0005_upload_id`) is written in the same transaction as the file's row. A finish asked again after an engine was killed between the library's commit and the `done` note finds that row (looked up first, and `ON CONFLICT DO NOTHING` for a race) and returns it, instead of adding the file twice. The column stays in its cell like the parts on disk. It was a known gap until then.
+- **Orphaned file folders are swept** (v0.1.0 prep, 2026-12-12): every upload path already removes its folder when the commit fails, but a crash between the folder write and the commit (or between a row's delete and its folder's) left a folder no row owns. `MediaStore::sweep_orphans` runs with the abandoned-upload sweep (at start and every ten minutes), looks only at `public/<id>` and `private/<id>` folders older than an hour (so an upload on its way to its commit is never touched), and asks the database about them 500 ids at a time. Copies in public object storage are not swept: a later job, if they matter.
+- **Caddy:** nothing to change; no body limit, no read timeout, bodies are streamed. `scripts/check-front-door.sh` now sends an upload through the shipped files over HTTP/2, cuts it and continues it.
+
+### The phone's side of uploads: one script, one cookie (D005) (v0.1, 2026-12-11)
+
+`crates/engine-admin/assets/upload.mjs`, loaded by the media page only, speaks the protocol of "Resumable uploads" above. No dependency, about 6 KB compressed, and the Content-Security-Policy is unchanged.
+- **The note that survives a reload is a cookie,** `<upload id>.<SHA-256 of what is sent>.<flag>`, `SameSite=Strict`, `Path=/admin/media/`, 24 hours. Rejected: `sessionStorage` and `localStorage`, which only a script on the open page can clear, so signing out from another page or tab would leave it on a shared phone; `Clear-Site-Data`, which would also wipe what the site's own pages keep and needs HTTPS. Signing out and "not me" clear the cookie on the server. A session that merely ends leaves it: the same person can continue, and for another account the id answers `404` and the page drops it.
+- **The hash covers the bytes that are sent, not the file's name and date.** Phones give the same photo a new name or date at each choice, and a photo made smaller twice need not give the same bytes; continuing with other bytes would corrupt the file. Different hash, new upload. It is computed over 4 MiB pieces, so memory stays flat. Without a secure context there is no hash and no note.
+- **Photos are resized with `createImageBitmap` and a canvas,** to the widest of `[media] widths` (the widest copy a page can ask for), `max_megapixels` and `jpeg_quality`. No new settings. `imageOrientation: "from-image"` doubles as the feature test: browsers that don't know it throw, and the original goes out with its EXIF note. One test pixel is read back first, because canvases without memory stay empty and some privacy modes return noise; canvases over 16.8 million pixels (Safari's limit) are not tried. If the browser dies while resizing, the reloaded page has "Send the original" ticked.
+- **Parts aim at ten seconds,** from 64 KiB to 8 MiB, starting at 256 KiB. Nothing that arrived is lost when a part breaks, so larger parts cost nothing, and on slow 3G each answer costs two seconds.
+- **`XMLHttpRequest`, not `fetch`:** only it reports how much of a body went out.
+- **Links to the media page aren't boosted,** nor is anything on it: htmx runs no scripts of a page it swaps in, and would leave an upload running behind another page. So this page doesn't load htmx: with it, it had 33.7 KB of JavaScript, over the 30 KB budget.
+- **Tested with real cuts:** `scripts/a11y/upload-e2e.mjs` puts a TCP relay between browser and server and destroys its sockets. Playwright's offline switch only tells the browser it is offline.
+### Static musl release binaries, cross-compiled with zig; reproducible builds (2026-12-09)
+
+- **Decision:** release binaries target `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl` only (`scripts/release.sh` refuses any other
+  target). Both are built with **cargo-zigbuild and a pinned zig**
+  (`scripts/release-tools.sh`: ziglang 0.16.0 and cargo-zigbuild 0.24.1
+  from PyPI, exact wheel SHA-256 hashes, installed in a virtual environment
+  outside the repository; release.sh runs it first). zig is the C compiler
+  and linker for the C dependencies (ring, libdeflate, bundled SQLite) and
+  ships its own musl, so both targets build static from any Linux host,
+  x86-64 or ARM64, with no apt packages and no root.
+- **Rejected:** musl-tools plus a separate aarch64 musl cross compiler.
+  Ubuntu packages no aarch64 musl gcc; the usual prebuilt ones (musl.cc)
+  are unsigned downloads from a single host, and it would be two toolchains
+  instead of one. `cross` needs Docker on the release runner, which the
+  runner rules forbid. Keeping `-gnu` targets: they need glibc of a given
+  age at run time, and the owner's rule is no runtime dependencies (Q33).
+- **Static check:** every binary is checked with `readelf` before it is
+  archived: the ELF machine matches the target, no `INTERP` (program
+  interpreter), no `DYNAMIC` segment, no `NEEDED` entry, and `file` (when
+  present) says "statically linked". Any failure fails the release.
+- **evex512:** zig's clang turns the `evex512` feature off for a baseline
+  x86-64 CPU, which breaks libdeflate's AVX-512 functions (selected at run
+  time by CPUID). release.sh passes `-mevex512` to the x86-64 C builds; it
+  only changes functions whose target attribute already asks for AVX-512,
+  so the binary still runs on any x86-64.
+- **Reproducible:** release.sh sets `--remap-path-prefix` for the cargo home
+  (`/cargo`), the rustup home (`/rustup`), the checkout (`/hammerwright`) and
+  the target folder (`/target`), the same maps as `-ffile-prefix-map` for the
+  C code, and `CARGO_INCREMENTAL=0`; archives already used
+  `SOURCE_DATE_EPOCH`, sorted names, numeric owner 0 and `gzip -n`, and now
+  also fixed file modes (0755/0644), since checkout modes follow the umask.
+  Measured: two builds from different checkout paths and target folders
+  gave the same archive SHA-256, and the binaries contain no home path.
+  The ci job `reproducible` builds the static preset for x86-64 musl twice
+  that way and fails on any byte difference (printing `cmp` and section
+  differences, and diffoscope output when it is installed). It uses a dry
+  run (throwaway key) and `--skip-editor-check` (dry runs only; the
+  `editor-bundle` job checks the bundle).
+- **Allocator:** mimalloc, see the next section.
+
+### Allocator of the musl release binaries: mimalloc (D041, 2026-12-11)
+
+- **Decision:** the static musl binaries use **mimalloc 3.3**
+  (`mimalloc` and `libmimalloc-sys`, MIT), set in `engine-cli`'s binary
+  for `target_env = "musl"` only (`src/allocator.rs`). glibc builds keep
+  glibc's; no library crate sets one, so an App crate's own musl binary
+  has musl's unless it chooses.
+- **Measured** with `bench/allocator.sh`: static musl x86-64 binary from
+  `scripts/release.sh`, `cms` preset, examples/cms-site on PostgreSQL, 24-CPU
+  Xeon Silver 4214, engine pinned to CPUs 12-19, wrk (4 threads, 128
+  connections, 5 s after a 2 s warm-up) to 20-23. Five rounds, every
+  binary in each round. Other work ran on the machine, hence the rounds in
+  turn and the wide ranges. Median (lowest-highest); "idle" is anonymous
+  memory 32 s after the load, "peak" its highest 50 ms sample:
+
+  | | musl's | mimalloc | jemalloc 5.4 (`narenas:8`) | glibc build, for reference |
+  |---|---|---|---|---|
+  | render, req/s | 1,091 (781-1,097) | 1,437 (975-1,500) | 1,447 (1,317-1,519) | 1,416 (1,394-1,442) |
+  | render, p95 ms | 136 (127-251) | 103 (101-219) | 103 (99-134) | 108 (101-111) |
+  | search, req/s | 1,826 (1,365-1,983) | 2,478 (2,339-2,483) | 2,461 (2,180-2,551) | 2,346 (2,271-2,462) |
+  | search, p95 ms | 82 (69-171) | 60 (58-66) | 61 (57-67) | 65 (59-69) |
+  | file, req/s | 7,168 (7,100-7,328) | 10,213 (10,173-10,402) | 10,036 (9,960-10,122) | 10,016 (9,952-10,156) |
+  | file, p95 ms | 33 (32-34) | 23 (23-24) | 24 (24-24) | 24 (23-24) |
+  | peak, MiB | 32 (31-36) | 32 (31-35) | 40 (38-40) | 40 (38-41) |
+  | idle, MiB | 26 (25-29) | 10 (10-11) | 14 (14-15) | 18 (17-19) |
+
+- **Memory limit (D024, 6,144 KiB), `scripts/check-memory.sh PATH`:**
+  musl's allocator is over it: 7,180-7,752 KiB on 24 CPUs, 6,308-7,448 on
+  four. mimalloc passes: 5,784-6,072 KiB over five runs on 24 CPUs,
+  5,172-5,212 over three on four CPUs. Each CPU adds a worker thread with a
+  heap, so the margin is thin on 24 CPUs and wide on a small server.
+  jemalloc read 9,748 KiB as it comes and 6,744-7,164 tuned. host.yml's
+  `memory-budget-musl` job checks the binary `scripts/release.sh` builds.
+- **Settings** (defaults, set before mimalloc's own start; `MIMALLOC_*`
+  variables still win): `allow_thp=0` (the whole process opts out of
+  transparent huge pages: with them, the same check read 29,616 KiB);
+  `purge_delay=1` and `page_full_retain=0` (5,688-5,864 KiB against
+  5,816-6,200 with mimalloc's defaults, and no slower: render 1,455 against
+  1,430 req/s over five rounds).
+- **Idle trim:** `engine_core::memory` takes a registered allocator. A
+  thread can only hand back its own heap's free memory, so the trim runs
+  `mi_collect` once on every async worker (each waits at most 50 ms for the
+  others, on a server that has gone quiet) and then on a blocking thread
+  for what ended threads left. After the load above that leaves 12 MiB
+  where collecting on one thread left 21 (one round). There are no arenas to cap;
+  `engine doctor` says "none" and names the allocator.
+- **Why not jemalloc:** as fast, and it builds with the pinned zig for both
+  targets, but over the memory limit, and its page size is fixed when it
+  is built.
+- **Page sizes:** mimalloc reads the page size at start and works in 64 KiB
+  slices, a multiple of both 4 KiB and 16 KiB; the ARM64 binary's segments
+  are aligned to 64 KiB. **Not run on 16 KiB pages or on any ARM64
+  machine:** the build host is x86-64 with 4 KiB pages and no emulator.
+  Run the ARM64 binary and check-memory.sh on a Raspberry Pi 5 before
+  relying on it there.
+- **Still static and reproducible:** release.sh's readelf checks pass for
+  both targets, and two builds of the static preset per target, from two
+  checkouts into two target folders, gave identical archives.
+### Social cards: shaped text (D034) (v0.1, 2026-12-11)
+
+Cards were drawn one character at a time with fontdue: Arabic did not
+join, right-to-left text ran the wrong way, and Devanagari and Bengali had
+no glyphs. fontdue also brought the unmaintained ttf-parser.
+
+- **Crates:** `skrifa` (outlines, metrics) and `harfrust` (shaping), both on
+  one `read-fonts`; `unicode-bidi` (already in the tree);
+  `unicode-segmentation`; `ab_glyph_rasterizer` (no dependencies). MIT or
+  Apache-2.0, no open advisories. Rejected: rustybuzz (ttf-parser again);
+  cosmic-text or parley (font databases and layout engines for a few lines
+  of text); skrifa's auto-hinter (off: cards are drawn unhinted).
+- **Fonts:** DejaVu Sans Bold stays for everything it covers, Arabic
+  included. Noto Sans Devanagari Bold and Noto Sans Bengali Bold (SIL OFL
+  1.1, `fonts/Noto-OFL.txt`) are added whole: about 100 KB each gzipped, so
+  a subset was not worth a modified font and a subsetting tool. The font is
+  chosen per run from the characters' script; spaces, digits and
+  punctuation stay with the run before them when its font has them. A
+  grapheme cluster no font has is one box drawn by the engine. Fonts stay
+  built in; nothing on a site can name a font file.
+- **Inflated on first use, each on its own**, and kept: which font a
+  character needs is decided from its code point, so a Latin site never
+  inflates the Noto fonts.
+- **Layout:** the paragraph's direction is its first letter's (UAX 9), not
+  the page's language: a title and the site name on one card can differ.
+  Text is shaped once in ems and the sizes tried scale that; only lines cut
+  inside a word and the line with the `…` are shaped again. Breaks fall
+  where a shaped cluster and a grapheme cluster both begin. A word wider
+  than its box now shrinks, then breaks (it ran off the card before), and a
+  box never reaches past the card.
+- **One fill per line:** a line's outlines are rasterised together, so
+  joined letters and the Devanagari headline show no seams.
+- **The card bounds the work, not the text:** outlines are cut to the card
+  before rasterising, so the raster area is at most the card and a pixel or
+  two around it, and text wholly off the card allocates none. A grapheme
+  cluster keeps its first 32 code points (a thousand combining marks are one
+  cluster). Cards without such text are unchanged, byte for byte.
+- **`DRAWING_VERSION` 2:** each existing card is drawn again once.
+- **Cost** (x86-64, release): the app binary grows from 43,877,848 to
+  45,610,456 bytes (+1.7 MB: 0.2 MB of fonts, the rest shaping and font
+  code). The static binary is unchanged at 8,574,136 bytes and has no font. Memory after the first
+  Latin card: 1.2 MB anonymous, from 19 MB (fontdue unpacked every glyph of
+  the font). CPU for 200 cards: 0.65 s, from 0.79 s.
+- **Not here:** Chinese, Japanese, Korean and emoji (boxes; those fonts are
+  megabytes); other Indic scripts.
+### Swahili, Hindi and Bengali for the engine's own text (D034) (v0.1, 2026-12-11)
+
+- **Catalogues:** `sw.ftl`, `hi.ftl` and `bn.ftl` translate the same
+  messages as `es.ftl` (296 of English's), machine-drafted first passes
+  in `MACHINE_DRAFTED` until a fluent speaker reviews them. Polite forms
+  (Hindi "आप", Bengali "আপনি"); product names, code and `Webhooks`, `API`,
+  `CSV`, `JavaScript` stay as they are.
+- **Plurals (CLDR):** Swahili uses the one/other rule (`i = 1 and v = 0`).
+  Hindi and Bengali share a new rule, `i = 0 or n = 1`: `one` for 0, for
+  fractions below 1 and for 1; 1.5 and 2 are `other`. Messages keep an
+  exact `[0]` variant where English has one.
+- **Formats (CLDR):** dates, numbers and money for the three. Hindi and
+  Bengali group `#,##,##0` (lakh/crore, `12,34,567`): `LocaleData` gains
+  `group2`, the size of every group after the first three digits, 3 for
+  every other language, so their output is unchanged (one grouping loop,
+  no second code path). Digits follow CLDR's default numbering system:
+  Bengali `beng` (০-৯), Hindi `latn` (Devanagari digits are only the
+  native alternative), Swahili `latn`.
+- **Phone width:** the a11y check's per-language admin run includes the
+  three and fails any page wider than a 360 px screen, with screenshots
+  kept. Pages use the phone's own fonts; no web fonts ship (social cards
+  bring their own Devanagari and Bengali fonts on another branch).
+- **Rejected:** Devanagari digits by default for Hindi (not CLDR's
+  default; most Hindi web text uses 0-9); one rule for Hindi shared with
+  French (`i = 0,1` makes 1.5 `one`, which CLDR's Hindi rule does not).
+### Ingotyard: an Ansible role and cloud-init for Ubuntu LTS (roadmap item 13) (v0.1, 2026-12-11)
+- **What:** `deploy/ingotyard/` (MIT OR Apache-2.0, the Ingotyard
+  component's licence): the `hammerwright` role, an example playbook and
+  inventory, and `cloud-init/user-data.yml`, which installs a pinned
+  ansible-core (2.21.2) and runs the role on the server itself. A fresh
+  Ubuntu 26.04 LTS server (x86-64, ARM64) gets PostgreSQL, Caddy, the engine
+  and many sites, in the order of "Many sites on one host".
+  `scripts/check-ingotyard.sh` (host.yml `ingotyard`) runs it in a systemd
+  Ubuntu container with two sites.
+- **Where it lives (reversible default):** in this repository, beside the
+  units and Caddy files it copies, until it moves to the Ingotyard
+  repository. The role copies `deploy/systemd/` and the Caddy files from the
+  repository (`hammerwright_deploy_dir`) and keeps no second copies, so a
+  move must take them along or point at a Hammerwright checkout.
+- **Distribution values in one file:** `vars/<distribution>-<version>.yml`
+  (packages, service names, Caddy's repository); Debian and Rocky Linux
+  each add one in v0.1.4. An unlisted system is refused.
+- **Release archive:** a path or `https://` URL with a required SHA-256;
+  a missing, malformed or wrong checksum stops the run before anything is
+  unpacked, and a refused download is deleted. An archive named for the
+  other processor is refused. A new engine re-runs every site's migrations
+  (a marker in `/var/lib/hammerwright/migrated/<site>` holds the engine's
+  checksum they last ran with) and restarts running engines.
+- **Caddy 2.11.8 from Caddy's signed apt repository, held:** Ubuntu 26.04
+  ships 2.6.2, older than the shipped Caddy files are checked with. The
+  repository key is checked against a pinned fingerprint.
+- **Many sites behind one Caddy:** `hammerwright-site.caddy`'s routing is
+  now also `hammerwright_site_at <folder> <output> <engine>`;
+  `hammerwright_site` imports it with the environment's values (its
+  adapted JSON is byte-identical before and after, so the front-door,
+  caching and realtime checks are unaffected). `deploy/Caddyfile.sites` is
+  the multi-site Caddyfile: `admin off` (a site's process can't reconfigure
+  Caddy through a local admin port), so changes restart Caddy after
+  `caddy validate`. Caddy joins each site's group to read its published
+  files; no site user joins another's.
+- **Secrets on the host, once:** `files/site-secrets.sh` makes the two
+  database passwords and the site key from `/dev/urandom`, writes them only
+  to the 0600 env files, hands them to psql on standard input (never argv)
+  and runs under `no_log`. Existing files are never replaced; a database
+  without its env files is refused (a new site key would orphan the sealed
+  credentials).
+- **First build:** `engine serve` refuses a site without its output
+  folder, so a site with none gets one `engine build` as its user with its
+  env file (`systemd-run`, sandboxed like the units).
+- **No account (D008):** the README shows the `engine user create` command
+  that prints the single-use setup link; the check runs it.
+- **`base_url` from the domain, once** (v0.1.0 prep, 2026-12-12): a site
+  the role makes from a preset gets `base_url = "https://<domain>"` right
+  after `engine new`, so the setup link and passkeys name the real address
+  without a hand edit. Only on that run: a later run never touches it, so
+  an operator's change stays. Sites whose files the operator brings are
+  left alone.
+- **`-` in site names** (v0.1.0 prep, 2026-12-12): `engine migrate roles`
+  takes `[a-z0-9_]` only, so `site-secrets.sh` uses the name with `-` as
+  `_` for the database and its logins (`my-blog` → `my_blog`,
+  `my_blog_owner`, `my_blog_app`); users, folders, units and env files keep
+  the site's name. Two names that differ only there are refused.
+  Rejected: allowing `-` in the engine's PostgreSQL names (quoted
+  everywhere, and every hand-written `psql` line would need quotes too).
+- **Release archive paths** (v0.1.0 prep, 2026-12-12): a relative path is
+  taken from the operator's working folder (`PWD`), not the role's
+  `files/`; `http://` and any other scheme are refused before anything
+  runs, instead of failing later on the checksum.
+- **Rejected:** Ubuntu's Caddy 2.6 (too old); a Caddy per site (one front
+  door on 443); Caddy's admin API on localhost (any site could change it);
+  secrets made on the controller with Ansible's `password` lookup (they
+  would leave the host and sit on the operator's machine); Ansible
+  collections (`community.postgresql`): ansible-core alone keeps the pin to
+  one package.
+
+### Ingotyard: a Proxmox VE test host with OpenTofu (2026-12-12)
+- **What:** `deploy/ingotyard/tofu/proxmox/` (MIT OR Apache-2.0): an
+  OpenTofu configuration that makes one Ubuntu 26.04 LTS VM on Proxmox VE
+  for the Ingotyard role, and outputs its address and an Ansible inventory
+  for `site.yml`. `scripts/check-ingotyard-tofu.sh` (ci.yml
+  `ingotyard-tofu`; no Docker, so the sandboxed workflow) runs `fmt`,
+  `init` against the lock file, `validate` and `tofu test` with a mocked
+  provider.
+- **Ansible from the operator's machine, not cloud-init running the role:**
+  the role takes a release archive from a local path, so a test works
+  before any release is published; `cloud-init/user-data.yml` needs the
+  `v0.1.0` tag and its GitHub release. Once those exist, the VM can take
+  that file as its user data instead (reversible default).
+- **Provider `bpg/proxmox`, pinned to 0.125.2 with a committed lock file:**
+  actively maintained (releases weekly), covers the image download,
+  disk import and cloud-init without SSH to the nodes. `Telmate/proxmox`
+  has had only release candidates of 3.x for months.
+- **cloud-init through `proxmox_cloudinit_bootstrap`, not Proxmox's
+  cloud-init drive:** the drive can't install packages without a snippet,
+  and snippets can only be uploaded over SSH to the node, a second
+  credential. The bootstrap puts a NoCloud seed on a temporary ISO through
+  the API, waits for cloud-init through the guest agent and removes the
+  ISO. It is new (provider 0.124.0, 2026-11-26): the first real apply is
+  its test here.
+- **Image pinned by URL and SHA-256** (a dated build, never `current/`);
+  Proxmox downloads it and refuses a mismatch. `image_file_id` takes one
+  uploaded by hand instead, so the token needs no `Sys.Modify` on the node.
+- **Credentials only from the environment** (`PROXMOX_VE_ENDPOINT`,
+  `PROXMOX_VE_API_TOKEN`); a privilege-separated token with one role
+  granted on the pool, the datastores, the node and the bridge only.
+  Local state holds no secret but names the network; it is git-ignored.
+- **Rejected:** a `local_file` inventory (a second provider for one file;
+  `tofu output -raw` writes it); the release and sites as OpenTofu
+  variables (changing a site would need an apply); a login password
+  (keys only, passwordless sudo for the role's `become`).
+
+### v0.1.0 prep acceptance (roadmap item 13, 2026-12-12)
+- **Decision:** `scripts/check-acceptance-v010-prep.sh` checks every item
+  13 deliverable in one run, in the manner of the v0.0.9a acceptance: each
+  test binary or unit-test filter must run at least one test and print no
+  skip (D015). Locally it runs everything; a step this machine can't run
+  (the starvation check needs root on a throwaway machine) is printed with
+  the host.yml job that runs it.
+- **Release binaries:** `release.sh --dry-run` (cms preset, x86-64 and
+  ARM64) twice, from the work tree and from a second checkout at another
+  path, each into an empty target folder (the first run reused `target/`
+  and differed: objects left there by other builds, such as the C
+  dependencies under other CFLAGS, are not what a clean release build
+  makes): release.sh's
+  readelf checks prove them static, both binaries per target and all
+  archives must be byte-identical, mimalloc must be linked (its own
+  `mimalloc: ` messages are in the binary), and `check-memory.sh PATH`
+  holds the x86-64 binary to D024's 6,144 KiB. ci.yml's `reproducible`
+  compares only x86-64 static; this covers ARM64 and the preset the memory
+  limit is measured on. It needs a clean work tree, since the second
+  checkout is of HEAD.
+- **host.yml `acceptance-v010-prep`** runs it with `--in-host` and
+  `needs:` `slice`, `queries` (refusal timing), `layers`, `browser-checks`
+  (phone gates, upload e2e) and `ingotyard`, so those heavy checks run once
+  per commit and this job is green only when they are. The load
+  generator's smoke run (`bench/proving-ground/smoke.sh`, all four shapes,
+  about five minutes) had no job before; it runs here.
+- **Found by the first run: zig's cache broke reproducibility.** Two clean
+  builds of one commit differed in one string, mimalloc's `__TIME__`. zig's
+  clang takes `__DATE__`/`__TIME__` from `SOURCE_DATE_EPOCH`, but zig's
+  global cache of C objects (`~/.cache/zig`) is keyed on the flags, not on
+  that variable, so the second build got mimalloc's object from a build at
+  the previous commit. release.sh now passes both as `-D` flags computed
+  from `SOURCE_DATE_EPOCH`, which puts them in the key. ci.yml's
+  `reproducible` could not see it: its runner starts with an empty zig
+  cache.
+- **Not checks:** `lxd init`, the hosts file and local CA, the payment
+  sandbox, one cheap Android phone and the Raspberry Pi 5 16 KiB-page run
+  change a real machine, use a real account or need hardware CI lacks;
+  they are listed for the maintainer in docs "Proving ground".
+- **Rejected:** reading ci.yml's results from the GitHub API: ci.yml does
+  not run on a pushed branch, and waiting on another workflow adds a token
+  permission for nothing the script can't build itself.

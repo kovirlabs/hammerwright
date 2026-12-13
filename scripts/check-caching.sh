@@ -19,8 +19,8 @@
 #   scripts/check-caching.sh
 #
 # Uses the Playwright install of scripts/check-a11y.sh (target/a11y-tools;
-# run that once first, or set HAMMERWRIGHT_A11Y_TOOLS). Ports 59430 (engine,
-# HAMMERWRIGHT_CACHING_PORT) and 59431 (Caddy, HAMMERWRIGHT_CACHING_CADDY_PORT).
+# run that once first, or set HAMMERWRIGHT_A11Y_TOOLS). Ports 29430 (engine,
+# HAMMERWRIGHT_CACHING_PORT) and 29431 (Caddy, HAMMERWRIGHT_CACHING_CADDY_PORT).
 # HAMMERWRIGHT_CACHING_NO_CADDY=1 skips the Caddy run. The site's database is a
 # throwaway one on wrought-test-postgres (started if needed), or on the
 # server HAMMERWRIGHT_PG_URL names (scripts/lib.sh, `check_db`).
@@ -29,8 +29,8 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/caching-work
-PORT=${HAMMERWRIGHT_CACHING_PORT:-59430}
-CPORT=${HAMMERWRIGHT_CACHING_CADDY_PORT:-59431}
+PORT=${HAMMERWRIGHT_CACHING_PORT:-29430}
+CPORT=${HAMMERWRIGHT_CACHING_CADDY_PORT:-29431}
 CADDY_IMAGE=caddy:2.11.8-alpine
 CADDY=wrought-test-caching
 . scripts/lib.sh
@@ -134,7 +134,7 @@ headers() {
   [ "$(status -H "If-None-Match: $et" "$q")" = 304 ] || fail "$2: no 304 for the search page"
   for p in /account/login/ /admin/; do
     cc=$(curl -sS -o /dev/null -D - "$B$p" | tr -d '\r' | awk '!f && tolower($0) ~ /^cache-control: / { sub(/^[^:]*: /, ""); print; f = 1 }')
-    [ "$cc" = "private, no-store" ] || fail "$2: $p is \"$cc\""
+    [ "$cc" = "private, no-store, no-transform" ] || fail "$2: $p is \"$cc\""
   done
   # `[cache.cdn]` is off: nothing for CDNs.
   for u in "$B$ART" "$q"; do

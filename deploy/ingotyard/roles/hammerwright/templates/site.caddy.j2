@@ -1,0 +1,6 @@
+# Managed by the Ingotyard hammerwright role: site {{ site.name }}.
+{{ site.domain }} {
+	import tls_modern
+	import security_headers
+	import hammerwright_site_at /srv/hammerwright/{{ site.name }} public 127.0.0.1:{{ site.port }}
+}

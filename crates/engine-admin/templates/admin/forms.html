@@ -9,9 +9,9 @@
 {% for f in forms %}
 <tr>
 <th scope="row">{% if submissions %}<a href="/admin/forms/{{ f.name }}/">{{ f.title }}</a>{% elif f.source == "admin" %}<a href="/admin/forms/{{ f.name }}/edit/">{{ f.title }}</a>{% else %}{{ f.title }}{% endif %} <small>({{ f.name }})</small></th>
-<td>{% if f.source == "admin" %}the admin{% elif f.builtin %}the engine (built in){% else %}forms/{{ f.name }}.toml{% endif %}</td>
-<td>{{ f.submissions }}</td>
-<td>{{ f.spam_today }}</td>
+<td data-label="{{ t('admin-defined-in') }}">{% if f.source == "admin" %}the admin{% elif f.builtin %}the engine (built in){% else %}forms/{{ f.name }}.toml{% endif %}</td>
+<td data-label="{{ t('admin-submissions') }}">{{ f.submissions }}</td>
+<td data-label="{{ t('admin-spam-refused-today') }}">{{ f.spam_today }}</td>
 </tr>
 {% else %}
 <tr><td colspan="4">{{ t("admin-no-forms-yet") }}</td></tr>

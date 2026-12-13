@@ -2,9 +2,9 @@
 // Run by scripts/check-a11y.sh; needs `playwright` and `@axe-core/playwright`
 // (installed by the script into its tools folder).
 //
-//   node axe-check.mjs --base http://127.0.0.1:59310 --paths paths.txt
+//   node axe-check.mjs --base http://127.0.0.1:29310 --paths paths.txt
 //        [--login email --passkey FILE [--setup-link URL]] [--control-link URL]
-//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag]
+//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag] [--shots dir]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
@@ -17,7 +17,13 @@
 // finds violations. `--expect-lang` fails every page the browser shows
 // that is not in that language (`<html lang>`) or is the sign-in page:
 // the saved HTML cannot show it, because it is fetched without the
-// browser's `Secure` cookies (session, language) on plain http.
+// browser's `Secure` cookies (session, language) on plain http. With
+// `--expect-lang`, a page wider than a 360 px phone screen fails too, and
+// `--shots` keeps a screenshot of each page at that width.
+//
+// A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
+// button) and checks the page that leads to: a page only a POST shows,
+// such as a confirmation page. It is not crawled from.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
@@ -39,6 +45,8 @@ const crawl = opt("--crawl");
 const controlLink = opt("--control-link");
 const save = opt("--save");
 const expectLang = opt("--expect-lang");
+// With --expect-lang: save a 360 px screenshot of each page here.
+const shots = opt("--shots");
 // Pages that answer a form post (a bulk action's result, an import's
 // report): `<path> <form page> <fields>` per line, the fields as
 // `a=1&b=2`, or `multipart:a=1&b=2` for a multipart form. The form page
@@ -90,22 +98,41 @@ while (queue.length && checked < maxPages) {
   const path = queue.shift();
   if (seen.has(path)) continue;
   seen.add(path);
-  const url = new URL(path, base).href;
-  const res = await context.request.get(url);
-  const type = res.headers()["content-type"] ?? "";
-  if (!type.startsWith("text/html")) continue;
-  checked++;
-  const html = await res.text();
-  if (save) {
-    const file = join(save, path.replace(/^\//, ""), path.endsWith("/") ? "index.html" : "");
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file.endsWith(".html") ? file : `${file}.html`, html);
+  const [from, click] = path.split(" >> ");
+  const url = new URL(from, base).href;
+  // The server's HTML for `--save`: a GET, or the page the click leads to.
+  let html;
+  if (!click) {
+    const res = await context.request.get(url);
+    const type = res.headers()["content-type"] ?? "";
+    if (!type.startsWith("text/html")) continue;
+    html = await res.text();
   }
+  checked++;
   for (const view of VIEWS) {
     const page = await context.newPage({});
     await page.setViewportSize(view.viewport);
     await page.emulateMedia({ colorScheme: view.colorScheme });
     await page.goto(url, { waitUntil: "load" });
+    if (click) {
+      // A DOM click: it submits the form without waiting for animation
+      // frames, which headless Chromium may not run while hidden.
+      let res;
+      const onResponse = (r) => {
+        if (r.request().method() === "POST" && r.frame() === page.mainFrame()) res = r;
+      };
+      page.on("response", onResponse);
+      await page.$eval(click, (b) => b.click());
+      await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+      page.off("response", onResponse);
+      html ??= res ? await res.text() : await page.content();
+    }
+    if (save && view === VIEWS[0]) {
+      const name = click ? `${from.replace(/[?#].*$/, "")}${click.replace(/[^a-z0-9]+/gi, "_")}.html` : path;
+      const file = join(save, name.replace(/^\//, ""), name.endsWith("/") ? "index.html" : "");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file.endsWith(".html") ? file : `${file}.html`, html);
+    }
     // The visual editor renders after it has loaded its data.
     if (await page.$("#hammerwright-editor")) {
       await page.waitForSelector("#hammerwright-editor[data-ready]", { timeout: 15000 });
@@ -142,7 +169,35 @@ while (queue.length && checked < maxPages) {
       const why = (v.nodes[0].failureSummary ?? "").split("\n").slice(1, 2).join(" ").trim();
       if (why) console.log(`    ${why}`);
     }
-    if (crawl && view === VIEWS[0]) {
+    // Each engine language at the narrowest common phone (360 px): longer
+    // words and taller scripts (Devanagari, Bengali) in the phone's own
+    // fonts must not push the page wider than the screen.
+    if (expectLang && view === VIEWS[2]) {
+      await page.setViewportSize({ width: 360, height: 780 });
+      await page.waitForTimeout(100);
+      const wide = await page.evaluate(() => {
+        const root = document.documentElement;
+        if (root.scrollWidth <= root.clientWidth) return [];
+        const w = root.clientWidth;
+        return [...document.querySelectorAll("body *")]
+          .filter((e) => {
+            const r = e.getBoundingClientRect();
+            return r.width > 0 && r.right > w + 1;
+          })
+          .slice(0, 3)
+          .map((e) => e.tagName.toLowerCase() + (e.id ? `#${e.id}` : "") + (e.classList[0] ? `.${e.classList[0]}` : ""));
+      });
+      if (wide.length) {
+        failures++;
+        console.log(`${path} [phone 360 px] wider than the screen in ${expectLang}: ${wide.join(" | ")}`);
+      }
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        const name = `${expectLang}-${path.replace(/[^a-z0-9]+/gi, "_")}.png`;
+        await page.screenshot({ path: join(shots, name), fullPage: true });
+      }
+    }
+    if (crawl && !click && view === VIEWS[0]) {
       const links = await page.$$eval("a[href]", (as) => as.map((a) => a.href));
       for (const l of links) {
         const u = new URL(l);

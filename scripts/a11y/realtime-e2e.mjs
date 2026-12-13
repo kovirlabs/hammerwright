@@ -4,7 +4,7 @@
 // stream; the shell edits an article (E2E_EDIT); the region shows the new
 // title without a reload, and nothing else on the page changed.
 //
-//   E2E_EDIT='...' node realtime-e2e.mjs --base http://127.0.0.1:59450 \
+//   E2E_EDIT='...' node realtime-e2e.mjs --base http://127.0.0.1:29450 \
 //     --path /articles/ --region latest --after 'New title'
 
 import { execSync } from "node:child_process";

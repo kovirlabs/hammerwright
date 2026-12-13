@@ -668,14 +668,15 @@ default, and adding a plugin would be tuning. Pages differ in weight
 
 ## Guards in CI
 
-Two scripts keep the engine from getting heavier or slower by accident;
-both run in `host.yml` and locally (Docker, PostgreSQL in
+Three scripts keep the engine from getting heavier or slower by accident;
+all run in `host.yml` and locally (Docker, PostgreSQL in
 `wrought-test-postgres`):
 
 | Script | Measures | Fails when |
 | --- | --- | --- |
 | `scripts/check-memory.sh` | resident memory of the `cms` preset on PostgreSQL, idle after 120 requests | above 28 MiB |
 | `scripts/check-speed.sh` | requests a second, engine on one CPU, wrk on another, 32 connections, 5 s each: a published article file, the article rendered per request, search | below 4,400 / 750 / 1,550 |
+| `scripts/check-layers.sh` | microseconds each layer of the request path costs (session, access check, CSRF, rendering...), process on one CPU, and two whole signed-in requests | a layer is above its limit in `bench/layer-budget.toml`, or a request takes 250 µs longer than its layers explain |
 
 The speed floors are 62 % of the mean of five runs of the script on the
 benchmark machine (7,160 / 1,220 / 2,530 a second), enough margin that
@@ -684,7 +685,8 @@ noise does not trip them. Three runs on 2026-11-28 measured 7,415–7,522,
 22,056 KiB (4,264 anonymous). They are not benchmark results: the example
 site has four articles. A slower CI runner sets its own floors with
 `HAMMERWRIGHT_SPEED_FLOOR_FILE`, `HAMMERWRIGHT_SPEED_FLOOR_RENDER` and
-`HAMMERWRIGHT_SPEED_FLOOR_SEARCH`.
+`HAMMERWRIGHT_SPEED_FLOOR_SEARCH`; `HAMMERWRIGHT_LAYERS_SCALE` multiplies the
+layer limits.
 
 ## Run it yourself
 

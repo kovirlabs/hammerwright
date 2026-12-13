@@ -1,8 +1,11 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>{{ t("admin-jobs") }}</h1>
 {% if notice == "job-retried" %}<p role="status"><strong>{{ t("admin-queued-again-with-a-fresh-set-of") }}</strong></p>{% endif %}
 {% if notice == "job-deleted" %}<p role="status"><strong>{{ t("admin-job-deleted") }}</strong></p>{% endif %}
+{% if notice == "jobs-retried" %}<p role="status"><strong>{{ n or 0 }} job{% if n != 1 %}s{% endif %} queued again with a fresh set of attempts.</strong></p>{% endif %}
+{% if notice == "jobs-deleted" %}<p role="status"><strong>{{ n or 0 }} job{% if n != 1 %}s{% endif %} deleted.</strong></p>{% endif %}
 <p>{{ t("admin-background-work-email-and-the-engine") }} <em>{{ t("admin-dead") }}</em> {{ t("admin-and-wait-here-for-you") }}</p>
 <nav aria-label="{{ t('status') }}">
 <ul>
@@ -12,18 +15,19 @@
 <li><a href="/admin/jobs/?status=all"{% if status == "all" %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
 </ul>
 </nav>
+{% if not select and jobs %}<p><a href="/admin/jobs/?status={{ status }}&select=1" class="kit-tap">Select jobs</a></p>{% endif %}
 <table tabindex="0">
 <caption>{{ pager.total }} {% if status != "all" %}{{ status }} {% endif %}job{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
 <thead><tr><th scope="col">{{ t("admin-job") }}</th><th scope="col">{{ t("admin-kind") }}</th><th scope="col">{{ t("status") }}</th><th scope="col">{{ t("admin-attempts") }}</th><th scope="col">{{ t("admin-last-error") }}</th><th scope="col">{{ t("admin-actions") }}</th></tr></thead>
 <tbody>
 {% for j in jobs %}
 <tr>
-<th scope="row"><a href="/admin/jobs/{{ j.id }}/">#{{ j.id }}</a></th>
-<td><code>{{ j.kind }}</code></td>
-<td>{{ j.status }}</td>
-<td>{{ j.attempts }} of {{ j.max_attempts }}</td>
-<td>{% if j.last_error %}{{ j.last_error }}{% else %}—{% endif %}</td>
-<td>
+<th scope="row">{% if select %}{{ kit.row_check("jobs-bulk", j.id, "Select #" ~ j.id) }}{% endif %}<a href="/admin/jobs/{{ j.id }}/">#{{ j.id }}</a></th>
+<td data-label="{{ t('admin-kind') }}"><code>{{ j.kind }}</code></td>
+<td data-label="{{ t('status') }}">{{ j.status }}</td>
+<td data-label="{{ t('admin-attempts') }}">{{ j.attempts }} of {{ j.max_attempts }}</td>
+<td data-label="{{ t('admin-last-error') }}">{% if j.last_error %}{{ j.last_error }}{% else %}—{% endif %}</td>
+<td data-label="" class="kit-actions">
 {% if j.status == "dead" %}
 <form method="post" action="/admin/jobs/{{ j.id }}/retry/"><input type="hidden" name="_csrf" value="{{ csrf }}"><button type="submit">Retry #{{ j.id }}</button></form>
 {% endif %}
@@ -37,12 +41,13 @@
 {% endfor %}
 </tbody>
 </table>
-{% if pager.pages > 1 %}
-<nav aria-label="{{ t('admin-pages') }}">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-previous-page") }}</a></li>{% endif %}
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-next-page") }}</a></li>{% endif %}
-</ul>
-</nav>
+{{ kit.pager(pager) }}
+{% if select %}
+<p>Ticked jobs change at once. Everything matching the filter is counted first, and changes only after you confirm.</p>
+{% set total = pager.total %}
+{{ kit.bulk_bar("jobs-bulk", "/admin/jobs/bulk/", csrf, [["status", status]],
+   [["retry", "Retry ticked"], ["delete", "Delete ticked"]],
+   [["retry-all", "Retry every dead one…"], ["delete-all", "Delete all but running…"]],
+   total, "/admin/jobs/?status=" ~ status) }}
 {% endif %}
 {% endblock %}

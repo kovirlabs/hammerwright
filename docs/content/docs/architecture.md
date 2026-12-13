@@ -109,6 +109,14 @@ query string get `request` rendering unless the route sets
   checks, the write with its audit row and sinks (webhook deliveries), then
   after hooks ([Model lifecycle](/docs/model-lifecycle/)). Data migrations
   share the migration history; those with a down step can be rolled back.
+- Site data is ready for federation (`engine_db::records`). The site has a
+  cell identity (`engine_cell`). Terms, redirects, media, form entries and
+  every content type's table carry `record_id` (a UUIDv7, the identity for
+  sync and the API), `origin_cell`, `hlc` (a hybrid logical clock,
+  persisted in a sequence), `deleted`, `owner` and `published`. A
+  `BEFORE` trigger stamps them on every write; `bigserial id` stays the
+  local join key. Cell-local tables (sessions, jobs, audit) don't carry
+  them.
 
 ## Publish pipeline
 

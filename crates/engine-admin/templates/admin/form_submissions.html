@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
 {% block content %}
 <h1>{{ form.title }}</h1>
 <p>
@@ -13,21 +14,13 @@
 {% for r in rows %}
 <tr>
 <th scope="row"><a href="/admin/forms/{{ form.name }}/submissions/{{ r.id }}/">{{ r.id }}</a></th>
-<td><time datetime="{{ r.at }}">{{ r.at | date }}</time>{% if r.signed_in %} <small>{{ t("admin-signed-in") }}</small>{% endif %}</td>
-{% for c in r.cells %}<td>{{ c }}</td>{% endfor %}
+<td data-label="{{ t('admin-received') }}"><time datetime="{{ r.at }}">{{ r.at | date }}</time>{% if r.signed_in %} <small>{{ t("admin-signed-in") }}</small>{% endif %}</td>
+{% for c in r.cells %}<td data-label="{{ columns[loop.index0] }}">{{ c }}</td>{% endfor %}
 </tr>
 {% else %}
 <tr><td colspan="{{ columns | length + 2 }}">{{ t("admin-no-submissions-yet") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
-{% if pager.pages > 1 %}
-<nav aria-label="{{ t('admin-pages') }}">
-<ul>
-{% if pager.prev %}<li><a href="{{ pager.prev }}" rel="prev">{{ t("admin-newer") }}</a></li>{% endif %}
-<li>Page {{ pager.page }} of {{ pager.pages }}</li>
-{% if pager.next %}<li><a href="{{ pager.next }}" rel="next">{{ t("admin-older") }}</a></li>{% endif %}
-</ul>
-</nav>
-{% endif %}
+{{ kit.pager(pager, prev=t("admin-newer"), next=t("admin-older"), show_page=true) }}
 {% endblock %}

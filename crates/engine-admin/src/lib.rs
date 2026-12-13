@@ -95,6 +95,14 @@ const CONTROL_JS: UiAsset = UiAsset {
     content_type: "text/javascript; charset=utf-8",
 };
 
+/// Uploads that continue (`templates/admin/media.html`): the module is
+/// loaded by the media page only.
+const UPLOAD_JS: UiAsset = UiAsset {
+    name: "upload-1.mjs",
+    body: include_bytes!("../assets/upload.mjs"),
+    content_type: "text/javascript; charset=utf-8",
+};
+
 /// Items per admin list page.
 pub const PER_PAGE: i64 = 25;
 
@@ -103,7 +111,7 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE, CONTROL_CSS, CONTROL_JS];
+    let mut assets = vec![HTMX, HTMX_LICENSE, CONTROL_CSS, CONTROL_JS, UPLOAD_JS];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]
@@ -569,6 +577,16 @@ impl Admin {
         eprintln!("admin: {e:#}");
         if engine_db::health::is_unavailable_any(&e) {
             return self.unavailable(s);
+        }
+        if engine_core::storage::is_full(&e) {
+            return self.message(
+                s,
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Out of storage space",
+                "The server is out of storage space for new data, so nothing was saved. Pages can \
+                 still be read, and deleting still works. The hosting admin can make room \
+                 (engine doctor shows how much is missing).",
+            );
         }
         self.message(
             s,

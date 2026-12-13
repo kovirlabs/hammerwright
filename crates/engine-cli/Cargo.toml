@@ -144,6 +144,13 @@ toml.workspace = true
 # tree through axum, with the same feature).
 tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 
+# The release binaries' allocator (static musl only; src/allocator.rs).
+# musl's own is slow under many threads and over the idle memory limit
+# (DECISIONS.md, "Allocator of the musl release binaries").
+[target.'cfg(target_env = "musl")'.dependencies]
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
+mimalloc = { version = "0.1.52", default-features = false }
+
 [dev-dependencies]
 tempfile.workspace = true
 # The software passkey the end-to-end tests sign in with.

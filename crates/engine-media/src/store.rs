@@ -126,6 +126,9 @@ pub struct Upload<'a> {
     /// Private files (form attachments) are never served at `/media/`.
     pub private: bool,
     pub uploaded_by: Option<i64>,
+    /// A resumable upload's id: the library takes each such upload once,
+    /// and a repeated store of the same id returns the file already there.
+    pub upload_id: Option<&'a str>,
 }
 
 /// Why an upload or change was refused.
@@ -135,6 +138,9 @@ pub enum MediaError {
     TooLarge { max_mb: u64 },
     #[error("{0}")]
     Refused(String),
+    /// Not refused for what it is: the same file may pass later.
+    #[error("{0}")]
+    Later(String),
     #[error("{0}")]
     Invalid(String),
     #[error("this file was changed by someone else (version {expected} edited, now {current})")]
@@ -359,6 +365,11 @@ impl MediaStore {
         &self.db
     }
 
+    /// The media folder.
+    pub(crate) fn root(&self) -> &Path {
+        &self.dir
+    }
+
     /// Folder of public files (what `/media/` serves).
     pub fn public_dir(&self) -> PathBuf {
         self.dir.join("public")
@@ -382,6 +393,13 @@ impl MediaStore {
             return Err(MediaError::TooLarge {
                 max_mb: self.cfg.max_mb,
             });
+        }
+        // Before the scan and the resizing, which would be for nothing. The
+        // original and its copies together are taken as twice the upload.
+        engine_core::storage::admit(&self.dir, 2 * up.bytes.len() as u64)
+            .map_err(|e| MediaError::Other(anyhow::Error::from(e).context("upload not stored")))?;
+        if let Some(m) = self.by_upload_id(up.upload_id).await? {
+            return Ok(m);
         }
         let kind = sniff::sniff(up.bytes).map_err(|r| MediaError::Refused(r.to_string()))?;
         if up.alt.chars().count() > 500 {
@@ -411,7 +429,7 @@ impl MediaStore {
                 }
                 Err(e) => {
                     eprintln!("media: scan failed, upload refused: {e}");
-                    return Err(MediaError::Refused(
+                    return Err(MediaError::Later(
                         "the malware scan could not check the file; try again in a few minutes"
                             .into(),
                     ));
@@ -436,7 +454,7 @@ impl MediaStore {
         let sha = format!("{:x}", Sha256::digest(&p.original));
         let widths: Vec<u32> = p.variants.iter().map(|v| v.0).collect();
         let mut tx = self.db.begin().await?;
-        let id: i64 = sql::INSERT
+        let id: Option<i64> = sql::INSERT
             .bind(name.as_str())
             .bind(kind.ext())
             .bind(kind.mime())
@@ -452,8 +470,17 @@ impl MediaStore {
             .bind(Timestamp::now())
             .bind(quarantine.map(Quarantine::as_str))
             .bind(scan_note.as_str())
-            .scalar(&mut tx)
+            .bind(up.upload_id)
+            .scalar_opt(&mut tx)
             .await?;
+        // Another finish of the same upload got there first.
+        let Some(id) = id else {
+            drop(tx);
+            return self
+                .by_upload_id(up.upload_id)
+                .await?
+                .ok_or(MediaError::NotFound);
+        };
         let probe = Media {
             id,
             name: name.clone(),
@@ -494,6 +521,79 @@ impl MediaStore {
             return Err(e.into());
         }
         self.get(id).await?.ok_or(MediaError::NotFound)
+    }
+
+    /// The file a resumable upload already put into the library.
+    async fn by_upload_id(&self, upload_id: Option<&str>) -> Result<Option<Media>, MediaError> {
+        let Some(uid) = upload_id else {
+            return Ok(None);
+        };
+        match sql::BY_UPLOAD_ID
+            .bind(uid)
+            .scalar_opt::<i64>(&self.db)
+            .await?
+        {
+            Some(id) => Ok(self.get(id).await?),
+            None => Ok(None),
+        }
+    }
+
+    /// Remove file folders no row owns: what a crash between writing a
+    /// file and committing its row (or between deleting a row and its
+    /// folder) leaves behind. Only folders older than `min_age` are looked
+    /// at, so an upload still on its way to the commit is never touched.
+    /// Returns how many were removed.
+    pub async fn sweep_orphans(&self, min_age: std::time::Duration) -> anyhow::Result<usize> {
+        let dir = self.dir.clone();
+        let candidates = tokio::task::spawn_blocking(move || {
+            let mut found: Vec<(i64, PathBuf)> = Vec::new();
+            let now = std::time::SystemTime::now();
+            for side in ["public", "private"] {
+                let rd = match std::fs::read_dir(dir.join(side)) {
+                    Ok(rd) => rd,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                for entry in rd {
+                    let entry = entry?;
+                    let Some(id) = entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|n| n.parse::<i64>().ok())
+                    else {
+                        continue;
+                    };
+                    let meta = entry.metadata()?;
+                    let old = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| now.duration_since(t).ok())
+                        .is_some_and(|age| age >= min_age);
+                    if meta.is_dir() && old {
+                        found.push((id, entry.path()));
+                    }
+                }
+            }
+            Ok(found)
+        })
+        .await??;
+        let mut removed = 0;
+        for batch in candidates.chunks(500) {
+            let ids: Vec<i64> = batch.iter().map(|(id, _)| *id).collect();
+            let present: std::collections::HashSet<i64> = sql::PRESENT
+                .bind(ids)
+                .scalars::<i64>(&self.db)
+                .await?
+                .into_iter()
+                .collect();
+            for (id, path) in batch {
+                if !present.contains(id) {
+                    tokio::fs::remove_dir_all(path).await?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     pub async fn get(&self, id: i64) -> anyhow::Result<Option<Media>> {

@@ -83,6 +83,16 @@ fn french(o: &Operands) -> Category {
     }
 }
 
+fn hindi(o: &Operands) -> Category {
+    // hi, bn (and gu, kn, as, fa...): `i = 0 or n = 1`, so one for 0, every
+    // fraction below 1, and 1 itself; 1.5 and 2 are other.
+    if o.i == 0 || o.n == 1.0 {
+        Category::One
+    } else {
+        Category::Other
+    }
+}
+
 fn polish(o: &Operands) -> Category {
     let (i, v) = (o.i, o.v);
     if i == 1 && v == 0 {
@@ -165,6 +175,7 @@ fn other_only(_: &Operands) -> Category {
 const RULES: &[(&str, Rule)] = &[
     ("ar", arabic),
     ("be", east_slavic),
+    ("bn", hindi),
     ("ca", one_other),
     ("cs", czech),
     ("da", one_other),
@@ -176,6 +187,7 @@ const RULES: &[(&str, Rule)] = &[
     ("fi", one_other),
     ("fr", french),
     ("he", hebrew),
+    ("hi", hindi),
     ("hu", one_other),
     ("id", other_only),
     ("it", one_other),
@@ -190,6 +202,7 @@ const RULES: &[(&str, Rule)] = &[
     ("ru", east_slavic),
     ("sk", czech),
     ("sv", one_other),
+    ("sw", one_other),
     ("th", other_only),
     ("tr", one_other),
     ("uk", east_slavic),
@@ -255,5 +268,24 @@ mod tests {
         assert_eq!(cat("pt-PT", 0.0), "other");
         assert_eq!(cat("xx", 1.0), "one");
         assert!(known("xx").is_none());
+    }
+
+    #[test]
+    fn swahili_hindi_bengali() {
+        // CLDR: sw is `i = 1 and v = 0`; hi and bn are `i = 0 or n = 1`.
+        let cases = [
+            ("sw", ["other", "other", "one", "other", "other"]),
+            ("hi", ["one", "one", "one", "other", "other"]),
+            ("bn", ["one", "one", "one", "other", "other"]),
+        ];
+        for (tag, want) in cases {
+            for (x, w) in [0.0, 0.5, 1.0, 2.0, 21.0].into_iter().zip(want) {
+                assert_eq!(cat(tag, x), w, "{tag} {x}");
+            }
+            assert!(known(tag).is_some(), "{tag}");
+        }
+        assert_eq!(cat("hi", 1.5), "other");
+        assert_eq!(cat("bn-IN", 0.25), "one");
+        assert_eq!(cat("sw", 1.5), "other");
     }
 }

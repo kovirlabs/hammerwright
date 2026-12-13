@@ -101,6 +101,7 @@ pub mod fixtures;
 #[cfg(feature = "forms")]
 mod formhooks;
 mod generate;
+mod hostcmd;
 #[cfg(any(
     feature = "content",
     feature = "auth",
@@ -154,6 +155,15 @@ mod s3;
     feature = "realtime"
 ))]
 mod server;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod storage;
 /// The test client and factories (feature `testing`, for a site crate's
 /// `[dev-dependencies]`): the site's whole server driven in-process on a
 /// fresh database.
@@ -371,6 +381,12 @@ enum Cmd {
     Doctor {
         #[command(flatten)]
         site: SiteArg,
+    },
+    /// Settings of the whole host, for its admin (`slice`: the hard limits
+    /// all sites share).
+    Host {
+        #[command(subcommand)]
+        cmd: hostcmd::HostCmd,
     },
     /// Check the built site's HTML with TagCheck (semantic HTML and access checks).
     Check {
@@ -877,6 +893,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Components { site, json } => components::run(&site.site, json)?,
         Cmd::Doctor { site } => doctor::run(&site.site)?,
+        Cmd::Host { cmd } => hostcmd::run(cmd)?,
         Cmd::Generate { cmd } => generate::run(cmd)?,
         Cmd::Routes { site, json } => routes::run(&site.site, json)?,
         #[cfg(any(

@@ -4,6 +4,11 @@
 //! the same way, with its handlers, queries, jobs, hooks and commands
 //! registered on [`engine_cli::App`] (docs: "App crates").
 
+#[cfg(target_env = "musl")]
+mod allocator;
+
 fn main() -> std::process::ExitCode {
+    #[cfg(target_env = "musl")]
+    allocator::register();
     engine_cli::App::new().run()
 }

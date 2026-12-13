@@ -124,7 +124,16 @@ engine_db::statements! {
     UPSERT_ROLE_REQUEST = "INSERT INTO engine_role_requests
             (user_id, roles, requested_by, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (user_id) DO UPDATE SET roles = $2, requested_by = $3, created_at = $4,
-            expires_at = $5";
+            expires_at = $5, host_code_hash = NULL, host_code_expires_at = NULL";
+    // The host-shell code of a waiting change: only while it is still the
+    // same request (who asked, the account, the exact roles).
+    SET_HOST_CODE = "UPDATE engine_role_requests
+        SET host_code_hash = $5, host_code_expires_at = $6
+        WHERE user_id = $1 AND requested_by = $2 AND roles = $3 AND expires_at > $4";
+    USE_HOST_CODE = "UPDATE engine_role_requests
+        SET host_code_hash = NULL, host_code_expires_at = NULL
+        WHERE user_id = $1 AND requested_by = $2 AND roles = $3 AND expires_at > $4
+            AND host_code_hash = $5 AND host_code_expires_at > $4";
     ROLE_REQUEST = "SELECT roles, requested_by FROM engine_role_requests
         WHERE user_id = $1 AND expires_at > $2";
     ROLE_REQUESTS = "SELECT q.user_id, u.email, q.roles, b.email, q.created_at
@@ -266,19 +275,25 @@ engine_db::statements! {
     RECENT_HOLDS = "SELECT count(*) FROM engine_auth_holds WHERE key = $1 AND created_at > $2";
     PRUNE_HOLDS = "DELETE FROM engine_auth_holds WHERE until < $1";
     INSERT_EMAIL_SIGNIN = "INSERT INTO engine_email_signins
-            (browser_hash, link_hash, code_hash, user_id, expires_at)
+            (browser_hash, link_hash, code_hash, email, expires_at)
         VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (browser_hash) DO UPDATE SET link_hash = $2, code_hash = $3,
-            user_id = $4, attempts = 0, expires_at = $5";
+            email = $4, user_id = NULL, attempts = 0, expires_at = $5";
+    // The account's real link and code, once it is known to have one; only
+    // while the browser still asks for that address (a newer request for
+    // another one replaced the row).
+    ARM_EMAIL_SIGNIN = "UPDATE engine_email_signins
+        SET link_hash = $2, code_hash = $3, user_id = $4
+        WHERE browser_hash = $1 AND attempts < $5 AND email = $6";
     PRUNE_EMAIL_SIGNINS = "DELETE FROM engine_email_signins WHERE expires_at < $1";
     TRY_EMAIL_CODE = "UPDATE engine_email_signins SET attempts = attempts + 1
         WHERE browser_hash = $1 AND expires_at > $2 AND attempts < $3
-        RETURNING user_id, code_hash, attempts";
+        RETURNING email, code_hash, attempts";
     USE_EMAIL_CODE = "DELETE FROM engine_email_signins WHERE browser_hash = $1 AND code_hash = $2
-        RETURNING user_id";
+        AND user_id IS NOT NULL RETURNING user_id";
     DROP_EMAIL_SIGNIN = "DELETE FROM engine_email_signins WHERE browser_hash = $1";
     USE_EMAIL_LINK = "DELETE FROM engine_email_signins
-        WHERE link_hash = $1 AND browser_hash = $2 AND expires_at > $3
+        WHERE link_hash = $1 AND browser_hash = $2 AND expires_at > $3 AND user_id IS NOT NULL
         RETURNING user_id";
     EMAIL_LINK_EXISTS = "SELECT count(*) FROM engine_email_signins
         WHERE link_hash = $1 AND expires_at > $2";

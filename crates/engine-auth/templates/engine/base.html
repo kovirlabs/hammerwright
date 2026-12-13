@@ -1,12 +1,14 @@
-{#- Layout of the engine's own pages (sign-in, admin). -#}
+{#- Layout of the engine's own pages (sign-in, admin), with the component
+    kit (assets/kit.css, engine/kit/*.html; phone first, D005). -#}
 <!doctype html>
 <html lang="{{ page_lang() }}" dir="{{ page_dir() }}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="robots" content="noindex, nofollow">
 <title>{{ t(title) }} · {{ site_name }}</title>
 <link rel="stylesheet" href="{{ ui.css }}">
+<link rel="stylesheet" href="{{ ui.kit }}">
 <script src="{{ ui.js }}" defer></script>
 {% block head %}{% endblock %}
 </head>

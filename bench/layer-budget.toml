@@ -1,0 +1,148 @@
+# The price of every layer a request passes through, in microseconds, and
+# the limit host CI holds it to (scripts/check-layers.sh measures,
+# crates/engine-cli/tests/layers.rs is the harness; DECISIONS.md, "Per-layer
+# speed budget"). A new layer needs an entry here and a measurement there:
+# the check fails when the two list different layers, and when a whole
+# request takes longer than its layers explain (`gap`).
+#
+# Medians: the middle of six runs of the script, each the median of five
+# measured runs. Limits: twice that, rounded up (to 0.5, or to 50 above
+# 100); a gap may be 250, less than one database query costs here.
+# Raise a limit only with a measurement and a reason in DECISIONS.md.
+
+[machines]
+bench = "Intel Xeon Silver 4214 at 2.20 GHz, 24 CPUs; PostgreSQL in a container on the same machine, not pinned"
+
+[[layer]]
+name = "user-content-origin"
+protects = "visitors' uploads: their host reaches nothing but files, the site's hosts never serve them"
+median_us = 0.51
+limit_us = 1.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "admin-door"
+protects = "the admin: a separate origin, answered only with a device's proof"
+median_us = 0.56
+limit_us = 1.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "rate-limit"
+protects = "the whole site: blocked networks, requests a second per address, operator modes"
+median_us = 1.1
+limit_us = 2.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "attack-check"
+protects = "the whole site under attack: the signed pass of a browser that was checked (only while the lever is on)"
+median_us = 3.23
+limit_us = 6.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "client-address"
+protects = "every limit and the audit log: the address comes from the trusted front door, never from the client"
+median_us = 0.99
+limit_us = 2.0
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "cache-safety"
+protects = "personal pages: never stored by a shared cache; also the request count and the hand-over to the page handler"
+median_us = 1.25
+limit_us = 2.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "language"
+protects = "nothing: the engine's own pages and site handlers in the visitor's language"
+median_us = 0.68
+limit_us = 1.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "compartment"
+protects = "the other features: breaker, deadline, panic and pool share of the feature that answers"
+median_us = 0.9
+limit_us = 2.0
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "session"
+protects = "accounts: the cookie's session, its expiry and idle limit, and the account it names"
+median_us = 842.0
+limit_us = 1700.0
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "access-check"
+protects = "roles and rights: what the account may do"
+median_us = 487.0
+limit_us = 1000.0
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "csrf"
+protects = "signed-in visitors: forms sent by another site are refused"
+median_us = 0.19
+limit_us = 0.5
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "organisation-scope"
+protects = "organisations' rows: membership checked in a transaction that row-level security filters"
+median_us = 704.0
+limit_us = 1450.0
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "render"
+protects = "nothing: route, template and its queries, on a blocking thread (escaping included)"
+median_us = 880.0
+limit_us = 1800.0
+date = "2026-12-11"
+machine = "bench"
+
+[[layer]]
+name = "response-headers"
+protects = "personal pages: private caching, nosniff, referrer policy"
+median_us = 0.34
+limit_us = 1.0
+date = "2026-12-11"
+machine = "bench"
+
+[[request]]
+name = "page"
+what = "GET /me/ of examples/small-app: the account page, rendered for the visitor"
+layers = ["user-content-origin", "admin-door", "rate-limit", "client-address", "cache-safety", "compartment", "session", "access-check", "render", "response-headers"]
+median_us = 2434.0
+limit_us = 4900.0
+gap_median_us = 41.8
+gap_limit_us = 250.0
+date = "2026-12-11"
+machine = "bench"
+
+[[request]]
+name = "form"
+what = "POST to a site's own handler for members of an organisation"
+layers = ["user-content-origin", "admin-door", "rate-limit", "client-address", "cache-safety", "compartment", "session", "access-check", "language", "csrf", "organisation-scope"]
+median_us = 2132.0
+limit_us = 4300.0
+gap_median_us = 31.3
+gap_limit_us = 250.0
+date = "2026-12-11"
+machine = "bench"

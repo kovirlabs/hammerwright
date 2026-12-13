@@ -1434,7 +1434,7 @@ mod server_side {
     }
 
     /// A page rendered by [`Context::render`]. As a response: `200`,
-    /// HTML, `Cache-Control: private, no-store` (set your own headers on
+    /// HTML, `Cache-Control: private, no-store, no-transform` (set your own headers on
     /// `html` otherwise).
     #[derive(Debug, Clone)]
     pub struct Page {
@@ -1448,7 +1448,10 @@ mod server_side {
             (
                 [
                     (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                    (axum::http::header::CACHE_CONTROL, "private, no-store"),
+                    (
+                        axum::http::header::CACHE_CONTROL,
+                        engine_core::serve::PRIVATE,
+                    ),
                 ],
                 self.html,
             )

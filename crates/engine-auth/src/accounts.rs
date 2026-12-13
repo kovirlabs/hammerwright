@@ -101,6 +101,26 @@ pub enum LoginResult {
     Unverified(User),
 }
 
+/// What [`Auth::register`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registered {
+    /// The account is made and usable.
+    Account(User),
+    /// A message went to this address, whether or not it had an account.
+    Confirm(String),
+}
+
+/// A new account's checked fields.
+struct NewAccount {
+    email: String,
+    name: String,
+    /// The password's hash, or an unusable one.
+    hash: String,
+}
+
+/// An account id no account has (ids start at 1).
+const NO_USER: i64 = 0;
+
 /// Changes to an account; `None` leaves a value alone.
 #[derive(Debug, Clone, Default)]
 pub struct UserChanges {
@@ -257,6 +277,21 @@ impl Auth {
         roles: &[String],
         verified: bool,
     ) -> Result<User, AuthError> {
+        let new = self.check_account(email, name, password, roles).await?;
+        self.insert_account(new, roles, verified)
+            .await?
+            .ok_or_else(|| AuthError::invalid("email", "is already used by another account"))
+    }
+
+    /// Check a new account's fields and hash its password. Never looks at
+    /// the accounts there are: the result says nothing about the address.
+    async fn check_account(
+        &self,
+        email: &str,
+        name: &str,
+        password: Option<&str>,
+        roles: &[String],
+    ) -> Result<NewAccount, AuthError> {
         let email = normalize_email(email);
         let name = name.trim().to_string();
         let mut errs = Vec::new();
@@ -288,38 +323,53 @@ impl Auth {
             }
             None => password::unusable_hash(),
         };
+        #[cfg(feature = "roles")]
+        let _ = roles;
+        Ok(NewAccount { email, name, hash })
+    }
+
+    /// Store a checked account; `None` when the address is taken.
+    async fn insert_account(
+        &self,
+        new: NewAccount,
+        roles: &[String],
+        verified: bool,
+    ) -> Result<Option<User>, AuthError> {
         let mut tx = self.db().begin().await?;
         let id: Option<i64> = sql::INSERT_USER
-            .bind(email)
-            .bind(name)
-            .bind(hash)
+            .bind(new.email)
+            .bind(new.name)
+            .bind(new.hash)
             .bind(verified.then(Timestamp::now))
             .scalar_opt(&mut tx)
             .await?;
         let Some(id) = id else {
-            return Err(AuthError::invalid(
-                "email",
-                "is already used by another account",
-            ));
+            return Ok(None);
         };
         #[cfg(feature = "roles")]
         crate::roles::set_user_roles(&mut tx, id, roles).await?;
         #[cfg(not(feature = "roles"))]
         let _ = roles;
         tx.commit().await?;
-        self.user(id).await?.ok_or(AuthError::NotFound)
+        Ok(Some(self.user(id).await?.ok_or(AuthError::NotFound)?))
     }
 
     /// Registration (`[auth] registration = "open"`): create an account with
     /// the configured default roles and send the `welcome` message. Limited
     /// per client address (`max_registrations_per_address` per hour).
+    ///
+    /// With `verify_email` the answer is [`Registered::Confirm`] whether or
+    /// not the address is taken, and the account is made after it; the
+    /// owner of a taken address gets the `already_registered` message.
+    /// Without, the visitor is signed in at once, so a taken address can
+    /// only be refused.
     pub async fn register(
         &self,
         email: &str,
         name: &str,
         password: Option<&str>,
         ip: Option<&str>,
-    ) -> Result<User, AuthError> {
+    ) -> Result<Registered, AuthError> {
         if self.config().registration != crate::Registration::Open {
             return Err(AuthError::invalid("email", "registration is closed"));
         }
@@ -349,12 +399,60 @@ impl Auth {
                 return Err(AuthError::invalid("password", "is required"));
             }
         }
-        let verify = self.config().verify_email;
+        if self.config().verify_email {
+            let new = self.check_account(email, name, password, &roles).await?;
+            let email = new.email.clone();
+            let (auth, with_password) = (self.clone(), password.is_some());
+            self.later("a registration", async move {
+                auth.finish_registration(new, &roles, with_password).await
+            })
+            .await;
+            return Ok(Registered::Confirm(email));
+        }
         let user = self
-            .create_account(email, name, password, &roles, !verify)
+            .create_account(email, name, password, &roles, true)
             .await?;
-        let data = if verify {
-            let (link, hours) = if password.is_some() {
+        if let Err(e) = self.send_welcome(&user, None).await {
+            eprintln!("auth: could not send the welcome message: {e:#}");
+        }
+        Ok(Registered::Account(user))
+    }
+
+    /// The follow-up of [`Self::register`] with `verify_email`: make the
+    /// account and mail its confirmation link, or tell the owner of a
+    /// taken address that they have an account.
+    async fn finish_registration(
+        &self,
+        new: NewAccount,
+        roles: &[String],
+        with_password: bool,
+    ) -> anyhow::Result<()> {
+        let email = new.email.clone();
+        let made = self
+            .insert_account(new, roles, false)
+            .await
+            .map_err(AuthError::into_anyhow)?;
+        if let Some(user) = made {
+            return self.send_welcome(&user, Some(with_password)).await;
+        }
+        let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
+            return Ok(());
+        };
+        let link = format!("{}/account/login/", self.public_url());
+        let msg = crate::notify::Message {
+            to: user.email,
+            to_name: user.name,
+            template: "already_registered".into(),
+            data: serde_json::json!({ "link": link }),
+        };
+        self.notifier().send(msg).await
+    }
+
+    /// The `welcome` message; `confirm` (has a password?) adds the link
+    /// that confirms the address.
+    async fn send_welcome(&self, user: &User, confirm: Option<bool>) -> anyhow::Result<()> {
+        let data = if let Some(with_password) = confirm {
+            let (link, hours) = if with_password {
                 (self.verification_link(user.id).await?, VERIFY_HOURS)
             } else {
                 (
@@ -372,10 +470,7 @@ impl Auth {
             template: "welcome".into(),
             data,
         };
-        if let Err(e) = self.notifier().send(msg).await {
-            eprintln!("auth: could not send the welcome message: {e:#}");
-        }
-        Ok(user)
+        self.notifier().send(msg).await
     }
 
     /// An account's language and time zone (`None`: the site's).
@@ -693,25 +788,30 @@ impl Auth {
             .fetch_optional(self.db())
             .await?;
         let (id, stored, active) = match row {
-            Some((id, hash, active)) => (Some(id), hash, active),
-            None => (None, password::dummy_hash().to_string(), false),
+            Some((id, hash, active)) => (id, Some(hash), active),
+            None => (NO_USER, None, false),
         };
+        // Privileged accounts never sign in with a password; the answer is
+        // the same as a wrong one, and counted and timed like it: read for
+        // every address, before the password is checked.
+        #[cfg(feature = "roles")]
+        let access = crate::roles::role_access(self.db(), id).await?;
+        #[cfg(not(feature = "roles"))]
+        let access = Access::full();
+        let privileged = crate::policy::privileged(&access);
         let given = given.to_string();
-        let ok = tokio::task::spawn_blocking(move || password::verify(&given, &stored)).await?;
+        let ok = tokio::task::spawn_blocking(move || {
+            password::verify_account(&given, stored.as_deref())
+        })
+        .await?;
         match id {
-            Some(id) if ok && active => {
+            id if ok && active && !privileged => {
                 sql::CLEAR_EVENTS
                     .bind(FAILURE)
                     .bind(format!("email:{email}"))
                     .execute(self.db())
                     .await?;
                 let user = self.user(id).await?.context("user vanished")?;
-                // Privileged accounts never sign in with a password; the
-                // answer is the same as a wrong one (and counted like it).
-                if crate::policy::privileged(&self.access(&user).await?) {
-                    self.record_failure(&email, ip).await?;
-                    return Ok(LoginResult::Invalid);
-                }
                 if !user.email_verified && self.config().verify_email {
                     return Ok(LoginResult::Unverified(user));
                 }
@@ -1014,13 +1114,24 @@ impl Auth {
     /// Send a reset link to `email`'s owner, if the account exists and is
     /// active. Answers the same either way (no account enumeration), and
     /// quietly drops requests over the limits (3 per account and 10 per
-    /// address per hour).
+    /// address per hour). The account is looked up after the answer.
     pub async fn request_reset(&self, email: &str, ip: Option<&str>) -> anyhow::Result<()> {
         let email = normalize_email(email);
         if !self.admit(RESET, Some(&email), ip, 60, (3, 10)).await? {
             return Ok(());
         }
-        let Some(user) = self.user_by_email(&email).await?.filter(|u| u.active) else {
+        let auth = self.clone();
+        self.later("the password reset message", async move {
+            auth.send_reset(&email).await
+        })
+        .await;
+        Ok(())
+    }
+
+    /// The follow-up of [`Self::request_reset`]: nothing without an
+    /// (active) account.
+    async fn send_reset(&self, email: &str) -> anyhow::Result<()> {
+        let Some(user) = self.user_by_email(email).await?.filter(|u| u.active) else {
             return Ok(());
         };
         // No mail for accounts that may not use a password (the page
@@ -1035,10 +1146,7 @@ impl Auth {
             template: "password_reset".into(),
             data: serde_json::json!({ "link": link, "valid_minutes": RESET_MINUTES }),
         };
-        if let Err(e) = self.notifier().send(msg).await {
-            eprintln!("auth: could not send the password reset message: {e:#}");
-        }
-        Ok(())
+        self.notifier().send(msg).await
     }
 
     /// The account a reset token belongs to, if it is unused and unexpired.

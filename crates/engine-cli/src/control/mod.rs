@@ -14,8 +14,9 @@
 //! * **Break-glass:** the host credential ([`key`]) signs one-time links and
 //!   authenticates `engine control` on the owner-only socket ([`socket`]).
 //! * **Every lever is audited**: in the audit log when the database
-//!   answers, else in `.engine/control-audit.jsonl` (0600, append-only),
-//!   replayed into the audit log once it answers again.
+//!   answers, else in `control-audit.jsonl` (0600, append-only) in the
+//!   control room's state folder ([`key::state_dir`]), replayed into the
+//!   audit log once it answers again.
 
 pub(crate) mod cli;
 pub mod key;
@@ -183,7 +184,7 @@ pub struct OpSession {
     seen: Instant,
 }
 
-/// The levers' state, kept in `.engine/control.json` so a restart keeps
+/// The levers' state, kept in `control.json` ([`key::state_dir`]) so a restart keeps
 /// the operators' changes (manual over automatic).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Saved {
@@ -219,7 +220,7 @@ impl Saved {
     }
 
     pub fn path(site: &Path) -> PathBuf {
-        site.join(".engine/control.json")
+        key::state_dir(site).join("control.json")
     }
 
     pub fn load(site: &Path) -> Saved {
@@ -462,6 +463,8 @@ impl ControlRoom {
     /// first time), the levers an operator left set put back.
     pub fn new(p: Parts) -> Result<Arc<ControlRoom>> {
         let (cfg, allow) = ControlConfig::from_site(p.cfg.as_ref())?;
+        key::adopt_state(&p.site)
+            .context("moving the control room's files to the host's folder")?;
         let key = HostKey::load_or_create(&p.site)?;
         let proxies = match &cfg.trusted_proxies {
             Some(v) => v
@@ -684,7 +687,7 @@ impl ControlRoom {
                 return Err("This break-glass link was used already: each link works once.".into());
             }
             used.insert(nonce.clone(), exp);
-            if let Ok(mut f) = key::owner_only(&self.site.join(".engine/break-glass-used"), true) {
+            if let Ok(mut f) = key::owner_only(&used_path(&self.site), true) {
                 let _ = writeln!(f, "{nonce} {exp}");
             }
         }
@@ -1161,7 +1164,7 @@ impl ControlRoom {
                 self.gate.set_key(k.derive("pass"));
                 *self.key.write().unwrap_or_else(|p| p.into_inner()) = k;
                 Ok(
-                    "Rotated: the host credential (.engine/control.key) and the \"under attack\" \
+                    "Rotated: the host credential (control.key) and the \"under attack\" \
                     pass key."
                         .into(),
                 )
@@ -1607,9 +1610,13 @@ fn hash(token: &str) -> String {
     key::hex(&sha2::Sha256::digest(token.as_bytes()))
 }
 
+fn used_path(site: &Path) -> PathBuf {
+    key::state_dir(site).join("break-glass-used")
+}
+
 fn load_used(site: &Path) -> HashMap<String, u64> {
     let now = key::now_unix();
-    std::fs::read_to_string(site.join(".engine/break-glass-used"))
+    std::fs::read_to_string(used_path(site))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
@@ -1634,7 +1641,7 @@ struct Spooled {
 }
 
 pub fn spool_path(site: &Path) -> PathBuf {
-    site.join(".engine/control-audit.jsonl")
+    key::state_dir(site).join("control-audit.jsonl")
 }
 
 fn spool(site: &Path, s: &Spooled) -> Result<()> {

@@ -42,8 +42,24 @@ pub fn verify(password: &str, stored: &str) -> bool {
     }
 }
 
-/// A real hash of a random password, verified against when an account does
-/// not exist, so a failed sign-in takes the same time either way.
+/// Check a sign-in's password against what the address has stored: `None`
+/// without an account. One hash is always computed, against the dummy when
+/// there is no account or its hash matches no password (accounts with
+/// passkeys only), so the time says nothing about the address.
+pub fn verify_account(password: &str, stored: Option<&str>) -> bool {
+    // Made on first use: for every address, or the first unknown one
+    // after a start would take twice as long.
+    let dummy = dummy_hash();
+    match stored.filter(|h| is_usable(h)) {
+        Some(h) => verify(password, h),
+        None => {
+            std::hint::black_box(verify(password, dummy));
+            false
+        }
+    }
+}
+
+/// A real hash of a random password ([`verify_account`]).
 pub fn dummy_hash() -> &'static str {
     static H: LazyLock<String> =
         LazyLock::new(|| hash(&crate::secret::token()).expect("hashing a random password"));
@@ -97,6 +113,10 @@ mod tests {
         assert!(!verify("x", "not a hash"));
         assert!(!verify("x", &unusable_hash()));
         assert!(!verify("x", dummy_hash()));
+        assert!(verify_account("correct horse battery staple", Some(&h)));
+        assert!(!verify_account("correct horse battery stapl", Some(&h)));
+        assert!(!verify_account("x", Some(&unusable_hash())));
+        assert!(!verify_account("x", None));
     }
 
     #[test]

@@ -28,6 +28,9 @@
 //!   it is stored: the admin will not hand it out until a malware scan
 //!   ([`scan`], optional) or a moderator clears it.
 //!
+//! * an upload that arrives in parts ([`partial`]) waits in a private folder
+//!   and goes through all of this when it is finished, not before.
+//!
 //! Resized copies (`widths`, default 320 to 1920 px) are written at upload
 //! time next to the original, for `srcset`.
 //!
@@ -44,6 +47,7 @@
 //! ```
 
 pub mod ext;
+pub mod partial;
 pub mod process;
 pub mod scan;
 pub mod sniff;
@@ -60,6 +64,7 @@ use engine_db::Migration;
 use serde::Deserialize;
 
 pub use ext::{ImageData, MediaExtension};
+pub use partial::{PartialError, Partials, Progress};
 pub use scan::{Scanner, Verdict};
 pub use sniff::Kind;
 pub use storage::PublicStorage;
@@ -67,7 +72,8 @@ pub use store::{Media, MediaError, MediaStore, Quarantine, Upload};
 
 /// The `media` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![
+    let mut all = engine_db::records::migrations();
+    all.extend([
         Migration::new(
             "media/0001_media",
             include_str!("../migrations/postgres/0001_media.sql"),
@@ -76,7 +82,16 @@ pub fn migrations() -> Vec<Migration> {
             "media/0003_quarantine",
             include_str!("../migrations/postgres/0003_quarantine.sql"),
         ),
-    ]
+        Migration::new(
+            "media/0004_records",
+            include_str!("../migrations/postgres/0004_records.sql"),
+        ),
+        Migration::new(
+            "media/0005_upload_id",
+            include_str!("../migrations/postgres/0005_upload_id.sql"),
+        ),
+    ]);
+    all
 }
 
 /// With `content`: media changes feed the change log, so pages showing an

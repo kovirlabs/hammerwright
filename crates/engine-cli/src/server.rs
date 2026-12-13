@@ -118,6 +118,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     // database is reached (it may be asleep or down), its migrations are
     // checked and the features are wired. Nothing that needs the database
     // is answered before that is done (DECISIONS.md, "Start on demand").
+    engine_core::storage::serve_site(&site);
     let rt = crate::runtime()?;
     #[cfg(feature = "auth")]
     let auth_cfg = engine_auth::AuthConfig::from_site(cfg.auth.as_ref())?;
@@ -479,12 +480,21 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     if live_keeps_awake {
         println!("Live regions: open streams keep the site awake (the hosting admin's setting)");
     }
+    #[cfg(feature = "auth")]
+    let storage_alerts = w.alerts;
+    #[cfg(feature = "auth")]
+    let accounts = storage_alerts.clone();
     conn.rt.block_on(async move {
         let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
         // Shedding under overload, and compartments that could not start
         // tried again.
         let _monitor = reg.spawn_monitor();
         let _supervisor = reg.spawn_supervisor();
+        tokio::spawn(crate::storage::watch(
+            site.clone(),
+            #[cfg(feature = "auth")]
+            storage_alerts,
+        ));
         // A new database (or one restored without its index) gets its
         // search index built once; later the change feed keeps it current.
         // Checked beside serving, not before it (a cold start answers
@@ -600,6 +610,14 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             ));
         }
         let served = starting.serve(config).await;
+        // Account mail of the last requests is queued after their answers.
+        #[cfg(feature = "auth")]
+        if tokio::time::timeout(Duration::from_secs(10), accounts.settle())
+            .await
+            .is_err()
+        {
+            eprintln!("auth: stopped before all account mail was queued");
+        }
         let _ = stop_tx.send(());
         #[cfg(feature = "jobs")]
         if let Some(w) = workers {
@@ -675,6 +693,9 @@ pub(crate) struct Wired {
     pub config: ServeConfig,
     /// Its compartments: `serve` runs their monitor and supervisor.
     pub compartments: Arc<Registry>,
+    /// For the operator alerts of `serve`'s own tasks.
+    #[cfg(feature = "auth")]
+    pub alerts: engine_auth::Auth,
     /// The control room (with the admin): `serve` starts its thread.
     #[cfg(feature = "admin")]
     pub control: Option<Arc<crate::control::ControlRoom>>,
@@ -1015,6 +1036,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         }
         auth
     };
+    #[cfg(feature = "auth")]
+    let alerts = auth.clone();
     // The separate admin origin and its black-hole door: sorts every
     // request by host; the live devices are kept in memory (reloaded each
     // minute for revocations made by other processes).
@@ -1057,6 +1080,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     };
     if !credentials.is_empty() {
         say!("Credentials: {} loaded.", credentials.len());
+    }
+    #[cfg(feature = "mail")]
+    if let Some(p) = &jobs_parts {
+        crate::mail::set_signing(&p.mailer, &credentials);
     }
     // What the site crate's handlers and hooks get (App::route...).
     let app_cx = crate::app::Context::new(crate::app::ContextParts {
@@ -1398,6 +1425,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let _ = behind_proxy;
     #[cfg(feature = "media")]
     if let Some(m) = &extras.media {
+        background.push(rt.spawn(engine_media::partial::sweep_forever(m.clone())));
         if let Some((url, _)) = m.user_content() {
             config.user_content = engine_core::usercontent::UserContent::new(
                 url,
@@ -1685,6 +1713,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     Ok(Wired {
         config,
         compartments: reg,
+        #[cfg(feature = "auth")]
+        alerts,
         #[cfg(feature = "admin")]
         control,
         background,

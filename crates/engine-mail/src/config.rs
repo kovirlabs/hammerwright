@@ -23,8 +23,10 @@ pub struct MailConfig {
     #[serde(default = "d_timeout")]
     pub timeout_seconds: f64,
     /// DKIM selector: the key published at `<selector>._domainkey.<domain
-    /// of from>`, which `engine doctor` checks. (The engine's own signing
-    /// with it is the next mail chunk.)
+    /// of from>`, which `engine doctor` checks. With a private key stored
+    /// for it (`engine mail dkim-key`), every message is signed
+    /// ([`crate::dkim`]); without one, mail goes out unsigned and
+    /// start-up and `engine doctor` say so.
     #[serde(default)]
     pub dkim_selector: Option<String>,
     /// Received mail (`[mail.inbound]`).

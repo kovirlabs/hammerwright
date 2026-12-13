@@ -7,7 +7,7 @@
 // cms example on PostgreSQL and serves it); needs `playwright` from
 // target/a11y-tools.
 //
-//   node editor-e2e.mjs --base http://localhost:59420 --type article --id 1 \
+//   node editor-e2e.mjs --base http://localhost:29420 --type article --id 1 \
 //        --login a@x --setup-link URL --login2 b@x --setup-link2 URL2
 //
 // Both editors sign in with a passkey through their setup links
@@ -155,7 +155,7 @@ try {
   // Move it back down one with the toolbar inside the preview.
   await a.evaluate(() => {
     const doc = document.querySelector(".preview iframe:not(.standby)").contentDocument;
-    doc.querySelector('.hammerwright-frame-toolbar button[aria-label="Move down"]').click();
+    [...doc.querySelectorAll('.hammerwright-frame-toolbar button')].find((b) => b.textContent.includes('Move down')).click();
   });
   await a.waitForTimeout(500);
   await previewSettled(a);

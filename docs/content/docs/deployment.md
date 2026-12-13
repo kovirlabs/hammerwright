@@ -269,6 +269,9 @@ handle_path /media/* {
 ```
 
 Never serve `data/media/private/`: form attachments are only for the admin.
+Nor `data/media/partial/`: [unfinished uploads](/docs/media/#uploads-that-continue),
+not yet checked. With a proxy of your own in front, let request bodies of
+`[media] max_mb` through, unbuffered if it can (Caddy does both by default).
 The search page (`/search/?q=...`) has a query string and the API is under
 `/api/`, so the `@engine` matcher above already sends them to the engine;
 add `path('/api/*')` to it if your API clients send no query string.
@@ -286,7 +289,13 @@ the same rules:
 | Media (`/media/<id>/...`) | `public, max-age=31536000, immutable` | never: a new upload gets a new id |
 | Published pages, feeds, sitemaps, files linked by a plain path | `no-cache` | every use; `304` from a strong `ETag` (one per pre-compressed encoding, with `Vary: Accept-Encoding`) |
 | Pages rendered per request, the same for every visitor (signed out, no form) | `no-cache` with `Vary: Cookie` | every use; `304` without rendering while nothing the page read has changed |
-| Signed-in visitors, pages with a form token, admin, account, anything that sets a cookie or names no policy | `private, no-store` | never stored by a shared cache |
+| Signed-in visitors, pages with a form token, admin, account, anything that sets a cookie or names no policy | `private, no-store, no-transform` | never stored by a shared cache, never compressed on the way (below) |
+
+Pages with a form token are not compressed, because the length of a
+compressed page can give the token away (BREACH). Caddy's `encode` and CDNs
+leave `no-transform` answers as they are, and the shipped Caddyfile never
+compresses `/admin/` and `/account/`. nginx ignores `no-transform`: there,
+leave `gzip` off for what is passed to the engine.
 
 **Why `no-cache` and not a short `max-age`.** `no-cache` lets every cache
 keep the page but makes it ask before each use; the answer is a `304` of a
@@ -338,7 +347,7 @@ every page that is the same for every visitor (published pages, and
 
 Nothing personal ever carries these headers: signed-in visitors, pages
 with a form token, the admin and account pages and anything that sets a
-cookie stay `private, no-store`. Make the CDN pass requests with the
+cookie stay `private, no-store, no-transform`. Make the CDN pass requests with the
 `__Host-hammerwright_session` cookie to the origin uncached, as for
 `/admin/*` and `/account/*`.
 
@@ -412,7 +421,87 @@ user can't read the other's secrets, folder, media, control socket,
 process environment or database. The `engine control` commands answer
 "permission denied" for another site's socket.
 
-Set up a site:
+### The sites' slice and the host's reserve
+
+Every site unit (the engine, migrations, the wake timer's service and a
+site's own PostgreSQL) runs in `hammerwright-sites.slice`. The slice has hard
+limits: all sites together get this machine minus a reserve, so the OS, SSH
+and the control room keep working when every site is at its limit. Install it
+once per host:
+
+```sh
+cp deploy/systemd/hammerwright-sites.slice /etc/systemd/system/
+engine host slice            # look at the numbers
+engine host slice --write    # write them as drop-ins for the slice and the site units
+systemctl daemon-reload
+engine doctor                # the limits in force, and any unit outside
+```
+
+Without settings the reserve follows the hardware:
+
+| Machine | Memory kept | CPU kept | Tasks kept |
+| --- | --- | --- | --- |
+| Rule | 1/8, from 512 MiB to 8 GiB | 1/10, from 0.25 to 2 CPUs | 1/8, from 4096 to 32768 |
+| Raspberry Pi, 4 GB | 512 MiB | 0.4 | 4096 |
+| Raspberry Pi, 8 GB | 1 GiB | 0.4 | 4096 |
+| 4 cores, 16 GB | 2 GiB | 0.4 | about 16,000 |
+| 32 cores, 128 GB | 8 GiB | 2 | 32768 |
+
+No default takes more than half the machine. `[reserve]` in
+`/etc/hammerwright/host.toml` wins, key by key:
+
+```toml
+[reserve]
+memory = "2G"    # a whole number with K, M or G
+cpu = 0.5        # CPUs
+tasks = 4096
+site_memory_percent = 75    # one site's ceiling, below
+```
+
+Run `engine host slice --write` and `systemctl daemon-reload` again after
+changing it or the hardware. A reserve below 256 MiB, 0.1 CPU or 512 tasks is
+refused, and so is one that leaves the sites nothing to run in.
+
+- **A PostgreSQL server shared by the sites** (`postgresql.service`) runs
+  outside the slice, so its memory comes out of the reserve: add what it
+  uses to `[reserve] memory`.
+- **Upgrading a host:** a running unit stays where it was started. Install
+  the new units, then restart each site and each `hammerwright-pg@<site>`.
+- **Disk space** has a floor of its own: `[reserve] storage`, and a
+  filesystem or quota for the sites. See
+  [The slice, the reserve and the floor](/docs/operations/#the-slice-the-reserve-and-the-floor).
+- **No swap for the sites:** the slice sets `MemorySwapMax=0`, so sites at
+  their memory limit can't fill the host's swap and load its disk. The kernel
+  stops a process there instead of slowing it down. The host's own services
+  still use swap. If `engine doctor` warns about swap, run
+  `engine host slice --write` and `systemctl daemon-reload`.
+- **CPU has no limit per site:** inside the slice it is shared evenly between
+  busy units.
+
+#### One site's memory ceiling
+
+Each site unit may use at most 75% of the memory all sites have together. A
+site that runs away reaches that limit before the slice's, so the kernel kills
+only inside it and its neighbours keep running. `engine host slice --write`
+computes the ceiling and writes it for every site at once
+(`50-ceiling.conf`); there is nothing to set per site. It is a safety net, not
+a quota: a site may use all of it when the memory is free.
+
+`[reserve] site_memory_percent` changes the share, from 10 to 95. A lower
+value leaves more for the other sites when one runs away. A share that gives a
+site less than 64 MiB is refused.
+
+- **At the ceiling** the kernel kills the site's engine with everything it
+  started, and systemd starts it again. The journal says `oom-kill`. A site's
+  own PostgreSQL loses only the query's connection process and recovers by
+  itself.
+- **`engine doctor`** lists the ceiling of each running site unit and warns
+  about one that has none.
+- **Not covered:** several sites that run away at the same time can still fill
+  the slice together, and so can one site's engine and its own PostgreSQL. The
+  kernel then chooses among all sites.
+
+### Set up a site
 
 ```sh
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog
@@ -428,6 +517,52 @@ systemctl enable --now hammerwright-site@blog.socket
 At every upgrade, run `hammerwright-migrate@<site>.service` before the
 sites start again. Give each site's socket its own port (a drop-in for
 `hammerwright-site@<site>.socket`) and Caddy a block per site name.
+
+One Caddy serves all the sites with `deploy/Caddyfile.sites` as its
+Caddyfile (`front-door.caddy` and `hammerwright-site.caddy` beside it) and
+a file per site in `sites.d/`, which names the site's folder, its output
+folder and its socket:
+
+```caddy
+blog.example.org {
+	import tls_modern
+	import security_headers
+	import hammerwright_site_at /srv/hammerwright/blog public 127.0.0.1:4401
+}
+```
+
+Caddy reads each site's published files through the site's group
+(`usermod -aG hammerwright-blog caddy`, then restart Caddy); no site's user
+is in another's group. Caddy's admin API is off, so no site's process can
+change its configuration: restart Caddy after a change.
+
+### With Ansible or cloud-init (Ingotyard)
+
+`deploy/ingotyard/` does all of the above on a fresh Ubuntu 26.04 LTS
+server (x86-64 or ARM64): an Ansible role that installs PostgreSQL, Caddy
+and the engine from a release archive (refused unless its SHA-256 matches),
+copies the units and Caddy files from `deploy/`, and sets up each site in
+the order above, with its secrets made on the server once and never
+printed or replaced; and a cloud-init file that installs a pinned
+ansible-core and runs the role on the new server itself. It makes no
+account: its README shows the command that prints the first
+administrator's setup link. `scripts/check-ingotyard.sh` runs it in an
+Ubuntu container with two sites. See `deploy/ingotyard/README.md`.
+
+To try it on a Proxmox VE server, `deploy/ingotyard/tofu/proxmox/` is an
+OpenTofu configuration that makes the server: one Ubuntu 26.04 VM from the
+cloud image (pinned by URL and SHA-256), with a login user for your SSH key
+and the guest agent, sized and placed by variables, through the Proxmox API
+with an API token from the environment. It prints the VM's address and an
+Ansible inventory; you then run the role from your machine with a release
+archive built locally (`scripts/release.sh --dry-run`). Its README is the
+runbook, from the archive to the first administrator's setup link, with the
+token's privileges. `scripts/check-ingotyard-tofu.sh` checks it with a
+mocked provider.
+
+What is checked before the proving ground and what a maintainer does there
+by hand (LXD, names and certificates, the payment sandbox, a phone, a
+Raspberry Pi 5) is in [Proving ground](/docs/proving-ground/).
 
 ## Start on demand
 

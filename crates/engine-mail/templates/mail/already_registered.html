@@ -1,0 +1,9 @@
+{% extends "mail/base.html" %}
+{% block title %}{{ t("mail-already-title") }}{% endblock %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-already-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-already-text", site=site_name) }}</p>
+<p><a href="{{ link }}">{{ link }}</a></p>
+<p style="font-size:13px;color:#57534e">{{ t("mail-already-not-you") }}</p>
+{% endblock %}

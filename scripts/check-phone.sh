@@ -1,0 +1,105 @@
+#!/bin/sh
+# Phone-first release gate (D005, D034): the cms-site example with a
+# throwaway database, every admin page at 360 and 390 CSS px, in English
+# and in Arabic (right to left), as an administrator, as an editor and
+# signed out. Fails on a tap target under 44 px, sideways scrolling, a
+# page over its size budget (100 KB transferred, 30 KB of JavaScript on a
+# first visit) and a key page over its time limit on slow 3G with a slow
+# CPU. Limits and details: scripts/a11y/phone-check.mjs. Then the media
+# page's uploads on such a phone, with the connection cut on the way
+# (scripts/a11y/upload-e2e.mjs). Screenshots and report.json:
+# target/phone-work/shots/.
+# Uses check-a11y.sh's Playwright (HAMMERWRIGHT_A11Y_TOOLS; run
+# `HAMMERWRIGHT_A11Y_INSTALL_ONLY=1 scripts/check-a11y.sh` once to install
+# it). HAMMERWRIGHT_PHONE_MAX: pages crawled per account (60);
+# HAMMERWRIGHT_PHONE_SLOW_RUNS: slow loads per key page (3, the median counts);
+# HAMMERWRIGHT_PHONE_ONLY=uploads: only the uploads.
+set -eu
+cd "$(dirname "$0")/.."
+ROOT=$(pwd)
+TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
+WORK=$ROOT/target/phone-work
+PORT=${HAMMERWRIGHT_PHONE_PORT:-29320}
+export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+. scripts/lib.sh
+[ -f "$TOOLS/node_modules/playwright/package.json" ] || {
+  echo "check-phone: Playwright is not installed in $TOOLS (see check-a11y.sh)" >&2
+  exit 2
+}
+require_free_port "$PORT"
+cargo build -q -p engine-cli --features app
+E=$ROOT/target/debug/engine
+cp scripts/a11y/phone-check.mjs scripts/a11y/upload-e2e.mjs scripts/a11y/passkey.mjs "$TOOLS/"
+rm -rf "$WORK"
+mkdir -p "$WORK"
+SERVER=""
+cleanup() {
+  stop_pid "$SERVER"
+  drop_check_dbs
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+check_pg_ready
+site=$WORK/cms-site
+mkdir -p "$site"
+(cd examples/cms-site && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) | (cd "$site" && tar -xf -)
+check_db phone
+ENGINE_DATABASE_URL=$CHECK_DB_URL
+export ENGINE_DATABASE_URL
+"$E" migrate --site "$site" >/dev/null
+for f in "$site"/media-samples/*.jpg; do
+  "$E" media add --site "$site" "$f" --alt "Sample picture" >/dev/null
+done
+"$E" content seed --site "$site" >/dev/null
+"$E" build --site "$site" >/dev/null
+# The administrator signs in with a passkey (scripts/a11y/passkey.mjs), which
+# needs a host name: the server's public address is localhost.
+ENGINE_PUBLIC_URL="http://localhost:$PORT"
+export ENGINE_PUBLIC_URL
+setup_path() { sed -n 's|.*\(/account/setup/?token=[^[:space:]]*\).*|\1|p' | head -1; }
+SETUP=$("$E" user create --site "$site" --email phone@example.org --name "Phone Check" | setup_path)
+[ -n "$SETUP" ] || { echo "check-phone: no setup link for the administrator" >&2; exit 1; }
+# Administrators have no content rights (R14): an editor opens those pages.
+ESETUP=$("$E" user create --site "$site" --email phone-editor@example.org --name "Phone Editor" --role editor | setup_path)
+[ -n "$ESETUP" ] || { echo "check-phone: no setup link for the editor" >&2; exit 1; }
+USETUP=$("$E" user create --site "$site" --email phone-upload@example.org --name "Phone Upload" --role editor | setup_path)
+[ -n "$USETUP" ] || { echo "check-phone: no setup link for the uploading editor" >&2; exit 1; }
+# Dead jobs, so the jobs screen has rows for select mode and the
+# everything-matching confirmation page has kinds to list.
+JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
+  SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 3)"
+# A role change the administrator has waiting: its confirmation page shows a
+# command with two addresses, which must wrap on a phone.
+JOBS_SQL="$JOBS_SQL;
+  INSERT INTO engine_role_requests (user_id, roles, requested_by, created_at, expires_at)
+  SELECT e.id, '{developer}', a.id, now(), now() + interval '1 day' FROM engine_users e, engine_users a
+  WHERE e.email = 'phone-editor@example.org' AND a.email = 'phone@example.org'"
+if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+  psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
+else
+  psql_c -d "${CHECK_DB_URL##*/}" -c "$JOBS_SQL" >/dev/null </dev/null
+fi
+"$E" serve --site "$site" --port "$PORT" --no-workers >"$site/serve.log" 2>&1 &
+SERVER=$!
+i=0
+until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
+  i=$((i + 1))
+  [ "$i" -le 100 ] || { tail -n 20 "$site/serve.log"; exit 1; }
+  sleep 0.2
+done
+echo /account/login/ > "$WORK/public-paths.txt"
+# The confirmation page "Delete all but running" shows first (it changes nothing).
+printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
+  '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' > "$WORK/admin-paths.txt"
+# Article 1 has blocks: the edit form, and the visual editor with one open.
+printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
+  '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
+if [ "${HAMMERWRIGHT_PHONE_ONLY:-}" != uploads ]; then
+  node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
+    --public-paths "$WORK/public-paths.txt" \
+    --admin phone@example.org --admin-link "http://localhost:$PORT$SETUP" --admin-paths "$WORK/admin-paths.txt" \
+    --editor phone-editor@example.org --editor-link "http://localhost:$PORT$ESETUP" --editor-paths "$WORK/editor-paths.txt" \
+    --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}" --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"
+fi
+node "$TOOLS/upload-e2e.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
+  --editor phone-upload@example.org --editor-link "http://localhost:$PORT$USETUP"

@@ -83,6 +83,31 @@ jobs:
           cache-key: host-memory
       - run: scripts/check-memory.sh
 
+  # The same limit for the binary a release ships: the static musl `cms`
+  # build, made by scripts/release.sh (a dry run: throwaway key, nothing
+  # published), with its own allocator (DECISIONS.md, "Allocator of the
+  # musl release binaries").
+  memory-budget-musl:
+    name: idle memory budget (static musl release binary)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB: ${{ vars.HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-memory-musl
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - run: |
+          scripts/release.sh --dry-run --skip-editor-check --presets cms \
+            --targets x86_64-unknown-linux-musl --out "$RUNNER_TEMP/release"
+      - run: scripts/check-memory.sh target/x86_64-unknown-linux-musl/release/engine
+
   # Process start to first byte under socket activation (a published page,
   # also with the database down) and to the first page rendered per request
   # with PostgreSQL warm must stay within budget (scripts/check-coldstart.sh;
@@ -123,6 +148,25 @@ jobs:
         with:
           cache-key: host-memory
       - run: scripts/check-speed.sh
+
+  # The price of every layer of the request path, in microseconds, against
+  # bench/layer-budget.toml, and what they leave unexplained of two whole
+  # signed-in requests (scripts/check-layers.sh; DECISIONS.md, "Per-layer
+  # speed budget"). The limits are for the benchmark machine; a slower
+  # runner sets HAMMERWRIGHT_LAYERS_SCALE, which multiplies them all.
+  layers:
+    name: layer budget (request path, PostgreSQL)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_LAYERS_SCALE: ${{ vars.HAMMERWRIGHT_LAYERS_SCALE }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-layers
+      - run: scripts/check-layers.sh
 
   # Browser caching end to end through `engine serve` and through the
   # shipped deploy/Caddyfile.publish (Caddy in a `wrought-test-caching`
@@ -240,11 +284,16 @@ jobs:
 
   # The browser checks on the host as well as in ci.yml (D014, D015): axe,
   # TagCheck and the admin crawl (scripts/check-a11y.sh), then the visual
-  # editor (scripts/check-editor.sh). Administrators sign in through a setup
+  # editor (scripts/check-editor.sh). Between them the phone-first release
+  # gate (scripts/check-phone.sh, D034): every admin page at 360 and 390 px in
+  # English and Arabic, size budgets, key pages on slow 3G, and uploads
+  # that are cut, reloaded and cancelled (scripts/a11y/upload-e2e.mjs); its
+  # screenshots and report.json are kept as an artifact, also when it fails.
+  # All three share one Playwright. Administrators sign in through a setup
   # link with Playwright's virtual passkey and finish the backup step; the
   # passkey rule stays on and passwords stay off.
   browser-checks:
-    name: accessibility and editor checks (signed in with a passkey)
+    name: accessibility, phone and editor checks (signed in with a passkey)
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -257,6 +306,15 @@ jobs:
         with:
           node-version: "22"
       - run: scripts/check-a11y.sh
+      - run: scripts/check-phone.sh
+        id: phone
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && steps.phone.outcome != 'skipped' }}
+        with:
+          name: phone-check
+          path: target/phone-work/shots/
+          if-no-files-found: warn
+          retention-days: 14
       - run: scripts/check-editor.sh
 
   # Compartments: every feature broken in turn with a panic, a database
@@ -315,7 +373,44 @@ jobs:
         with:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app
-      - run: sudo -E env "PATH=$PATH" scripts/check-containment.sh
+      # Variables go through `env`: the runner's sudo ignores -E.
+      - run: sudo env "PATH=$PATH" scripts/check-containment.sh
+
+  # One site can't starve its neighbours or the control room (D033): the
+  # shipped units on the runner's own systemd, two sites in
+  # hammerwright-sites.slice on a filesystem of their own, and a load that
+  # takes every CPU, the memory a site's ceiling allows (D042), all the
+  # tasks and the whole disk. The other site must keep answering within the
+  # bounds, only the noisy one may see the OOM killer, and the control room's state must be written. Root
+  # only, and only on a throwaway machine (scripts/check-slice.sh;
+  # DECISIONS.md, "The storage floor").
+  slice:
+    name: one site can't starve the others (slice and storage floor, root)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: cargo build -q -p engine-cli --features app
+      # The runner's sudo ignores -E, so each variable the script reads is
+      # passed through `env` (an empty one means the script's default).
+      # Only GitHub's own machines are declared disposable. On a self-hosted
+      # HAMMERWRIGHT_DOCKER_RUNNER the value is empty and the script refuses
+      # to run: the job fails there, it is never skipped (D015). CI is left
+      # out on purpose, because it is true on those machines too.
+      - env:
+          HAMMERWRIGHT_SLICE_HOST: ${{ runner.environment == 'github-hosted' && 'disposable' || '' }}
+          HAMMERWRIGHT_SLICE_P95_MS: ${{ vars.HAMMERWRIGHT_SLICE_P95_MS }}
+          HAMMERWRIGHT_SLICE_WORST_MS: ${{ vars.HAMMERWRIGHT_SLICE_WORST_MS }}
+        run: |
+          sudo env "PATH=$PATH" \
+            "HAMMERWRIGHT_SLICE_HOST=$HAMMERWRIGHT_SLICE_HOST" \
+            "HAMMERWRIGHT_SLICE_P95_MS=$HAMMERWRIGHT_SLICE_P95_MS" \
+            "HAMMERWRIGHT_SLICE_WORST_MS=$HAMMERWRIGHT_SLICE_WORST_MS" \
+            scripts/check-slice.sh
 
   queries:
     name: statement catalogue (PostgreSQL)
@@ -329,3 +424,55 @@ jobs:
         with:
           cache-key: host-test-all
       - run: scripts/check-queries.sh
+      # Alone and pinned to two CPUs, after the build: the timing half of
+      # crates/engine-cli/tests/refusals.rs. The suite above skips it.
+      - name: Uniform refusals take the same time
+        run: scripts/check-refusals.sh
+
+  # The Ingotyard role and cloud-init file (roadmap item 13; DECISIONS.md,
+  # "Ingotyard: an Ansible role and cloud-init for Ubuntu LTS"): in a
+  # throwaway Ubuntu 26.04 container running systemd (wrought-test-ingotyard,
+  # removed afterwards), the user data is checked against cloud-init's
+  # schema and its pinned ansible-core runs the role with two sites; both
+  # answer through Caddy over HTTPS (local CA), neither site's user reads
+  # the other's secrets or folder, and a second run changes nothing
+  # (scripts/check-ingotyard.sh).
+  ingotyard:
+    name: Ingotyard role and cloud-init (Ubuntu 26.04 container)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: cargo build -q -p engine-cli --features app
+      - run: scripts/check-ingotyard.sh
+
+  # v0.1.0 prep acceptance (roadmap item 13; DECISIONS.md, "v0.1.0 prep
+  # acceptance"): the static musl binaries for both processors built twice
+  # and compared, mimalloc linked, D024's memory limit on the musl binary,
+  # the slice, upload, host-shell code, DKIM, language and card tests (none
+  # may skip), and the proving ground's load generator against a local
+  # engine (scripts/check-acceptance-v010-prep.sh --in-host). The checks
+  # that already have a job here run there once; this job waits for them,
+  # so it is green only when they are.
+  acceptance-v010-prep:
+    name: v0.1.0 prep acceptance (roadmap item 13)
+    needs: [slice, queries, layers, browser-checks, ingotyard]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    env:
+      HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB: ${{ vars.HAMMERWRIGHT_MEMORY_ANON_BUDGET_KIB }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/hammerwright-release-tools
+          key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
+      - run: scripts/check-acceptance-v010-prep.sh --in-host

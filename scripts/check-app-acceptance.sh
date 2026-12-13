@@ -26,12 +26,12 @@
 # The generated crate builds in target/acceptance (kept between runs: the
 # first run builds the engine, about six minutes on a 24-thread machine;
 # later runs well under one), offline, with this workspace's Cargo.lock and
-# toolchain. Port 59460 (HAMMERWRIGHT_ACCEPT_PORT). Needs docker (the test
+# toolchain. Port 29460 (HAMMERWRIGHT_ACCEPT_PORT). Needs docker (the test
 # containers, started without recreating them), curl and ss.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-PORT=${HAMMERWRIGHT_ACCEPT_PORT:-59460}
+PORT=${HAMMERWRIGHT_ACCEPT_PORT:-29460}
 SMTP_PORT="${HAMMERWRIGHT_SMTP_PORT:-51025}"
 MAILPIT_PORT="${HAMMERWRIGHT_MAILPIT_PORT:-58025}"
 PG_PORT="${HAMMERWRIGHT_PG_PORT:-55432}"

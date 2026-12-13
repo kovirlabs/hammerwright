@@ -3,9 +3,12 @@
 engine_db::statements! {
     INSERT = "INSERT INTO engine_media
             (name, ext, mime, original_name, bytes, width, height, variants, sha256, alt,
-             private, uploaded_by, created_at, updated_at, quarantine, scan_note)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14, $15)
+             private, uploaded_by, created_at, updated_at, quarantine, scan_note, upload_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14, $15, $16)
+        ON CONFLICT (upload_id) WHERE upload_id IS NOT NULL DO NOTHING
         RETURNING id";
+    BY_UPLOAD_ID = "SELECT id FROM engine_media WHERE upload_id = $1";
+    PRESENT = "SELECT id FROM engine_media WHERE id = ANY($1)";
     GET = "SELECT id, name, ext, mime, original_name, bytes, width, height, variants, sha256,
             alt, private, uploaded_by, version, created_at, updated_at, quarantine, scan_note
         FROM engine_media WHERE id = $1";

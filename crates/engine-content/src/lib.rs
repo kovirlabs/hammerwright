@@ -45,6 +45,7 @@ pub use types::Registry;
 /// writes to).
 pub fn migrations() -> Vec<Migration> {
     let mut all = engine_lifecycle::migrations();
+    all.extend(engine_db::records::migrations());
     all.extend([
         Migration::new(
             "content/0001_base",
@@ -57,6 +58,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "content/0003_redirects",
             include_str!("../migrations/postgres/0003_redirects.sql"),
+        ),
+        Migration::new(
+            "content/0004_records",
+            include_str!("../migrations/postgres/0004_records.sql"),
         ),
     ]);
     all

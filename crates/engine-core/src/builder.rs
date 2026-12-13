@@ -1557,6 +1557,7 @@ fn write_new(root: &Path, rel: &Path, body: &[u8]) -> Result<()> {
             rel.display()
         );
     }
+    crate::storage::admit(root, body.len() as u64)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

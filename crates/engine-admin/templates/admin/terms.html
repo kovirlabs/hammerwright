@@ -9,8 +9,8 @@
 {% for ty in rows %}
 <tr>
 <th scope="row">{% if ty.url %}<a href="{{ ty.url }}">{{ ty.name }}</a>{% else %}{{ ty.name }}{% endif %}</th>
-<td><code>{{ ty.slug }}</code></td>
-<td>
+<td data-label="{{ t('admin-slug') }}"><code>{{ ty.slug }}</code></td>
+<td data-label="{{ t('admin-rename') }}">
 <form method="post" action="/admin/taxonomy/{{ vocab }}/{{ ty.id }}/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ ty.version }}">
@@ -19,7 +19,7 @@
 <button type="submit">{{ t("admin-rename") }}</button>
 </form>
 </td>
-<td>
+<td data-label="{{ t('admin-delete') }}">
 <form method="post" action="/admin/taxonomy/{{ vocab }}/{{ ty.id }}/delete/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ ty.version }}">

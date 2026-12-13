@@ -71,6 +71,23 @@ pub enum UserCmd {
         #[arg(long)]
         active: Option<bool>,
     },
+    /// Print a one-time code (valid 10 minutes) that confirms a privileged
+    /// role change its single administrator is waiting to make, after their
+    /// passkey, instead of a second passkey or a recovery code. Refused
+    /// when another administrator could approve the change. Audited, and
+    /// every administrator is alerted.
+    #[cfg(feature = "roles")]
+    RoleCode {
+        #[command(flatten)]
+        site: SiteArg,
+        /// The administrator who asked for the change.
+        #[arg(long)]
+        email: String,
+        /// The account whose role changes (needed when several of the
+        /// administrator's changes are waiting).
+        #[arg(long = "for", value_name = "EMAIL")]
+        account: Option<String>,
+    },
     /// Turn off two-factor sign-in (for a lost authenticator).
     TotpOff {
         #[command(flatten)]
@@ -181,6 +198,8 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
         | UserCmd::Set { site, .. }
         | UserCmd::TotpOff { site, .. }
         | UserCmd::Passwords { site, .. } => site.site.clone(),
+        #[cfg(feature = "roles")]
+        UserCmd::RoleCode { site, .. } => site.site.clone(),
         UserCmd::BreachedImport { .. } => unreachable!("handled above"),
     };
     let conn = connect(&site)?;
@@ -299,6 +318,54 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
             );
         }
         UserCmd::BreachedImport { .. } => unreachable!("handled above"),
+        #[cfg(feature = "roles")]
+        UserCmd::RoleCode { email, account, .. } => {
+            let u = rt
+                .block_on(auth.user_by_email(&email))?
+                .with_context(|| format!("no account {email}"))?;
+            let account = account.map(|a| engine_auth::normalize_email(&a));
+            let mut own: Vec<_> = rt
+                .block_on(auth.role_requests())?
+                .into_iter()
+                .filter(|r| r.requested_by == u.email)
+                .filter(|r| account.as_ref().is_none_or(|a| r.email == *a))
+                .collect();
+            let Some(request) = own.pop() else {
+                bail!(
+                    "{} has no such role change waiting: ask for it in the admin first",
+                    u.email
+                );
+            };
+            if !own.is_empty() {
+                bail!(
+                    "{} has several role changes waiting: name the account with --for",
+                    u.email
+                );
+            }
+            let code = rt
+                .block_on(auth.issue_host_code(
+                    &u,
+                    request.user_id,
+                    &engine_lifecycle::Actor::cli(None),
+                ))
+                .map_err(show)?;
+            let list = |r: &[String]| {
+                if r.is_empty() {
+                    "none".to_string()
+                } else {
+                    r.join(", ")
+                }
+            };
+            println!("This code confirms one change, asked for by {}:", u.email);
+            println!("  account: {}", request.email);
+            println!("  roles:   {} -> {}", list(&code.from), list(&code.roles));
+            println!(
+                "If that is not what you expect, don't pass the code on. It works once, within \
+                 {} minutes, on the change's confirmation page:",
+                engine_auth::roles::HOST_CODE_MINUTES
+            );
+            println!("  {}", code.code);
+        }
         UserCmd::TotpOff { email, .. } => {
             let u = rt
                 .block_on(auth.user_by_email(&email))?

@@ -146,8 +146,8 @@ with `503` and `Retry-After` when the database was unavailable.
 `engine serve` mounts the handlers next to the engine's own routes, on the
 same router, tried before published files. The paths of the engine's
 routes are refused: `/_engine/`, `/admin`, `/account`, `/api/v1/`,
-`/media/`. Responses that set no `Cache-Control` get `private, no-store`,
-like every engine response. A handler that changes data on a `POST` and
+`/media/`. Responses that set no `Cache-Control` get `private, no-store,
+no-transform`, like every engine response. A handler that changes data on a `POST` and
 trusts the session cookie must check the request's origin
 (`engine_core::serve::same_origin`) or a CSRF token, as the engine's forms
 do. Behind the front door ([deployment](/docs/deployment/)), a handler's
@@ -306,6 +306,52 @@ fn list_signups(cx: &TaskContext) -> anyhow::Result<()> {
     Ok(())
 }
 ```
+
+## A static musl binary's allocator
+
+The engine's release binaries are static musl builds that use mimalloc,
+which `engine-cli`'s own `main` sets (DECISIONS.md, "Allocator of the musl
+release binaries"). The library crates never set a global allocator, so
+your crate's binary does not inherit it: built for a musl target, it gets
+musl's own allocator unless you register one. musl's is slow under many
+threads and keeps more memory after a burst of requests. glibc builds
+need nothing: they keep glibc's, which the engine already tunes.
+
+To use mimalloc too, add it to your binary's crate for musl targets only:
+
+```toml
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+```
+
+and set it as the global allocator, telling the engine about it before
+anything else in `main`, so its idle trim hands freed memory back and
+`engine doctor` names it:
+
+```rust
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn main() -> std::process::ExitCode {
+    #[cfg(target_env = "musl")]
+    engine_core::memory::set_allocator(engine_core::memory::Allocator {
+        name: "mimalloc",
+        // Hand this thread's free memory back to the system.
+        // SAFETY: mimalloc synchronises its shared state.
+        collect: || unsafe { libmimalloc_sys::mi_collect(true) },
+    });
+    engine_cli::App::new()
+        // .handler(...), .job(...) and the rest, as above
+        .run()
+}
+```
+
+`engine-cli`'s `src/allocator.rs` also sets a few of mimalloc's defaults
+for a small idle server (no transparent huge pages, freed pages returned
+after 10 ms); copy them if your binary should keep to the same idle
+memory. `MIMALLOC_*` environment variables still override them.
 
 ## Speed
 

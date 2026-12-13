@@ -16,3 +16,6 @@ node_modules/
 # Release archives made by scripts/release.sh
 /dist/
 /.claude/
+
+# Proving-ground results (bench/proving-ground/run.py --out default)
+/bench/proving-ground/results/

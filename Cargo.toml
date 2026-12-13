@@ -69,6 +69,8 @@ percent-encoding = "2"
 # HTTP client for the S3 target, OIDC and payment providers (rustls with ring,
 # webpki roots; no OpenSSL, no aws-lc).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Passkey and DKIM signatures (already in the tree through rustls).
+ring = "0.17"
 # Snowball stemmers for search snippets cut in the engine (engine-search).
 rust-stemmers = "1.2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

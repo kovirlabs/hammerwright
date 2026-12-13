@@ -58,9 +58,10 @@ language:
 - **The engine's own text** (the admin, account pages, forms, mail, error
   pages, the built-in templates) is built in:
   - English, complete: the source every other language translates.
-  - Spanish (`es`), French (`fr`), Portuguese (`pt`) and Simplified
-    Chinese (`zh-Hans`), for the pages visitors see, the account pages,
-    mail, error pages and the admin's main screens.
+  - Spanish (`es`), French (`fr`), Portuguese (`pt`), Simplified
+    Chinese (`zh-Hans`), Swahili (`sw`), Hindi (`hi`) and Bengali (`bn`),
+    for the pages visitors see, the account pages, mail, error pages and
+    the admin's main screens.
   - Arabic (`ar`), a small right-to-left sample (navigation, sign-in, the
     admin's first page).
 - **Machine-drafted, needs review:** every catalogue but English is a
@@ -71,6 +72,9 @@ language:
 - **Simplified Chinese** looks up `zh-Hans`, then `zh` (a site's
   `locales/zh.ftl`), then English, and has no plural forms: its messages
   select only on exact numbers such as `[0]`, never on `one` or `many`.
+- **Hindi and Bengali** have two plural categories, but `one` covers 0
+  and fractions below 1 as well as 1 (CLDR), so `[one]` is chosen for
+  "0 results" unless the message has an exact `[0]` variant.
 - **A site's text** goes in `locales/<tag>.ftl`, or several files in
   `locales/<tag>/`. A site's message with the same id as the engine's
   replaces it.
@@ -141,9 +145,12 @@ The built-in layout writes `<html lang dir>` from these.
 
 Dates, numbers and money use a small table per language taken from
 [CLDR](https://cldr.unicode.org) (Unicode License v3): month and weekday
-names, date and time patterns, separators, currency placement. Languages
-with data: English (US and UK), German, French, Spanish, Italian, Dutch,
-Portuguese, Polish, Arabic, Hebrew and Chinese. Others use English
+names, date and time patterns, separators, currency placement and the
+default digits. Languages with data: English (US and UK), German, French,
+Spanish, Italian, Dutch, Portuguese, Polish, Arabic, Hebrew, Chinese,
+Swahili, Hindi and Bengali. Hindi and Bengali group digits by lakh and
+crore (`12,34,567`); Arabic and Bengali write their own digits, as CLDR
+gives them by default (Hindi's default is 0-9). Others use English
 formats, and
 `engine doctor` says so. Plural rules are written out for about thirty
 languages.

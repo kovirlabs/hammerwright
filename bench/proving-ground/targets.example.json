@@ -1,0 +1,46 @@
+{
+  "mailpit": "http://mail.hammerwright.test:8025",
+  "ca": "root.crt",
+  "sites": [
+    {
+      "name": "docs",
+      "base": "https://docs.hammerwright.test",
+      "weight": 2,
+      "paths": ["/"]
+    },
+    {
+      "name": "cms",
+      "base": "https://blog.hammerwright.test",
+      "weight": 2,
+      "paths": ["/", "/articles/"],
+      "search": { "path": "/search/", "words": ["iron", "harbour", "forge"] },
+      "live": { "page": "/articles/", "tags": ["c:article"] },
+      "editors": {
+        "accounts": ["editor1@example.test", "editor2@example.test"],
+        "type": "article",
+        "field": "summary",
+        "public": "/articles/"
+      },
+      "wake": { "published": "/", "page": "/search/?q=iron" }
+    },
+    {
+      "name": "marketing",
+      "base": "https://www.hammerwright.test",
+      "paths": ["/"],
+      "form": {
+        "page": "/contact/",
+        "min_seconds": 3,
+        "fields": { "email": "pg-{id}@senders.test", "message": "A message from {id}." }
+      }
+    },
+    {
+      "name": "bookings",
+      "enabled": false,
+      "base": "https://members.hammerwright.test",
+      "paths": ["/"],
+      "members": { "paths": ["/account/profile/"] },
+      "limits": { "sign_ins": [9, 900], "sign_ups": [5, 3600] },
+      "bookings": {}
+    }
+  ]
+}

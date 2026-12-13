@@ -278,9 +278,13 @@ Both commands work while the database is down.
   code. The link signs in once. Dangerous levers then ask for the code,
   which is never in the link.
 
-The credential behind both is `.engine/control.key`: 32 random bytes,
-readable by the site's owner only (0600, in the 0700 `.engine/` folder,
-which has its own `.gitignore`). The server makes it when it first
+The credential behind both is `control.key`: 32 random bytes, readable by
+the site's owner only (0600, in a 0700 folder). It is in
+`/var/lib/hammerwright/sites/<site>` when the host made that folder for the
+site (the shipped unit does), with the levers' state and the waiting audit
+entries, so a full site filesystem doesn't stop the control room. Elsewhere
+these files are in the site's `.engine/` folder, which has its own
+`.gitignore`. The server makes it when it first
 starts, and refuses it if others can read it. The control socket,
 `.engine/control.sock`, is 0600 too. The server also checks the
 caller's user id, and every request must carry the credential.
@@ -291,7 +295,7 @@ caller's user id, and every request must carry the credential.
   flight recorder), with source `control` and the operator as the
   actor.
 - While the database is down, entries go to
-  `.engine/control-audit.jsonl` on the host. They are written to the
+  `control-audit.jsonl` on the host, beside the key. They are written to the
   audit log, with their original time, once the database answers.
 - Each break-glass link issued or used prints an error-level `ALERT`
   line in the server's log.

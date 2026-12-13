@@ -2,7 +2,9 @@
 # See ci.yml for the layout.
 #
 # What it does: builds the `engine` binary for the static, cms and app
-# presets on x86_64 and aarch64 Linux (scripts/release.sh), writes SHA-256
+# presets as static musl binaries for x86_64 and aarch64 Linux, with no
+# runtime dependencies (scripts/release.sh: cargo-zigbuild with a pinned
+# zig, each binary checked with readelf, reproducible), writes SHA-256
 # checksums, signs every archive and the checksum file with the release SSH
 # key, verifies the result, and keeps it as a workflow artifact. It only
 # attaches the files to a release when the repository variable
@@ -14,8 +16,8 @@
 #                                 ed25519); never committed anywhere
 #   file     release/allowed_signers  lists the matching public key
 #   variable HAMMERWRIGHT_RELEASE_RUNNER   optional runner label (default
-#                                     ubuntu-22.04: an older glibc, so the
-#                                     binaries run on more systems)
+#                                     ubuntu-24.04; the binaries are static,
+#                                     so the runner's glibc does not matter)
 # The key comes from a secret rather than keyless (sigstore) signing, so
 # verification needs only OpenSSH; see DECISIONS.md.
 name: release
@@ -39,7 +41,7 @@ jobs:
     environment: release
     # Never the host-mode runner used for the test containers: release
     # builds run on a clean, ephemeral machine (docs: releases).
-    runs-on: ${{ vars.HAMMERWRIGHT_RELEASE_RUNNER || 'ubuntu-22.04' }}
+    runs-on: ${{ vars.HAMMERWRIGHT_RELEASE_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -51,16 +53,15 @@ jobs:
           cache: "false"
       - name: Start from a clean target folder
         run: rm -rf target dist
-      - name: Install the aarch64 cross compiler
-        run: |
-          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
-          $SUDO apt-get update -qq
-          $SUDO apt-get install -y -qq gcc-aarch64-linux-gnu
+      # zig and cargo-zigbuild, exact versions and wheel hashes
+      # (scripts/release-tools.sh); release.sh would install them too.
+      - name: Install the release toolchain
+        run: scripts/release-tools.sh
       - name: Build and sign
         env:
           HAMMERWRIGHT_SIGNING_KEY: ${{ github.ref_type == 'tag' && secrets.RELEASE_SIGNING_KEY || '' }}
           HAMMERWRIGHT_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          HAMMERWRIGHT_RELEASE_TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          HAMMERWRIGHT_RELEASE_TARGETS: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
         run: scripts/release.sh --presets "static cms app"
       - uses: actions/upload-artifact@v6
         with:

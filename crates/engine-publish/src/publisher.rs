@@ -501,6 +501,10 @@ impl Publisher {
             .chain(paths.iter().filter(|p| !first.contains(*p)).cloned())
             .collect();
         let n_first = first.iter().filter(|p| paths.contains(*p)).count();
+        // Out of storage: nothing more is rendered, but pages that are gone
+        // are still removed. The cursor then stays, so the changes are
+        // published once there is room again.
+        let mut full = None;
         for (i, path) in ordered.into_iter().enumerate() {
             if i == n_first && paths.len() > BULK_FROM && bulk.is_none() {
                 bulk = Some(renderer.bulk()?);
@@ -514,12 +518,18 @@ impl Publisher {
             };
             match route {
                 Some(route) if route.mode == RenderMode::Publish => {
+                    if full.is_some() {
+                        continue;
+                    }
                     // The first pages are written at once; the rest are
                     // written (and compressed) several at a time.
                     let defer = (i >= n_first).then_some(&mut pending);
                     let rendered = caught(|| self.render_route_into(&route, defer, &mut marks));
                     if pending.len() >= FLUSH_EVERY {
-                        self.flush(&mut pending)?;
+                        match self.flush(&mut pending) {
+                            Err(e) if engine_core::storage::is_full(&e) => full = Some(e),
+                            r => r?,
+                        }
                     }
                     match rendered {
                         Ok((e, written)) => {
@@ -530,6 +540,7 @@ impl Publisher {
                                 report.unchanged.push(route.path);
                             }
                         }
+                        Err(e) if engine_core::storage::is_full(&e) => full = Some(e),
                         Err(e) => report.errors.push(format!("{path}: {e:#}")),
                     }
                 }
@@ -541,6 +552,9 @@ impl Publisher {
                     report.deleted.push(path);
                 }
             }
+        }
+        if let Some(e) = full {
+            return Err(e.context("publishing waits for storage space"));
         }
         self.flush(&mut pending)?;
         self.write_marks(marks)?;

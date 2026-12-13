@@ -106,7 +106,11 @@ component on a page of your own. New accounts get the one role in `[auth] defaul
 link to confirm their address (valid 48 hours); they can sign in once they
 have followed it. Signing in before that sends a fresh link (at most three
 an hour). `[auth] verify_email = false` turns confirmation off; accounts made
-by administrators or `engine user create` count as confirmed. Registration
+by administrators or `engine user create` count as confirmed. With
+confirmation on, the page answers the same when the address already has an
+account; its owner gets a message saying so (`already_registered`) and
+nothing changes. With it off, the visitor is signed in at once, so the page
+has to say that an address is taken, and anyone can ask. Registration
 has a honeypot field and a limit per client address
 (`max_registrations_per_address`, 5 an hour). Every signed-in
 person can change their name and password at `/account/profile/` (or the
@@ -231,6 +235,36 @@ work is done from an editor or contributor account. Every admin page
 checks the account's role on the server, whatever its menu shows. A
 developer can build and change forms made in the admin but never sees
 their submissions, which hold personal data.
+
+### Privileged role changes
+
+Giving or taking a privileged role (super-administrator, administrator,
+developer) never happens at once. It waits up to 24 hours under **Role
+changes** for another administrator who may approve it. When there is
+nobody else, the administrator who asked confirms it with two different
+credentials, one of them a passkey: a passkey check, then one of
+
+* another passkey;
+* a recovery code (it is used up);
+* a one-time code from the host shell.
+
+For the last one, the confirmation page shows the command to run in the
+site's folder on the server:
+
+```sh
+engine user role-code --email=you@example.org --for=colleague@example.org
+```
+
+It prints the account and its roles before and after, then the code.
+The code works once, within 10 minutes, for exactly that change: a newer
+request (even for the same roles) or a newer code makes it worthless. It
+is accepted only after a passkey, never after a recovery code, and only
+while nobody else could approve. It can't sign anyone in or confirm
+anything else. Making and using one are written to the audit log, and
+each raises a `break_glass` alert to the administrators. Wrong codes count
+against the visitor's address like wrong recovery codes.
+
+### Accounts with several roles
 
 Accounts from before this rule that hold several roles are asked to choose
 one on their next admin visit, after a fresh passkey check. Until they

@@ -79,7 +79,8 @@ pub(crate) async fn gated(a: &Admin, headers: &HeaderMap) -> Result<engine_auth:
 }
 
 /// A failure of a JSON endpoint: `503` with `Retry-After` if its cause is
-/// that the database is unavailable (by the error's chain), else `500`.
+/// that the database is unavailable (by the error's chain), `507`
+/// if the disk is full, else `500`.
 /// The chain is logged here; the response carries only a generic message,
 /// never the error's text (it can quote SQL, paths or database messages).
 pub(crate) fn server_error(e: impl Into<anyhow::Error>) -> Response {
@@ -96,6 +97,13 @@ pub(crate) fn server_error(e: impl Into<anyhow::Error>) -> Response {
             axum::http::HeaderValue::from_static("30"),
         );
         return r;
+    }
+    if engine_core::storage::is_full(&e) {
+        return error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "storage_full",
+            "the server is out of storage space for new data; nothing was saved",
+        );
     }
     error(
         StatusCode::INTERNAL_SERVER_ERROR,

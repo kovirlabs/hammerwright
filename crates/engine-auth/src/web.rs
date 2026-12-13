@@ -18,16 +18,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use engine_core::precompress::{Encoding, MIN_BYTES};
+use engine_core::serve::accepted_encodings;
 use include_dir::{Dir, include_dir};
 use minijinja::{AutoEscape, Environment, Value, context};
 use serde::Deserialize;
 
 use crate::accounts::{LoginResult, Session, Stage};
-use crate::{Auth, AuthError, secret};
+use crate::{Auth, AuthError, Registered, secret};
 
 #[path = "email_web.rs"]
 mod email_web;
@@ -48,11 +51,45 @@ pub struct UiAsset {
     pub content_type: &'static str,
 }
 
+/// A [`UiAsset`] with its Brotli and gzip copies. A copy is made once, when
+/// a browser first asks for it, and kept: nothing is compressed per request,
+/// and files nobody opens (the visual editor's) cost no memory.
+struct Served {
+    asset: UiAsset,
+    copies: [tokio::sync::OnceCell<Option<Bytes>>; Encoding::ALL.len()],
+}
+
+impl Served {
+    /// The smallest copy the request accepts; `None`: the file as it is.
+    async fn copy(&self, headers: &HeaderMap) -> Option<(Encoding, Bytes)> {
+        let body = self.asset.body;
+        if body.len() < MIN_BYTES {
+            return None;
+        }
+        for e in accepted_encodings(headers) {
+            let i = Encoding::ALL.iter().position(|a| *a == e)?;
+            // Off the request threads: the editor's script takes a while.
+            let copy = self.copies[i]
+                .get_or_init(|| async move {
+                    tokio::task::spawn_blocking(move || Bytes::from(e.encode(body)))
+                        .await
+                        .ok()
+                        .filter(|c| c.len() < body.len())
+                })
+                .await;
+            if let Some(c) = copy {
+                return Some((e, c.clone()));
+            }
+        }
+        None
+    }
+}
+
 /// The engine's own pages: a minijinja environment over embedded template
 /// folders (later folders override earlier ones) plus the assets they use.
 pub struct Ui {
     env: Environment<'static>,
-    assets: Vec<UiAsset>,
+    assets: Vec<Served>,
     site_name: String,
 }
 
@@ -64,6 +101,17 @@ fn tagbrush() -> UiAsset {
         content_type: "text/css; charset=utf-8",
     }
 }
+
+include!(concat!(env!("OUT_DIR"), "/kit_asset.rs"));
+
+/// The component kit (phone first, D005): `assets/kit.css`, with the
+/// partials in `templates/engine/kit/`. Every engine page loads it after
+/// TagBrush.
+pub const KIT_CSS: UiAsset = UiAsset {
+    name: KIT_CSS_NAME,
+    body: include_bytes!("../assets/kit.css"),
+    content_type: "text/css; charset=utf-8",
+};
 
 fn tagaction() -> UiAsset {
     let a = *engine_core::ui::TAGACTION_JS;
@@ -139,7 +187,7 @@ impl Ui {
             let data = r.i18n.catalog(&r.tag).data;
             engine_core::i18n::format::datetime(data, &w, &zone, "medium", true)
         });
-        let mut all = vec![tagbrush(), tagaction()];
+        let mut all = vec![tagbrush(), tagaction(), KIT_CSS];
         all.extend_from_slice(assets);
         all.push(UiAsset {
             name: "passkey.mjs",
@@ -148,21 +196,28 @@ impl Ui {
         });
         let css = format!("{ASSETS}{}", all[0].name);
         let js = format!("{ASSETS}{}", all[1].name);
+        let kit = format!("{ASSETS}{}", all[2].name);
         // Classic scripts every page loads; `.mjs` modules are loaded only
         // by the page that needs them (the visual editor).
-        let extra_js: Vec<String> = all[2..]
+        let extra_js: Vec<String> = all[3..]
             .iter()
             .filter(|a| a.content_type.starts_with("text/javascript") && !a.name.ends_with(".mjs"))
             .map(|a| format!("{ASSETS}{}", a.name))
             .collect();
         env.add_global(
             "ui",
-            context! { css => css, js => js, extra_js => extra_js },
+            context! { css => css, kit => kit, js => js, extra_js => extra_js },
         );
         env.add_global("site_name", site_name.to_string());
         Ui {
             env,
-            assets: all,
+            assets: all
+                .into_iter()
+                .map(|asset| Served {
+                    asset,
+                    copies: Default::default(),
+                })
+                .collect(),
             site_name: site_name.to_string(),
         }
     }
@@ -206,24 +261,33 @@ impl Ui {
     }
 
     /// The response for the UI asset `name` (`/_engine/ui/{name}`), for a
-    /// router of its own (the control room's listener).
-    pub fn asset_response(&self, name: &str) -> Response {
-        match self.asset(name) {
-            Some(a) => (
-                [
-                    (header::CONTENT_TYPE, a.content_type),
-                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ],
-                a.body,
-            )
-                .into_response(),
-            None => (StatusCode::NOT_FOUND, "Not found\n").into_response(),
+    /// router of its own (the control room's listener): compressed when the
+    /// browser takes it (every asset is text).
+    pub async fn asset_response(&self, name: &str, headers: &HeaderMap) -> Response {
+        let Some(a) = self.assets.iter().find(|a| a.asset.name == name) else {
+            return (StatusCode::NOT_FOUND, "Not found\n").into_response();
+        };
+        let (encoding, body) = match a.copy(headers).await {
+            Some((e, copy)) => (Some(e), copy),
+            None => (None, Bytes::from_static(a.asset.body)),
+        };
+        let mut r = (
+            [
+                (header::CONTENT_TYPE, a.asset.content_type),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::VARY, "accept-encoding"),
+            ],
+            body,
+        )
+            .into_response();
+        if let Some(e) = encoding {
+            r.headers_mut().insert(
+                header::CONTENT_ENCODING,
+                HeaderValue::from_static(e.token()),
+            );
         }
-    }
-
-    fn asset(&self, name: &str) -> Option<&UiAsset> {
-        self.assets.iter().find(|a| a.name == name)
+        r
     }
 }
 
@@ -270,6 +334,12 @@ pub fn see_other(to: &str) -> Response {
 }
 
 pub use engine_core::web::{Client, FormData, cookie, same_origin, set_cookie, url_encode};
+
+/// The cookie in which the admin's media page (`upload.mjs`) keeps the number
+/// of an unfinished upload, so it can go on after a reload. A cookie, not
+/// browser storage, because the server can clear it from any page and in
+/// every tab: a shared phone keeps nothing after signing out (D005).
+pub const UPLOAD_NOTE: &str = "hammerwright_upload";
 
 impl Auth {
     /// The client's network for rate limits and sessions: the address the
@@ -325,9 +395,18 @@ impl Auth {
         )
     }
 
-    pub fn clear_session_cookie(&self) -> HeaderValue {
+    /// What signing out takes from the browser: the session, and the media
+    /// page's note about an unfinished upload ([`UPLOAD_NOTE`]).
+    pub fn clear_cookies(&self) -> [HeaderValue; 2] {
         let cfg = self.config();
-        set_cookie(cfg.session_cookie(), "", 0, cfg.cookie_secure, "Lax")
+        let secure = if cfg.cookie_secure { "; Secure" } else { "" };
+        [
+            set_cookie(cfg.session_cookie(), "", 0, cfg.cookie_secure, "Lax"),
+            HeaderValue::from_str(&format!(
+                "{UPLOAD_NOTE}=; Path=/admin/media/; SameSite=Strict; Max-Age=0{secure}"
+            ))
+            .expect("a constant cookie"),
+        ]
     }
 }
 
@@ -480,8 +559,9 @@ pub fn router(web: Web) -> Router {
 async fn asset(
     State(web): State<Web>,
     axum::extract::Path(file): axum::extract::Path<String>,
+    headers: HeaderMap,
 ) -> Response {
-    web.ui.asset_response(&file)
+    web.ui.asset_response(&file, &headers).await
 }
 
 pub(crate) async fn login_form(
@@ -777,7 +857,7 @@ async fn logout(
     }
     with_cookies(
         see_other("/account/login/?done=logout"),
-        [web.auth.clear_session_cookie()],
+        web.auth.clear_cookies(),
     )
 }
 
@@ -841,7 +921,7 @@ async fn not_me_post(
             "engine/not_me.html",
             context! { title => "not-me-title", live => done, done },
         ),
-        done.then(|| web.auth.clear_session_cookie()),
+        done.then(|| web.auth.clear_cookies()).into_iter().flatten(),
     )
 }
 
@@ -1133,7 +1213,7 @@ async fn register_post(
         .register(&email, &name, password, ip.as_deref())
         .await
     {
-        Ok(user) if !user.email_verified => web.ui.page(
+        Ok(Registered::Confirm(email)) => web.ui.page(
             StatusCode::OK,
             "engine/message.html",
             context! {
@@ -1141,16 +1221,16 @@ async fn register_post(
                 message => format!(
                     "We sent a link to {} to confirm the address. Follow it to finish \
                      creating your account.",
-                    user.email
+                    email
                 ),
             },
         ),
         // No address to confirm: straight on to adding the passkey.
-        Ok(user) if passkey => match web.auth.setup_path(user.id).await {
+        Ok(Registered::Account(user)) if passkey => match web.auth.setup_path(user.id).await {
             Ok(path) => see_other(&path),
             Err(e) => server_error(&web, e),
         },
-        Ok(user) => {
+        Ok(Registered::Account(user)) => {
             let token = match web
                 .auth
                 .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
@@ -1662,5 +1742,40 @@ mod tests {
             )),
             "{html}"
         );
+    }
+
+    /// Every page loads these on a first visit, so a phone must get them
+    /// compressed; the copy is the same file, and a client that takes no
+    /// encoding gets the file itself.
+    #[tokio::test]
+    async fn ui_assets_are_sent_compressed() {
+        let ui = Ui::new("Site", &[], &[]);
+        let name = ui.assets[0].asset.name;
+        let plain = ui.assets[0].asset.body;
+        let get = async |accept: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, accept.parse().unwrap());
+            let r = ui.asset_response(name, &h).await;
+            assert_eq!(r.headers()[header::VARY], "accept-encoding");
+            let e = r.headers().get(header::CONTENT_ENCODING).cloned();
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+            (e, body.unwrap())
+        };
+        for (accept, e) in [
+            ("gzip, deflate, br, zstd", Encoding::Br),
+            ("gzip", Encoding::Gzip),
+        ] {
+            for _ in 0..2 {
+                let (encoding, body) = get(accept).await;
+                assert_eq!(encoding.unwrap(), e.token());
+                assert_eq!(body, e.encode(plain));
+                assert!(body.len() * 4 < plain.len(), "{}", body.len());
+            }
+        }
+        let (encoding, body) = get("identity").await;
+        assert!(encoding.is_none());
+        assert_eq!(body, plain);
+        let r = ui.asset_response("no-such.css", &HeaderMap::new()).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 }

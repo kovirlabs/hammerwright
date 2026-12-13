@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Ubuntu 26.04 LTS. Everything that differs between distributions is here,
+# so Debian and Rocky Linux each need only a file of their own (v0.1.4).
+hammerwright_os_family: apt
+hammerwright_base_packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  # For the deb822_repository module.
+  - python3-debian
+hammerwright_postgresql_packages:
+  - postgresql
+  - postgresql-client
+hammerwright_postgresql_service: postgresql
+hammerwright_nologin: /usr/sbin/nologin
+
+# Caddy from its own signed repository: Ubuntu's package (2.6) is older than
+# the shipped Caddy files need. Pinned to the version the checks use.
+hammerwright_caddy_version: "2.11.8"
+hammerwright_caddy_apt_key_url: https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+hammerwright_caddy_apt_key_fingerprint: 65760C51EDEA2017CEA2CA15155B6D79CA56EA34
+hammerwright_caddy_apt_repo: https://dl.cloudsmith.io/public/caddy/stable/deb/debian
+hammerwright_caddy_apt_suite: any-version
+hammerwright_caddy_user: caddy
+hammerwright_caddy_data: /var/lib/caddy/.local/share/caddy
+
+# `uname -m` names (ansible_architecture) to the release targets'.
+hammerwright_targets:
+  x86_64: x86_64
+  aarch64: aarch64

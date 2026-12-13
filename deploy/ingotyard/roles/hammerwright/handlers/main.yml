@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Caddy's admin API is off (deploy/Caddyfile.sites), so a change is a
+# restart; tasks/main.yml validates the configuration first.
+- name: Restart Caddy
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: restarted

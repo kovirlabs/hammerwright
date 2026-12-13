@@ -12,6 +12,8 @@ engine-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 sha2.workspace = true
+# Ed25519 for the signed sync envelope (already in the tree through auth).
+ring = "0.17"
 chrono = { workspace = true }
 # Reading `engine console`'s results statement by statement (sqlx's
 # stream; already in the tree through sqlx).

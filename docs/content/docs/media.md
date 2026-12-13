@@ -39,6 +39,74 @@ jpeg_quality = 82
 - **Resized copies** for each of `widths` smaller than the original are
   written next to it at upload time (GIF copies are PNG).
 
+## Uploading from a phone
+
+The **Media** page is made for slow and broken connections:
+
+- **An upload continues.** When the connection is lost, the page tries again
+  by itself, with growing waits, and goes on where the server stopped. Pause,
+  Continue and Cancel are on the page. After about two minutes without a
+  connection it waits for Continue.
+- **After a reload,** or when the phone closed the page, choose the same file
+  again within 24 hours and the upload goes on. Another file starts a new
+  upload and removes the unfinished one.
+- **Large photos are made smaller first,** on the phone: JPEG, PNG and WebP
+  files of 256 KB or more are resized to the widest of `widths` and to
+  `max_megapixels`, and written with `jpeg_quality`. Photos are turned
+  upright and never enlarged. The original is sent when the result wouldn't be
+  smaller, when the browser can't do it, or when you tick **Send the
+  original**. GIFs and PDFs are always sent as they are.
+- **What the browser keeps:** one cookie (`hammerwright_upload`, 24 hours)
+  with the upload's number and a hash of what is being sent. No file name, no
+  picture, no token. Signing out clears it, so a shared phone keeps nothing.
+  Continuing after a reload needs HTTPS (or `localhost`).
+
+Without JavaScript the form sends the original in one request. Either way the
+server runs every check above.
+
+## Uploads that continue
+
+The page's script sends a file in parts and goes on where a lost connection,
+or a restart of the engine, left off. Other scripts in the admin can do the
+same.
+
+The requests are the core of the [tus protocol](https://tus.io/protocols/resumable-upload)
+1.0 with its creation, expiration and termination extensions, and one of our
+own to finish. Each needs the signed-in session, the right to use the media
+library, the session's CSRF token in `X-CSRF-Token` and, except for
+`finish/`, `Tus-Resumable: 1.0.0`.
+
+| Request to `/admin/api/media/uploads/` | Send | Answer |
+| --- | --- | --- |
+| `POST` | `Upload-Length` (bytes), `Upload-Metadata: filename <base64>` | `201`, `Location` |
+| `HEAD <id>/` | | `200`, `Upload-Offset`, `Upload-Length`, `Upload-Expires` |
+| `PATCH <id>/` | `Upload-Offset`, `Content-Type: application/offset+octet-stream`, the bytes | `204`, the new `Upload-Offset` |
+| `POST <id>/finish/` | `{"alt": "..."}` or nothing | `200`, the file as JSON (`id`, `url`, `edit`, ...) |
+| `DELETE <id>/` | | `204` |
+
+- **The answer's `Upload-Offset` counts**, not what was sent: a request is
+  ended after 20 seconds without a byte or 60 seconds in all, and what
+  arrived is kept. Send parts that take a few seconds each.
+- **After a lost answer**, ask with `HEAD` and go on from there. Bytes sent
+  for another place are refused with `409` and the right `Upload-Offset`;
+  they never change the file, also when two requests arrive at once.
+- **`finish/` runs all the checks above.** Until then the file is in no list
+  and has no address. Sent again after a lost answer, it returns the same
+  file. A file that is refused (`415`, `413`) is deleted; after a `503` or
+  `507` the parts stay, so `finish/` can be tried again. `423` means it is
+  being finished right now: ask again in two seconds.
+- **Limits:** `max_mb` (`413`), 10 unfinished uploads per account and 100
+  per site (`429`), and the [storage floor](/docs/operations/#the-storage-floor)
+  (`507`). At an account's limit, its longest idle upload makes way once
+  nothing was added to it for an hour.
+- **Abandoned uploads are removed** 24 hours after the last byte, or after
+  15 minutes when none arrived. `404` means an upload is gone (or is
+  somebody else's): start again.
+
+Errors are JSON: `{"error": {"status", "code", "message"}}`. The parts are
+kept in `partial/` in the media folder, which is never served and needs no
+backup.
+
 ## How files are served
 
 Public files are at `/media/<id>/<name>.<ext>` and their copies at

@@ -568,6 +568,10 @@ pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Resul
     let done = applied(db).await?;
     let mut ran = Vec::new();
     for m in migrations {
+        // Shared migrations (`records/`) may be listed by several features.
+        if ran.contains(&m.id) {
+            continue;
+        }
         if let Some((_, sum)) = done.iter().find(|(id, _)| id == &m.id) {
             if sum != &m.checksum {
                 bail!(
@@ -640,6 +644,18 @@ pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Resul
         sql::CLEAR_PROGRESS.bind(&m.id).execute(&mut tx).await?;
         tx.commit().await?;
         ran.push(m.id.clone());
+    }
+    // Content-type tables a site's older generated migrations made without
+    // the records columns (D004) become records tables now.
+    let (ensure,): (bool,) =
+        crate::query("SELECT to_regprocedure('engine_records_ensure()') IS NOT NULL")
+            .fetch_one(db)
+            .await?;
+    if ensure {
+        crate::query("SELECT engine_records_ensure()")
+            .execute(db)
+            .await
+            .context("making the content tables records tables (engine_records_ensure)")?;
     }
     Ok(ran)
 }

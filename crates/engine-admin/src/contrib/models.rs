@@ -262,7 +262,11 @@ pub(crate) async fn import(
                     SaveError::NotFound { .. } => "There is no such row.".into(),
                     SaveError::Other(e) => {
                         eprintln!("admin: model import: {e:#}");
-                        "The server could not save it.".into()
+                        if engine_core::storage::is_full(&e) {
+                            "The server is out of storage space.".into()
+                        } else {
+                            "The server could not save it.".into()
+                        }
                     }
                 };
                 results.push(context! { line, label, outcome => "failed", why });
