@@ -1,0 +1,31 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-maintenance") }}</h1>
+<p>{{ t("admin-maintenance-intro") }}</p>
+{% if notice == "queued" %}<p role="status">{{ t("admin-maintenance-queued") }}</p>{% endif %}
+{% if refusal %}<p role="alert"><strong>{{ t("admin-maintenance-" ~ refusal.action) }}: {{ t("admin-maintenance-refused-" ~ refusal.key, minutes=refusal.minutes) }}</strong></p>
+{% elif paused %}<p role="status">{{ t("admin-maintenance-refused-" ~ paused) }}</p>{% endif %}
+<ul role="list">
+{% for x in actions %}
+<li id="action-{{ x.slug }}">
+<h2><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-" ~ x.slug) }}</h2>
+<p>{{ t("admin-maintenance-" ~ x.slug ~ "-hint") }}</p>
+{% if x.last %}<p><small>{{ t("admin-maintenance-last", at=x.last.at, who=x.last.by or "", status=t("admin-maintenance-status-" ~ x.last.status)) }}</small>{% if x.last.status == "dead" and x.last.error %}<br><small><code>{{ x.last.error }}</code></small>{% endif %}</p>{% endif %}
+{% if x.heavy %}
+<p><a href="/admin/maintenance/{{ x.slug }}/" class="kit-tap"><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-continue") }}</a> <small>{{ t("admin-maintenance-heavy") }}</small></p>
+{% else %}
+<form method="post" action="/admin/maintenance/{{ x.slug }}/" class="kit-actions">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if x.slug == "rerender-tags" %}
+<p>
+<label for="tags">{{ t("admin-maintenance-tags") }}</label>
+<input id="tags" name="tags" value="{{ tags }}" required autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text"{% if refusal and refusal.key == "tags" %} aria-invalid="true"{% endif %}>
+</p>
+{% endif %}
+<button type="submit"><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-run") }}</button>
+</form>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endblock %}

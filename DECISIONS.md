@@ -7794,3 +7794,52 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
 - **Rejected:** reading ci.yml's results from the GitHub API: ci.yml does
   not run on a pushed branch, and waiting on another workflow adds a token
   permission for nothing the script can't build itself.
+
+## v0.1.1 (roadmap item 14, from 2026-12-13)
+
+### Site maintenance page, part 1: guards and four actions (D039) (v0.1.1, 2026-12-13)
+
+Each site's `/admin/maintenance/` (`engine_admin::maintenance`) queues
+maintenance work a site administrator may run without a lever (levers stay
+in the control room, D010; the D032 readings stay read-only). Part 2 adds
+dead-letter retry and CDN purge by tag.
+- **Who:** `Access::is_admin` (admin, super-admin), checked on the server
+  for every route, the nav only mirroring it. Developers and content roles
+  get the usual 403 (`admin_gate`'s developer list covers it).
+- **Never in the request:** each action is a job (`maintenance.*`) in the
+  `jobs` compartment (background priority, the first that shedding
+  refuses), registered by `engine serve` only where it has a publisher
+  (`engine-cli/src/maintenance.rs`); `engine jobs work` doesn't claim them.
+- **Guards, in order:** role; shedding (`shed_level() > 0`, 503) and the
+  disk watermark (`Room::past_watermark`, a tenth above the storage floor,
+  507: the same tenth after which the `storage_full` alert counts room
+  again, now one function); heavy actions (re-render all, check and repair,
+  rebuild indexes) go through a confirmation page (`GET
+  /admin/maintenance/{action}/`) behind a credential check within
+  `recheck::CHANGE_MINUTES` (the g2a window for security changes), and the
+  POST checks it again; then one at a time plus a cooldown per action.
+- **One at a time and cooldowns:** `Jobs::enqueue_once` locks the kind's
+  row in `engine_job_once` (migration `jobs/0002_once`), refuses while its
+  last job is queued or running (409) or until the cooldown since it was
+  queued has passed (429), and queues the job in the caller's transaction,
+  with the audit entry (`maintenance`, object `site/<action>`). A keyed
+  table, not a scan of `engine_jobs` (which holds every email). Cooldowns:
+  30 min for the heavy three, 5 min for clearing caches, 2 min for a
+  re-render by tag. Two attempts, then dead (the usual operator alert).
+- **Actions:** re-render all (`Publisher::rebuild_all`, as `engine
+  rebuild`) or by tag (1 to 20 cache tags, parsed as `CacheTag`); check and
+  repair (`Publisher::verify(true)`: every row of the tag index against the
+  file, `PublishTarget::check` = SHA-256 of the bytes plus the compressed
+  copies' freshness; missing or damaged pages are rendered and written
+  even where the index holds their hash); rebuild indexes (search
+  `reindex_all`, then `Publisher::rebuild_index`: every route rendered,
+  tags and hashes recorded afresh, a file written only where its bytes
+  differ); clear caches (`Publisher::clear_caches`: an event that drops the
+  fragment cache and resets live regions, and purges nothing at the CDN).
+- **Not checked:** a bucket target can't read its objects back cheaply;
+  its files count as "not readable on this target" and are left alone.
+- **Rejected:** running small actions in the request (one code path, and a
+  big site's "small" action is not); a cooldown read from `engine_jobs`
+  (a scan, and two requests at once would both pass); the 4-hour publish
+  re-check window for heavy actions (they are integrity actions, like
+  security changes).

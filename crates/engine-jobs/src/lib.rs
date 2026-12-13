@@ -62,7 +62,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use engine_db::Migration;
 
 pub use config::{JobsConfig, Schedule, parse_duration};
-pub use queue::{Bulk, Enqueue, JobInfo, Jobs, Matching};
+pub use queue::{Bulk, Enqueue, JobInfo, Jobs, Matching, Once, OnceState};
 pub use worker::{Ran, WorkerOptions, run, run_pending, running, worker_id};
 
 /// When the next job of one of `kinds` (those this process's workers
@@ -78,10 +78,16 @@ pub async fn next_due(db: &engine_db::Db, kinds: &[String]) -> anyhow::Result<Op
 
 /// The `jobs` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "jobs/0001_jobs",
-        include_str!("../migrations/postgres/0001_jobs.sql"),
-    )]
+    vec![
+        Migration::new(
+            "jobs/0001_jobs",
+            include_str!("../migrations/postgres/0001_jobs.sql"),
+        ),
+        Migration::new(
+            "jobs/0002_once",
+            include_str!("../migrations/postgres/0002_once.sql"),
+        ),
+    ]
 }
 
 /// What a handler gets.

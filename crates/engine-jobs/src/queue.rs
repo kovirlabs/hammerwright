@@ -272,6 +272,97 @@ async fn enqueue_on(ex: impl Exec, kind: &str, payload: Json, opts: &Enqueue) ->
         .await?)
 }
 
+/// What [`Jobs::enqueue_once`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Once {
+    /// Queued: the new job's id.
+    Queued(i64),
+    /// The last one is still queued or running: nothing was queued.
+    Busy,
+    /// The last one was queued less than the cooldown ago: nothing was
+    /// queued; this many seconds are left.
+    Cooling(u64),
+}
+
+/// The last job [`Jobs::enqueue_once`] queued for a kind.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OnceState {
+    pub kind: String,
+    pub job_id: i64,
+    pub queued_at: Timestamp,
+    pub queued_by: Option<String>,
+    /// `None` once the cleanup removed the finished job.
+    pub status: Option<String>,
+    pub last_error: Option<String>,
+    pub finished_at: Option<Timestamp>,
+}
+
+impl Jobs {
+    /// Queue a `kind` job in the caller's transaction (so the caller's
+    /// audit entry commits with it) unless one is still queued or running,
+    /// or the last was queued less than `cooldown` ago. The kind's row is
+    /// locked until the transaction ends: two requests at once queue one
+    /// job. `by` is who asked (shown with the last run).
+    pub async fn enqueue_once(
+        tx: &mut Tx,
+        kind: &str,
+        payload: Json,
+        opts: &Enqueue,
+        cooldown: Duration,
+        by: &str,
+    ) -> Result<Once> {
+        check(kind, opts)?;
+        sql::ONCE_ENSURE.bind(kind).execute(&mut *tx).await?;
+        let (status, age): (Option<String>, f64) =
+            sql::ONCE_LOCK.bind(kind).fetch_one(&mut *tx).await?;
+        if matches!(status.as_deref(), Some("queued" | "running")) {
+            return Ok(Once::Busy);
+        }
+        let left = cooldown.as_secs_f64() - age;
+        if left > 0.0 {
+            return Ok(Once::Cooling(left.ceil() as u64));
+        }
+        let id = enqueue_on(&mut *tx, kind, payload, opts).await?;
+        sql::ONCE_SET
+            .bind(kind)
+            .bind(id)
+            .bind(by)
+            .execute(&mut *tx)
+            .await?;
+        Ok(Once::Queued(id))
+    }
+
+    /// The last job [`Self::enqueue_once`] queued for each of `kinds` that
+    /// has one.
+    pub async fn once_states(&self, kinds: &[&str]) -> Result<Vec<OnceState>> {
+        let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+        type Row = (
+            String,
+            i64,
+            Timestamp,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<Timestamp>,
+        );
+        let rows: Vec<Row> = sql::ONCE_STATES.bind(kinds).fetch_all(&self.db).await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(kind, job_id, queued_at, queued_by, status, last_error, finished_at)| OnceState {
+                    kind,
+                    job_id,
+                    queued_at,
+                    queued_by,
+                    status,
+                    last_error,
+                    finished_at,
+                },
+            )
+            .collect())
+    }
+}
+
 /// A bulk action on everything matching a filter ([`Jobs::matching`],
 /// [`Jobs::apply_matching`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

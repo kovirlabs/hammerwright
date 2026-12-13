@@ -69,6 +69,12 @@ impl TagIndex {
         Ok(sql::ALL_PAGES.q().fetch_all(&self.db).await?)
     }
 
+    /// Every indexed path with its output file and the SHA-256 (hex) of
+    /// the bytes last published there (the manifest check).
+    pub async fn all_hashed(&self) -> Result<Vec<(String, String, String)>> {
+        Ok(sql::ALL_PAGES_HASHED.q().fetch_all(&self.db).await?)
+    }
+
     /// Record (or replace) one page's entry.
     pub async fn record(&self, e: &PageEntry) -> Result<()> {
         let mut tx = self.db.begin().await?;

@@ -50,6 +50,18 @@ engine_db::statements! {
                OR (status = 'dead' AND finished_at < now() - make_interval(secs => $2))";
     ENQUEUE = "INSERT INTO engine_jobs (kind, payload, max_attempts, run_at)
             VALUES ($1, $2, $3, now() + make_interval(secs => $4)) RETURNING id";
+    // `Jobs::enqueue_once`: make the kind's row, lock it, read its job.
+    ONCE_ENSURE = "INSERT INTO engine_job_once (kind) VALUES ($1) ON CONFLICT DO NOTHING";
+    ONCE_LOCK = "SELECT j.status,
+                extract(epoch FROM now() - o.queued_at)::float8
+            FROM engine_job_once o LEFT JOIN engine_jobs j ON j.id = o.job_id
+            WHERE o.kind = $1 FOR UPDATE OF o";
+    ONCE_SET = "UPDATE engine_job_once SET job_id = $2, queued_at = now(), queued_by = $3
+            WHERE kind = $1";
+    ONCE_STATES = "SELECT o.kind, o.job_id, o.queued_at, o.queued_by, j.status, j.last_error,
+                j.finished_at
+            FROM engine_job_once o LEFT JOIN engine_jobs j ON j.id = o.job_id
+            WHERE o.kind = ANY($1) AND o.job_id IS NOT NULL";
     MERGE_QUEUED = "WITH t AS (
                 SELECT id FROM engine_jobs
                 WHERE kind = $1 AND status = 'queued' AND attempts = 0

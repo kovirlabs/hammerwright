@@ -28,7 +28,7 @@ use engine_db::Migration;
 
 pub use engine_core::target::TargetKind;
 pub use index::TagIndex;
-pub use publisher::{PublishReport, Publisher, index_build};
+pub use publisher::{CACHES_CLEARED, PublishReport, Publisher, Verified, index_build};
 pub use site::CmsSite;
 pub use target::{DiskTarget, PublishTarget};
 

@@ -124,6 +124,8 @@ mod jobs;
 mod life;
 #[cfg(feature = "mail")]
 mod mail;
+#[cfg(all(feature = "jobs", feature = "admin", feature = "publish"))]
+mod maintenance;
 #[cfg(feature = "media")]
 mod media;
 mod new;

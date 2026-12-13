@@ -29,6 +29,8 @@ pub mod forms;
 mod formsadmin;
 #[cfg(feature = "jobs")]
 pub mod jobs;
+#[cfg(feature = "jobs")]
+pub mod maintenance;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "forms")]
@@ -467,6 +469,7 @@ impl Admin {
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
                 audit => a.is_admin(),
+                maintenance => self.has_jobs() && a.is_admin(),
                 control => a.is_super_admin(),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
@@ -811,7 +814,7 @@ pub fn router(admin: Admin) -> Router {
     let r = r.route("/admin/audit/", get(audit::list));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
-        jobs::routes(r).route("/admin/webhooks/", get(webhooks::list))
+        maintenance::routes(jobs::routes(r)).route("/admin/webhooks/", get(webhooks::list))
     } else {
         r
     };

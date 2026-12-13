@@ -31,6 +31,7 @@
 {% if nav.redirects %}<li><a href="/admin/redirects/">{{ t("admin-redirects") }}</a></li>{% endif %}
 {% if nav.models %}<li><a href="/admin/models/">{{ t("admin-app-models") }}</a></li>{% endif %}
 {% if nav.audit %}<li><a href="/admin/audit/">{{ t("admin-audit-log") }}</a></li>{% endif %}
+{% if nav.maintenance %}<li><a href="/admin/maintenance/">{{ t("admin-maintenance") }}</a></li>{% endif %}
 {% if nav.control %}<li><a href="/admin/control/" hx-boost="false">{{ t("admin-control-room") }}</a></li>{% endif %}
 {% if nav.orders %}<li><a href="/admin/orders/">{{ t("admin-orders") }}</a></li>
 <li><a href="/admin/donations/">{{ t("admin-donations") }}</a></li>{% endif %}
