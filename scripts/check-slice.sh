@@ -25,6 +25,15 @@
 #   - the engine refuses to publish past the storage floor, says so, and
 #     raises the operator alert; what is published stays as it was.
 #
+# The PSI supervisor (D011; `engine host supervise`, its shipped unit and
+# polkit rule) runs from the start. Its own phase comes last: the noisy
+# site's own unit, as shipped but for its ExecStart=, burns every CPU and
+# holds most of its ceiling while the quiet site has visitors. The
+# supervisor must hold the noisy site back (journal, state.json and the
+# site's share file), the quiet site and the capsule keep their latency
+# bounds, and once the load stops the noisy site is let go again, back to
+# its nominal share. Each site sees only its own share file.
+#
 # Last, forks with no limit but the slice's own: the host can still start
 # processes, and the site answers once they are gone.
 #
@@ -55,6 +64,11 @@
 #   HAMMERWRIGHT_SLICE_SECONDS   how long the load runs (30)
 #   HAMMERWRIGHT_SLICE_P95_MS    p95 of the neighbour's page under load (500)
 #   HAMMERWRIGHT_SLICE_WORST_MS  its slowest request (5000)
+#   HAMMERWRIGHT_SLICE_BUSY_SECONDS   the supervisor's phase: how long the
+#                                noisy site is busy (60)
+#   HAMMERWRIGHT_SLICE_LOOSEN_SECONDS how long it may take to be let go
+#                                after (300; the default quiet period is
+#                                30 s a step)
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
@@ -66,7 +80,7 @@ fail_setup() {
 [ "$(id -u)" -eq 0 ] || fail_setup "run as root: sudo env \"PATH=\$PATH\" \"HAMMERWRIGHT_SLICE_HOST=\$HAMMERWRIGHT_SLICE_HOST\" $0"
 [ "${CI:-}" = true ] || [ "${HAMMERWRIGHT_SLICE_HOST:-}" = disposable ] ||
   fail_setup "installs units and fills a disk: only on a throwaway machine (HAMMERWRIGHT_SLICE_HOST=disposable)"
-for c in systemctl systemd-run useradd userdel setpriv psql mkfs.ext4 mount python3 curl; do
+for c in systemctl systemd-run useradd userdel setpriv psql mkfs.ext4 mount python3 curl nsenter nproc journalctl; do
   command -v "$c" >/dev/null 2>&1 || fail_setup "needs $c"
 done
 [ -d /run/systemd/system ] || fail_setup "systemd is not running this machine"
@@ -88,13 +102,20 @@ ROOM_CG=/sys/fs/cgroup/system.slice/$ROOM_UNIT
 SECONDS_LOAD="${HAMMERWRIGHT_SLICE_SECONDS:-30}"
 P95="${HAMMERWRIGHT_SLICE_P95_MS:-500}"
 WORST="${HAMMERWRIGHT_SLICE_WORST_MS:-5000}"
+BUSY_SECONDS="${HAMMERWRIGHT_SLICE_BUSY_SECONDS:-60}"
+LOOSEN_SECONDS="${HAMMERWRIGHT_SLICE_LOOSEN_SECONDS:-300}"
+SUP_UNIT=hammerwright-supervisor.service
+SUP_RUN=/run/hammerwright-supervisor
+POLKIT_RULE=/etc/polkit-1/rules.d/50-hammerwright-supervisor.rules
 ENGINE=/usr/local/bin/engine
 UNITS=/run/systemd/system
 SLICE=hammerwright-sites.slice
 CG="/sys/fs/cgroup/hammerwright.slice/$SLICE"
 STATE=/var/lib/hammerwright/sites
 WORK=/var/lib/hammerwright-slice
+[ -d /etc/polkit-1/rules.d ] || fail_setup "needs polkit (polkitd): the supervisor changes sites through it"
 for p in "$ENGINE" /etc/sudoers.d/hammerwright-control /etc/hammerwright /srv/hammerwright /var/lib/hammerwright "$WORK" \
+  "$POLKIT_RULE" "$SUP_RUN" \
   /etc/systemd/system/hammerwright* "$UNITS"/hammerwright*; do
   [ ! -e "$p" ] || fail_setup "$p exists: this host has Hammerwright, or a run left it"
 done
@@ -119,9 +140,10 @@ cleanup() {
   for s in $SITES; do
     systemctl stop "hammerwright-site@$s.socket" "hammerwright-site@$s.service" 2>/dev/null || true
   done
-  systemctl stop "$ROOM_UNIT" 2>/dev/null || true
+  systemctl stop "$ROOM_UNIT" "$SUP_UNIT" 2>/dev/null || true
   systemctl stop "$SLICE" 2>/dev/null || true
-  rm -rf "$UNITS"/hammerwright-*
+  rm -rf "$UNITS"/hammerwright-* /run/systemd/system.control/hammerwright-* "$SUP_RUN"
+  rm -f "$POLKIT_RULE"
   rm -f /etc/sudoers.d/hammerwright-control
   systemctl daemon-reload
   systemctl reset-failed 'hammerwright-*' 2>/dev/null || true
@@ -188,7 +210,8 @@ echo "== the slice: 4 GiB and 2000 tasks of this machine for the sites"
 install -d -m 0755 "$WORK" /etc/hammerwright
 install -d -m 0700 /etc/hammerwright/sites
 install -m 0755 "$ENGINE_SRC" "$ENGINE"
-install -m 0755 scripts/slice/load.py scripts/slice/load.sh scripts/slice/probe.py "$WORK/"
+install -m 0755 scripts/slice/load.py scripts/slice/load.sh scripts/slice/probe.py \
+  scripts/slice/traffic.py "$WORK/"
 total_mib=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024))
 pid_max=$(cat /proc/sys/kernel/pid_max)
 threads_max=$(cat /proc/sys/kernel/threads-max)
@@ -268,7 +291,21 @@ for s in $SITES; do
   printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:%s\n' "$port" \
     >"$UNITS/hammerwright-site@$s.socket.d/port.conf"
 done
+echo "== the PSI supervisor: its shipped unit and polkit rule, before the sites start"
+install -m 0644 deploy/polkit/50-hammerwright-supervisor.rules "$POLKIT_RULE"
+cp "deploy/systemd/$SUP_UNIT" "$UNITS/"
 systemctl daemon-reload
+systemctl start "$SUP_UNIT" || { journalctl -q --no-pager -n 40 -u "$SUP_UNIT" >&2; fail_setup "the supervisor did not start"; }
+# A folder for each site before it starts, for its unit to bind.
+for s in $SITES; do
+  i=0
+  until [ -d "$SUP_RUN/sites/$s" ] || [ "$i" -ge 20 ]; do
+    i=$((i + 1))
+    sleep 0.5
+  done
+  [ -d "$SUP_RUN/sites/$s" ] || { journalctl -q --no-pager -n 40 -u "$SUP_UNIT" >&2; fail_setup "the supervisor made no share folder for $s"; }
+done
+sup_started="$(systemctl show -P InvocationID "$SUP_UNIT")"
 for s in $SITES; do
   port=$PORT_NOISY
   [ "$s" = "$NOISY" ] || port=$PORT_QUIET
@@ -488,6 +525,90 @@ expect "and has run since before the load" \
   [ "$(systemctl show -P InvocationID "$ROOM_UNIT")" = "$room_started" ]
 room_kills="$(value "$ROOM_CG/memory.events" oom_kill || true)"
 expect "the kernel killed nothing in the capsule (${room_kills:-unknown})" [ "${room_kills:-unknown}" = 0 ]
+
+echo "== the supervisor holds a busy site back while its neighbour has visitors, then lets go"
+SHARE_NOISY="$SUP_RUN/sites/$NOISY/share.json"
+SHARE_QUIET="$SUP_RUN/sites/$QUIET/share.json"
+level() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["level"])' "$1" 2>/dev/null || echo none; }
+expect "the supervisor publishes each running site's share" [ -f "$SHARE_NOISY" -a -f "$SHARE_QUIET" ]
+expect "both at their nominal share before ($(level "$SHARE_NOISY"), $(level "$SHARE_QUIET"))" \
+  [ "$(level "$SHARE_NOISY")" = 0 -a "$(level "$SHARE_QUIET")" = 0 ]
+quiet_pid="$(systemctl show -P MainPID "hammerwright-site@$QUIET.service")"
+expect "a site reads its own share, bound read-only" \
+  nsenter -t "$quiet_pid" -m cat /run/hammerwright-share/share.json
+# Entered as root, which reads even a mode-0 folder: what must be missing is
+# the content, not the permission.
+expect "and not its neighbour's or the supervisor's state" \
+  nsenter -t "$quiet_pid" -m sh -c '! test -e /run/hammerwright-supervisor/sites -o -e /run/hammerwright-supervisor/state.json'
+expect "the share folders exist for the edge to read ($(ls "$SUP_RUN/sites" | tr '\n' ' '))" \
+  [ -d "$SUP_RUN/sites/$NOISY" -a -d "$SUP_RUN/sites/$QUIET" ]
+# The noisy site's own unit, as shipped (its ceiling, OOMPolicy=kill, the
+# nominal share), but for what it runs: busy, then idle while it stays up.
+hold_mib=$((ceiling_mib * 4 / 5))
+systemctl stop "hammerwright-site@$NOISY.socket" "hammerwright-site@$NOISY.service"
+install -d "$UNITS/hammerwright-site@$NOISY.service.d"
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 %s/load.py busy %s %s\nStandardOutput=file:%s/busy.log\n' \
+  "$WORK" "$BUSY_SECONDS" "$hold_mib" "$WORK" >"$UNITS/hammerwright-site@$NOISY.service.d/90-busy.conf"
+systemctl daemon-reload
+since="$(date '+%Y-%m-%d %H:%M:%S')"
+systemctl start "hammerwright-site@$NOISY.service"
+busy_started="$(invocation "$NOISY")"
+clients="$(nproc)"
+python3 "$WORK/traffic.py" "$PAGE" "$BUSY_SECONDS" "$clients" >"$WORK/traffic.txt" 2>&1 &
+traffic=$!
+probe_status=0
+python3 "$WORK/probe.py" "$PAGE" "$BUSY_SECONDS" "$P95" "$WORST" >"$WORK/probe.txt" 2>&1 &
+probe=$!
+room_status=0
+python3 "$WORK/probe.py" "$ROOM_PAGE" "$BUSY_SECONDS" "$P95" "$WORST" >"$WORK/room.txt" 2>&1 &
+room_probe=$!
+held=none
+i=0
+while [ "$i" -lt "$BUSY_SECONDS" ]; do
+  l="$(level "$SHARE_NOISY")"
+  case "$l" in [1-9]) held=$l ;; esac
+  i=$((i + 1))
+  sleep 1
+done
+wait "$probe" || probe_status=$?
+wait "$room_probe" || room_status=$?
+wait "$traffic" || true
+echo "   the neighbour's visitors ($clients at once): $(cat "$WORK/traffic.txt")"
+echo "   the neighbour under the busy site: $(cat "$WORK/probe.txt")"
+echo "   the capsule: $(cat "$WORK/room.txt")"
+echo "   the supervisor said: $(journalctl -q --no-pager -o cat -u "$SUP_UNIT" --since "$since" | grep -c "hammerwright-site@$NOISY") line(s) on $NOISY"
+journalctl -q --no-pager -o cat -u "$SUP_UNIT" --since "$since" | tail -n 8 | sed 's/^/   | /'
+expect "the busy site was held back (level $held)" [ "$held" != none ]
+expect "the journal says why" sh -c 'journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "hammerwright-site@$3.service" | grep -q "tightened"' \
+  _ "$SUP_UNIT" "$since" "$NOISY"
+expect "no change was refused (polkit and the dynamic user)" \
+  sh -c '! journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "not changed" >&2' _ "$SUP_UNIT" "$since"
+expect "the neighbour was never held back" \
+  sh -c '! journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "hammerwright-site@$3.service" | grep -q tightened' \
+  _ "$SUP_UNIT" "$since" "$QUIET"
+expect "the neighbour answered every request (p95 <= $P95 ms, worst <= $WORST ms)" [ "$probe_status" -eq 0 ]
+expect "the capsule answered every request (p95 <= $P95 ms, worst <= $WORST ms)" [ "$room_status" -eq 0 ]
+expect "the busy site's load ran to its end" grep -q "^busy: ended" "$WORK/busy.log"
+i=0
+until [ "$(level "$SHARE_NOISY")" = 0 ] || [ "$i" -ge "$LOOSEN_SECONDS" ]; do
+  i=$((i + 1))
+  sleep 1
+done
+expect "once quiet, it was let go to its nominal share within $LOOSEN_SECONDS s ($i s)" \
+  [ "$(level "$SHARE_NOISY")" = 0 ]
+expect "the journal says so" sh -c 'journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "hammerwright-site@$3.service" | grep -q "loosened"' \
+  _ "$SUP_UNIT" "$since" "$NOISY"
+noisy_cg="$CG/hammerwright-site@$NOISY.service"
+expect "no memory.high and the nominal CPU weight again ($(cat "$noisy_cg/memory.high") $(cat "$noisy_cg/cpu.weight"))" \
+  [ "$(cat "$noisy_cg/memory.high")" = max -a "$(cat "$noisy_cg/cpu.weight")" = 100 ]
+expect "the busy site ran as one unit throughout (never restarted, nothing killed)" \
+  [ "$(invocation "$NOISY")" = "$busy_started" -a "$(value "$noisy_cg/memory.events" oom_kill)" = 0 ]
+expect "the neighbour has run since before the load" [ "$(invocation "$QUIET")" = "$started_quiet" ]
+expect "the capsule too" [ "$(systemctl show -P InvocationID "$ROOM_UNIT")" = "$room_started" ]
+expect "the supervisor too" [ "$(systemctl show -P InvocationID "$SUP_UNIT")" = "$sup_started" ]
+stop_unit "hammerwright-site@$NOISY.service"
+rm -rf "$UNITS/hammerwright-site@$NOISY.service.d/90-busy.conf"
+systemctl daemon-reload
 
 if [ "$FAILS" -ne 0 ]; then
   echo "check-slice: $FAILS check(s) failed" >&2

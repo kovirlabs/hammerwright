@@ -12,6 +12,21 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **Held-back sites queue their visitors** (D011; docs: "Deployment", "The
+  supervisor: shares that stretch"). The PSI supervisor publishes each
+  site's level in a file only that site's unit can see
+  (`/run/hammerwright-share/share.json`, and for a future edge under
+  `/run/hammerwright-supervisor/sites/`). Held back, the engine queues
+  visitors' requests for fewer places with a 2-second bound before a `503`,
+  and pauses background jobs; sign-in, editing, health and the control
+  room keep their shares. A stale file counts as nominal. A small
+  `Balancer` interface (host summary, per-site pressure and share, a
+  "would move" hint) has only a local no-op for now.
+  `scripts/check-slice.sh` now runs the supervisor as shipped, with its
+  polkit rule, and fails unless a busy site is held back while its
+  neighbour has visitors, the neighbour and the capsule stay within their
+  latency bounds, and the busy site is let go once the load stops.
+  `scripts/check-memory.sh` reports the supervisor's memory.
 - **The capsule in the starvation and phone checks** (D033, D005; docs:
   "Operations"). `scripts/check-slice.sh` runs the control room as its
   shipped unit, outside the sites' slice, and fails unless it answers within

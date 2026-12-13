@@ -504,6 +504,33 @@ site less than 64 MiB is refused.
   the slice together, and so can one site's engine and its own PostgreSQL. The
   kernel then chooses among all sites.
 
+#### The supervisor: shares that stretch
+
+`hammerwright-supervisor.service` (`engine host supervise`) gives every
+running site the same nominal share (protected memory and CPU and IO
+weights) and lets a site burst past it. When a neighbour feels pressure
+(PSI), the site using the most of that resource is held back one step at a
+time, and let go step by step once the pressure has stayed low for 30
+seconds. Install the unit and its polkit rule
+(`deploy/polkit/50-hammerwright-supervisor.rules` in
+`/etc/polkit-1/rules.d/`); the `[supervisor]` keys in the host file change
+the thresholds.
+
+- **What the site does when held back:** the supervisor writes each site's
+  level (0 nominal, 1 to 3 held back) to
+  `/run/hammerwright-supervisor/sites/<site>/share.json`. The site's unit
+  sees only its own folder, at `/run/hammerwright-share`. The engine reads it
+  every 2 seconds: held back, visitors' requests wait for fewer places (the
+  pages' share halved per level, at least 2), at most 2 seconds, before a
+  `503` with `Retry-After`; background jobs wait. Sign-in, editing, the
+  health check and the control room keep their shares.
+- **A stale file counts as nominal:** if the supervisor stops, its sites go
+  back to normal after 30 seconds.
+- **Not covered:** several sites that burst at the same time are held back one
+  by one, every 10 seconds per resource; in a fast storm the kernel may act
+  first. Only `hammerwright-site@` units are steered, not a site's own
+  PostgreSQL.
+
 ### Set up a site
 
 ```sh

@@ -8256,8 +8256,77 @@ burst past, held back only when a neighbour suffers. Code:
 - **Not covered yet:** only `hammerwright-site@` units are steered; a site's
   `-pg@` and `-migrate@` keep the ceiling alone. The rule's exact match
   under polkit and `DynamicUser=` needs a host run (polkit resolves the
-  dynamic user through nss-systemd); `scripts/check-slice.sh` does not run
-  the supervisor yet. Several runaway sites together are now held back one
+  dynamic user through nss-systemd); `scripts/check-slice.sh` runs the
+  supervisor since the next entry. Several runaway sites together are now held back one
   by one while their neighbours feel it, but the kernel may still act
   first in a fast storm (D042's remaining gap narrows, it does not close).
 
+### Held-back sites queue their visitors; a balancer interface (D011) (v0.1.1, 2026-12-13)
+
+The supervisor's second half: what a site does while it is held back, and
+the acceptance check. Code: `engine_core::supervisor` (`SiteShare`,
+`publish_shares`, `Balancer`), `Registry::queue` and
+`Registry::spawn_host_watch` in `engine_core::compartments`.
+- **Published per site, in a file:** each look (2 s) the supervisor writes
+  `/run/hammerwright-supervisor/sites/<site>/share.json`: `level` (0 the
+  nominal share, 1 to 3 the most steps held back on any resource: a halved
+  weight is a step, a weight at its eighth floor is 3; a `memory.high` step
+  is a quarter of the room between nominal and ceiling), the resources, when
+  it changed and `at`. The site's unit binds only its own folder read-only at
+  `/run/hammerwright-share` and cannot see `/run/hammerwright-supervisor`
+  (the other sites' shares and `state.json` were readable by every site
+  before). A file, not the control socket: the future edge reads the same
+  files without a connection per site, and a site needs no listener for it.
+  The supervisor makes a folder for every folder in `/srv/hammerwright` too,
+  so a site's unit finds its bind at its first start after a boot; its
+  runtime folder is kept across its own restarts (`RuntimeDirectoryPreserve=`)
+  so a running site's bind never points at a removed one.
+- **Fails open:** no file, an unreadable one or one older than 30 s
+  (`STALE_AFTER`) is the nominal share. A held-back site whose supervisor
+  stops is back to normal within 32 s.
+- **The engine's admission, one path:** the engine reads the file every 2 s.
+  At a level above 0 the shedding level is at least 1 (background jobs wait,
+  as under the engine's own overload), and visitors' work (priority
+  `pages`: pages, app, forms, search, API, realtime handshakes, payments)
+  waits for a place before its compartment admits it: the pages' work share
+  halved per level, at least 2 places, at most 2 s (`HOST_QUEUE_WAIT`), and
+  at most 4 waiting per place (`HOST_QUEUE_DEPTH`, so the queue's memory is
+  bounded); past either it is refused `503`, `Retry-After: 2`. Sign-in,
+  editing (the admin), health and the control room never queue: their
+  shares are reserved. At level 0 the check is one atomic load. The wait is
+  not reported as the engine's own queue, so it never raises the engine's
+  shedding into sign-in and editing. Rejected: refusing at once (a short
+  burst would turn into errors, where a queue of 2 s smooths it); queueing
+  by session (needs the cookie read before admission; the priority classes
+  already separate visitors from the admin).
+- **A balancer interface, no balancer:** `Balancer` (`wants_summary`,
+  `report(HostSummary)`) with `Local`, a no-op the supervisor calls each
+  look. `HostSummary` holds the sites' memory and ceiling, the slice's
+  pressure and per site its memory, pressure, share, level and a
+  `would_move` hint (held back at the top level for at least a quiet
+  period: this host can't give it more). No site is moved; moving sites
+  between hosts is past the stop line (D003, D004).
+- **Acceptance (`scripts/check-slice.sh`, last phase):** the supervisor and
+  its polkit rule as shipped, from before the sites start. The noisy site's
+  own unit, as shipped but for `ExecStart=` (its ceiling, `OOMPolicy=kill`,
+  its nominal share; no kill-priority setting, D042), burns every CPU and
+  holds four fifths of its ceiling for 60 s while the quiet site has one
+  visitor per CPU at once. It fails unless the noisy site's share file
+  shows a level above 0 and the journal says "tightened" with no refused
+  change, the quiet site is never held back, the quiet site and the
+  capsule answer within the starvation bounds (p95 500 ms, worst 5 s), the
+  noisy site is back at `memory.high` max and `cpu.weight` 100 within 300 s
+  of the load's end, nothing was restarted or killed, and each site sees
+  only its own share. The runner installs `polkitd` if it lacks it.
+- **Memory (D024):** `scripts/check-memory.sh` runs a supervisor on an empty
+  slice folder (`ENGINE_SUPERVISOR_SLICE`, `ENGINE_SUPERVISOR_SHARES`) and
+  reports its memory (1,984 KiB anonymous on the factory host; advisory,
+  its unit caps it at 64 MiB). The engine's idle anonymous memory stays
+  under the 6,144 KiB budget (5,076 KiB).
+- **Remaining gap:** several runaway sites together are held back one per
+  resource every 10 s; a fast storm can still fill the slice before that,
+  and the kernel then chooses among all sites (D042's gap narrows; it does
+  not close). The queue applies to the engine only: until the edge reads the
+  same files, published files keep being served at full speed, which is
+  intended (they are the cheapest work). Only `hammerwright-site@` units are
+  steered.

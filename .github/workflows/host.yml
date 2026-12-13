@@ -388,7 +388,9 @@ jobs:
   # loopback door (hence the fault-injection build, D026), and must answer
   # within the same bounds, unrestarted and unkilled (D033). Root only, and
   # only on a throwaway machine (scripts/check-slice.sh; DECISIONS.md, "The
-  # storage floor").
+  # storage floor"). Last, the PSI supervisor (its shipped unit and polkit
+  # rule) must hold a busy site back while its neighbour has visitors, keep
+  # the neighbour and the capsule within the bounds, and let go after (D011).
   slice:
     name: one site can't starve the others or the capsule (slice and storage floor, root)
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
@@ -400,6 +402,9 @@ jobs:
         with:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app,fault-injection
+      # The PSI supervisor changes sites through polkit (D011): the runner
+      # image may not have it.
+      - run: command -v pkaction >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q polkitd; }
       # The runner's sudo ignores -E, so each variable the script reads is
       # passed through `env` (an empty one means the script's default).
       # Only GitHub's own machines are declared disposable. On a self-hosted

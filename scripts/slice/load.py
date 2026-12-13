@@ -5,6 +5,12 @@ to a host at once, as that site's user, inside the sites' slice.
     load.py all FOLDER   burn every CPU, take memory until killed (again and
                          again), fork until refused, and fill FOLDER's disk
     load.py forks        only fork until refused, and keep the processes
+    load.py busy SECONDS MIB
+                         burn every CPU and hold MIB of memory, every page
+                         touched, for SECONDS; then let it all go and idle
+                         (a site that was busy and is quiet again, for the
+                         PSI supervisor's phase: it must be held back and
+                         let go, D011)
 
 Runs until it is stopped. It writes only FOLDER/fill.*.
 
@@ -159,9 +165,38 @@ def fill(folder):
             n += 1
 
 
+def hold(mib):
+    block = b"x" * (1 << 20)
+    m = mmap.mmap(-1, mib << 20)
+    for _ in range(mib):
+        m.write(block)  # every page touched
+    print(f"busy: holding {mib} MiB", flush=True)
+    while True:
+        time.sleep(3600)
+
+
+def busy(seconds, mib):
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    workers = [Worker("burn", burn) for _ in range(os.cpu_count())]
+    workers.append(Worker("hold", hold, mib))
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        keep(workers)
+        time.sleep(0.5)
+    for w in workers:
+        if w.fd is not None:
+            # A pidfd can be signalled directly.
+            signal.pidfd_send_signal(w.fd, signal.SIGKILL)
+    print("busy: ended, idle from now on", flush=True)
+    while True:
+        time.sleep(3600)
+
+
 def main():
     if sys.argv[1] == "forks":
         forks(3600)
+    if sys.argv[1] == "busy":
+        busy(float(sys.argv[2]), int(sys.argv[3]))
     workers = [Worker("burn", burn) for _ in range(os.cpu_count())]
     workers += [Worker("storm", storm) for _ in range(4)]
     workers.append(Worker("fill", fill, sys.argv[2]))
