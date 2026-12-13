@@ -41,7 +41,10 @@ pub enum JobsCmd {
 pub struct Parts {
     pub handlers: Handlers,
     pub config: JobsConfig,
-    /// The site's CDN purger (`[cache.cdn] purge`), if it has one.
+    /// The site's CDN purger (`[cache.cdn] purge`), if it has one, for
+    /// the Site maintenance page's purge by tag (a server with `admin` and
+    /// `publish`, D039).
+    #[cfg(all(feature = "admin", feature = "publish"))]
     pub cdn: Option<engine_cdn::Purge>,
     #[cfg(feature = "mail")]
     pub mailer: engine_mail::Mailer,
@@ -161,6 +164,7 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     Ok(Parts {
         handlers,
         config,
+        #[cfg(all(feature = "admin", feature = "publish"))]
         cdn,
         #[cfg(feature = "mail")]
         mailer,

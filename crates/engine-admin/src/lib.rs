@@ -175,6 +175,7 @@ struct Inner {
     output: Option<std::path::PathBuf>,
     /// The site purges its CDN by tag (`[cache.cdn] purge`): the Site
     /// maintenance page offers it.
+    #[cfg(feature = "jobs")]
     cdn_purge: bool,
 }
 
@@ -215,6 +216,7 @@ impl Admin {
                 payments: None,
                 design: None,
                 output: None,
+                #[cfg(feature = "jobs")]
                 cdn_purge: false,
             }),
         }
@@ -233,11 +235,13 @@ impl Admin {
 
     /// The server runs the Site maintenance page's purge by tag (it has the
     /// site's CDN purger, D039).
+    #[cfg(feature = "jobs")]
     pub fn with_cdn_purge(mut self) -> Self {
         self.inner_mut().cdn_purge = true;
         self
     }
 
+    #[cfg(feature = "jobs")]
     pub(crate) fn cdn_purge(&self) -> bool {
         self.inner.cdn_purge
     }

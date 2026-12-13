@@ -1199,12 +1199,12 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 admin = admin.with_media(m.clone());
             }
             #[cfg(feature = "jobs")]
-            if let Some(parts) = &jobs_parts {
+            if jobs_parts.is_some() {
                 admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
                 // The purge by tag runs where the maintenance jobs do: a
                 // server with a publisher (D039).
                 #[cfg(feature = "publish")]
-                if parts.cdn.is_some() && publisher.is_some() {
+                if jobs_parts.as_ref().is_some_and(|p| p.cdn.is_some()) && publisher.is_some() {
                     admin = admin.with_cdn_purge();
                 }
             }
