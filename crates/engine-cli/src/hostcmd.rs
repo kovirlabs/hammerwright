@@ -84,9 +84,16 @@ fn supervise() -> Result<()> {
             ceiling: plan.site_memory,
         },
     );
-    let slice = Path::new(CGROUP_ROOT)
-        .join(host::SITES_PARENT)
-        .join(SITES_SLICE);
+    let slice = std::env::var_os(supervisor::SLICE_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || {
+                Path::new(CGROUP_ROOT)
+                    .join(host::SITES_PARENT)
+                    .join(SITES_SLICE)
+            },
+            PathBuf::from,
+        );
     let state = supervisor::state_path();
     println!(
         "supervisor: watching {} every {} s; nominal CPUWeight={} IOWeight={}, {}% of {} MiB          protected, ceiling {} MiB, pressure {}% / {}%, quiet {} s",
@@ -103,6 +110,9 @@ fn supervise() -> Result<()> {
     );
     let start = std::time::Instant::now();
     let mut warned = false;
+    // One host alone: the interface a balancer across hosts would use.
+    let mut balancer = supervisor::Local;
+    let (shares_dir, sites_root) = (supervisor::shares_dir(), Path::new(supervisor::SITES_ROOT));
     loop {
         if slice.is_dir() && !supervisor::has_psi(&slice) && !warned {
             eprintln!(
@@ -112,7 +122,8 @@ fn supervise() -> Result<()> {
             warned = true;
         }
         let now = start.elapsed();
-        for c in sup.tick(&supervisor::read(&slice), now) {
+        let snap = supervisor::read(&slice);
+        for c in sup.tick(&snap, now) {
             let set = c.assignments();
             println!("supervisor: {} {} ({})", c.unit(), set.join(" "), c.reason);
             if let Err(e) = set_property(&c.unit(), &set) {
@@ -126,6 +137,15 @@ fn supervise() -> Result<()> {
             .map_or(0, |d| d.as_secs());
         if let Err(e) = supervisor::write_state(&state, &sup.state(now, wall)) {
             eprintln!("supervisor: {e:#}");
+        }
+        // What each site's engine (and later the edge) reads to queue its
+        // visitors while it is held back.
+        if let Err(e) = supervisor::publish_shares(&shares_dir, sites_root, &sup.shares(now, wall))
+        {
+            eprintln!("supervisor: {e:#}");
+        }
+        if supervisor::Balancer::wants_summary(&balancer) {
+            supervisor::Balancer::report(&mut balancer, &sup.summary(&snap, now, wall));
         }
         std::thread::sleep(settings.interval);
     }

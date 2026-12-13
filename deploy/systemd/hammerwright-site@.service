@@ -70,6 +70,11 @@ StateDirectoryMode=0750
 TemporaryFileSystem=/srv/hammerwright:ro
 BindPaths=/srv/hammerwright/%i
 InaccessiblePaths=-/etc/hammerwright/sites
+# The host supervisor's share for this site only (D011), read-only: visitors
+# queue while it is held back. The other sites' shares and the supervisor's
+# state are not visible. Missing (no supervisor): the nominal share.
+BindReadOnlyPaths=-/run/hammerwright-supervisor/sites/%i:/run/hammerwright-share
+InaccessiblePaths=-/run/hammerwright-supervisor
 # Other users' processes are hidden.
 ProtectProc=invisible
 ProtectKernelTunables=yes

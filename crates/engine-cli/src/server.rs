@@ -490,6 +490,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         // tried again.
         let _monitor = reg.spawn_monitor();
         let _supervisor = reg.spawn_supervisor();
+        // The host's supervisor holding this site back (D011): visitors
+        // queue, background jobs wait.
+        let _host = reg.spawn_host_watch(engine_core::supervisor::site_share_path());
         tokio::spawn(crate::storage::watch(
             site.clone(),
             #[cfg(feature = "auth")]

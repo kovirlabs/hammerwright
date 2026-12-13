@@ -746,5 +746,230 @@ pub fn read_state(path: &Path) -> Option<State> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+// ----- what each site reads (the engine, and later the edge) ------------------------
+
+/// The highest level a site is held back at ([`SiteShare::level`]).
+pub const MAX_LEVEL: u8 = 3;
+
+/// A published share older than this is ignored (the supervisor stopped):
+/// the site goes back to its nominal behaviour.
+pub const STALE_AFTER: u64 = 30;
+
+/// Where the supervisor publishes one file per site, in a folder per site:
+/// `<SITES_DIR>/<site>/share.json`. The site's unit binds only its own
+/// folder (read-only) at [`SITE_SHARE_DIR`]; a future edge reads them here.
+pub const SITES_DIR: &str = "/run/hammerwright-supervisor/sites";
+
+/// The site's own folder inside its unit (`BindReadOnlyPaths=`).
+pub const SITE_SHARE_DIR: &str = "/run/hammerwright-share";
+
+/// The file's name in each folder.
+pub const SHARE_FILE: &str = "share.json";
+
+/// Overrides the file the engine reads (tests, and hosts without systemd).
+pub const SHARE_ENV: &str = "ENGINE_HOST_SHARE";
+
+/// Where the sites live: the supervisor makes a folder for each before it
+/// runs, so the site's unit finds it to bind at its first start.
+pub const SITES_ROOT: &str = "/srv/hammerwright";
+
+/// One site's share as the site sees it: small, stable, read every few
+/// seconds by the engine's admission and, later, by the edge (D011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteShare {
+    /// Unix time of the supervisor's last look.
+    pub at: u64,
+    /// 0: the nominal share; 1 to [`MAX_LEVEL`]: held back that many steps
+    /// (the most on any resource).
+    pub level: u8,
+    /// The resources it is held back on.
+    pub tightened: Vec<Resource>,
+    /// Unix time of the last change.
+    pub since: u64,
+}
+
+impl SiteShare {
+    /// The level to act on at Unix time `now`: 0 once the file is stale.
+    pub fn level_at(&self, now: u64) -> u8 {
+        if now.saturating_sub(self.at) > STALE_AFTER {
+            0
+        } else {
+            self.level.min(MAX_LEVEL)
+        }
+    }
+}
+
+impl Supervisor {
+    /// How many steps `site` is held back, the most on any resource.
+    fn level(&self, site: &Site) -> u8 {
+        let low = site.share.memory_low;
+        let memory = site.share.memory_high.map_or(0, |h| {
+            let step = self.memory_step(low);
+            self.b.ceiling.saturating_sub(h).div_ceil(step).max(1)
+        });
+        let weight = |nominal: u64, w: u64| (nominal / w.max(1)).max(1).ilog2() as u64;
+        let level = memory
+            .max(weight(self.s.cpu_weight, site.share.cpu_weight))
+            .max(weight(self.s.io_weight, site.share.io_weight));
+        level.min(u64::from(MAX_LEVEL)) as u8
+    }
+
+    /// Each running site's [`SiteShare`].
+    pub fn shares(&self, now: Duration, wall: u64) -> Vec<(String, SiteShare)> {
+        self.sites
+            .iter()
+            .map(|(k, s)| {
+                let tightened: Vec<Resource> = RESOURCES
+                    .into_iter()
+                    .filter(|r| self.tightened_on(s, *r))
+                    .collect();
+                let level = if tightened.is_empty() {
+                    0
+                } else {
+                    self.level(s).max(1)
+                };
+                (
+                    k.clone(),
+                    SiteShare {
+                        at: wall,
+                        level,
+                        tightened,
+                        since: wall.saturating_sub(now.saturating_sub(s.changed).as_secs()),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// What a balancer across hosts would be told ([`Balancer`]).
+    pub fn summary(&self, snap: &Snapshot, now: Duration, wall: u64) -> HostSummary {
+        HostSummary {
+            at: wall,
+            sites_memory: self.b.sites_memory,
+            ceiling: self.b.ceiling,
+            pressure: snap.slice.pressure,
+            sites: self
+                .shares(now, wall)
+                .into_iter()
+                .map(|(name, share)| {
+                    let site = &self.sites[&name];
+                    let r = snap.sites.get(&name).cloned().unwrap_or_default();
+                    // Held back as far as it goes on a resource, for a
+                    // quiet period at least: this host can't give it more.
+                    let would_move = share.level >= MAX_LEVEL
+                        && now.saturating_sub(site.changed) >= self.s.quiet;
+                    SiteSummary {
+                        memory: r.memory,
+                        pressure: r.pressure,
+                        share: site.share.clone(),
+                        level: share.level,
+                        would_move,
+                        site: name,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The site's own share file, read by the engine: `ENGINE_HOST_SHARE`, or
+/// [`SITE_SHARE_DIR`]/[`SHARE_FILE`].
+pub fn site_share_path() -> PathBuf {
+    std::env::var_os(SHARE_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| Path::new(SITE_SHARE_DIR).join(SHARE_FILE), PathBuf::from)
+}
+
+/// Overrides [`SITES_DIR`] and the slice the supervisor watches (the memory
+/// check runs one on an empty folder, never on a host's sites).
+pub const SHARES_ENV: &str = "ENGINE_SUPERVISOR_SHARES";
+pub const SLICE_ENV: &str = "ENGINE_SUPERVISOR_SLICE";
+
+/// Where the supervisor publishes the sites' shares: `ENGINE_SUPERVISOR_SHARES`
+/// or [`SITES_DIR`].
+pub fn shares_dir() -> PathBuf {
+    std::env::var_os(SHARES_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| SITES_DIR.into(), PathBuf::from)
+}
+
+/// The share, if a supervisor published one for this site.
+pub fn read_site_share(path: &Path) -> Option<SiteShare> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// Publish each running site's share under `dir`, and make a folder for
+/// every site under `root` that has none yet (so its unit can bind it at
+/// its first start). A folder's file is replaced, never the folder: a
+/// running site's bind keeps seeing it.
+pub fn publish_shares(dir: &Path, root: &Path, shares: &[(String, SiteShare)]) -> Result<()> {
+    let ok = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains('/');
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for e in rd.flatten() {
+            if let Some(n) = e.file_name().to_str()
+                && ok(n)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+            {
+                let _ = std::fs::create_dir_all(dir.join(n));
+            }
+        }
+    }
+    for (name, share) in shares.iter().filter(|(n, _)| ok(n)) {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
+        let path = folder.join(SHARE_FILE);
+        let tmp = path.with_extension("json.new");
+        std::fs::write(&tmp, serde_json::to_vec(share)?)
+            .and_then(|()| std::fs::rename(&tmp, &path))
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+// ----- the interface for a balancer across hosts (beyond the stop line) -------------
+
+/// One host as a balancer across hosts would see it (D011, D003, D004).
+/// Nothing reads it yet: there is no balancer and no site moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSummary {
+    pub at: u64,
+    pub sites_memory: u64,
+    pub ceiling: u64,
+    /// The sites' slice: PSI `some avg10`, memory, CPU, IO.
+    pub pressure: [f64; 3],
+    pub sites: Vec<SiteSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SiteSummary {
+    pub site: String,
+    pub memory: u64,
+    pub pressure: [f64; 3],
+    pub share: Share,
+    pub level: u8,
+    /// A hint only: held back as far as this host goes for a quiet period;
+    /// another host could give it more.
+    pub would_move: bool,
+}
+
+/// Where a host's summary goes. The local one drops it; a balancer across
+/// hosts would send it to its peers and never move a site by itself.
+pub trait Balancer {
+    /// Whether a summary is wanted (the supervisor skips building it).
+    fn wants_summary(&self) -> bool;
+    fn report(&mut self, summary: &HostSummary);
+}
+
+/// One host alone: nothing to balance with.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Local;
+
+impl Balancer for Local {
+    fn wants_summary(&self) -> bool {
+        false
+    }
+    fn report(&mut self, _: &HostSummary) {}
+}
+
 #[cfg(test)]
 mod tests;

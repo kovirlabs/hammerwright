@@ -27,6 +27,9 @@ User=hammerwright-supervisor
 # The state the control room reads (/run/hammerwright-supervisor/state.json).
 RuntimeDirectory=hammerwright-supervisor
 RuntimeDirectoryMode=0755
+# Kept across its restarts: running sites bind their folder in sites/ and
+# would keep a removed one until they restart.
+RuntimeDirectoryPreserve=yes
 UMask=0022
 Restart=always
 RestartSec=2

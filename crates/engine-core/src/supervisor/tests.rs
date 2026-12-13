@@ -304,3 +304,75 @@ fn the_state_file_round_trips_for_the_control_room() {
     assert_eq!(read_state(&path), Some(st));
     assert_eq!(read_state(&t.0.path().join("none.json")), None);
 }
+
+#[test]
+fn each_site_reads_its_level_published_in_its_own_folder_and_a_stale_one_is_nominal() {
+    let t = Tree::new();
+    let mut s = sup();
+    t.site("busy", MIB, 0, 0, [0.0; 3]);
+    t.site("calm", MIB, 0, 0, [0.0; 3]);
+    s.tick(&t.read(), secs(0));
+    let mut levels = vec![];
+    for i in 1..=4u64 {
+        t.site("busy", MIB, i * 1_000_000, 0, [0.0; 3]);
+        t.site("calm", MIB, i * 10_000, 0, [0.0, 50.0, 0.0]);
+        s.tick(&t.read(), secs(i * 10));
+        let shares: BTreeMap<_, _> = s.shares(secs(i * 10), 1_000 + i).into_iter().collect();
+        assert_eq!(shares["calm"].level, 0);
+        assert!(shares["calm"].tightened.is_empty());
+        levels.push(shares["busy"].level);
+    }
+    // Weight 50, 25, 12 (an eighth: the floor), then no further.
+    assert_eq!(levels, [1, 2, 3, 3]);
+
+    let out = t.0.path().join("published");
+    let root = t.0.path().join("srv");
+    std::fs::create_dir_all(root.join("later")).unwrap();
+    std::fs::write(root.join("not-a-site"), "").unwrap();
+    let shares = s.shares(secs(40), 1_040);
+    publish_shares(&out, &root, &shares).unwrap();
+    // A folder for a site not running yet, so its unit can bind it.
+    assert!(out.join("later").is_dir());
+    assert!(!out.join("not-a-site").exists());
+    let busy = read_site_share(&out.join("busy").join(SHARE_FILE)).unwrap();
+    assert_eq!(busy.level, 3);
+    assert_eq!(busy.tightened, [Resource::Cpu]);
+    assert_eq!(busy.level_at(1_040 + STALE_AFTER), 3);
+    assert_eq!(
+        busy.level_at(1_041 + STALE_AFTER),
+        0,
+        "the supervisor stopped"
+    );
+    assert_eq!(read_site_share(&out.join("later").join(SHARE_FILE)), None);
+
+    // The balancer's view: held back as far as it goes for a quiet period.
+    let summary = s.summary(&t.read(), secs(40), 1_040);
+    let b = summary.sites.iter().find(|x| x.site == "busy").unwrap();
+    assert_eq!(b.level, 3);
+    assert!(!b.would_move, "not yet held for a quiet period");
+    let later = s.summary(&t.read(), secs(40) + Settings::default().quiet, 1_100);
+    assert!(later.sites.iter().any(|x| x.site == "busy" && x.would_move));
+    assert!(
+        later
+            .sites
+            .iter()
+            .all(|x| x.site == "busy" || !x.would_move)
+    );
+    let mut local = Local;
+    assert!(!local.wants_summary());
+    local.report(&later);
+}
+
+#[test]
+fn a_memory_step_is_a_level() {
+    let t = Tree::new();
+    let mut s = sup();
+    t.site("busy", 2900 * MIB, 0, 0, [0.0; 3]);
+    t.site("calm", 100 * MIB, 0, 0, [0.0; 3]);
+    s.tick(&t.read(), secs(0));
+    t.site("calm", 100 * MIB, 0, 0, [50.0, 0.0, 0.0]);
+    s.tick(&t.read(), secs(10));
+    let shares: BTreeMap<_, _> = s.shares(secs(10), 10).into_iter().collect();
+    assert_eq!(shares["busy"].tightened, [Resource::Memory]);
+    assert!(shares["busy"].level >= 1);
+}

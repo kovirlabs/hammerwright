@@ -229,3 +229,22 @@ fn the_supervisor_is_not_root_and_may_only_set_site_properties() {
     // And no sudo: the room's sudoers list is not widened for it (D022).
     assert!(!l.iter().any(|x| x.contains("sudo")));
 }
+
+#[test]
+fn a_site_sees_only_its_own_share_from_the_supervisor() {
+    let site = unit("hammerwright-site@.service");
+    let l = lines(&site);
+    assert!(l.contains(
+        &"BindReadOnlyPaths=-/run/hammerwright-supervisor/sites/%i:/run/hammerwright-share"
+    ));
+    assert!(l.contains(&"InaccessiblePaths=-/run/hammerwright-supervisor"));
+    // Read-write nowhere near it.
+    assert!(
+        !l.iter()
+            .any(|x| x.starts_with("ReadWritePaths=") && x.contains("/run/"))
+    );
+    // Its folders survive the supervisor's restarts, for the running sites'
+    // binds.
+    let sup = unit("hammerwright-supervisor.service");
+    assert!(lines(&sup).contains(&"RuntimeDirectoryPreserve=yes"));
+}
