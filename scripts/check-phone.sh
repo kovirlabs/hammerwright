@@ -89,8 +89,11 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
 done
 echo /account/login/ > "$WORK/public-paths.txt"
 # The confirmation page "Delete all but running" shows first (it changes nothing).
+# The Site maintenance page (D039) lists the dead mail jobs by kind; its
+# confirmation pages: a heavy action and "retry all dead jobs of a kind".
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
-  '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' > "$WORK/admin-paths.txt"
+  '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
+  /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"

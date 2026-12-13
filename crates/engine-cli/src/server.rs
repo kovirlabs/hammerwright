@@ -981,9 +981,15 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // publisher, so only a server with one runs them.
     #[cfg(all(feature = "jobs", feature = "admin", feature = "publish"))]
     if let (Some(parts), Some(p)) = (&mut jobs_parts, &publisher) {
+        let cdn = parts
+            .cdn
+            .clone()
+            .map(|purge| (purge, cfg.cache.cdn.clone()));
         crate::maintenance::register(
             &mut parts.handlers,
+            engine_jobs::Jobs::new(db.clone()),
             p.clone(),
+            cdn,
             #[cfg(feature = "search")]
             search.clone(),
         );
@@ -1193,8 +1199,14 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 admin = admin.with_media(m.clone());
             }
             #[cfg(feature = "jobs")]
-            if jobs_parts.is_some() {
+            if let Some(parts) = &jobs_parts {
                 admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
+                // The purge by tag runs where the maintenance jobs do: a
+                // server with a publisher (D039).
+                #[cfg(feature = "publish")]
+                if parts.cdn.is_some() && publisher.is_some() {
+                    admin = admin.with_cdn_purge();
+                }
             }
             #[cfg(feature = "payments")]
             if let Some(shop) = &extras.shop {

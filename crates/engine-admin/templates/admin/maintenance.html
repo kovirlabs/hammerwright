@@ -6,26 +6,35 @@
 {% if refusal %}<p role="alert"><strong>{{ t("admin-maintenance-" ~ refusal.action) }}: {{ t("admin-maintenance-refused-" ~ refusal.key, minutes=refusal.minutes) }}</strong></p>
 {% elif paused %}<p role="status">{{ t("admin-maintenance-refused-" ~ paused) }}</p>{% endif %}
 <ul role="list">
-{% for x in actions %}
+{% for x in actions %}{% if x.slug != "cdn-purge" or cdn %}
 <li id="action-{{ x.slug }}">
 <h2><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-" ~ x.slug) }}</h2>
 <p>{{ t("admin-maintenance-" ~ x.slug ~ "-hint") }}</p>
+{% if x.ok %}<p><small>{{ t("admin-maintenance-last-ok", at=x.ok.at) }}</small></p>
+{% if x.ok.counts %}<ul role="list">{% for c in x.ok.counts %}<li><small>{{ t("admin-maintenance-did-" ~ c.key, n=c.n) }}</small></li>{% endfor %}</ul>{% endif %}{% endif %}
 {% if x.last %}<p><small>{{ t("admin-maintenance-last", at=x.last.at, who=x.last.by or "", status=t("admin-maintenance-status-" ~ x.last.status)) }}</small>{% if x.last.status == "dead" and x.last.error %}<br><small><code>{{ x.last.error }}</code></small>{% endif %}</p>{% endif %}
-{% if x.heavy %}
+{% if x.slug == "retry-dead" %}
+{% if dead %}<ul role="list">
+{% for d in dead %}<li><p><strong>{% if d.webhook %}{{ t("admin-maintenance-kind-webhook") }}{% else %}<code>{{ d.kind }}</code>{% endif %}</strong>: {{ t("admin-maintenance-dead-count", n=d.n) }}</p>
+<p><a href="/admin/maintenance/retry-dead/?kind={{ d.kind | urlencode }}" class="kit-tap"><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-retry-kind", n=d.n, kind=d.kind) }}</a> <small>{{ t("admin-maintenance-heavy") }}</small></p></li>
+{% endfor %}</ul>
+{% else %}<p>{{ t("admin-maintenance-no-dead") }}</p>{% endif %}
+{% elif x.heavy %}
 <p><a href="/admin/maintenance/{{ x.slug }}/" class="kit-tap"><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-continue") }}</a> <small>{{ t("admin-maintenance-heavy") }}</small></p>
 {% else %}
 <form method="post" action="/admin/maintenance/{{ x.slug }}/" class="kit-actions">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-{% if x.slug == "rerender-tags" %}
+{% if x.slug == "rerender-tags" or x.slug == "cdn-purge" %}
+{% set mine = refusal and refusal.action == x.slug %}
 <p>
-<label for="tags">{{ t("admin-maintenance-tags") }}</label>
-<input id="tags" name="tags" value="{{ tags }}" required autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text"{% if refusal and refusal.key == "tags" %} aria-invalid="true"{% endif %}>
+<label for="tags-{{ x.slug }}">{{ t("admin-maintenance-tags") }}</label>
+<input id="tags-{{ x.slug }}" name="tags" value="{% if mine or not refusal %}{{ tags }}{% endif %}" required autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text"{% if mine and refusal.key == "tags" %} aria-invalid="true"{% endif %}>
 </p>
 {% endif %}
 <button type="submit"><span aria-hidden="true">{{ x.icon }}</span> {{ t("admin-maintenance-run") }}</button>
 </form>
 {% endif %}
 </li>
-{% endfor %}
+{% endif %}{% endfor %}
 </ul>
 {% endblock %}

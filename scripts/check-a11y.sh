@@ -217,6 +217,11 @@ check_site() {
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/editor-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
+    # The Site maintenance page (D039) and its confirmation pages: a heavy
+    # action, and retrying the dead jobs of a kind (none here: the page that
+    # says so).
+    printf '%s\n' /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' \
+      >> "$site/admin-paths.txt"
     # The moderation queue (g3), on every site with forms.
     if ls "$site"/forms/*.toml >/dev/null 2>&1; then echo /admin/moderation/ >> "$site/admin-paths.txt"; fi
     # The control room: its sign-in pages signed out, then its panel

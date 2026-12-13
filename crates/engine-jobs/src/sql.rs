@@ -56,10 +56,18 @@ engine_db::statements! {
                 extract(epoch FROM now() - o.queued_at)::float8
             FROM engine_job_once o LEFT JOIN engine_jobs j ON j.id = o.job_id
             WHERE o.kind = $1 FOR UPDATE OF o";
+    // One kind's dead jobs (the Site maintenance page's retry, D039): how
+    // many, a stamp of their ids and the newest id; then their ids up to it.
+    DEAD_KIND = "SELECT count(*), coalesce(md5(string_agg(id::text, ',' ORDER BY id)), ''),
+                coalesce(max(id), 0)
+            FROM engine_jobs WHERE status = 'dead' AND kind = $1";
+    DEAD_IDS = "SELECT id FROM engine_jobs WHERE status = 'dead' AND kind = $1 AND id <= $2
+            ORDER BY id";
+    ONCE_SUMMARY = "UPDATE engine_job_once SET ok_at = now(), ok_summary = $2 WHERE kind = $1";
     ONCE_SET = "UPDATE engine_job_once SET job_id = $2, queued_at = now(), queued_by = $3
             WHERE kind = $1";
     ONCE_STATES = "SELECT o.kind, o.job_id, o.queued_at, o.queued_by, j.status, j.last_error,
-                j.finished_at
+                j.finished_at, o.ok_at, o.ok_summary
             FROM engine_job_once o LEFT JOIN engine_jobs j ON j.id = o.job_id
             WHERE o.kind = ANY($1) AND o.job_id IS NOT NULL";
     MERGE_QUEUED = "WITH t AS (

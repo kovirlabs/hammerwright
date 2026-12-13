@@ -203,6 +203,29 @@ impl Jobs {
         Ok(sql::RETRY.bind(ids).execute(&self.db).await?)
     }
 
+    /// One kind's dead jobs: how many, a stamp of exactly that set (as
+    /// [`Matching::stamp`]) and the newest one's id.
+    pub async fn dead_of_kind(&self, kind: &str) -> Result<DeadKind> {
+        let (count, stamp, newest): (i64, String, i64) =
+            sql::DEAD_KIND.bind(kind).fetch_one(&self.db).await?;
+        Ok(DeadKind {
+            count,
+            stamp,
+            newest,
+        })
+    }
+
+    /// The ids of `kind`'s dead jobs up to `newest` (for
+    /// [`Jobs::retry_many`]).
+    pub async fn dead_ids(&self, kind: &str, newest: i64) -> Result<Vec<i64>> {
+        let rows: Vec<(i64,)> = sql::DEAD_IDS
+            .bind(kind)
+            .bind(newest)
+            .fetch_all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     /// [`Jobs::delete`] for many jobs in one statement: the ones among
     /// `ids` that are not running. Returns how many were deleted.
     pub async fn delete_many(&self, ids: &[i64]) -> Result<u64> {
@@ -272,6 +295,16 @@ async fn enqueue_on(ex: impl Exec, kind: &str, payload: Json, opts: &Enqueue) ->
         .await?)
 }
 
+/// One kind's dead jobs ([`Jobs::dead_of_kind`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadKind {
+    pub count: i64,
+    /// Names exactly this set (empty when there are none). Not a secret.
+    pub stamp: String,
+    /// The newest one's id (0 when there are none).
+    pub newest: i64,
+}
+
 /// What [`Jobs::enqueue_once`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Once {
@@ -295,6 +328,10 @@ pub struct OnceState {
     pub status: Option<String>,
     pub last_error: Option<String>,
     pub finished_at: Option<Timestamp>,
+    /// When the kind's last successful run finished, and its counts
+    /// ([`Jobs::once_summary`]).
+    pub ok_at: Option<Timestamp>,
+    pub ok_summary: Option<Json>,
 }
 
 impl Jobs {
@@ -332,6 +369,17 @@ impl Jobs {
         Ok(Once::Queued(id))
     }
 
+    /// Record the counts of a successful run of a `kind` queued with
+    /// [`Self::enqueue_once`] (its handler calls this as it finishes).
+    pub async fn once_summary(&self, kind: &str, summary: Json) -> Result<()> {
+        sql::ONCE_SUMMARY
+            .bind(kind)
+            .bind(summary)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
     /// The last job [`Self::enqueue_once`] queued for each of `kinds` that
     /// has one.
     pub async fn once_states(&self, kinds: &[&str]) -> Result<Vec<OnceState>> {
@@ -344,12 +392,14 @@ impl Jobs {
             Option<String>,
             Option<String>,
             Option<Timestamp>,
+            Option<Timestamp>,
+            Option<Json>,
         );
         let rows: Vec<Row> = sql::ONCE_STATES.bind(kinds).fetch_all(&self.db).await?;
         Ok(rows
             .into_iter()
             .map(
-                |(kind, job_id, queued_at, queued_by, status, last_error, finished_at)| OnceState {
+                |(
                     kind,
                     job_id,
                     queued_at,
@@ -357,6 +407,18 @@ impl Jobs {
                     status,
                     last_error,
                     finished_at,
+                    ok_at,
+                    ok_summary,
+                )| OnceState {
+                    kind,
+                    job_id,
+                    queued_at,
+                    queued_by,
+                    status,
+                    last_error,
+                    finished_at,
+                    ok_at,
+                    ok_summary,
                 },
             )
             .collect())

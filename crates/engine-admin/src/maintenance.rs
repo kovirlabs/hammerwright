@@ -37,6 +37,8 @@ pub mod kind {
     pub const REPAIR: &str = "maintenance.repair";
     pub const REINDEX: &str = "maintenance.reindex";
     pub const CLEAR_CACHES: &str = "maintenance.clear-caches";
+    pub const RETRY_DEAD: &str = "maintenance.retry-dead";
+    pub const CDN_PURGE: &str = "maintenance.cdn-purge";
 }
 
 /// One action of the page.
@@ -55,7 +57,7 @@ pub struct Action {
 
 const MIN: u64 = 60;
 
-pub const ACTIONS: [Action; 5] = [
+pub const ACTIONS: [Action; 7] = [
     Action {
         slug: "rerender-all",
         kind: kind::RERENDER_ALL,
@@ -91,10 +93,38 @@ pub const ACTIONS: [Action; 5] = [
         heavy: false,
         icon: "✕",
     },
+    Action {
+        slug: "retry-dead",
+        kind: kind::RETRY_DEAD,
+        cooldown: Duration::from_secs(5 * MIN),
+        heavy: true,
+        icon: "⟳",
+    },
+    Action {
+        slug: "cdn-purge",
+        kind: kind::CDN_PURGE,
+        cooldown: Duration::from_secs(2 * MIN),
+        heavy: false,
+        icon: "☁",
+    },
 ];
 
-/// At most this many tags per re-render.
+/// The summary counts a maintenance job records ([`Jobs::once_summary`]),
+/// in the order the page shows them (message `admin-maintenance-did-*`).
+pub const COUNTS: [&str; 8] = [
+    "checked", "repaired", "unknown", "rendered", "deleted", "indexed", "retried", "purged",
+];
+
+/// Whether dead jobs of `kind` may be retried from the page: not the
+/// page's own (they would skip its guards).
+pub fn retryable(kind: &str) -> bool {
+    engine_jobs::valid_kind(kind) && !kind.starts_with("maintenance.")
+}
+
+/// At most this many tags per re-render or purge, each at most
+/// [`MAX_TAG_LEN`] bytes.
 const MAX_TAGS: usize = 20;
+const MAX_TAG_LEN: usize = 200;
 
 fn action(slug: &str) -> Option<&'static Action> {
     ACTIONS.iter().find(|a| a.slug == slug)
@@ -160,6 +190,70 @@ pub(crate) struct NoticeQ {
     notice: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct KindQ {
+    kind: Option<String>,
+}
+
+/// The job kind of outbound webhook deliveries (named on the page).
+fn engine_webhook_kind() -> &'static str {
+    "engine.webhook"
+}
+
+/// The confirmation page's address (`?kind=` for a retry: kinds are
+/// `[a-z0-9_.-]`, nothing to escape).
+fn confirm_url(x: &Action, kind: Option<&str>) -> String {
+    match kind {
+        Some(k) => format!("/admin/maintenance/{}/?kind={k}", x.slug),
+        None => format!("/admin/maintenance/{}/", x.slug),
+    }
+}
+
+/// The retry's kind, from a query or form: `None` if missing or not one
+/// the page may retry.
+fn retry_kind(x: &Action, kind: Option<&str>) -> Option<Option<String>> {
+    if x.kind != kind::RETRY_DEAD {
+        return Some(None);
+    }
+    kind.filter(|k| retryable(k)).map(|k| Some(k.to_string()))
+}
+
+/// A heavy action's confirmation page; for a retry, with the number of
+/// dead jobs it would queue again and their stamp.
+async fn confirm_page(
+    a: &Admin,
+    s: &Session,
+    jobs: &Jobs,
+    x: &Action,
+    kind: Option<&str>,
+    changed: bool,
+) -> Response {
+    let retry = match kind {
+        Some(k) => match jobs.dead_of_kind(k).await {
+            Ok(d) => Some(context! {
+                kind => k, webhook => k == engine_webhook_kind(), n => d.count, stamp => d.stamp,
+            }),
+            Err(e) => return a.error(s, e),
+        },
+        None => None,
+    };
+    a.page(
+        if changed {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::OK
+        },
+        "admin/maintenance_confirm.html",
+        a.base(s, "Site maintenance"),
+        context! { slug => x.slug, icon => x.icon, retry, changed },
+    )
+}
+
+/// An action this server can't run (no CDN purger) is not offered.
+fn offered(a: &Admin, x: &Action) -> bool {
+    x.kind != kind::CDN_PURGE || a.cdn_purge()
+}
+
 async fn view(
     a: &Admin,
     s: &Session,
@@ -176,7 +270,8 @@ async fn view(
     let actions: Vec<_> = ACTIONS
         .iter()
         .map(|x| {
-            let last = states.iter().find(|st| st.kind == x.kind).map(|st| {
+            let st = states.iter().find(|st| st.kind == x.kind);
+            let last = st.map(|st| {
                 context! {
                     at => st.queued_at.to_string(),
                     by => st.queued_by,
@@ -184,9 +279,25 @@ async fn view(
                     error => st.last_error.as_deref().map(|e| e.chars().take(200).collect::<String>()),
                 }
             });
-            context! { slug => x.slug, heavy => x.heavy, icon => x.icon, last }
+            let ok = st.and_then(|st| Some((st.ok_at?, st.ok_summary.as_ref()?))).map(|(at, sum)| {
+                let counts: Vec<_> = COUNTS
+                    .iter()
+                    .filter_map(|k| Some(context! { key => k, n => sum.get(*k)?.as_i64()? }))
+                    .collect();
+                context! { at => at.to_string(), counts }
+            });
+            context! { slug => x.slug, heavy => x.heavy, icon => x.icon, last, ok }
         })
         .collect();
+    let dead: Vec<_> = match jobs.matching(engine_jobs::Bulk::Retry, None).await {
+        Ok(m) => m
+            .kinds
+            .into_iter()
+            .filter(|(k, _)| retryable(k))
+            .map(|(k, n)| context! { webhook => k == engine_webhook_kind(), kind => k, n })
+            .collect(),
+        Err(e) => return a.error(s, e),
+    };
     let (status, refusal) = match refused {
         Some((x, r)) => (
             r.status(),
@@ -203,7 +314,8 @@ async fn view(
         "admin/maintenance.html",
         a.base(s, "Site maintenance"),
         context! {
-            actions, refusal, notice, tags,
+            actions, refusal, notice, tags, dead,
+            cdn => a.cdn_purge(),
             paused => host_refusal(a).map(Refusal::key),
         },
     )
@@ -241,6 +353,7 @@ pub(crate) async fn confirm(
     headers: HeaderMap,
     uri: Uri,
     Path(slug): Path<String>,
+    Query(q): Query<KindQ>,
 ) -> Response {
     let s = match a.require(&headers, &uri).await {
         Ok(s) => s,
@@ -249,21 +362,23 @@ pub(crate) async fn confirm(
     if let Err(r) = allowed(&a, &s) {
         return *r;
     }
-    let Some(x) = action(&slug) else {
+    let Some(x) = action(&slug).filter(|x| offered(&a, x)) else {
         return a.not_found(&s);
     };
     if !x.heavy {
         return see_other("/admin/maintenance/");
     }
-    if let Some(r) = Admin::change_recheck(&s, &format!("/admin/maintenance/{}/", x.slug)) {
+    let Some(kind) = retry_kind(x, q.kind.as_deref()) else {
+        return a.not_found(&s);
+    };
+    if let Some(r) = Admin::change_recheck(&s, &confirm_url(x, kind.as_deref())) {
         return r;
     }
-    a.page(
-        StatusCode::OK,
-        "admin/maintenance_confirm.html",
-        a.base(&s, "Site maintenance"),
-        context! { slug => x.slug, icon => x.icon },
-    )
+    let jobs = match jobs_of(&a, &s) {
+        Ok(j) => j,
+        Err(r) => return *r,
+    };
+    confirm_page(&a, &s, &jobs, x, kind.as_deref(), false).await
 }
 
 /// `POST /admin/maintenance/{action}/`: queue it (heavy ones with
@@ -286,7 +401,10 @@ pub(crate) async fn run(
         Ok(j) => j,
         Err(r) => return *r,
     };
-    let Some(x) = action(&slug) else {
+    let Some(x) = action(&slug).filter(|x| offered(&a, x)) else {
+        return a.not_found(&s);
+    };
+    let Some(retry) = retry_kind(x, form.get("kind")) else {
         return a.not_found(&s);
     };
     let tags_in = form.get("tags").unwrap_or("").to_string();
@@ -294,7 +412,7 @@ pub(crate) async fn run(
         return view(&a, &s, &jobs, Some((x, r)), None, &tags_in).await;
     }
     if x.heavy {
-        let next = format!("/admin/maintenance/{}/", x.slug);
+        let next = confirm_url(x, retry.as_deref());
         if let Some(r) = Admin::change_recheck(&s, &next) {
             return r;
         }
@@ -303,13 +421,27 @@ pub(crate) async fn run(
         }
     }
     let mut payload = serde_json::Map::new();
-    if x.kind == kind::RERENDER_TAGS {
+    if x.kind == kind::RERENDER_TAGS || x.kind == kind::CDN_PURGE {
         match parse_tags(&tags_in) {
             Some(t) => {
                 payload.insert("tags".into(), t.into());
             }
             None => return view(&a, &s, &jobs, Some((x, Refusal::Tags)), None, &tags_in).await,
         }
+    }
+    if let Some(k) = &retry {
+        // The set confirmed is still the set (the Q20 pattern): else the
+        // confirmation again, with the new count.
+        let d = match jobs.dead_of_kind(k).await {
+            Ok(d) => d,
+            Err(e) => return a.error(&s, e),
+        };
+        if d.count == 0 || form.get("stamp") != Some(d.stamp.as_str()) {
+            return confirm_page(&a, &s, &jobs, x, Some(k), true).await;
+        }
+        payload.insert("kind".into(), k.clone().into());
+        payload.insert("newest".into(), d.newest.into());
+        payload.insert("count".into(), d.count.into());
     }
     let actor = Admin::actor(&s, &headers);
     let queued = async {
@@ -329,6 +461,9 @@ pub(crate) async fn run(
         if let Once::Queued(id) = once {
             let mut changes = payload.clone();
             changes.insert("job_id".into(), id.into());
+            if let Some(tags) = changes.get_mut("tags") {
+                *tags = escaped(tags);
+            }
             engine_content::lifecycle::audit::write_operator(
                 &mut tx,
                 &actor,
@@ -362,14 +497,32 @@ pub(crate) async fn run(
     }
 }
 
-/// Cache tags separated by spaces or commas: each a valid tag, 1 to
-/// [`MAX_TAGS`] of them, duplicates dropped.
+/// The tags as the audit log keeps them: escaped (quotes, backslashes,
+/// control and non-ASCII characters), as an item id may hold any of them.
+fn escaped(tags: &serde_json::Value) -> serde_json::Value {
+    tags.as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(|t| t.as_str())
+                .map(|t| t.escape_default().to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+        .into()
+}
+
+/// Cache tags separated by spaces or commas: each a valid tag of at most
+/// [`MAX_TAG_LEN`] bytes, 1 to [`MAX_TAGS`] of them, duplicates dropped.
+/// Never the whole site: no tag names it (`hw:all` is not a cache tag).
 fn parse_tags(input: &str) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for t in input
         .split([' ', ',', '\n', '\r', '\t'])
         .filter(|t| !t.is_empty())
     {
+        if t.len() > MAX_TAG_LEN || t.chars().any(char::is_control) {
+            return None;
+        }
         let tag = t.parse::<engine_core::tags::CacheTag>().ok()?.to_string();
         if !out.contains(&tag) {
             out.push(tag);
@@ -402,6 +555,25 @@ mod tests {
             .map(|i| format!("i:article:{i}"))
             .collect::<Vec<_>>();
         assert_eq!(parse_tags(&many.join(" ")), None);
+        // Never the whole site, never a run-on tag.
+        assert_eq!(parse_tags("hw:all"), None);
+        assert_eq!(parse_tags("*"), None);
+        assert_eq!(
+            parse_tags(&format!("i:article:{}", "x".repeat(MAX_TAG_LEN))),
+            None
+        );
+        assert_eq!(parse_tags("i:article:\u{7}"), None);
+        assert_eq!(
+            escaped(&serde_json::json!(["i:a:\"<x>\\é"])),
+            serde_json::json!(["i:a:\\\"<x>\\\\\\u{e9}"])
+        );
+    }
+
+    #[test]
+    fn the_page_never_retries_its_own_jobs() {
+        assert!(retryable("engine.webhook") && retryable("mail.send"));
+        assert!(!retryable(kind::RETRY_DEAD) && !retryable(kind::REPAIR));
+        assert!(!retryable("Bad kind"));
     }
 
     #[test]
@@ -411,9 +583,9 @@ mod tests {
             assert!(x.cooldown >= Duration::from_secs(60), "{}", x.slug);
             assert_eq!(ACTIONS.iter().filter(|y| y.kind == x.kind).count(), 1);
         }
-        // Rendering everything again, the file check and the index rebuild
-        // are heavy (D039).
-        for slug in ["rerender-all", "repair", "reindex"] {
+        // Rendering everything again, the file check, the index rebuild and
+        // retrying dead jobs are heavy (D039).
+        for slug in ["rerender-all", "repair", "reindex", "retry-dead"] {
             assert!(action(slug).unwrap().heavy, "{slug}");
         }
     }

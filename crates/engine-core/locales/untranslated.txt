@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1009
+[ar] 1027
 account-profile
 add-passkey
 add-to-cart
@@ -191,6 +191,24 @@ admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
+admin-maintenance-kind-webhook
+admin-maintenance-last-ok
+admin-maintenance-no-dead
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
@@ -1013,7 +1031,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 815
+[bn] 833
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1169,13 +1187,28 @@ admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
 admin-maintenance
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
 admin-maintenance-clear-caches
 admin-maintenance-clear-caches-hint
 admin-maintenance-confirm-hint
 admin-maintenance-continue
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
 admin-maintenance-heavy
 admin-maintenance-intro
+admin-maintenance-kind-webhook
 admin-maintenance-last
+admin-maintenance-last-ok
+admin-maintenance-no-dead
 admin-maintenance-queued
 admin-maintenance-refused-busy
 admin-maintenance-refused-cooling
@@ -1190,6 +1223,9 @@ admin-maintenance-rerender-all
 admin-maintenance-rerender-all-hint
 admin-maintenance-rerender-tags
 admin-maintenance-rerender-tags-hint
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-maintenance-run
 admin-maintenance-start
 admin-maintenance-status-dead
@@ -1830,7 +1866,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 749
+[es] 767
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1985,6 +2021,24 @@ admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
+admin-maintenance-kind-webhook
+admin-maintenance-last-ok
+admin-maintenance-no-dead
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
@@ -2581,7 +2635,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 749
+[fr] 767
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2736,6 +2790,24 @@ admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
+admin-maintenance-kind-webhook
+admin-maintenance-last-ok
+admin-maintenance-no-dead
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
@@ -3332,7 +3404,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 815
+[hi] 833
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3488,13 +3560,28 @@ admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
 admin-maintenance
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
 admin-maintenance-clear-caches
 admin-maintenance-clear-caches-hint
 admin-maintenance-confirm-hint
 admin-maintenance-continue
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
 admin-maintenance-heavy
 admin-maintenance-intro
+admin-maintenance-kind-webhook
 admin-maintenance-last
+admin-maintenance-last-ok
+admin-maintenance-no-dead
 admin-maintenance-queued
 admin-maintenance-refused-busy
 admin-maintenance-refused-cooling
@@ -3509,6 +3596,9 @@ admin-maintenance-rerender-all
 admin-maintenance-rerender-all-hint
 admin-maintenance-rerender-tags
 admin-maintenance-rerender-tags-hint
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-maintenance-run
 admin-maintenance-start
 admin-maintenance-status-dead
@@ -4149,7 +4239,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 749
+[pt] 767
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4304,6 +4394,24 @@ admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
+admin-maintenance-kind-webhook
+admin-maintenance-last-ok
+admin-maintenance-no-dead
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
@@ -4900,7 +5008,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 815
+[sw] 833
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5056,13 +5164,28 @@ admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
 admin-maintenance
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
 admin-maintenance-clear-caches
 admin-maintenance-clear-caches-hint
 admin-maintenance-confirm-hint
 admin-maintenance-continue
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
 admin-maintenance-heavy
 admin-maintenance-intro
+admin-maintenance-kind-webhook
 admin-maintenance-last
+admin-maintenance-last-ok
+admin-maintenance-no-dead
 admin-maintenance-queued
 admin-maintenance-refused-busy
 admin-maintenance-refused-cooling
@@ -5077,6 +5200,9 @@ admin-maintenance-rerender-all
 admin-maintenance-rerender-all-hint
 admin-maintenance-rerender-tags
 admin-maintenance-rerender-tags-hint
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-maintenance-run
 admin-maintenance-start
 admin-maintenance-status-dead
@@ -5717,7 +5843,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 749
+[zh-Hans] 767
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5872,6 +5998,24 @@ admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
 admin-lowercase-letters-digits-and-cannot
+admin-maintenance-cdn-purge
+admin-maintenance-cdn-purge-hint
+admin-maintenance-dead-changed
+admin-maintenance-dead-count
+admin-maintenance-did-checked
+admin-maintenance-did-deleted
+admin-maintenance-did-indexed
+admin-maintenance-did-purged
+admin-maintenance-did-rendered
+admin-maintenance-did-repaired
+admin-maintenance-did-retried
+admin-maintenance-did-unknown
+admin-maintenance-kind-webhook
+admin-maintenance-last-ok
+admin-maintenance-no-dead
+admin-maintenance-retry-dead
+admin-maintenance-retry-dead-hint
+admin-maintenance-retry-kind
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the

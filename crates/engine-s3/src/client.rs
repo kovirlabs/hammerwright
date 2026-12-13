@@ -31,6 +31,9 @@ pub struct Object {
     pub last_modified: String,
 }
 
+/// The object metadata header that holds a page's SHA-256.
+pub const META_SHA256: &str = "x-amz-meta-sha256";
+
 /// Headers of an upload besides the body's.
 #[derive(Debug, Clone, Default)]
 pub struct PutOptions {
@@ -39,6 +42,10 @@ pub struct PutOptions {
     pub content_disposition: Option<String>,
     /// `br` or `gzip` for a pre-compressed copy (`page.html.br`).
     pub content_encoding: Option<String>,
+    /// SHA-256 (hex) of the page's bytes, kept as `x-amz-meta-sha256` on
+    /// the page and on its compressed copies: the manifest check compares
+    /// it with one HEAD per object (`S3Target::check`).
+    pub sha256: Option<String>,
 }
 
 /// One bucket. Cheap to clone.
@@ -239,6 +246,9 @@ impl Bucket {
         if let Some(e) = &opts.content_encoding {
             headers.push(("content-encoding".into(), e.clone()));
         }
+        if let Some(h) = &opts.sha256 {
+            headers.push((META_SHA256.into(), h.clone()));
+        }
         let resp = self
             .send(reqwest::Method::PUT, Some(key), &[], &headers, body)
             .await?;
@@ -279,6 +289,18 @@ impl Bucket {
         }
         Self::check(resp, &format!("checking {key}")).await?;
         Ok(true)
+    }
+
+    /// `key`'s headers (a HEAD request), or `None` if it is not there.
+    pub async fn head(&self, key: &str) -> Result<Option<reqwest::header::HeaderMap>> {
+        let resp = self
+            .send(reqwest::Method::HEAD, Some(key), &[], &[], b"")
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        let resp = Self::check(resp, &format!("checking {key}")).await?;
+        Ok(Some(resp.headers().clone()))
     }
 
     /// Read `key` (tests and checks).

@@ -7838,8 +7838,52 @@ dead-letter retry and CDN purge by tag.
   fragment cache and resets live regions, and purges nothing at the CDN).
 - **Not checked:** a bucket target can't read its objects back cheaply;
   its files count as "not readable on this target" and are left alone.
+  (Part 2 checks them; see below.)
 - **Rejected:** running small actions in the request (one code path, and a
   big site's "small" action is not); a cooldown read from `engine_jobs`
   (a scan, and two requests at once would both pass); the 4-hour publish
   re-check window for heavy actions (they are integrity actions, like
   security changes).
+
+### Site maintenance page, part 2: dead-letter retry, CDN purge by tag, bucket check, run counts (D039) (v0.1.1, 2026-12-13)
+
+- **Same guards:** both new actions are entries of `ACTIONS` and go through
+  part 1's guards (role, shedding, watermark, one at a time, cooldown,
+  audit in the job's transaction). The retry is heavy (passkey re-check
+  and confirmation), 5-minute cooldown; the purge is light, 2 minutes.
+- **Retry dead jobs of a kind:** the page lists the dead jobs by kind
+  (`Jobs::matching(Bulk::Retry)`), never the page's own `maintenance.*`
+  (retrying one would skip its guards). The confirmation page
+  (`?kind=`) shows the count and carries a stamp of the set
+  (`Jobs::dead_of_kind`, the Q20 pattern); the POST compares it again and
+  on a change shows the new count (409) instead of queuing. The job
+  retries that kind's dead jobs up to the newest id the administrator saw
+  (`Jobs::dead_ids`, then `Jobs::retry_many`): one that died after the
+  confirmation is not theirs to retry. Dead `engine.webhook` jobs first
+  have their failed deliveries opened again (`engine_webhooks::reopen`),
+  or the job would skip them.
+- **CDN purge by tag:** 1 to 20 cache tags (each at most 200 bytes, no
+  control characters, parsed as `CacheTag`, so `hw:all` and `*` are
+  refused), turned into keys by `CdnConfig::purge_keys` (each tag, its
+  collection, the shortened lists) and sent by `engine_cdn::Purge`, which
+  now holds the purger and its pacing for the whole process, so the
+  publish purges and this one keep the purger's interval between them.
+  The audit entry keeps the tags `escape_default`-escaped (an item id may
+  hold quotes). Offered only where the server has a purger and a
+  publisher. No "purge everything" (v0.1.7 brings the fake CDNs for it).
+- **Bucket check:** `S3Target::put` writes `x-amz-meta-sha256` (the
+  page's SHA-256) on the page and its compressed copies; `check` is a HEAD
+  per object, compared with the recorded hash, plus the local mirror's own
+  check (a damaged mirror is rewritten with the bucket). An object without
+  the header (`engine build --sync`) is compared by ETag with the MD5 of
+  the mirror's bytes once those match the hash; an ETag that is no MD5
+  (multipart, SSE-KMS) stays "not readable". Rejected: downloading every
+  object (cost and egress), a stored MD5 per page (a second hash column
+  for one target).
+- **Run counts:** a maintenance job that succeeds records its counts on
+  its `engine_job_once` row (`ok_at`, `ok_summary`, migration
+  `jobs/0003_once_summary`; `Jobs::once_summary`): files checked,
+  repaired, not readable; pages re-rendered (written or unchanged),
+  removed; documents indexed; jobs retried; tags purged. A failed run
+  records nothing, so the card shows the last successful one. A failure
+  to record is logged, never a reason to run the job again.

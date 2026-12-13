@@ -249,6 +249,56 @@ fn publish_target_puts_deletes_and_invalidates() {
     rt.block_on(s3.bucket.destroy()).unwrap();
 }
 
+/// The manifest check (D039): one HEAD per object, hashes compared, a
+/// missing or damaged page or copy found, and found again intact once put.
+#[test]
+fn publish_target_checks_its_objects() {
+    use engine_core::target::FileCheck;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let Some((s3, _)) = rt.block_on(bucket("site/")) else {
+        eprintln!("skipped: ENGINE_TEST_S3_ENDPOINT not set");
+        return;
+    };
+    let out = tempfile::tempdir().unwrap();
+    let t = S3Target::new(s3.clone(), DiskTarget::new(out.path()), rt.handle().clone());
+    let rel = Path::new("articles/x/index.html");
+    let body = b"<p>x</p>";
+    let sha = engine_core::builder::sha256_hex(body);
+    let plain = engine_s3::PutOptions {
+        content_type: "text/html".into(),
+        ..Default::default()
+    };
+    let key = "site/articles/x/index.html";
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            assert_eq!(t.check(rel, &sha), FileCheck::Missing);
+            t.put(rel, body).unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Intact);
+            assert_eq!(t.check(rel, &"0".repeat(64)), FileCheck::Damaged);
+            assert_eq!(t.check(Path::new("../x"), &sha), FileCheck::Unknown);
+            // Other bytes, uploaded without the hash: the ETag tells.
+            rt.block_on(s3.bucket.put(key, b"<p>y</p>", &plain))
+                .unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Damaged);
+            // The same bytes without the hash (`engine build --sync`).
+            rt.block_on(s3.bucket.put(key, body, &plain)).unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Intact);
+            // A compressed copy gone.
+            rt.block_on(s3.bucket.delete(&format!("{key}.br"))).unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Damaged);
+            t.put(rel, body).unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Intact);
+            // The local mirror damaged: rewritten by the repair.
+            std::fs::write(out.path().join(rel), b"junk").unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Damaged);
+            rt.block_on(s3.bucket.delete(key)).unwrap();
+            assert_eq!(t.check(rel, &sha), FileCheck::Missing);
+            t.delete(rel).unwrap();
+        });
+    });
+    rt.block_on(s3.bucket.destroy()).unwrap();
+}
+
 #[tokio::test]
 async fn wrong_key_is_refused_without_leaking_it() {
     let Some(endpoint) = std::env::var("ENGINE_TEST_S3_ENDPOINT").ok() else {

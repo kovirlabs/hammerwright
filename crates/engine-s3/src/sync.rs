@@ -114,6 +114,7 @@ pub fn put_options(s3: &S3, rel: &str) -> PutOptions {
         content_disposition: (rel.starts_with(MEDIA_PREFIX) && rel.ends_with(".pdf"))
             .then(|| "attachment".to_string()),
         content_encoding: encoding,
+        sha256: None,
     }
 }
 
