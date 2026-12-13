@@ -13,6 +13,9 @@
 //        --admin EMAIL --admin-link URL --admin-paths FILE
 //        --editor EMAIL --editor-link URL --editor-paths FILE
 //        --public-paths FILE [--crawl /admin/] [--max 80] [--slow-runs 3]
+//   node phone-check.mjs --room --base http://localhost:PORT --out DIR
+//        --operator-link URL --operator-paths FILE --public-paths FILE
+//        --room-site NAME [--slow-runs 3]
 //
 // Three visitors, because none sees every page: an administrator (no
 // content rights, R14), an editor and someone signed out. The first two
@@ -63,6 +66,16 @@ const LANGUAGES = [
   { lang: "en", dir: "ltr" },
   { lang: "ar", dir: "rtl" },
 ];
+// The control room's capsule (`--room`, D010, D026): its own pages on its
+// loopback door, signed out (`--public-paths`: sign-in, a break-glass
+// link's confirmation page) and as an operator (`--operator-link`, the
+// room's setup link; `--operator-paths`). The room is in English only, so
+// right to left is its pages laid out with `dir="rtl"` set on them: what
+// an Arabic room would have to hold.
+const ROOM_LANGUAGES = [
+  { lang: "en", dir: "ltr" },
+  { lang: "en", dir: "rtl", forced: true },
+];
 // Links that are not pages, or that change something.
 const SKIP = [/\/logout\//, /\.csv$/, /\/file$/, /\/preview\//];
 
@@ -76,6 +89,12 @@ const out = opt("--out") ?? "phone-shots";
 const crawl = opt("--crawl");
 const max = Number(opt("--max") ?? 80);
 const slowRuns = Number(opt("--slow-runs") ?? 3);
+const room = args.includes("--room");
+const roomSite = opt("--room-site");
+const ROOM_SLOW_PAGES = [
+  { name: "room sign-in", visitor: "public", path: "/", paint: 6000, load: 6000 },
+  { name: "room site panel", visitor: "operator", path: `/site/${roomSite}/`, paint: 6500, load: 6500 },
+];
 mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch();
@@ -86,15 +105,37 @@ const problem = (text) => {
 };
 
 const visitors = [];
-for (const name of ["public", "admin", "editor"]) {
+for (const name of room ? ["public", "operator"] : ["public", "admin", "editor"]) {
   const paths = readFileSync(opt(`--${name}-paths`), "utf8").split("\n").filter(Boolean);
   const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, deviceScaleFactor: 1 });
   const login = opt(`--${name}`);
-  if (login) await passkeySignIn(context, base, { setupLink: opt(`--${name}-link`), label: login });
+  if (room && name === "operator") await roomSignIn(context, opt("--operator-link"));
+  else if (login) await passkeySignIn(context, base, { setupLink: opt(`--${name}-link`), label: login });
   const page = await context.newPage();
   const listed = new Set(paths);
   if (login && crawl) await follow(page, paths);
   visitors.push({ name, context, page, paths, listed, cdp: await context.newCDPSession(page) });
+}
+
+// The room's own sign-in through its setup link (as axe-check.mjs does).
+async function roomSignIn(context, setupLink) {
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  await page.goto(setupLink);
+  await Promise.all([
+    page.waitForURL((u) => !u.pathname.startsWith("/setup/"), { timeout: 15000 }).catch(() => {}),
+    page.click('form[data-passkey="setup"] button[type="submit"]'),
+  ]);
+  await page.waitForLoadState("load");
+  if (!(await page.$('form[action="/logout/"]'))) {
+    console.error(`phone-check: the control room's setup link did not sign in (at ${page.url()})`);
+    process.exit(2);
+  }
+  await page.close();
 }
 
 // Add the pages linked from `paths` under `--crawl`, up to `--max`.
@@ -158,13 +199,14 @@ const pages = [];
 const budget = (path) => PAGE_LIMITS.find((l) => l.page.test(path)) ?? SIZE_LIMIT;
 for (const visitor of visitors) {
   const { page } = visitor;
-  for (const { lang, dir } of LANGUAGES) {
-    await page.goto(new URL(`/_engine/lang/?set=${lang}&next=/account/login/`, base).href);
+  for (const { lang, dir, forced } of room ? ROOM_LANGUAGES : LANGUAGES) {
+    if (!room) await page.goto(new URL(`/_engine/lang/?set=${lang}&next=/account/login/`, base).href);
     for (const path of visitor.paths) {
     for (const width of [390, 360]) {
       await page.setViewportSize({ width, height: 800 });
       // The size doesn't depend on the width: measured once a language.
       const { status, ...size } = await open(visitor, path, width === 390);
+      if (forced) await page.evaluate(() => document.documentElement.setAttribute("dir", "rtl"));
       const found = await page.evaluate(() => {
         const small = [];
         const sel = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"]';
@@ -220,7 +262,7 @@ for (const visitor of visitors) {
 
 // The slow run: an own tab per page load, so no other page is throttled.
 const slow = [];
-for (const key of SLOW_PAGES) {
+for (const key of room ? ROOM_SLOW_PAGES : SLOW_PAGES) {
   const { context } = visitors.find((v) => v.name === key.visitor);
   const runs = [];
   for (let i = 0; i < slowRuns; i++) {

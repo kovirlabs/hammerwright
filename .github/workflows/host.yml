@@ -312,7 +312,9 @@ jobs:
         if: ${{ !cancelled() && steps.phone.outcome != 'skipped' }}
         with:
           name: phone-check
-          path: target/phone-work/shots/
+          path: |
+            target/phone-work/shots/
+            target/phone-work/room-shots/
           if-no-files-found: warn
           retention-days: 14
       - run: scripts/check-editor.sh
@@ -381,11 +383,14 @@ jobs:
   # hammerwright-sites.slice on a filesystem of their own, and a load that
   # takes every CPU, the memory a site's ceiling allows (D042), all the
   # tasks and the whole disk. The other site must keep answering within the
-  # bounds, only the noisy one may see the OOM killer, and the control room's state must be written. Root
-  # only, and only on a throwaway machine (scripts/check-slice.sh;
-  # DECISIONS.md, "The storage floor").
+  # bounds, only the noisy one may see the OOM killer, and the control room's state must be written.
+  # The capsule runs as its shipped unit, outside the slice, on the checks'
+  # loopback door (hence the fault-injection build, D026), and must answer
+  # within the same bounds, unrestarted and unkilled (D033). Root only, and
+  # only on a throwaway machine (scripts/check-slice.sh; DECISIONS.md, "The
+  # storage floor").
   slice:
-    name: one site can't starve the others (slice and storage floor, root)
+    name: one site can't starve the others or the capsule (slice and storage floor, root)
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -394,7 +399,7 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: host-test-all
-      - run: cargo build -q -p engine-cli --features app
+      - run: cargo build -q -p engine-cli --features app,fault-injection
       # The runner's sudo ignores -E, so each variable the script reads is
       # passed through `env` (an empty one means the script's default).
       # Only GitHub's own machines are declared disposable. On a self-hosted

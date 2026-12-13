@@ -263,6 +263,7 @@ h1{font-size:1.4rem;margin:.25rem 0 .75rem}h2{font-size:1.1rem;margin:0 0 .5rem;
 .rows{list-style:none;padding:0;margin:0}.rows li{border-top:1px solid #ccc;padding:.4rem 0}\
 form.lever{display:flex;flex-wrap:wrap;gap:.4rem;align-items:end;margin:.4rem 0}\
 label{display:block;width:100%}input,select{font:inherit;min-height:44px;padding:.25rem .5rem;max-width:100%}\
+summary{display:list-item;min-height:44px;padding-block:.6rem;box-sizing:border-box;cursor:pointer}a.back{display:inline-flex;align-items:center;min-height:44px}\
 button,a.go{font:inherit;min-height:44px;min-width:44px;display:inline-flex;gap:.4rem;align-items:center;padding:.25rem .75rem;border:1px solid currentColor;border-radius:.4rem;background:none;color:inherit;text-decoration:none;cursor:pointer}\
 :focus-visible{outline:3px solid #1a5fb4;outline-offset:2px}\
 .i{width:1.25rem;height:1.25rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\

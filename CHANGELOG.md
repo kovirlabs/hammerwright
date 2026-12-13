@@ -12,6 +12,11 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **The capsule in the starvation and phone checks** (D033, D005; docs:
+  "Operations"). `scripts/check-slice.sh` runs the control room as its
+  shipped unit, outside the sites' slice, and fails unless it answers within
+  the neighbour's bounds while one site takes everything; `check-phone.sh`
+  checks the room's pages at 360 and 390 px, right to left and on slow 3G.
 - **Each site's readings, read-only, in its own admin** (D032; docs:
   "The control room"). `/admin/readings/` shows the site's gauges,
   compartments with their state and reason, feature flags and the last

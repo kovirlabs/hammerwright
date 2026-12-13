@@ -917,7 +917,7 @@ pub(super) async fn flag(State(room): S, headers: HeaderMap, Form(f): Form<Field
 
 // ----- host scans ----------------------------------------------------------------------
 
-const SCANS_INTRO: &str = "<p><a href=\"/\">Every site</a></p>\
+const SCANS_INTRO: &str = "<p><a class=\"back\" href=\"/\">Every site</a></p>\
     <p>Reads this host's disks (SMART), filesystems (space, inodes, errors in the kernel log) \
     and the room's own files against their signed manifest. Nothing is changed; each run is \
     written to the room's audit log.</p>";

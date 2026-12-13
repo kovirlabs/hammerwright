@@ -8176,3 +8176,32 @@ live in the control-room capsule only (D010). Code:
   the server opens that folder and the key (0640) to the group when it
   starts, as it did for `.engine/`. Lever state, used links and waiting
   audit entries stay 0600.
+
+### The capsule in the starvation check and the phone gates (v0.1.1, 2026-12-13)
+- **The starvation check runs the capsule as shipped.** `scripts/check-slice.sh`
+  sets up the room as a host would (`control-room init`, `site add` for both
+  sites, `install`: its user, the sites' groups, sudoers) and starts
+  `hammerwright-control-room.service` from `deploy/systemd/`, less only its
+  `wg-quick@hwcr0` lines (the check asserts that is the whole difference).
+  It must run in `system.slice` as `hammerwright-control`, with the unit's
+  memory floor, CPU weight and OOM score; answer every request within the
+  neighbour's bounds while the noisy site takes everything, and again with
+  the slice out of tasks; and end with no restart, the same invocation and
+  no memory kill in its cgroup. This is D033's acceptance ("can't starve its
+  neighbours or the capsule"); the per-site ceiling (D042) and the check's
+  strictness are unchanged.
+- **Loopback door, so a fault-injection build.** The room's real door needs
+  a WireGuard device and a peer in another network namespace: a socket bound
+  to `hwcr0` never sees the host's own traffic, which arrives on `lo`. What
+  the check measures is CPU, memory, tasks and disk, not the tunnel, so it
+  uses the checks' loopback door (D026), as the browser checks do, and the
+  `slice` job builds `--features app,fault-injection`. A real WireGuard
+  round-trip under load is left out on purpose.
+- **Phone-first gates for the capsule's pages** (D005): `scripts/check-phone.sh`
+  also runs `phone-check.mjs --room` against the capsule: signed out its
+  sign-in and a break-glass link's confirmation page, as an operator its
+  home, a site's panel and the host scans, at 360 and 390 px, with the same
+  tap-target, sideways-scroll and size limits, and its sign-in and panel on
+  slow 3G. The room has no translations (its pages say `lang="en"`), so
+  right to left is its pages with `dir="rtl"` set: the layout an Arabic room
+  would need. Translating the room is not decided.
