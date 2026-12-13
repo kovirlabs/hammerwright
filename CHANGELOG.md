@@ -6,6 +6,53 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.1 capsule (roadmap item 14)
+
+The control room as its own host process (the capsule, D010), reached
+only over WireGuard; each site keeps a read-only readings page (D032).
+
+### Added
+- **Each site's readings, read-only, in its own admin** (D032; docs:
+  "The control room"). `/admin/readings/` shows the site's gauges,
+  compartments with their state and reason, feature flags and the last
+  five minutes of traffic, from the readings the site keeps in memory.
+  Super-admins, admins and developers only; other roles get `404`. GET
+  only: levers stay in the control-room capsule, and the page says so
+  without linking to its door.
+- **Control room: host scans, live WireGuard, certificate reload**
+  (docs: "The control room", "On a host"). The room's "Host scans" page
+  (and `engine control-room scan`) reads SMART through `smartctl --json`
+  (or says it is not available), filesystem space, inodes and kernel-log
+  errors, and checks the engine binary and the room's unit against a
+  manifest signed with the room's key (`engine control-room manifest`);
+  each run is audited. `peer add`/`peer remove` set the kernel's
+  WireGuard device through netlink, so a revoked device is gone at once;
+  `hwcr0.conf` stays the record. The door reloads a renewed TLS
+  certificate without a restart (folder watch and SIGHUP).
+
+### Fixed
+- The control room's forms work in a browser again: the room sent
+  `Referrer-Policy: no-referrer`, under which a browser posts a form with
+  `Origin: null`, and its same-origin check refused every sign-in, setup
+  and lever form. It now sends `same-origin`. The browser checks
+  (`scripts/check-a11y.sh`, `scripts/check-control-room.sh`) drive the
+  capsule on a loopback door that only fault-injection debug builds have
+  (D026), so they would catch this.
+
+### Removed
+- **Breaking: the in-site control-room door** (D010; docs: "The control
+  room"). `/admin/control/` and its sign-in, sessions and live feed are
+  gone from every site; operators use the control-room capsule
+  (`engine control-room serve`), whose pages now carry the full panel
+  (cards per site, gauges, graphs, compartments, flags, approvals, every
+  lever) with the site's preview before a lever and a fresh passkey
+  re-check from the room's own store. A `site.toml` that still sets
+  `[control] listen` or `origin` (D013, retired) fails to load with a
+  message naming the capsule; `allow`, `session_minutes`, `idle_minutes`
+  and `require_2fa` are ignored with a warning. `engine admin
+  break-glass` is retired in favour of `engine control-room break-glass`;
+  `engine control` keeps working from a host shell with no database.
+
 ## [Unreleased] - v0.1.0 prep (roadmap item 13)
 
 The work that prepares the v0.1.0 proving ground. All of it is checked in
@@ -239,24 +286,6 @@ changes from 0.7.0 to 0.0.9-alpha (see Changed).
   mail suppressed | suppress | unsuppress`); `engine doctor` checks the
   sending domain's SPF, DKIM (`[mail] dkim_selector`) and DMARC records
   and prints what to add.
-
-- **Each site's readings, read-only, in its own admin** (D032; docs:
-  "The control room"). `/admin/readings/` shows the site's gauges,
-  compartments with their state and reason, feature flags and the last
-  five minutes of traffic, from the readings the site keeps in memory.
-  Super-admins, admins and developers only; other roles get `404`. GET
-  only: levers stay in the control-room capsule, and the page says so
-  without linking to its door.
-- **Control room: host scans, live WireGuard, certificate reload**
-  (docs: "The control room", "On a host"). The room's "Host scans" page
-  (and `engine control-room scan`) reads SMART through `smartctl --json`
-  (or says it is not available), filesystem space, inodes and kernel-log
-  errors, and checks the engine binary and the room's unit against a
-  manifest signed with the room's key (`engine control-room manifest`);
-  each run is audited. `peer add`/`peer remove` set the kernel's
-  WireGuard device through netlink, so a revoked device is gone at once;
-  `hwcr0.conf` stays the record. The door reloads a renewed TLS
-  certificate without a restart (folder watch and SIGHUP).
 - **Organisations and teams, with row-level security** (docs:
   "Organisations and teams"): memberships, roles, invitations by email,
   the owner hand-over; PostgreSQL row-level security keeps each
@@ -760,13 +789,6 @@ changes from 0.7.0 to 0.0.9-alpha (see Changed).
 ### Fixed
 - `engine control` against a control socket the user may not open says
   "permission denied" and fails, instead of reporting no running server.
-- The control room's forms work in a browser again: the room sent
-  `Referrer-Policy: no-referrer`, under which a browser posts a form with
-  `Origin: null`, and its same-origin check refused every sign-in, setup
-  and lever form. It now sends `same-origin`. The browser checks
-  (`scripts/check-a11y.sh`, `scripts/check-control-room.sh`) drive the
-  capsule on a loopback door that only fault-injection debug builds have
-  (D026), so they would catch this.
 - Sign-in's `next` and the return pages of forms and the shop share one
   check, `engine_core::routes::safe_path`, for every redirect to a path a
   request names: a path of this site with no backslash, control character
@@ -951,18 +973,6 @@ changes from 0.7.0 to 0.0.9-alpha (see Changed).
   `HAMMERWRIGHT_PG_URL`.
 
 ### Removed
-- **Breaking: the in-site control-room door** (D010; docs: "The control
-  room"). `/admin/control/` and its sign-in, sessions and live feed are
-  gone from every site; operators use the control-room capsule
-  (`engine control-room serve`), whose pages now carry the full panel
-  (cards per site, gauges, graphs, compartments, flags, approvals, every
-  lever) with the site's preview before a lever and a fresh passkey
-  re-check from the room's own store. A `site.toml` that still sets
-  `[control] listen` or `origin` (D013, retired) fails to load with a
-  message naming the capsule; `allow`, `session_minutes`, `idle_minutes`
-  and `require_2fa` are ignored with a warning. `engine admin
-  break-glass` is retired in favour of `engine control-room break-glass`;
-  `engine control` keeps working from a host shell with no database.
 - **SQLite (breaking).** PostgreSQL is the only database: one SQL dialect,
   one code path. Gone: the `db-sqlite` feature and the bundled libsqlite3,
   every `migrations/sqlite/` folder (engine and examples), the SQLite

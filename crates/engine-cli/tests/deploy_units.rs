@@ -72,7 +72,7 @@ fn the_control_rooms_state_is_outside_the_sites_folder() {
         root.join("%i")
     );
     assert!(!root.starts_with("/srv"));
-    assert!(l.contains(&"StateDirectoryMode=0700"));
+    assert!(l.contains(&"StateDirectoryMode=0750"));
 }
 
 /// Every template service is a site's (one instance per site); a service

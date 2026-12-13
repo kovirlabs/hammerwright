@@ -8156,55 +8156,23 @@ live in the control-room capsule only (D010). Code:
   existing `control-*` labels); other languages fall back to English
   until translated, as the room's labels do.
 
-### Separate admin origin and the black-hole door (g2b; Q12, security notes 6.11) (v0.9, 2026-12-06)
-
-The admin can be served from its own origin (`[auth] admin_url`), the
-default in the Ingotyard templates (documented in the deployment guide;
-the templates themselves live outside this repository). Same-origin stays
-possible: without `admin_url` nothing changes. Code: `engine_core::door`
-(the check), `engine_auth::door` (records, the enrolment handler),
-`engine door` (the host shell).
-
-- **Every request is sorted by host before anything else**, in the
-  outermost layer: the public origin gets everything but `/admin`, which
-  answers with the published files alone (the site's ordinary 404); the
-  admin origin with proof gets everything (sign-in and the visual editor's
-  same-origin preview need the site there too); every other name, and the
-  admin origin without proof, gets the black hole.
-- **The black hole is one fixed answer**: `421 Misdirected Request`, no
-  body, `content-length: 0`, `cache-control: no-store`. Chosen over the
-  site's 404 because it is what a name the engine does not serve should
-  get, and it carries nothing site-specific. The front door must forward
-  the wildcard to the engine untouched for this to hold at the edge.
-- **The proof is checked with no database work and the same work for
-  every non-public request**: the door cookie is `<record id>.<MAC>` (16
-  bytes each, HMAC-SHA256 truncated) under a key derived from the site key
-  (`SiteKey::derive`, its own label); the live record ids are a set in
-  memory. A missing or malformed cookie is replaced by a dummy so the MAC
-  is always computed, on unknown names too. Rejected: a token looked up in
-  the database (a refusal would cost a query and could be timed), and a
-  stateless cookie with no record (could not be revoked per device).
-- **Revocation** removes the id from memory at once in the process that
-  revoked it; every process reloads the live set each minute. Rejected:
-  `NOTIFY` for now (one more listener for a rare event).
-- **Enrolment links carry their own MAC and expiry** (15 minutes), so the
-  door can let them through without the database; the handler behind the
-  door then uses the link once (`engine_door_links.used_at`), records the
-  device and sets the cookie (`__Host-`, HttpOnly, Secure,
-  SameSite=Strict, 400 days, host-only). Links come from the first
-  administrator's setup link (it enrols, then goes on to the passkey setup
-  page), and `engine door enrol` (break-glass, printed in the host shell
-  only). An enrolled administrator enrolling another device from the
-  admin, with confirmation and an audit entry, is not built yet (next
-  chunk).
-- **Failed proofs feed the reflex list**: a presented but wrong cookie or
-  link on any non-public name strikes as probe class `door` (listable in
-  `[defense] allow`). Absence is never a strike, so a ban never tells a
-  scanner which name was the door.
-- **Passkeys**: the relying party accepts the admin origin as well; its
-  host must be the passkey domain or a name under it (checked at start).
-- **`door = false`** keeps the separate origin without proof (for sites
-  behind their own network door); one code path, the proof check is
-  skipped for the admin name only.
-- Client certificates and a device-key app are later (backlog). Rotating
-  the admin's name is on the stay-out list (moving-target defence).
+### v0.1.1-capsule rebased onto main after v0.1.0 prep (2026-12-13)
+- **Rebased, not merged:** the capsule's commits were replayed one by one
+  onto `main` (with the v0.1-prep merge). Its earlier merge of v0.9-roles
+  dropped out (main has it), and the serde/lettre lockfile commit became
+  empty. Conflicts were the admin's nav and assets, the locale counts, the
+  a11y scripts and the lockfile; none changed a decision.
+- **The retired in-site room stays retired.** Main's changes to it
+  (`panel.rs`: compressed UI files) went with it. Kept from main: the
+  host-shell role code (D019, `engine user role-code`), which never used
+  the room; the `break_glass` alerts in `engine-auth/src/alerts.rs`;
+  the control files in the host's state folder (D033, `key::state_dir`),
+  including the move of `.engine/` files and their waiting audit entries.
+  The a11y check uses main's port (29310) and 29311 for the capsule's
+  loopback door (D026).
+- **The site key's folder is readable by the site's group** (D022 meets
+  D033): the room's user reads each site's `control.key` through the
+  site's group, so the unit's `StateDirectoryMode` is 0750 (was 0700) and
+  the server opens that folder and the key (0640) to the group when it
+  starts, as it did for `.engine/`. Lever state, used links and waiting
+  audit entries stay 0600.

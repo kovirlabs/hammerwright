@@ -1,8 +1,9 @@
-//! The host credential (`.engine/control.key`) and break-glass links.
+//! The host credential (`control.key` in [`state_dir`]) and break-glass links.
 //!
 //! The credential is 32 random bytes, hex, in a file only the site's owner
-//! and the site's group can read (0640, in the 0750 `.engine/` folder with
-//! a `.gitignore` of `*`): the group is how the control room's host user,
+//! and the site's group can read (0640, in a 0750 folder: the host's
+//! `/var/lib/hammerwright/sites/<site>`, else `.engine/` with a
+//! `.gitignore` of `*`): the group is how the control room's host user,
 //! `hammerwright-control`, reads it (D022). It never leaves the host:
 //! `engine control` sends it over the control socket, and `engine admin
 //! break-glass` signs a link with it. Both work while the database is down, because nothing here
@@ -11,7 +12,7 @@
 //! A break-glass token is `bg1.<nonce>.<expiry>.<mac>`: a random nonce, an
 //! expiry (seconds since 1970, hex) and HMAC-SHA256 over both. The server
 //! takes each nonce once (kept in memory and in
-//! `.engine/break-glass-used` until it expires, so a restart cannot replay
+//! `break-glass-used` until it expires, so a restart cannot replay
 //! one). With the link, `engine control-room break-glass` prints an eight-digit
 //! confirmation code (an HMAC of the nonce) that is never in the link:
 //! a break-glass operator types it before each dangerous lever, so a link
@@ -149,19 +150,26 @@ pub fn key_path(site: &Path) -> PathBuf {
     state_dir(site).join("control.key")
 }
 
-/// Open an existing site's `.engine/` folder (0750) and key (0640) to the
-/// site's group, for sites made before D022 (0700 and 0600). Run by the
-/// site's own server when it starts; never widens anything to others.
+/// Open an existing site's `.engine/` folder and the key's folder
+/// ([`state_dir`], D033) (0750) and the key (0640) to the site's group, for
+/// sites made before D022 (0700 and 0600). Run by the site's own server
+/// when it starts; never widens anything to others.
 #[cfg(unix)]
 pub fn share_with_group(site: &Path) -> Result<()> {
+    share(&site.join(".engine"), &key_path(site))
+}
+
+#[cfg(unix)]
+fn share(engine: &Path, key: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    for (p, want) in [(site.join(".engine"), 0o750), (key_path(site), 0o640)] {
-        let m = std::fs::metadata(&p)
+    let folder = key.parent().unwrap_or(engine);
+    for (p, want) in [(engine, 0o750), (folder, 0o750), (key, 0o640)] {
+        let m = std::fs::metadata(p)
             .with_context(|| format!("{}", p.display()))?
             .permissions()
             .mode();
         if m & 0o777 != want && m & 0o027 == 0 {
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(want))
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(want))
                 .with_context(|| format!("chmod {want:o} {}", p.display()))?;
         }
     }
@@ -434,5 +442,15 @@ mod tests {
         // Nothing to do, and nothing lost, when both are the same folder.
         adopt(&new, &new).unwrap();
         assert_eq!(read("control.key"), "key");
+
+        // The host made the folder 0700: the key and its folder are opened
+        // to the site's group, which holds the room's user (D022).
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = new.join("control.key");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        share(&old, &key).unwrap();
+        assert_eq!((mode(&new), mode(&key)), (0o750, 0o640));
     }
 }
