@@ -8,6 +8,12 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased]
 
+### Fixed
+- Admin times (updated, created, last used, jobs) now show in the admin's
+  chosen language and time zone, with the zone named, instead of being
+  rewritten in the browser's language; a new `time` template filter writes
+  them. Currency symbols for KES, TZS, UGX and BDT.
+
 ### Security
 - lettre updated for RUSTSEC-2026-0665 to 0669. An SMTP URL with a parameter
   other than `tls`, or with a `#` fragment, is now refused at start-up.

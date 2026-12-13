@@ -7122,3 +7122,30 @@ rule for our own crates and "No DCO, no CLA" (both v0.6, "Project files").
   developer account would keep admin rights); a separate "developer forms"
   page (one forms screen, two guards).
 - **Not here:** the Site maintenance page (v0.1.1).
+
+### Engine times are formatted on the server (2026-12-13)
+
+- **Cause:** the admin's "updated" times showed in English ("Dec 11,
+  2026, 7:58 PM") whatever language the admin chose. The server already
+  wrote them in the request's language and zone (the language layer's
+  task-local scope reaches every render; `current_or_builtin()` was not
+  at fault). TagAction 0.2.0, loaded on every engine page, then rewrote
+  every `<time datetime="…T…Z">` in the browser with
+  `Intl.DateTimeFormat(undefined, …)`: the browser's language and zone,
+  no zone named.
+- **Choice:** the engine's pages write `{{ when | time }}` (engine-auth's
+  `Ui`), one filter giving `<time datetime="…" data-tagaction="off">`
+  with the text of the `date` filter: the reader's chosen language, their
+  account's or cookie's zone (else the site's), the zone named. Every
+  `<time>` in the admin templates goes through it, including the ones
+  that printed raw ISO text for TagAction to format. TagAction's other
+  behaviours on the page are untouched (`data-tagaction="off"` is per
+  element here).
+- **Rejected:** patching the vendored TagAction (it would stop matching
+  upstream 0.2.0); turning TagAction off for whole pages (tables and menus
+  need it); keeping the client rewrite with the page's `lang` (it would
+  still use the browser's zone, not the account's, and name none).
+- **Currencies:** KES (Ksh), TZS (TSh), UGX (USh, no minor unit) and BDT
+  (৳) join both currency tables (`i18n::data::currency` and
+  engine-payments' `SYMBOLS`); minor units follow ISO 4217. The tables
+  stay separate.

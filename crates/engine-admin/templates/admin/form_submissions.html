@@ -13,7 +13,7 @@
 {% for r in rows %}
 <tr>
 <th scope="row"><a href="/admin/forms/{{ form.name }}/submissions/{{ r.id }}/">{{ r.id }}</a></th>
-<td><time datetime="{{ r.at }}">{{ r.at | date }}</time>{% if r.signed_in %} <small>{{ t("admin-signed-in") }}</small>{% endif %}</td>
+<td>{{ r.at | time }}{% if r.signed_in %} <small>{{ t("admin-signed-in") }}</small>{% endif %}</td>
 {% for c in r.cells %}<td>{{ c }}</td>{% endfor %}
 </tr>
 {% else %}

@@ -37,6 +37,22 @@ mod passkey_web;
 /// Templates of the sign-in pages and the shared layout.
 pub static TEMPLATES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/templates");
 
+/// `s` (a stored time) in the request's language and zone, the zone
+/// named; anything that is not a time is returned as it is.
+fn local_time(s: &str) -> String {
+    let r = engine_core::i18n::current_or_builtin();
+    let Some(w) = engine_core::i18n::format::parse_when(s) else {
+        return s.to_string();
+    };
+    let zone = r
+        .time_zone
+        .as_deref()
+        .and_then(|z| engine_core::i18n::format::zone(z).ok())
+        .unwrap_or_else(|| r.i18n.locales.time_zone().1.clone());
+    let data = r.i18n.catalog(&r.tag).data;
+    engine_core::i18n::format::datetime(data, &w, &zone, "medium", true)
+}
+
 /// URL prefix of engine UI assets.
 pub const ASSETS: &str = "/_engine/ui/";
 
@@ -126,18 +142,26 @@ impl Ui {
         // A time in the reader's zone (their account's or browser's choice,
         // else the site's), in their language, with the zone named:
         // `Nov 30, 2026, 10:00 AM UTC`. Stored times are UTC.
-        env.add_filter("date", |s: String| -> String {
-            let r = engine_core::i18n::current_or_builtin();
-            let Some(w) = engine_core::i18n::format::parse_when(&s) else {
-                return s;
+        env.add_filter("date", |s: String| -> String { local_time(&s) });
+        // The same time as a `<time>` element, kept as the server wrote it:
+        // TagAction would otherwise rewrite it in the browser's language and
+        // zone, whatever language the reader chose (DECISIONS.md,
+        // "Engine times are formatted on the server").
+        env.add_filter("time", |v: Value| -> Value {
+            let Some(s) = v
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| (!v.is_none() && !v.is_undefined()).then(|| v.to_string()))
+            else {
+                return Value::from("");
             };
-            let zone = r
-                .time_zone
-                .as_deref()
-                .and_then(|z| engine_core::i18n::format::zone(z).ok())
-                .unwrap_or_else(|| r.i18n.locales.time_zone().1.clone());
-            let data = r.i18n.catalog(&r.tag).data;
-            engine_core::i18n::format::datetime(data, &w, &zone, "medium", true)
+            let mut out = String::with_capacity(96);
+            out.push_str("<time datetime=\"");
+            let _ = engine_core::templates::escape_html(&s, &mut out);
+            out.push_str("\" data-tagaction=\"off\">");
+            let _ = engine_core::templates::escape_html(&local_time(&s), &mut out);
+            out.push_str("</time>");
+            Value::from_safe_string(out)
         });
         let mut all = vec![tagbrush(), tagaction()];
         all.extend_from_slice(assets);

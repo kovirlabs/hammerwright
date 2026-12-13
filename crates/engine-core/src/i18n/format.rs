@@ -333,6 +333,15 @@ mod tests {
         assert_eq!(currency(for_tag("en"), -5.0, "GBP"), "-£5.00");
         assert_eq!(currency(for_tag("en"), 1500.0, "JPY"), "¥1,500");
         assert_eq!(currency(for_tag("en"), 2.0, "XYZ"), "XYZ2.00");
+        // East Africa and Bangladesh: the Ugandan shilling has no minor unit.
+        assert_eq!(currency(for_tag("en"), 1234.5, "KES"), "Ksh1,234.50");
+        assert_eq!(currency(for_tag("en"), 1234.5, "TZS"), "TSh1,234.50");
+        assert_eq!(currency(for_tag("en"), 15000.0, "UGX"), "USh15,000");
+        assert_eq!(currency(for_tag("en"), 1234.5, "BDT"), "৳1,234.50");
+        assert_eq!(
+            currency(for_tag("fr"), 1234.5, "KES"),
+            "1\u{202f}234,50\u{a0}Ksh"
+        );
         assert_eq!(percent(for_tag("de"), 0.256, 1), "25,6\u{a0}%");
     }
 

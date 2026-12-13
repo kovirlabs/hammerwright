@@ -39,7 +39,7 @@
 <th scope="row"><a href="/admin/media/{{ m.id }}/">{{ m.name }}</a> <small>#{{ m.id }}</small></th>
 <td>{{ m.alt or "—" }}</td>
 <td>{% if m.width %}{{ m.width }}×{{ m.height }}, {% endif %}{{ m.kb }} KB</td>
-<td><time datetime="{{ m.created_at }}">{{ m.created_at }}</time></td>
+<td>{{ m.created_at | time }}</td>
 </tr>
 {% else %}
 <tr><td colspan="5">{{ t("admin-no-files-yet") }}</td></tr>

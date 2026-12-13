@@ -16,7 +16,7 @@
 {% for d in rows %}
 <li>
 <p><strong>{{ d.status }}</strong>: <code>{{ d.event }}</code> {{ t("admin-to-2") }} <a href="/admin/webhooks/?endpoint={{ d.endpoint | urlencode }}">{{ d.endpoint }}</a>, delivery #{{ d.id }}</p>
-<p><small>{{ t("admin-queued") }} <time datetime="{{ d.created_at }}">{{ d.created_at | date }}</time>; {{ d.attempts }} attempt{% if d.attempts != 1 %}s{% endif %}{% if d.last_status %}, last answer {{ d.last_status }}{% endif %}{% if d.delivered_at %}; delivered <time datetime="{{ d.delivered_at }}">{{ d.delivered_at | date }}</time>{% endif %}.</small></p>
+<p><small>{{ t("admin-queued") }} {{ d.created_at | time }}; {{ d.attempts }} attempt{% if d.attempts != 1 %}s{% endif %}{% if d.last_status %}, last answer {{ d.last_status }}{% endif %}{% if d.delivered_at %}; delivered {{ d.delivered_at | time }}{% endif %}.</small></p>
 {% if d.last_error %}<p><small>Last error: {{ d.last_error }}</small></p>{% endif %}
 </li>
 {% else %}

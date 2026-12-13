@@ -11,7 +11,7 @@
 <th scope="row"><a href="/admin/content/{{ i.ty }}/{{ i.id }}/">{{ i.title }}</a>{% if i.mine %} <small>{{ t("admin-yours") }}</small>{% endif %}</th>
 <td>{{ i.type_label }}</td>
 <td>{{ i.by or "someone" }}</td>
-<td><time datetime="{{ i.at }}">{{ i.at | date }}</time></td>
+<td>{{ i.at | time }}</td>
 <td>{{ i.note }}</td>
 </tr>
 {% endfor %}

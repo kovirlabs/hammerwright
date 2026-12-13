@@ -13,7 +13,7 @@
 </thead>
 <tbody>
 <tr><th scope="row">{{ t("status") }}</th>{% for c in columns %}<td>{% if c.exists %}<a href="{{ c.url }}">{{ t("status-" ~ c.status) }}</a>{% if c.source %} <small>({{ t("admin-translation-source") }})</small>{% endif %}{% if c.out_of_date %} <mark>{{ t("admin-translation-out-of-date") }}</mark>{% endif %}{% else %}{{ t("admin-translation-missing") }}{% endif %}</td>{% endfor %}</tr>
-<tr><th scope="row">{{ t("admin-updated") }}</th>{% for c in columns %}<td>{% if c.updated_at %}<time datetime="{{ c.updated_at }}">{{ c.updated_at | date }}</time>{% endif %}</td>{% endfor %}</tr>
+<tr><th scope="row">{{ t("admin-updated") }}</th>{% for c in columns %}<td>{% if c.updated_at %}{{ c.updated_at | time }}{% endif %}</td>{% endfor %}</tr>
 {% for r in rows %}
 <tr><th scope="row">{{ r.label }}</th>{% for c in r.cells %}<td lang="{{ c.tag }}" dir="{{ c.dir }}">{{ c.text or "" }}</td>{% endfor %}</tr>
 {% endfor %}
