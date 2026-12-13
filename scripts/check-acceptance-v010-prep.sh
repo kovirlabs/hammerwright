@@ -197,7 +197,7 @@ test_lib engine-core host::
 if [ "$IN_HOST" = 1 ]; then
   elsewhere slice slice "the starvation check needs root"
 elif [ "$(id -u)" -eq 0 ] && [ "${HAMMERWRIGHT_SLICE_HOST:-}" = disposable ]; then
-  cargo build -q -p engine-cli --features app
+  cargo build -q -p engine-cli --features app,fault-injection
   script slice scripts/check-slice.sh
 else
   elsewhere slice slice "the starvation check needs root on a throwaway machine (HAMMERWRIGHT_SLICE_HOST=disposable)"

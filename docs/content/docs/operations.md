@@ -194,3 +194,6 @@ sites' filesystem, or watch it yourself.
 lets one site take every CPU, all the memory its ceiling allows, all the tasks
 and the whole disk. The other site must answer every request (p95 within
 500 ms, none over 5 s), its engine must not be killed or restarted, and the control room must still write its state.
+The control-room capsule runs as its shipped unit (`hammerwright-control-room`,
+in `system.slice`, outside the sites' slice) and must answer within the same
+bounds, without a restart or a memory kill.

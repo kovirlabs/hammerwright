@@ -426,7 +426,10 @@ process environment or database. The `engine control` commands answer
 Every site unit (the engine, migrations, the wake timer's service and a
 site's own PostgreSQL) runs in `hammerwright-sites.slice`. The slice has hard
 limits: all sites together get this machine minus a reserve, so the OS, SSH
-and the control room keep working when every site is at its limit. Install it
+and the control room keep working when every site is at its limit. The
+control room's capsule (`hammerwright-control-room.service`) is one of those:
+it runs in `system.slice`, inside the reserve, with a memory floor and the
+kernel never picking it for an out-of-memory kill. Install the slice
 once per host:
 
 ```sh
