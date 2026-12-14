@@ -266,6 +266,12 @@ one run by `scripts/check-acceptance-v010-prep.sh` (host job
   `hammerwright_site_at`; `hammerwright_site` now imports it with the
   environment's values, and its Caddy configuration is unchanged.
 
+### Fixed
+- Admin times (updated, created, last used, jobs) now show in the admin's
+  chosen language and time zone, with the zone named, instead of being
+  rewritten in the browser's language; a new `time` template filter writes
+  them. Currency symbols for KES, TZS, UGX and BDT.
+
 ### Security
 - The memory a social card takes is bounded by the card's size: a title of
   stacked combining marks no longer makes the drawing area grow with it.

@@ -74,7 +74,7 @@
 {% for c in r.cols %}
 <td data-label="{{ c.label }}">{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
 {% endfor %}
-<td data-label="{{ t('admin-updated') }}"><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
+<td data-label="{{ t('admin-updated') }}">{{ r.updated_at | time }}</td>
 <td data-label="{{ t('admin-version') }}">{{ r.version }}</td>
 <td data-label="{{ t('admin-on-the-site') }}">{% if r.url %}<a href="{{ r.url }}">{{ r.url }}</a>{% else %}<small>{{ t("admin-not-published") }}</small>{% endif %}</td>
 </tr>

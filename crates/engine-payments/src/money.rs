@@ -12,7 +12,16 @@ const EXPONENT_0: &[&str] = &[
 const EXPONENT_3: &[&str] = &["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
 
 /// Symbols printed before the amount; other currencies print their code.
-const SYMBOLS: &[(&str, &str)] = &[("GBP", "£"), ("USD", "$"), ("EUR", "€"), ("JPY", "¥")];
+const SYMBOLS: &[(&str, &str)] = &[
+    ("GBP", "£"),
+    ("USD", "$"),
+    ("EUR", "€"),
+    ("JPY", "¥"),
+    ("KES", "Ksh"),
+    ("TZS", "TSh"),
+    ("UGX", "USh"),
+    ("BDT", "৳"),
+];
 
 /// Whether `code` looks like an ISO 4217 code (three capital letters).
 pub fn valid_currency(code: &str) -> bool {
@@ -81,6 +90,10 @@ mod tests {
         assert_eq!(exponent("JPY"), 0);
         assert_eq!(exponent("KRW"), 0);
         assert_eq!(exponent("KWD"), 3);
+        assert_eq!(exponent("KES"), 2);
+        assert_eq!(exponent("TZS"), 2);
+        assert_eq!(exponent("UGX"), 0);
+        assert_eq!(exponent("BDT"), 2);
     }
 
     #[test]
@@ -94,6 +107,10 @@ mod tests {
         assert_eq!(format(1234, "KWD"), "KWD 1.234");
         assert_eq!(format(1234, "CHF"), "CHF 12.34");
         assert_eq!(format(-250, "EUR"), "-€2.50");
+        assert_eq!(format(123_450, "KES"), "Ksh1,234.50");
+        assert_eq!(format(123_450, "TZS"), "TSh1,234.50");
+        assert_eq!(format(15_000, "UGX"), "USh15,000");
+        assert_eq!(format(123_450, "BDT"), "৳1,234.50");
         assert_eq!(format(i64::MIN, "USD"), "-$92,233,720,368,547,758.08");
     }
 

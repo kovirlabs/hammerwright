@@ -11,7 +11,7 @@
 {% for p in posts %}
 <tr>
 <th scope="row"><a href="/admin/forms/{{ p.form }}/submissions/{{ p.id }}/">{{ p.form }} #{{ p.id }}</a></th>
-<td><time datetime="{{ p.at }}">{{ p.at | date }}</time>{% if p.user %} ({{ t("admin-moderation-account") }} {{ p.user }}){% endif %}</td>
+<td>{{ p.at | time }}{% if p.user %} ({{ t("admin-moderation-account") }} {{ p.user }}){% endif %}</td>
 <td>{{ p.preview }}</td>
 <td>
 <form method="post" action="/admin/moderation/posts/{{ p.id }}/">
@@ -35,7 +35,7 @@
 {% for f in files %}
 <tr>
 <th scope="row">{{ f.original or f.name }} <small>(#{{ f.id }}, {{ f.bytes }} bytes)</small></th>
-<td><time datetime="{{ f.at }}">{{ f.at | date }}</time></td>
+<td>{{ f.at | time }}</td>
 <td>{{ t(f.reason) }}{% if f.note %} <small>{{ f.note }}</small>{% endif %}</td>
 <td>
 <form method="post" action="/admin/moderation/files/{{ f.id }}/release/">

@@ -88,7 +88,7 @@ data-m-failed="{{ t("admin-upload-failed") }}"></div>
 <th scope="row"><a href="/admin/media/{{ m.id }}/">{{ m.name }}</a> <small>#{{ m.id }}</small></th>
 <td data-label="{{ t('admin-description') }}">{{ m.alt or "—" }}</td>
 <td data-label="{{ t('admin-size') }}">{% if m.width %}{{ m.width }}×{{ m.height }}, {% endif %}{{ m.kb }} KB</td>
-<td data-label="{{ t('admin-uploaded-2') }}"><time datetime="{{ m.created_at }}">{{ m.created_at }}</time></td>
+<td data-label="{{ t('admin-uploaded-2') }}">{{ m.created_at | time }}</td>
 </tr>
 {% else %}
 <tr><td colspan="5">{{ t("admin-no-files-yet") }}</td></tr>

@@ -90,7 +90,7 @@
 <a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">{{ t("admin-history") }}</a>{% if nav.audit %} · <a href="/admin/audit/?object_type={{ ty.name }}&amp;object_id={{ item.id }}">{{ t("admin-audit-log") }}</a>{% endif %}
 {% if can_delete %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">{{ t("admin-delete") }}</a>{% endif %}
 {% if nav.users and nav.roles %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/permissions/">{{ t("admin-who-may-work-on-it") }}</a>{% endif %}
-· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} <time datetime="{{ item.updated_at }}">{{ item.updated_at | date }}</time></small>
+· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} {{ item.updated_at | time }}</small>
 </p>
 {% endif %}
 {% if translations %}
@@ -119,7 +119,7 @@
 <section aria-labelledby="workflow-heading">
 <h2 id="workflow-heading">{{ t("admin-review") }}</h2>
 {% if workflow.state == "review" %}
-<p><strong>{{ t("admin-waiting-for-review") }}</strong>{% if workflow.by %}{{ t("admin-sent-by-who", who=workflow.by) }}{% endif %} <time datetime="{{ workflow.at }}">{{ workflow.at | date }}</time>.</p>
+<p><strong>{{ t("admin-waiting-for-review") }}</strong>{% if workflow.by %}{{ t("admin-sent-by-who", who=workflow.by) }}{% endif %} {{ workflow.at | time }}.</p>
 {% if workflow.note %}<blockquote><p>{{ workflow.note }}</p></blockquote>{% endif %}
 {% elif workflow.state == "published" %}
 <p>{{ t("admin-published") }}</p>
@@ -154,7 +154,7 @@
 <details>
 <summary>{{ t("admin-review-history") }}</summary>
 <ul>
-{% for h in workflow.history %}<li><time datetime="{{ h.at }}">{{ h.at | date }}</time>: {{ h.action }} by {{ h.by or "someone" }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
+{% for h in workflow.history %}<li>{{ h.at | time }}: {{ h.action }} by {{ h.by or "someone" }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
 {% endfor %}
 </ul>
 </details>
@@ -164,7 +164,7 @@
 {% if conflict %}
 <section role="alert" aria-labelledby="conflict-heading">
 <h2 id="conflict-heading">{{ t("admin-your-changes-were-not-saved") }}</h2>
-<p>{{ t("admin-conflict", who=conflict.by or t("admin-someone"), type=ty.label | lower) }}{% if conflict.at %} (<time datetime="{{ conflict.at }}">{{ conflict.at | date }}</time>){% endif %} {{ t("admin-conflict-versions", expected=conflict.expected, current=conflict.current) }}</p>
+<p>{{ t("admin-conflict", who=conflict.by or t("admin-someone"), type=ty.label | lower) }}{% if conflict.at %} ({{ conflict.at | time }}){% endif %} {{ t("admin-conflict-versions", expected=conflict.expected, current=conflict.current) }}</p>
 {% if conflict.rows %}
 <table tabindex="0">
 <caption>{{ t("admin-fields-where-your-version-and-the") }}</caption>
