@@ -52,6 +52,32 @@ without it `start()` returns `None` and the test is skipped. Each
 and its own copy of the site folder (built at start, into the copy's
 output folder), so tests run in parallel.
 
+### Sharing a database server
+
+Several test runs may use one PostgreSQL server at once (two checkouts,
+or a build machine running jobs side by side):
+
+- Every database and role a test makes is named
+  `wrought_test_<pid>_…` after the test process, so runs never pick the
+  same name. The first test of each test binary drops the leftovers of
+  test processes that are no longer running (a crashed or killed run),
+  and leaves those of a run that is still going. Runs sharing a server
+  should run on one host, so that the process ids mean the same thing.
+- `ENGINE_TEST_DB_CONCURRENCY` caps the test databases one test binary
+  has at a time (default 6). Each costs about 11 connections at most
+  (the test's pools and an `engine` process it starts), so a run needs
+  about 70; give the server `max_connections` of about 70 per run that
+  may overlap, plus room for anything else on it, or lower the cap.
+  This repository's test server (`deploy/compose.postgres.yml`) has 300.
+- Turn durability off on a test-only server (`fsync`, `full_page_writes`
+  and `synchronous_commit` off; `scripts/test-postgres.sh` does). Each
+  test drops its database at the end, and PostgreSQL writes a checkpoint
+  for every dropped database; on a busy disk, runs sharing the server
+  otherwise wait on each other's checkpoints until connections time out.
+- Tests that need a fixed port (a redirect URI registered at a sign-in
+  provider) claim it with a lock file in the temporary folder, so two
+  runs never start servers on the same one.
+
 ## The client
 
 `app.client()` is a browser with its own cookie jar:

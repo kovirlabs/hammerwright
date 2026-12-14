@@ -603,11 +603,15 @@ pub fn ephemeral_ports() -> std::ops::RangeInclusive<u16> {
     lo..=hi
 }
 
-/// The first of `candidates` that is free now, for a test that needs a
-/// port known in advance (a redirect URI registered at a provider). Guard:
+/// The first of `candidates` that is free now and not claimed by another
+/// test process on this host, for a test that needs a port known in
+/// advance (a redirect URI registered at a provider). The claim is a lock
+/// on `<temp>/hammerwright-test-port-<port>.lock`, held until the returned
+/// [`FixedPort`] is dropped (or the process ends): two test runs at once
+/// would otherwise both see a port free and then both bind it. Guard:
 /// every candidate must be outside the ephemeral range, where any outgoing
 /// connection could hold it at the moment the server binds.
-pub fn fixed_port(candidates: &[u16]) -> u16 {
+pub fn fixed_port(candidates: &[u16]) -> FixedPort {
     let eph = ephemeral_ports();
     for p in candidates {
         assert!(
@@ -617,10 +621,22 @@ pub fn fixed_port(candidates: &[u16]) -> u16 {
             eph.start()
         );
     }
-    *candidates
-        .iter()
-        .find(|p| std::net::TcpListener::bind(("127.0.0.1", **p)).is_ok())
-        .unwrap_or_else(|| panic!("none of the test ports {candidates:?} is free"))
+    for &port in candidates {
+        let path = std::env::temp_dir().join(format!("hammerwright-test-port-{port}.lock"));
+        let Ok(file) = std::fs::File::create(&path) else {
+            continue;
+        };
+        if file.try_lock().is_ok() && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return FixedPort { port, _claim: file };
+        }
+    }
+    panic!("none of the test ports {candidates:?} is free")
+}
+
+/// A port from [`fixed_port`], claimed for this process while it lives.
+pub struct FixedPort {
+    pub port: u16,
+    _claim: std::fs::File,
 }
 
 /// Start `engine serve` for `site` on a free port and wait until it
