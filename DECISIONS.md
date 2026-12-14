@@ -8784,3 +8784,62 @@ poolers"). Code: `engine_db::failover`.
 - **Not done:** replica reads for the JSON API's anonymous GETs and the
   search page; read-your-writes across requests (a cookie with the last
   write's LSN); doctor asking PgBouncer's admin console for its mode.
+
+
+### Backups: pg_basebackup and WAL archiving, driven by engine (v0.1.1, 2026-12-14)
+Spec v1.1, "Backup and restore". Guide: `docs/content/docs/backups.md`.
+Code: `crates/engine-cli/src/backup.rs`.
+- **PostgreSQL's own tools, no third-party backup tool.** pgBackRest and
+  WAL-G do more (parallel, delta, encryption) but are another program to
+  install, configure and keep the same version on every host, with their
+  own repository format. `pg_basebackup` ships with every server, and
+  `archive_command`/`restore_command` are the documented hooks. The engine
+  drives them: `engine backup run`, `wal-push` (archive), `wal-fetch`
+  (restore), `prune`, `restore`. Reversible: the target layout is plain
+  files and a JSON manifest, so another tool can take over.
+- **Plain format, files stored by SHA-256.** `pg_basebackup -Fp -X
+  stream` (not tar): each data file, media file and published file goes to
+  `objects/aa/<sha256>` once, so an unchanged table segment, photo or page
+  costs nothing in the next backup, and a folder target takes the base
+  backup's files by rename. The manifest (`backups/<id>.json`, size and
+  SHA-256 of every file, the start WAL segment, the time the backup became
+  consistent) is written last as the commit point; a restore checks every
+  file against it. A bucket upload above 32 MiB is a multipart upload,
+  one part in memory at a time (`Bucket::put_file`); downloads stream.
+- **Media and published output are as of the base backup**, not
+  point-in-time: they are files, not WAL. The output can be rebuilt from
+  the restored database; a media file uploaded after the base backup is in
+  the next one. Restoring them continuously would need a change log of the
+  media folder: not now.
+- **The scheduled backup is a leader kind** (`maintenance.backup`, with
+  the Site maintenance kinds of D039 in `WorkerOptions::leader_kinds`), so
+  one node of several runs it; it is refused, logged and not retried, past
+  the disk watermark of the output, the staging folder or a folder target.
+  `pg_basebackup` runs under `nice -n 10`; `max_rate` limits its reads.
+  A folder target takes a lock file so a backup and a prune never overlap;
+  on a bucket the leader lock does.
+- **Retention:** the newest backup, the newest of each of the last
+  `keep_daily` days and `keep_weekly` ISO weeks; then objects no kept
+  manifest lists and WAL older than the oldest kept start segment.
+  Timeline history files stay.
+- **Restore:** `recovery.signal`, `restore_command` running `engine backup
+  wal-fetch`, `recovery_target_time`, `recovery_target_timeline =
+  'latest'`, `recovery_target_action = 'promote'` and `archive_mode =
+  'off'` (a restored copy must not archive into the original's WAL until
+  the operator says so). The password of the database URL goes to
+  `pg_basebackup` in `PGPASSWORD`, never on its command line.
+- **No signing key in a backup:** only the data folder, the media folder
+  and the current output generation are read; the cell's key is in the
+  capsule store (D017) and the site key in the environment or its key
+  file. `scripts/check-restore.sh` asserts neither appears in any backup
+  file.
+- **The check** runs a PostgreSQL of its own from the host's server
+  binaries (archive_command must run the engine binary, which a
+  `postgres` image's older C library can't), and recovers the restored
+  folder in a fresh container with no network and only `/usr` (read-only)
+  and the work folder from the host.
+- **Not done:** control-room levers for backups, restoring into the cloud
+  (beyond the stop line, D007), copies in other regions, encryption of
+  backups at rest (spec v1.1 "Data protection"), media between base
+  backups, a cache of file hashes (each backup reads the media and output
+  once to hash them).

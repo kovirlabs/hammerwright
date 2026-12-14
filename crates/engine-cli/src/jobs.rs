@@ -41,6 +41,9 @@ pub enum JobsCmd {
 pub struct Parts {
     pub handlers: Handlers,
     pub config: JobsConfig,
+    /// The engine's recurring jobs ([`engine_schedules`]) and the site's
+    /// scheduled backup (`[backup] every`).
+    pub schedules: Vec<Schedule>,
     /// The site's CDN purger (`[cache.cdn] purge`), if it has one, for
     /// the Site maintenance page's purge by tag (a server with `admin` and
     /// `publish`, D039).
@@ -161,9 +164,13 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         #[cfg(feature = "mail")]
         Some(&mailer),
     );
+    crate::backup::register(&mut handlers, site, cfg)?;
+    let mut schedules = engine_schedules();
+    schedules.extend(crate::backup::schedules(site, cfg)?);
     Ok(Parts {
         handlers,
         config,
+        schedules,
         #[cfg(all(feature = "admin", feature = "publish"))]
         cdn,
         #[cfg(feature = "mail")]
@@ -282,7 +289,7 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
                 crate::mail::set_signing(&p.mailer, &all);
             }
             let mut wo = engine_jobs::WorkerOptions::from_config(&p.config)?;
-            wo.schedules.extend(engine_schedules());
+            wo.schedules.extend(p.schedules.clone());
             // Each kind's compartment: its share of these workers and of
             // the pool, its breaker (DECISIONS.md, "Compartments: the core").
             let reg = crate::compartments::registry(&c.db, &site.site, c.rt.handle(), true);

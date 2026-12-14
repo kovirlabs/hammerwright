@@ -41,6 +41,8 @@ pub use {anyhow, axum, clap, engine_core, minijinja, serde_json, tokio};
 
 #[cfg(feature = "api")]
 mod api;
+#[cfg(feature = "db-postgres")]
+mod backup;
 mod check;
 #[cfg(feature = "content")]
 mod cms;
@@ -621,6 +623,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: mail::MailCmd,
     },
+    /// Backups with point-in-time recovery: run, prune, restore, and
+    /// PostgreSQL's WAL archive commands.
+    #[cfg(feature = "db-postgres")]
+    Backup {
+        #[command(subcommand)]
+        cmd: backup::BackupCmd,
+    },
     /// The media library: add files, list them.
     #[cfg(feature = "media")]
     Media {
@@ -1010,6 +1019,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Jobs { cmd } => jobs::jobs_cmd(cmd)?,
         #[cfg(feature = "mail")]
         Cmd::Mail { cmd } => mail::mail_cmd(cmd)?,
+        #[cfg(feature = "db-postgres")]
+        Cmd::Backup { cmd } => backup::cmd(cmd)?,
         #[cfg(feature = "media")]
         Cmd::Media { cmd } => media::media_cmd(cmd)?,
         #[cfg(feature = "search")]

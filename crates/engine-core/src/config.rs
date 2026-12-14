@@ -160,6 +160,10 @@ pub struct SiteConfig {
     /// `[[webhooks]]`: outbound webhooks, parsed by engine-webhooks (`jobs`).
     #[serde(default, skip_serializing)]
     pub webhooks: Vec<toml::Table>,
+    /// `[backup]`: scheduled backups with point-in-time recovery, parsed
+    /// by engine-cli (`db-postgres`).
+    #[serde(default, skip_serializing)]
+    pub backup: Option<toml::Table>,
     /// `[control]`: the site's half of the control room (two-person rule,
     /// trusted proxies, reserved connections), parsed by engine-cli
     /// (`admin`). The in-site door's keys are retired ([`control_retired`]).

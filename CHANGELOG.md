@@ -12,6 +12,18 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **Backups with point-in-time restore** (spec v1.1 "Backup and restore";
+  docs: "Backups and point-in-time restore"). `engine backup run` takes a
+  `pg_basebackup` base backup, the media and the published output into a
+  folder or an S3 bucket, each file stored once by its SHA-256 under a
+  manifest of checksums; `[backup] every` schedules it as a leader-only
+  job refused past the disk watermark. `engine backup wal-push` and
+  `wal-fetch` are PostgreSQL's archive and restore commands; `prune`
+  keeps `keep_daily` and `keep_weekly`; `restore --to <time|latest>`
+  rebuilds a data folder for point-in-time recovery, the media and the
+  output, checked file by file. `scripts/check-restore.sh` (host job
+  `restore`) restores to a noted time in a fresh container and checks
+  the rows, files and that no signing key is in the backup.
 - **Database failover, read replicas and PgBouncer** (spec v1.1 "Database
   resilience"; docs: "Several engine nodes"). `[database] url` may list
   several hosts with `target_session_attrs=read-write`: the engine finds

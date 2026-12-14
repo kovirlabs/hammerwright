@@ -26,7 +26,7 @@ path = "src/main.rs"
 # it on themselves, and the default (static) build has none of it.
 default = ["static"]
 static = ["engine-core/static"]
-db-postgres = ["dep:engine-db", "dep:engine-lifecycle", "engine-core/db-postgres"]
+db-postgres = ["dep:chrono", "dep:engine-db", "dep:engine-lifecycle", "engine-core/db-postgres"]
 content = ["db-postgres", "dep:engine-content", "engine-core/content"]
 publish = ["content", "dep:engine-publish", "engine-core/publish"]
 # The `request` render mode: per-request pages with the fragment cache.
@@ -118,6 +118,7 @@ engine-s3 = { workspace = true, optional = true }
 engine-payments = { workspace = true, optional = true }
 engine-realtime = { workspace = true, optional = true }
 anyhow.workspace = true
+chrono = { workspace = true, optional = true }
 axum.workspace = true
 clap.workspace = true
 # `engine dev`'s per-run token for its tools when it listens beyond

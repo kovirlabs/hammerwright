@@ -293,6 +293,10 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |
+| `engine backup run [--no-prune]` | back up the database (base backup), media and published output to `[backup] target`, then prune ([backups](/docs/backups/)) |
+| `engine backup wal-push <path>` / `wal-fetch <name> <dest>` | PostgreSQL's `archive_command` / `restore_command` |
+| `engine backup list` / `prune [--dry-run]` | the backups kept / remove those past `keep_daily` and `keep_weekly` |
+| `engine backup restore --to <time\|latest> --into <dir> [--engine path]` | a data folder set for point-in-time recovery, the media and the published output, checked against the manifest |
 | `engine media add <file> [--alt text]` | add a file to the media library (checked and cleaned like an upload); prints its number |
 | `engine media list [--limit n]` | list the media library |
 | `engine search reindex` | rebuild the full-text index from the published content |

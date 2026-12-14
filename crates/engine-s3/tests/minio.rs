@@ -349,3 +349,49 @@ async fn wrong_key_is_refused_without_leaking_it() {
     assert!(err.contains("403"), "{err}");
     assert!(!err.contains("not-the-secret"), "{err}");
 }
+
+/// Backups' uploads (`engine backup`): a file above the part size goes up
+/// in parts and comes back byte for byte, streamed, with its SHA-256.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_files_go_up_in_parts_and_stream_back() {
+    use sha2::Digest;
+    let Some((s3, _)) = bucket("bk").await else {
+        eprintln!("skipped: ENGINE_TEST_S3_ENDPOINT not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("big");
+    // Two full parts and a short one, each part different.
+    let mut body = Vec::with_capacity(engine_s3::client::PART_SIZE * 2 + 1000);
+    for i in 0..(engine_s3::client::PART_SIZE * 2 + 1000) {
+        body.push((i / 4096 % 251) as u8);
+    }
+    std::fs::write(&src, &body).unwrap();
+    let sha: String = sha2::Sha256::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    s3.bucket
+        .put_file("bk/objects/big", &src, &sha)
+        .await
+        .unwrap();
+    let head = s3.bucket.head("bk/objects/big").await.unwrap().unwrap();
+    assert_eq!(head[engine_s3::client::META_SHA256], sha.as_str());
+    let out = dir.path().join("back");
+    let (n, got) = s3
+        .bucket
+        .get_file("bk/objects/big", &out)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n, got), (body.len() as u64, sha.clone()));
+    assert_eq!(std::fs::read(&out).unwrap(), body);
+    // A small one is a single PUT; a missing one is `None`.
+    std::fs::write(&src, b"small").unwrap();
+    s3.bucket
+        .put_file("bk/objects/small", &src, "x")
+        .await
+        .unwrap();
+    assert!(s3.bucket.get_file("bk/none", &out).await.unwrap().is_none());
+    s3.bucket.destroy().await.unwrap();
+}

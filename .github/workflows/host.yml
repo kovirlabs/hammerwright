@@ -266,6 +266,30 @@ jobs:
       - run: git fetch -q --no-tags origin main:refs/remotes/origin/main || true
       - run: scripts/check-rolling.sh
 
+  # Backup and point-in-time restore (spec v1.1, "Backup and restore"):
+  # rows, media and published files; `engine backup run`; more rows; a time
+  # noted; more rows; `engine backup restore --to` that time, recovered in a
+  # fresh container through `engine backup wal-fetch`; exactly the expected
+  # rows, media and published files, and no signing key in the backup
+  # (scripts/check-restore.sh; DECISIONS.md, "Backups: pg_basebackup and
+  # WAL archiving, driven by engine"). Uses the runner's PostgreSQL server
+  # binaries (/usr/lib/postgresql/*/bin).
+  restore:
+    name: backup and point-in-time restore
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: |
+          if ! ls -d /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1; then
+            sudo apt-get install -y -q postgresql >/dev/null
+          fi
+      - run: scripts/check-restore.sh
+
   # A sleeping PostgreSQL: put to sleep when unused, woken on demand through
   # the shipped hook, no wake while idle, a failed wake handled; the wake
   # (asleep to the first page rendered per request) within budget

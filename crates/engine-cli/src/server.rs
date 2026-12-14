@@ -589,12 +589,13 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             let crate::jobs::Parts {
                 handlers,
                 config: jobs_cfg,
+                schedules,
                 ..
             } = parts;
             let mut stop = stop_tx.subscribe();
             let wo = engine_jobs::WorkerOptions::from_config(&jobs_cfg)?;
             let mut wo = wo;
-            wo.schedules.extend(crate::jobs::engine_schedules());
+            wo.schedules.extend(schedules);
             wo.compartments = Some(reg.clone());
             #[cfg(all(feature = "admin", feature = "publish"))]
             {
@@ -602,6 +603,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 wo.leader_kinds = engine_admin::maintenance::ACTIONS
                     .iter()
                     .map(|a| a.kind.to_string())
+                    .chain([crate::backup::KIND.to_string()])
                     .collect();
             }
             println!(

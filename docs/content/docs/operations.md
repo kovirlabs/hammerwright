@@ -207,3 +207,9 @@ and the whole disk. The other site must answer every request (p95 within
 The control-room capsule runs as its shipped unit (`hammerwright-control-room`,
 in `system.slice`, outside the sites' slice) and must answer within the same
 bounds, without a restart or a memory kill.
+
+## Backups
+
+Scheduled backups of the database (with point-in-time recovery), the
+media and the published output, their retention and the restore are in
+[Backups and point-in-time restore](/docs/backups/).
