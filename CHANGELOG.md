@@ -86,6 +86,26 @@ only over WireGuard; each site keeps a read-only readings page (D032).
   break-glass` is retired in favour of `engine control-room break-glass`;
   `engine control` keeps working from a host shell with no database.
 
+## [Unreleased] - v0.1.1 site maintenance (roadmap item 14)
+
+### Added
+- **Site maintenance page** (`/admin/maintenance/`, D039), for a site's
+  administrators and super-admins: re-render all pages or those of some
+  cache tags; check every published file against the hashes recorded when
+  it was published and write missing or damaged ones again (on disk and,
+  now, in an S3 bucket); rebuild the search and tag indexes; clear the
+  render caches; retry every dead background job of one kind, webhook
+  deliveries included, after a confirmation page that shows how many; and
+  purge the CDN by cache tag (where `[cache.cdn] purge` is set; never the
+  whole site). Each action is a low-priority background job, audited,
+  refused while the server sheds load or is short of storage, one at a time
+  with a cooldown, and the heavy ones ask for a fresh passkey check. Each
+  action's card shows the counts of its last successful run. Phone first:
+  cards and text-labelled buttons.
+- An S3 publish target answers the manifest check with one HEAD request per
+  object: pages and their compressed copies now carry their SHA-256 as
+  `x-amz-meta-sha256`; objects uploaded before are compared by ETag.
+
 ## [Unreleased] - v0.1.0 prep (roadmap item 13)
 
 The work that prepares the v0.1.0 proving ground. All of it is checked in

@@ -29,6 +29,8 @@ pub mod forms;
 mod formsadmin;
 #[cfg(feature = "jobs")]
 pub mod jobs;
+#[cfg(feature = "jobs")]
+pub mod maintenance;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "forms")]
@@ -169,6 +171,10 @@ struct Inner {
     output: Option<std::path::PathBuf>,
     /// The site's own readings, in process (`/admin/readings/`, D032).
     readings: Option<Arc<dyn engine_core::readings::Source>>,
+    /// The site purges its CDN by tag (`[cache.cdn] purge`): the Site
+    /// maintenance page offers it.
+    #[cfg(feature = "jobs")]
+    cdn_purge: bool,
 }
 
 /// The `workflow` feature's schema.
@@ -209,6 +215,8 @@ impl Admin {
                 design: None,
                 output: None,
                 readings: None,
+                #[cfg(feature = "jobs")]
+                cdn_purge: false,
             }),
         }
     }
@@ -233,6 +241,19 @@ impl Admin {
 
     pub(crate) fn output(&self) -> Option<&std::path::Path> {
         self.inner.output.as_deref()
+    }
+
+    /// The server runs the Site maintenance page's purge by tag (it has the
+    /// site's CDN purger, D039).
+    #[cfg(feature = "jobs")]
+    pub fn with_cdn_purge(mut self) -> Self {
+        self.inner_mut().cdn_purge = true;
+        self
+    }
+
+    #[cfg(feature = "jobs")]
+    pub(crate) fn cdn_purge(&self) -> bool {
+        self.inner.cdn_purge
     }
 
     fn inner_mut(&mut self) -> &mut Inner {
@@ -478,6 +499,7 @@ impl Admin {
                 webhooks => self.has_jobs() && a.can_operate(),
                 audit => a.is_admin(),
                 readings => self.readings().is_some() && readings::may_see(a),
+                maintenance => self.has_jobs() && a.is_admin(),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
@@ -823,7 +845,7 @@ pub fn router(admin: Admin) -> Router {
         .route("/admin/readings/", get(readings::page));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
-        jobs::routes(r).route("/admin/webhooks/", get(webhooks::list))
+        maintenance::routes(jobs::routes(r)).route("/admin/webhooks/", get(webhooks::list))
     } else {
         r
     };

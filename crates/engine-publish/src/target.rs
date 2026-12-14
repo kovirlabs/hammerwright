@@ -2,4 +2,4 @@
 //! the bucket target of the `s3` feature can reach them without the
 //! database crates.
 
-pub use engine_core::target::{DiskTarget, PublishTarget, check_rel};
+pub use engine_core::target::{DiskTarget, FileCheck, PublishTarget, check_rel};

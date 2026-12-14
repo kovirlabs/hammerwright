@@ -15,9 +15,11 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use engine_core::precompress;
-use engine_core::target::{DiskTarget, PublishTarget, check_rel};
+use engine_core::target::{DiskTarget, FileCheck, PublishTarget, check_rel};
+use reqwest::header::HeaderMap;
 
 use crate::S3;
+use crate::client::{META_SHA256, md5_hex};
 use crate::paths::MEDIA_PREFIX;
 use crate::sync::put_options;
 
@@ -56,6 +58,7 @@ impl PublishTarget for S3Target {
     /// then the page, then the local mirror with the same copies.
     fn put(&self, rel: &Path, body: &[u8]) -> Result<()> {
         let (key, short) = self.key(rel)?;
+        let sha = engine_core::builder::sha256_hex(body);
         let copies = precompress::encode_all(rel, body);
         if precompress::compressible(rel) {
             // Both copies always exist in the bucket (see `sync`): made
@@ -70,11 +73,13 @@ impl PublishTarget for S3Target {
                         &made
                     }
                 };
-                let opts = put_options(&self.s3, &format!("{short}{}", e.suffix()));
+                let mut opts = put_options(&self.s3, &format!("{short}{}", e.suffix()));
+                opts.sha256 = Some(sha.clone());
                 self.rt.block_on(self.s3.bucket.put(&ckey, c, &opts))?;
             }
         }
-        let opts = put_options(&self.s3, &short);
+        let mut opts = put_options(&self.s3, &short);
+        opts.sha256 = Some(sha);
         self.rt.block_on(self.s3.bucket.put(&key, body, &opts))?;
         self.mirror.put_with(rel, body, &copies)
     }
@@ -117,6 +122,54 @@ impl PublishTarget for S3Target {
         Some(buf)
     }
 
+    /// One HEAD per object (the page and its compressed copies) and the
+    /// local mirror's check, never a download. The hash is the
+    /// `x-amz-meta-sha256` this target writes; an object uploaded without
+    /// it (by `engine build --sync`) is compared by its ETag, the MD5 of
+    /// its bytes, with the mirror's bytes once those match `sha256`. An
+    /// ETag that is no MD5 (a multipart or encrypted upload) can't tell.
+    fn check(&self, rel: &Path, sha256: &str) -> FileCheck {
+        let Ok((key, _)) = self.key(rel) else {
+            return FileCheck::Unknown;
+        };
+        let head = |k: &str| self.rt.block_on(self.s3.bucket.head(k));
+        let page = match head(&key) {
+            Ok(Some(h)) => h,
+            Ok(None) => return FileCheck::Missing,
+            Err(_) => return FileCheck::Unknown,
+        };
+        let mirror = self.mirror.check(rel, sha256);
+        let page_ok = match meta_sha(&page) {
+            Some(h) => h == sha256,
+            None => match etag_md5(&page) {
+                // The mirror holds the recorded bytes: their MD5 is the
+                // ETag the bucket's copy must have.
+                Some(etag) if mirror == FileCheck::Intact => {
+                    std::fs::read(self.mirror.root().join(rel)).is_ok_and(|b| md5_hex(&b) == etag)
+                }
+                Some(_) => return FileCheck::Damaged,
+                None => return FileCheck::Unknown,
+            },
+        };
+        if !page_ok {
+            return FileCheck::Damaged;
+        }
+        if precompress::compressible(rel) {
+            for e in precompress::Encoding::ALL {
+                match head(&format!("{key}{}", e.suffix())) {
+                    Ok(Some(h)) if meta_sha(&h).is_none_or(|x| x == sha256) => {}
+                    Ok(_) => return FileCheck::Damaged,
+                    Err(_) => return FileCheck::Unknown,
+                }
+            }
+        }
+        match mirror {
+            FileCheck::Intact => FileCheck::Intact,
+            // The bucket is right; the mirror is rewritten with it.
+            _ => FileCheck::Damaged,
+        }
+    }
+
     fn render_on_miss(&self) -> bool {
         false
     }
@@ -132,4 +185,14 @@ impl PublishTarget for S3Target {
         }
         Ok(())
     }
+}
+
+fn meta_sha(h: &HeaderMap) -> Option<&str> {
+    h.get(META_SHA256).and_then(|v| v.to_str().ok())
+}
+
+/// The ETag when it is a plain MD5 (a single-part, unencrypted upload).
+fn etag_md5(h: &HeaderMap) -> Option<String> {
+    let e = h.get("etag")?.to_str().ok()?.trim_matches('"');
+    (e.len() == 32 && e.bytes().all(|b| b.is_ascii_hexdigit())).then(|| e.to_ascii_lowercase())
 }

@@ -41,6 +41,11 @@ pub enum JobsCmd {
 pub struct Parts {
     pub handlers: Handlers,
     pub config: JobsConfig,
+    /// The site's CDN purger (`[cache.cdn] purge`), if it has one, for
+    /// the Site maintenance page's purge by tag (a server with `admin` and
+    /// `publish`, D039).
+    #[cfg(all(feature = "admin", feature = "publish"))]
+    pub cdn: Option<engine_cdn::Purge>,
     #[cfg(feature = "mail")]
     pub mailer: engine_mail::Mailer,
 }
@@ -104,9 +109,11 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     if let Some(w) = engine_webhooks::Webhooks::from_config(&cfg.webhooks)? {
         engine_webhooks::register(&mut handlers, w, db.clone());
     }
-    // Purges by tag at the CDN after publishing (`[cache.cdn] purge`).
-    if let Some(purger) = engine_cdn::from_config(&cfg.cache.cdn)? {
-        engine_cdn::register(&mut handlers, purger);
+    // Purges by tag at the CDN after publishing (`[cache.cdn] purge`);
+    // the Site maintenance page's purge by tag shares it (D039).
+    let cdn = engine_cdn::from_config(&cfg.cache.cdn)?.map(engine_cdn::Purge::new);
+    if let Some(p) = &cdn {
+        engine_cdn::register(&mut handlers, p.clone());
     }
     // Applies payment provider events to orders (`payments` feature).
     #[cfg(feature = "payments")]
@@ -157,6 +164,8 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     Ok(Parts {
         handlers,
         config,
+        #[cfg(all(feature = "admin", feature = "publish"))]
+        cdn,
         #[cfg(feature = "mail")]
         mailer,
     })

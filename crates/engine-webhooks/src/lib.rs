@@ -474,6 +474,13 @@ pub async fn deliveries(
     ))
 }
 
+/// Open the failed deliveries of the dead delivery jobs `job_ids` again,
+/// before those jobs are retried (`Jobs::retry_many`): a delivery that
+/// gave up is otherwise skipped by its job. Returns how many.
+pub async fn reopen(db: &Db, job_ids: &[i64]) -> Result<u64> {
+    Ok(sql::REOPEN.bind(job_ids).execute(db).await?)
+}
+
 /// Remove deliveries older than `days` (the hourly cleanup job: 30).
 pub async fn prune(db: &Db, days: i32) -> Result<u64> {
     Ok(sql::PRUNE.bind(days).execute(db).await?)

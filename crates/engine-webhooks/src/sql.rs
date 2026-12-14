@@ -19,6 +19,11 @@ engine_db::statements! {
         FROM engine_webhook_deliveries
         WHERE ($1::text IS NULL OR endpoint = $1) AND ($2::text IS NULL OR status = $2)
         ORDER BY id DESC LIMIT $3 OFFSET $4";
+    // The deliveries of dead delivery jobs ($1: their ids), open again.
+    REOPEN = "UPDATE engine_webhook_deliveries SET status = 'pending'
+        WHERE status = 'failed' AND id IN (
+            SELECT (payload->>'delivery')::bigint FROM engine_jobs
+            WHERE id = ANY($1) AND kind = 'engine.webhook' AND status = 'dead')";
     PRUNE = "DELETE FROM engine_webhook_deliveries
         WHERE created_at < now() - make_interval(days => $1::int) AND status <> 'pending'";
 }

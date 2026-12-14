@@ -978,7 +978,25 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
 
     // Jobs and mail.
     #[cfg(feature = "jobs")]
-    let jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    #[allow(unused_mut)]
+    let mut jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    // The Site maintenance page's actions (D039): they need this process's
+    // publisher, so only a server with one runs them.
+    #[cfg(all(feature = "jobs", feature = "admin", feature = "publish"))]
+    if let (Some(parts), Some(p)) = (&mut jobs_parts, &publisher) {
+        let cdn = parts
+            .cdn
+            .clone()
+            .map(|purge| (purge, cfg.cache.cdn.clone()));
+        crate::maintenance::register(
+            &mut parts.handlers,
+            engine_jobs::Jobs::new(db.clone()),
+            p.clone(),
+            cdn,
+            #[cfg(feature = "search")]
+            search.clone(),
+        );
+    }
     #[cfg(feature = "jobs")]
     if let Some(p) = &jobs_parts {
         reg.set_workers(p.config.workers);
@@ -1207,6 +1225,12 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             #[cfg(feature = "jobs")]
             if jobs_parts.is_some() {
                 admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
+                // The purge by tag runs where the maintenance jobs do: a
+                // server with a publisher (D039).
+                #[cfg(feature = "publish")]
+                if jobs_parts.as_ref().is_some_and(|p| p.cdn.is_some()) && publisher.is_some() {
+                    admin = admin.with_cdn_purge();
+                }
             }
             #[cfg(feature = "payments")]
             if let Some(shop) = &extras.shop {
@@ -1789,7 +1813,11 @@ pub(crate) fn spawn_reports(
             }
             // The fragment cache (and the ETags of request pages)
             // drops what the change touched.
-            let everything = r.reason == "rebuild" || r.reason == "templates changed";
+            // The Site maintenance page's "clear caches" (D039) drops them
+            // all too, but purges nothing at the CDN.
+            let everything = r.reason == "rebuild"
+                || r.reason == "templates changed"
+                || r.reason == engine_publish::CACHES_CLEARED;
             if let Some(c) = cur().fragments() {
                 if everything {
                     c.clear();
@@ -1816,7 +1844,10 @@ pub(crate) fn spawn_reports(
             {
                 let renderer = cur();
                 let cdn = &renderer.config().cache.cdn;
-                if cdn.enabled && cdn.purge != engine_core::cdn::PurgeKind::None {
+                if cdn.enabled
+                    && cdn.purge != engine_core::cdn::PurgeKind::None
+                    && r.reason != engine_publish::CACHES_CLEARED
+                {
                     let all = r.reason == "templates changed"
                         || (r.reason == "rebuild" && r.tags.is_empty());
                     let (db, cdn, changed) = (purge_db.clone(), cdn.clone(), changed.clone());
