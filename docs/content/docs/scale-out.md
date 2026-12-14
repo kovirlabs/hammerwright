@@ -51,6 +51,59 @@ since whatever was sent meanwhile is lost. This needs the `realtime`
 feature (the `app` preset); a `cms` build without it keeps one node, or
 relies on `[cache] fragment_ttl_seconds`.
 
+## Published output in generations
+
+The output folder (`public/`) is a symbolic link to one **generation**,
+`.public.gen/<n>/` beside it. A build (`engine build`, or a re-render on
+the leader) writes the next generation and then renames a new link over
+`public` in one step, so a reader on any node, or Caddy serving the folder
+directly, sees either the whole old output or the whole new one. The link
+is relative, so nodes that mount a shared folder at different paths agree.
+
+- **Every node serves whatever generation it finds.** It resolves the link
+  at most once a second (a stat), and at once when the leader's `NOTIFY`
+  (on the realtime channel) says the link moved. A node never restarts for
+  a new generation.
+- **Publishes between builds** write each changed page into the current
+  generation, replaced by rename, as on a single node.
+- **Disk:** files a build didn't change are hard links into the previous
+  generation, so a generation costs disk only for what changed.
+- **Old generations** are kept for `ENGINE_KEEP_GENERATIONS` swaps (default
+  3, at least 2: a node a second behind still serves a complete one), then
+  cleared. Past the disk watermark only the previous one is kept.
+- An output folder from before generations becomes the first generation at
+  the next build.
+
+**A bucket** (`[publish] target = "s3"`) holds one copy and is served
+directly by the CDN, so it has no folders to switch: `engine build` uploads
+every new and changed file first, then writes the pointer object
+`.engine-current.json` (the build manifest's SHA-256), and only then
+deletes what the build dropped. A reader that finds generation X in the
+pointer finds every file of X.
+
+## Rolling deploys
+
+Restart one node at a time: with `ENGINE_DRAIN_SECONDS` set, `SIGTERM`
+turns readiness off, gives up the publish lock at once (another node
+publishes while this one drains; a batch already running ends, its writes
+are atomic renders the next leader catches up from), finishes the requests
+in flight and stops. The balancer has moved its traffic by then.
+
+**Migrations follow expand and contract.** While nodes roll, the previous
+release runs against the schema the new release migrated, so a release's
+migrations may only add: new tables, nullable columns or columns with a
+default, indexes, functions. Dropping, renaming or retyping something,
+`SET NOT NULL`, a required column without a default and `TRUNCATE` are
+split in two: the release adds the new shape and writes both; a later
+release, whose predecessor no longer uses the old shape, removes it in a
+migration marked `-- migrate:contract`.
+
+`engine migrate lint <files>` checks migration files against the rule (no
+database needed). `scripts/check-rolling.sh` lints the migrations added
+since the merge-base with `main`, builds that commit's binary, and runs its
+smoke test (pages published and rendered per request, an edit published) against the schema this
+release migrated.
+
 ## Liveness and readiness
 
 | Check | Path | Fails when |
@@ -68,7 +121,8 @@ stops taking connections. Set it above two health-check intervals. Unset,
 a node stops at once, as a single node should.
 
 `deploy/Caddyfile.nodes` balances the nodes on `/_engine/ready` (checked
-every 2 s). `engine doctor` shows how many engine processes are connected
+every 2 s) and serves the shared output folder itself (`NODES_LISTEN`
+sets its address). `engine doctor` shows how many engine processes are connected
 and which one holds the publish lock.
 
 ## What stays per node
@@ -86,3 +140,17 @@ and which one holds the publish lock.
 
 Sessions, jobs, locks, the change log, the publish cursor and the tag
 index are in PostgreSQL, shared by every node.
+
+## The kill-a-node check
+
+`scripts/check-nodes.sh` (the host workflow's `nodes` job) runs two nodes
+of the example CMS site on one database behind `deploy/Caddyfile.nodes`,
+with load from the loadgen container on published pages and on a page
+rendered per request. It kills the leader with `SIGKILL`, publishes an edit
+(the other node takes the lock and publishes it, no manual step), starts
+the node again, switches the output to a new generation under load, then
+drains the other node with `SIGTERM` and publishes again. No published
+page may fail. In the host workflow the nodes run in
+`hammerwright-sites.slice` under a site's memory ceiling, and the check
+fails if the kernel killed anything there. The database's half of the
+acceptance (killing the primary) comes with failover.

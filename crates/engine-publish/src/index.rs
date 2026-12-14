@@ -190,6 +190,15 @@ impl TagIndex {
         Ok(())
     }
 
+    /// Tell every node that the output link moved to a new generation.
+    pub async fn notify_generation(&self) -> Result<()> {
+        sql::NOTIFY_GENERATION
+            .bind(engine_core::generations::NOTIFY_PAYLOAD)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
     /// Id of the newest change-log entry (0 if none).
     pub async fn latest_change(&self) -> Result<i64> {
         Ok(sql::LATEST_CHANGE.q().scalar(&self.db).await?)

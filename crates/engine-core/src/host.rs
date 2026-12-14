@@ -650,8 +650,25 @@ pub fn draining() -> bool {
     DRAINING.load(Ordering::Acquire)
 }
 
+static DRAIN_START: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 pub(crate) fn begin_drain() {
     DRAINING.store(true, Ordering::Release);
+    DRAIN_START.notify_waiters();
+}
+
+/// Resolves when draining begins (at once if it has): what a node gives up
+/// first on SIGTERM, such as the publish leader lock, waits on this.
+pub async fn wait_drain() {
+    loop {
+        let n = DRAIN_START.notified();
+        tokio::pin!(n);
+        n.as_mut().enable();
+        if draining() {
+            return;
+        }
+        n.await;
+    }
 }
 
 /// The drain period from [`DRAIN_ENV`].

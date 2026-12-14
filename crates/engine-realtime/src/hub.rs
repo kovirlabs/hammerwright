@@ -447,6 +447,11 @@ impl Hub {
 
     /// A message from another process (the `engine_realtime` channel).
     pub(crate) fn remote(&self, payload: &str) {
+        // The publish leader switched the output to a new generation.
+        if payload == engine_core::generations::NOTIFY_PAYLOAD {
+            engine_core::generations::changed();
+            return;
+        }
         let Ok(w) = serde_json::from_str::<crate::wire::Wire>(payload) else {
             eprintln!(
                 "live: a message on {} that is not one: ignored",

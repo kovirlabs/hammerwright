@@ -159,9 +159,11 @@ impl Migration {
             } else if let Some(rest) = l.strip_prefix("-- migrate:batch") {
                 kind = Kind::Data;
                 batch = Some(parse_batch(rest).with_context(|| format!("migration {id}"))?);
+            } else if l == CONTRACT_MARKER {
+                // Read by [`lint`] only.
             } else if l.starts_with("-- migrate:") {
                 bail!(
-                    "migration {id}: unknown marker `{l}` (expected -- migrate:data, -- migrate:batch or -- migrate:down)"
+                    "migration {id}: unknown marker `{l}` (expected -- migrate:data, -- migrate:batch, -- migrate:contract or -- migrate:down)"
                 );
             }
         }
@@ -202,6 +204,143 @@ impl Migration {
     pub fn name(&self) -> &str {
         self.id.rsplit('/').next().unwrap_or(&self.id)
     }
+}
+
+/// Marks a migration as a contract step: it removes or reshapes what the
+/// release before the one that adds it still used ([`lint`]).
+pub const CONTRACT_MARKER: &str = "-- migrate:contract";
+
+/// One statement of a migration that the previous release's binary could
+/// not run against (the expand/contract rule).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// The statement, whitespace collapsed (cut at 120 characters).
+    pub statement: String,
+    pub why: &'static str,
+}
+
+/// The expand/contract rule for rolling deploys: during a rolling restart
+/// the previous release's nodes run against the schema the new release
+/// migrated, so a migration may only *add* (tables, nullable columns or
+/// columns with a default, indexes, functions). Statements that take away
+/// or reshape something an older binary reads or writes are findings:
+/// dropping a table, view, type, function or column, renaming, changing a
+/// column's type, `SET NOT NULL`, a `NOT NULL` column without a default,
+/// and `TRUNCATE`. Such a change is split: expand now, and contract in a
+/// later release (whose previous release no longer uses the old shape),
+/// in a migration marked `-- migrate:contract`, which the lint lets pass.
+/// Only the up part is read; the down part undoes this release's own
+/// additions. Comments and string literals are ignored.
+pub fn lint(text: &str) -> Vec<Finding> {
+    let (up, _) = split_down(text);
+    if up.lines().any(|l| l.trim() == CONTRACT_MARKER) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for stmt in statements(up) {
+        let u = stmt.to_ascii_uppercase();
+        let has = |w: &str| contains_words(&u, w);
+        let why = if u.starts_with("DROP TABLE") {
+            Some("drops a table")
+        } else if u.starts_with("DROP VIEW") || u.starts_with("DROP MATERIALIZED VIEW") {
+            Some("drops a view")
+        } else if u.starts_with("DROP TYPE") || u.starts_with("DROP DOMAIN") {
+            Some("drops a type")
+        } else if u.starts_with("DROP FUNCTION") || u.starts_with("DROP PROCEDURE") {
+            Some("drops a function")
+        } else if u.starts_with("TRUNCATE") {
+            Some("empties a table")
+        } else if !u.starts_with("ALTER") {
+            None
+        } else if has("DROP COLUMN") {
+            Some("drops a column")
+        } else if has("RENAME") {
+            Some("renames a table or column")
+        } else if has("SET DATA TYPE") || (has("ALTER COLUMN") && has("TYPE")) {
+            Some("changes a column's type")
+        } else if has("SET NOT NULL") {
+            Some("makes a column required (older binaries may leave it out)")
+        } else if has("ADD COLUMN") && has("NOT NULL") && !has("DEFAULT") {
+            Some("adds a required column without a default (older binaries leave it out)")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            let mut statement = stmt.split_whitespace().collect::<Vec<_>>().join(" ");
+            if statement.len() > 120 {
+                let mut cut = 117;
+                while !statement.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                statement.truncate(cut);
+                statement.push_str("...");
+            }
+            out.push(Finding { statement, why });
+        }
+    }
+    out
+}
+
+/// `words` in `upper` with word boundaries on both sides.
+fn contains_words(upper: &str, words: &str) -> bool {
+    let b = upper.as_bytes();
+    let w = |i: usize| {
+        b.get(i)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    };
+    upper
+        .match_indices(words)
+        .any(|(i, m)| (i == 0 || !w(i - 1)) && !w(i + m.len()))
+}
+
+/// The statements of `sql` with comments and quoted text blanked out
+/// (dollar-quoted bodies included), split at `;`, trimmed, empty ones
+/// dropped.
+fn statements(sql: &str) -> Vec<String> {
+    let b = sql.as_bytes();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &sql[i..];
+        if rest.starts_with("--") {
+            i += rest.find('\n').unwrap_or(rest.len());
+        } else if rest.starts_with("/*") {
+            i += rest.find("*/").map_or(rest.len(), |e| e + 2);
+        } else if b[i] == b'\'' || b[i] == b'"' {
+            let q = b[i] as char;
+            let end = rest[1..].find(q).map_or(rest.len(), |e| e + 2);
+            // Identifiers in double quotes stay (they are names).
+            if q == '"' {
+                cur.push_str(&rest[..end]);
+            } else {
+                cur.push_str("''");
+            }
+            i += end;
+        } else if b[i] == b'$'
+            && let Some(tag_end) = rest[1..].find('$')
+            && rest[1..1 + tag_end]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            let tag = &rest[..tag_end + 2];
+            let body = &rest[tag.len()..];
+            i += tag.len() + body.find(tag).map_or(body.len(), |e| e + tag.len());
+            cur.push_str("$$");
+        } else if b[i] == b';' {
+            out.push(std::mem::take(&mut cur));
+            i += 1;
+        } else {
+            let ch = rest.chars().next().expect("not at the end");
+            cur.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// The text before and after the `-- migrate:down` line.
@@ -840,6 +979,49 @@ pub mod sql {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lint_finds_what_an_older_binary_cannot_run_against() {
+        let found = |sql: &str| lint(sql).into_iter().map(|f| f.why).collect::<Vec<_>>();
+        // Expanding passes.
+        assert!(found(
+            "CREATE TABLE t (id bigint PRIMARY KEY);\n\
+             ALTER TABLE t ADD COLUMN note text;\n\
+             ALTER TABLE t ADD COLUMN n int NOT NULL DEFAULT 0;\n\
+             CREATE INDEX t_note ON t (note);\n\
+             -- DROP TABLE in a comment\n\
+             INSERT INTO t (id, note) VALUES (1, 'DROP TABLE t; RENAME');\n\
+             CREATE FUNCTION f() RETURNS int AS $body$ SELECT 1; DROP TABLE x $body$ LANGUAGE sql;\n\
+             -- migrate:down\n\
+             DROP TABLE t;\n"
+        )
+        .is_empty());
+        assert_eq!(
+            found(
+                "DROP TABLE old;\nALTER TABLE t DROP COLUMN a;\n\
+                 ALTER TABLE t RENAME COLUMN b TO c;\n\
+                 ALTER TABLE t ALTER COLUMN d TYPE bigint;\n\
+                 alter table t alter column e set not null;\n\
+                 ALTER TABLE t ADD COLUMN f text NOT NULL;\n\
+                 TRUNCATE t;\nDROP VIEW v;\nDROP FUNCTION g();\n"
+            ),
+            vec![
+                "drops a table",
+                "drops a column",
+                "renames a table or column",
+                "changes a column's type",
+                "makes a column required (older binaries may leave it out)",
+                "adds a required column without a default (older binaries leave it out)",
+                "empties a table",
+                "drops a view",
+                "drops a function",
+            ]
+        );
+        // A contract step, two releases on, passes (and parses).
+        let contract = "-- migrate:contract\nALTER TABLE t DROP COLUMN a;\n";
+        assert!(lint(contract).is_empty());
+        Migration::parse("x/0002_contract".into(), contract).unwrap();
+    }
 
     #[test]
     fn file_names_and_ordering() {

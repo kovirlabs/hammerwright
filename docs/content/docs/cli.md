@@ -260,6 +260,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine types list` | show types, fields, blocks and vocabularies |
 | `engine migrate [--status]` | apply pending engine and site migrations, schema and data |
 | `engine migrate rollback [--to <name>]` | undo the last migration, or those after `<name>` ([rollback](/docs/model-lifecycle/#rollback)) |
+| `engine migrate lint <files>...` | check migration files against the expand/contract rule of rolling deploys; fails on drops, renames, type changes and new required columns not marked `-- migrate:contract` ([rolling deploys](/docs/scale-out/#rolling-deploys)); needs no database |
 | `engine migrate roles --name <site>` | print the SQL that gives a site an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
 | `engine audit prune` | remove entries older than `[audit] retention_days` |

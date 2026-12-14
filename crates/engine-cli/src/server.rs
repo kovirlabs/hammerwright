@@ -539,9 +539,17 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         #[cfg(feature = "publish")]
         let leader = publisher.as_ref().map(|p| {
             let mut stop = stop_tx.subscribe();
+            // Given up when draining begins (SIGTERM), not when the server
+            // stops: another node publishes while this one finishes its
+            // requests. A batch already running here ends; its writes are
+            // atomic renders of the same state the next leader catches up
+            // from (DECISIONS.md, "Published output in generations").
             let l =
                 engine_db::leader::Leader::spawn(&db, engine_db::leader::PUBLISH_KEY, async move {
-                    let _ = stop.recv().await;
+                    tokio::select! {
+                        _ = stop.recv() => {}
+                        _ = engine_core::host::wait_drain() => {}
+                    }
                 });
             p.set_leader(l.clone());
             l

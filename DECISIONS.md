@@ -8652,3 +8652,67 @@ serve` processes for one site share one PostgreSQL. Guide:
   pause applies to one node; a shared rate limit; unsaved previews in the
   database; a `cms` build's cross-node eviction without `realtime`.
 
+### Published output in generations (v0.1.1, 2026-12-14)
+Spec v1.1, "Published output goes to shared or replicated storage with the
+same atomic swap" and "zero-downtime deploys". Guide:
+`docs/content/docs/scale-out.md`.
+- **A link switched by rename, not a folder swapped.** The old build
+  removed `public/` and renamed the staging folder in: a moment with no
+  output, and on a shared folder another node could see it. Now `public`
+  is a relative symlink to `.public.gen/<n>/`; `rename(2)` of a new link
+  over it is one step on a local disk and on NFS alike. A plain folder
+  from before becomes a generation at the next build (one rename-gap,
+  once). `engine_core::generations`.
+- **Builds make generations; publishes between them don't.** Copying or
+  linking the whole tree for each edit would make a one-page publish cost
+  O(site); per-file atomic renames into the current generation stay as on
+  one node. Builds hard-link files whose bytes didn't change (and their
+  compressed copies) from the previous generation, so a generation costs
+  disk for what changed only, and an unchanged build writes almost
+  nothing. Safe because published files are only ever replaced by rename.
+- **Nodes follow the link, they don't pin it.** The server used to
+  canonicalise its root once. `generations::Root` re-resolves the link at
+  most once a second (one `realpath`, amortised over every request in that
+  second) and at once on the leader's `NOTIFY engine_realtime,
+  '!generation'`, heard by the always-on realtime listener. A node a
+  second behind serves the previous generation, which is why at least two
+  are kept.
+- **Clearing:** `ENGINE_KEEP_GENERATIONS` (default 3, minimum 2) after each
+  swap; past the disk watermark (`storage::Room::past_watermark`) only the
+  current and previous ones. The current one is never removed.
+- **A bucket has no folders to switch** (the CDN serves its objects
+  directly). `engine build` uploads new and changed objects, then writes
+  `.engine-current.json` (the manifest's SHA-256) as the commit point,
+  then deletes what the build dropped. Generation-prefixed keys would need
+  a CDN function to follow a pointer: not worth it before multi-region.
+- **Draining gives up the lock first.** `engine serve` releases the
+  publish lock when draining begins (`host::wait_drain`), not when the
+  server stops: another node publishes during the drain. A batch already
+  running finishes; its file writes are atomic renders of the same state,
+  and the new leader catches up from the shared cursor, so the overlap is
+  at worst a page written twice.
+- **Expand and contract for migrations.** `engine_db::migrate::lint` flags
+  dropping tables, views, types, functions or columns, renames, type
+  changes, `SET NOT NULL`, required columns without a default and
+  `TRUNCATE` (comments, strings and dollar-quoted bodies ignored; the down
+  part skipped). A later release's contract step carries `-- migrate:contract`.
+  `scripts/check-rolling.sh` lints migrations added since the merge-base,
+  builds the merge-base binary (from `git archive`, its own target folder)
+  and runs its smoke test (pages published and rendered per request, an edit published) against the
+  new schema. An old binary ignores migrations it doesn't know, so that
+  part needed no change.
+- **The kill-a-node check** (`scripts/check-nodes.sh`, host job `nodes`):
+  two nodes behind `deploy/Caddyfile.nodes` (now `NODES_LISTEN`), wrk load
+  on published and per-request pages; SIGKILL of the leader, an edit
+  published by the other node, a restart, a generation switch under load,
+  a drain, and no failed published request. In the host workflow the nodes
+  run in `hammerwright-sites.slice` under the D042 ceiling of a site's
+  units, and any OOM kill there fails it. Caddy serves published files from
+  the shared folder itself, so published pages never depended on a node;
+  the check proves that the switch and the handover keep it so. The v1.1
+  acceptance "one engine node and then the primary database are killed"
+  is half met: the database's half comes with failover.
+- **Not done:** `engine rebuild` from the command line still doesn't take
+  the lock; the edit in the check goes through `engine content set`, not a
+  signed-in admin on node B; per-node metrics of the generation served.
+

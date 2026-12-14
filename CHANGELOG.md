@@ -12,6 +12,17 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **Published output in generations, rolling deploys and the kill-a-node
+  check** (spec v1.1; docs: "Several engine nodes"). `public/` is a link to
+  a generation folder that a build switches in one rename; every node
+  follows it (NOTIFY plus a once-a-second stat); unchanged files are hard
+  links; old generations are cleared after `ENGINE_KEEP_GENERATIONS`
+  swaps, sooner past the disk watermark. A bucket gets the pointer object
+  `.engine-current.json` after the files. `SIGTERM` gives up the publish
+  lock as draining begins. `engine migrate lint` and
+  `scripts/check-rolling.sh` hold migrations to expand/contract;
+  `scripts/check-nodes.sh` kills the leader under load (host workflow job
+  `nodes`).
 - **Held-back sites queue their visitors** (D011; docs: "Deployment", "The
   supervisor: shares that stretch"). The PSI supervisor publishes each
   site's level in a file only that site's unit can see

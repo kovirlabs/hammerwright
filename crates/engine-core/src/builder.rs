@@ -1,7 +1,9 @@
 //! Build mode: render every `build` route to the output folder.
 //!
 //! The build renders into a staging folder next to the output and swaps it
-//! in at the end, so a failed build leaves the previous output untouched. An
+//! in at the end as a new generation ([`crate::generations`]: one rename of
+//! the output link), so a failed build leaves the previous output untouched
+//! and readers on every node see the old or the new output whole. An
 //! existing output folder is only replaced if an earlier `engine build` made
 //! it (it holds `.engine-manifest.json`) or it is empty.
 
@@ -1504,23 +1506,30 @@ fn staging_dir(output: &Path) -> Result<PathBuf> {
 /// inode cannot change under the new build).
 fn write_published(staging: &Path, previous: &Path, rel: &Path, body: &[u8]) -> Result<()> {
     use crate::precompress::{self, Encoding};
-    if !build_precompresses() {
-        return write_new(staging, rel, body);
+    let old = previous.join(rel);
+    let same = std::fs::symlink_metadata(&old).ok().filter(|m| {
+        m.file_type().is_file()
+            && m.len() == body.len() as u64
+            && std::fs::read(&old).ok().as_deref() == Some(body)
+    });
+    let precompresses = build_precompresses();
+    if !precompresses {
+        return match same {
+            Some(_) => link_new(staging, rel, &old, body),
+            None => write_new(staging, rel, body),
+        };
     }
     let reused = (|| {
         if !precompress::compressible(rel) || body.len() < precompress::MIN_BYTES {
-            return false;
+            // Nothing to compress: the unchanged file is linked alone.
+            return same.is_some();
         }
-        let old = previous.join(rel);
-        let Ok(meta) = std::fs::metadata(&old) else {
+        let Some(meta) = &same else {
             return false;
         };
-        if meta.len() != body.len() as u64 || std::fs::read(&old).ok().as_deref() != Some(body) {
-            return false;
-        }
         let fresh: Vec<Encoding> = Encoding::ALL
             .into_iter()
-            .filter(|e| precompress::fresh(&meta, &e.sidecar(&old)).is_some())
+            .filter(|e| precompress::fresh(meta, &e.sidecar(&old)).is_some())
             .collect();
         if fresh.is_empty() {
             return false;
@@ -1537,7 +1546,10 @@ fn write_published(staging: &Path, previous: &Path, rel: &Path, body: &[u8]) -> 
         })
     })();
     if reused {
-        return write_new(staging, rel, body);
+        // The file itself too: an unchanged file costs no disk in a new
+        // generation (files are replaced by rename, never changed in
+        // place, so the shared inode stays this build's bytes).
+        return link_new(staging, rel, &old, body);
     }
     for (e, copy) in precompress::encode_all(rel, body) {
         if let Some(c) = copy {
@@ -1545,6 +1557,23 @@ fn write_published(staging: &Path, previous: &Path, rel: &Path, body: &[u8]) -> 
         }
     }
     write_new(staging, rel, body)
+}
+
+/// Hard-link the previous generation's identical `old` as `rel` under
+/// `root` (written anew where links are not possible), with the same
+/// collision check as [`write_new`].
+fn link_new(root: &Path, rel: &Path, old: &Path, body: &[u8]) -> Result<()> {
+    let path = root.join(rel);
+    if path.exists() {
+        return write_new(root, rel, body);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::hard_link(old, &path).is_ok() {
+        return Ok(());
+    }
+    write_new(root, rel, body)
 }
 
 /// Write a file under `root`, refusing to overwrite (catches collisions
@@ -1654,14 +1683,15 @@ fn swap_into_place(staging: &Path, output: &Path) -> Result<()> {
                 output.display()
             );
         }
-        std::fs::remove_dir_all(output)
-            .with_context(|| format!("removing old {}", output.display()))?;
+        if empty && !std::fs::symlink_metadata(output)?.is_symlink() {
+            std::fs::remove_dir(output)
+                .with_context(|| format!("removing empty {}", output.display()))?;
+        }
     }
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::rename(staging, output)
-        .with_context(|| format!("moving build into {}", output.display()))
+    crate::generations::swap_in(staging, output).map(|_| ())
 }
 
 #[cfg(test)]

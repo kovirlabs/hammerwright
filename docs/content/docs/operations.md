@@ -77,8 +77,10 @@ connection URL shows it without its password.
 For a load balancer, `GET /_engine/alive` (liveness: the process answers)
 and `GET /_engine/ready` (readiness: it can serve the site, and isn't
 draining) answer plain `200` or `503`; `ENGINE_DRAIN_SECONDS` keeps a
-stopping node answering for a while with readiness failing. See
-[Several engine nodes](/docs/scale-out/).
+stopping node answering for a while with readiness failing. The output
+folder `public/` is a link to its current generation (`.public.gen/<n>/`,
+`ENGINE_KEEP_GENERATIONS` kept, default 3); back up or copy the folder the
+link points to. See [Several engine nodes](/docs/scale-out/).
 
 ## Structured logs
 

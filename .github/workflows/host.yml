@@ -225,6 +225,47 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-db-outage.sh
 
+  # Spec v1.1, the engine-node half of "one engine node and then the primary
+  # database are killed; no published page fails": two nodes on one
+  # database behind deploy/Caddyfile.nodes, the leader killed with SIGKILL
+  # under wrk load, an edit published by the other node, a generation switch
+  # and a drain (scripts/check-nodes.sh; DECISIONS.md, "Published output in
+  # generations"). As root the nodes run in hammerwright-sites.slice under
+  # a site's D042 ceiling, and an OOM kill there fails the job.
+  nodes:
+    name: an engine node killed under load (two nodes, one database)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: cargo build -q -p engine-cli --features app
+      - run: |
+          sudo env "PATH=$PATH" HAMMERWRIGHT_NODES_SLICE=1 \
+            "HAMMERWRIGHT_ENGINE=$PWD/target/debug/engine" scripts/check-nodes.sh
+
+  # Zero-downtime deploys: the migrations added since the merge-base with
+  # main only add (expand/contract), and the merge-base's binary passes its
+  # smoke test against the schema this commit migrated
+  # (scripts/check-rolling.sh; DECISIONS.md, "Published output in
+  # generations").
+  rolling:
+    name: rolling deploy (old binary on the new schema)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: git fetch -q --no-tags origin main:refs/remotes/origin/main || true
+      - run: scripts/check-rolling.sh
+
   # A sleeping PostgreSQL: put to sleep when unused, woken on demand through
   # the shipped hook, no wake while idle, a failed wake handled; the wake
   # (asleep to the first page rendered per request) within budget

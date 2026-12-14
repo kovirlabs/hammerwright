@@ -21,6 +21,16 @@ use crate::S3;
 use crate::client::{PutOptions, md5_hex};
 use crate::paths::{MEDIA_PREFIX, cache_control, content_type, url_path};
 
+/// The pointer object naming the generation the bucket holds whole (the
+/// build manifest's SHA-256), written after the build's files.
+pub const CURRENT: &str = ".engine-current.json";
+
+/// The generation id of the build in `output`: its manifest's SHA-256.
+fn generation_of(output: &Path) -> Option<String> {
+    let manifest = std::fs::read(output.join(engine_core::builder::MANIFEST)).ok()?;
+    Some(engine_core::builder::sha256_hex(&manifest))
+}
+
 /// Uploads at a time.
 const CONCURRENCY: usize = 8;
 
@@ -205,7 +215,33 @@ pub async fn sync(s3: &S3, output: &Path, media: Option<&Path>) -> Result<SyncRe
         report.uploaded.push(r??);
     }
     report.uploaded.sort();
+    // The switch: every file of this build is in the bucket before the
+    // pointer names it, and nothing it names is deleted before it does.
+    // A reader that finds generation X in the pointer finds all of X.
+    if let Some(generation) = generation_of(output) {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "generation": generation,
+            "files": local.len() + generated.len(),
+        }))?;
+        if remote
+            .get(CURRENT)
+            .is_none_or(|etag| *etag != md5_hex(&body))
+        {
+            let opts = PutOptions {
+                content_type: "application/json".into(),
+                cache_control: "no-cache".into(),
+                ..Default::default()
+            };
+            s3.bucket
+                .put(&format!("{prefix}{CURRENT}"), &body, &opts)
+                .await?;
+            report.uploaded.push(CURRENT.to_string());
+        }
+    }
     for rel in remote.keys() {
+        if rel == CURRENT {
+            continue;
+        }
         if local.contains_key(rel) || generated.contains_key(rel) || rel.starts_with(MEDIA_PREFIX) {
             continue;
         }

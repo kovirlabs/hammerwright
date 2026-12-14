@@ -390,6 +390,17 @@ pub enum MigrateCmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// Check migration files against the expand/contract rule of rolling
+    /// deploys: the previous release's nodes keep running against the new
+    /// schema, so a migration may only add. Prints each statement that
+    /// drops, renames, retypes or newly requires something, and fails if
+    /// there is one. A later release's contract step is marked
+    /// `-- migrate:contract`. Needs no database.
+    Lint {
+        /// SQL migration files.
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
     /// Print the SQL a PostgreSQL superuser runs once to give a site two
     /// logins: `<name>_owner`, which owns the schema and runs migrations
     /// (ENGINE_DATABASE_OWNER_URL), and `<name>_app`, which reads and
@@ -554,5 +565,26 @@ pub fn audit_cmd(cmd: AuditCmd) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// `engine migrate lint`.
+pub fn lint_cmd(files: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    let mut found = 0;
+    for f in files {
+        let text = std::fs::read_to_string(f)
+            .map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?;
+        for x in engine_db::migrate::lint(&text) {
+            println!("{}: {}: {}", f.display(), x.why, x.statement);
+            found += 1;
+        }
+    }
+    if found > 0 {
+        anyhow::bail!(
+            "{found} statement(s) an older binary could not run against: expand now and \
+             contract in a later release (`-- migrate:contract`); see docs/scale-out"
+        );
+    }
+    println!("{} file(s): additive only", files.len());
     Ok(())
 }

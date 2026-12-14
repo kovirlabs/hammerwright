@@ -11,7 +11,7 @@
 #
 # Env: SITE_ROOT (the site's shared output folder, /srv/site/public),
 # ENGINE_NODES (the nodes, space separated:
-# "192.0.2.11:4400 192.0.2.12:4400"). Plain HTTP on :8080 here; put the site
+# "192.0.2.11:4400 192.0.2.12:4400"). Plain HTTP on :8080 here (NODES_LISTEN changes it); put the site
 # block of Caddyfile.tls in front for HTTPS.
 {
 	admin off
@@ -29,7 +29,7 @@
 	fail_duration 10s
 }
 
-:8080 {
+{$NODES_LISTEN::8080} {
 	root * {$SITE_ROOT:/srv/site/public}
 
 	# Live regions' event streams: never buffered or compressed.

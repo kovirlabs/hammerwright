@@ -923,6 +923,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             None => db::migrate_cmd(&site.site, status)?,
             Some(db::MigrateCmd::Rollback { site, to }) => db::rollback_cmd(&site.site, to)?,
             Some(db::MigrateCmd::Roles { name }) => db::roles_cmd(&name)?,
+            Some(db::MigrateCmd::Lint { files }) => db::lint_cmd(&files)?,
         },
         #[cfg(any(
             feature = "content",

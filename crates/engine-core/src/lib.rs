@@ -34,6 +34,7 @@ pub mod features;
 #[cfg(feature = "request")]
 pub mod flash;
 pub mod fragments;
+pub mod generations;
 pub mod host;
 pub mod i18n;
 pub mod limits;
