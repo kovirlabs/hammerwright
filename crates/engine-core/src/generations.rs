@@ -91,6 +91,10 @@ fn numbers(store: &Path) -> Vec<u64> {
 /// checked that `output` may be replaced. Returns the new generation's
 /// folder.
 pub fn swap_in(staging: &Path, output: &Path) -> Result<PathBuf> {
+    // The store folder and the link are new entries: the floor refuses
+    // them before anything moves, so a full disk leaves the published
+    // generation as it is (D033).
+    crate::storage::admit(output, 1)?;
     let store = store(output);
     std::fs::create_dir_all(&store).with_context(|| format!("creating {}", store.display()))?;
     let store_name = store.file_name().expect("store has a name").to_owned();

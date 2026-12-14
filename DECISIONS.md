@@ -8677,6 +8677,14 @@ same atomic swap" and "zero-downtime deploys". Guide:
   '!generation'`, heard by the always-on realtime listener. A node a
   second behind serves the previous generation, which is why at least two
   are kept.
+- **The floor is asked before anything is made.** A build asks
+  `storage::admit` before it creates its staging folder, before each
+  hard link and the manifest, and `generations::swap_in` asks once before
+  it makes the store folder or the link. A full disk is then refused as
+  "storage floor reached" with nothing created (D033), never as the
+  system's ENOSPC part-way; a refused swap removes the finished staging
+  folder and leaves the published generation. Host run 49309613056 caught
+  the staging folder made first.
 - **Clearing:** `ENGINE_KEEP_GENERATIONS` (default 3, minimum 2) after each
   swap; past the disk watermark (`storage::Room::past_watermark`) only the
   current and previous ones. The current one is never removed.

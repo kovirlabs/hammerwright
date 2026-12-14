@@ -719,6 +719,9 @@ pub fn build_site_with(
         std::fs::remove_dir_all(&staging)
             .with_context(|| format!("removing stale {}", staging.display()))?;
     }
+    // The floor refuses a build before it adds anything, so a full disk
+    // is told as the floor's refusal, never as the system's ENOSPC (D033).
+    crate::storage::admit(&staging, 1)?;
     std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
 
     let result = (|| -> Result<(Vec<RenderedRoute>, usize, Vec<String>)> {
@@ -797,6 +800,7 @@ pub fn build_site_with(
             engine: env!("CARGO_PKG_VERSION"),
             routes: &rendered,
         })?;
+        crate::storage::admit(&staging, manifest.len() as u64)?;
         std::fs::write(staging.join(MANIFEST), manifest)?;
         Ok((rendered, static_files, failed))
     })();
@@ -809,7 +813,12 @@ pub fn build_site_with(
             return Err(e);
         }
     };
-    time("swap into place", || swap_into_place(&staging, &output))?;
+    if let Err(e) = time("swap into place", || swap_into_place(&staging, &output)) {
+        // A refused swap (the floor, a foreign folder) leaves the published
+        // generation; the finished build must not keep holding the disk.
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
     // Pages that failed kept their last good copy and the rest went out
     // (DECISIONS.md, "Compartments: the core"); the build still fails, so
     // a deploy or CI sees it.
@@ -1567,6 +1576,8 @@ fn link_new(root: &Path, rel: &Path, old: &Path, body: &[u8]) -> Result<()> {
     if path.exists() {
         return write_new(root, rel, body);
     }
+    // A link costs no file data, but its folder and entry are still new.
+    crate::storage::admit(root, 1)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
