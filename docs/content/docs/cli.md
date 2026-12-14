@@ -164,6 +164,16 @@ change is a journal line with its reason, set as runtime properties of
 in the host file (`deploy/systemd/host.toml.example`). The control room's
 site panel shows each site's share and why.
 
+Environment variables, for tests and hosts without systemd (an empty value
+counts as unset):
+
+| Variable | Read by | Default |
+|---|---|---|
+| `ENGINE_SUPERVISOR_STATE` | the supervisor (writes) and the control room (reads): the state file with each site's share and reason | `/run/hammerwright-supervisor/state.json` |
+| `ENGINE_SUPERVISOR_SLICE` | the supervisor: the cgroup folder of the sites' slice it watches | the sites' slice under `/sys/fs/cgroup` |
+| `ENGINE_SUPERVISOR_SHARES` | the supervisor: the folder where it publishes each site's share file | `/run/hammerwright-supervisor/sites` |
+| `ENGINE_HOST_SHARE` | the site's engine: its own share file, read-only | `/run/hammerwright-share/share.json` |
+
 ## engine host supervisor-user
 
 ```sh
