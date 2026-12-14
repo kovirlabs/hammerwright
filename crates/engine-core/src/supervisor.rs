@@ -6,7 +6,14 @@
 //! running sites), `CPUWeight=` and `IOWeight=`. A site may burst past it
 //! up to its ceiling (D042). When a neighbour's pressure (PSI `some avg10`)
 //! goes over `pressure_high`, the site that uses the most of that resource
-//! is tightened one step: its `memory.high` or its weight is lowered. Once
+//! is tightened one step: its `memory.high` or its weight is lowered. The
+//! neighbour's pressure must not be its own doing, so a site never counts
+//! as that neighbour while it is held back on any resource, or while it is
+//! busier overall than the burster (the sum of its parts of each
+//! resource's use): a busy site's own pressure never holds back the quiet
+//! site next to it, even where the quiet one uses more I/O or, once the
+//! busy one is held back, more CPU (D011: hold back the busy site, never
+//! the neighbour). Once
 //! the pressure has stayed under `pressure_low` for `quiet_seconds`, every
 //! tightened site is loosened one step. `memory.high` stays between the
 //! nominal `memory.low` and the ceiling; a weight between an eighth of the
@@ -490,8 +497,26 @@ impl Supervisor {
             }
             used[0].insert(name.clone(), r.memory);
         }
+        // How busy each site is overall: the sum of its parts of each
+        // resource's use (0 to 3).
+        let mut load: BTreeMap<&str, f64> = BTreeMap::new();
+        for u in &used {
+            let total: u64 = u.values().sum();
+            if total == 0 {
+                continue;
+            }
+            for (name, v) in u {
+                *load.entry(name.as_str()).or_default() += *v as f64 / total as f64;
+            }
+        }
+        let held: Vec<String> = self
+            .sites
+            .iter()
+            .filter(|(_, s)| RESOURCES.iter().any(|r| self.tightened_on(s, *r)))
+            .map(|(k, _)| k.clone())
+            .collect();
         for (i, res) in RESOURCES.into_iter().enumerate() {
-            self.resource(i, res, snap, &used[i], low, now, &mut out);
+            self.resource(i, res, snap, &used[i], &load, &held, low, now, &mut out);
         }
         out
     }
@@ -503,6 +528,8 @@ impl Supervisor {
         res: Resource,
         snap: &Snapshot,
         used: &BTreeMap<String, u64>,
+        load: &BTreeMap<&str, f64>,
+        held: &[String],
         low: u64,
         now: Duration,
         out: &mut Vec<Change>,
@@ -522,12 +549,16 @@ impl Supervisor {
             .max_by_key(|(_, u)| **u)
             .map(|(name, _)| name.clone());
         let p = |r: &Reading| r.pressure[i];
+        let busy = |name: &str| load.get(name).copied().unwrap_or(0.0);
+        // A victim's pressure must be someone else's doing: not a site held
+        // back on any resource (its own step squeezes it), nor one busier
+        // overall than the burster (it is the cause, not the neighbour).
         if let Some(b) = &burster
             && self.last[i].is_none_or(|t| now.saturating_sub(t) >= TIGHTEN_EVERY)
             && let Some((victim, vp)) = snap
                 .sites
                 .iter()
-                .filter(|(name, _)| *name != b)
+                .filter(|(name, _)| *name != b && !held.contains(*name) && busy(name) <= busy(b))
                 .map(|(name, r)| (name, p(r)))
                 .max_by(|a, b| a.1.total_cmp(&b.1))
             && vp >= self.s.pressure_high

@@ -291,6 +291,47 @@ fn a_lone_site_or_an_even_load_is_never_tightened() {
     assert!(s.tick(&t.read(), secs(20)).is_empty());
 }
 
+/// Host run 49226161630: the busy site burns every CPU and holds most of
+/// the memory but does little I/O; the quiet one serves visitors. The
+/// quiet site uses more I/O, and once the busy one is held back more CPU,
+/// while the busy site feels pressure of its own doing.
+#[test]
+fn a_busy_sites_own_pressure_never_holds_back_its_quiet_neighbour() {
+    let t = Tree::new();
+    let mut s = sup();
+    t.site("busy", 2500 * MIB, 0, 0, [0.0; 3]);
+    t.site("calm", 100 * MIB, 0, 0, [0.0; 3]);
+    s.tick(&t.read(), secs(0));
+    let (mut busy_cpu, mut calm_cpu, mut calm_io) = (0, 0, 0);
+    let mut seen = vec![];
+    for i in 1..=30u64 {
+        let held = s.sites["busy"].share.cpu_weight <= 12;
+        // Held back to an eighth, the busy site gets less CPU than the
+        // visitors' site (the journal's last line).
+        busy_cpu += if held { 300_000 } else { 2_000_000 };
+        calm_cpu += 500_000;
+        calm_io += 50 * MIB;
+        t.site("busy", 2500 * MIB, busy_cpu, 1024 * i, [30.0, 40.0, 30.0]);
+        t.site("calm", 100 * MIB, calm_cpu, calm_io, [0.0, 30.0, 5.0]);
+        for c in s.tick(&t.read(), secs(i * 10)) {
+            if matches!(c.reason, Reason::Tightened { .. }) {
+                seen.push((c.site.clone(), c.set[0]));
+            }
+        }
+    }
+    assert!(seen.iter().all(|(site, _)| site == "busy"), "{seen:?}");
+    assert_eq!(
+        seen.iter()
+            .map(|(_, (_, v))| v.unwrap())
+            .collect::<Vec<_>>(),
+        [50, 25, 12],
+        "{seen:?}"
+    );
+    let st = s.state(secs(300), 0);
+    assert_eq!(st.sites["busy"].tightened, [Resource::Cpu]);
+    assert!(st.sites["calm"].tightened.is_empty());
+}
+
 #[test]
 fn the_state_file_round_trips_for_the_control_room() {
     let t = Tree::new();

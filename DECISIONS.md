@@ -8230,6 +8230,20 @@ burst past, held back only when a neighbour suffers. Code:
   a step. Floors: `memory.high` never under the nominal `memory.low`; a
   weight never under an eighth of the nominal one. A lone site, or sites
   using the same, are never held back: there is no neighbour to protect.
+- **The neighbour's pressure must be someone else's doing** (2026-12-14,
+  host run 49226161630): the site whose pressure triggers a step is never
+  one held back on any resource, nor one busier overall than the site to
+  be held back (busy overall: the sum of its parts of the sites' memory,
+  CPU time and I/O since the last look). The run's journal showed why: the
+  busy site, already at `CPUWeight=12`, felt 18.9% CPU pressure of its own
+  doing while the quiet site serving visitors briefly used more CPU, and
+  the quiet site was held back for it (D011 says never). The same holds
+  for I/O, which a site serving visitors uses more of than one burning
+  CPU. Cost: two sites each bursting a different resource no longer hold
+  each other back; only the less busy one counts as the neighbour, so the
+  busier one is held back. Rejected: comparing pressure per resource only
+  (the cause), or skipping every victim that tops some resource (the busy
+  site would never be held back while the quiet one tops I/O).
 - **Hysteresis:** a resource counts as quiet when every site not held back
   on it is under `pressure_low` (2%); after `quiet_seconds` (30) quiet, and
   30 s after its last change, every held-back site is let go one step. A
