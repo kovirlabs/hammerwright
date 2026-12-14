@@ -111,7 +111,13 @@ def grab():
     block = b"x" * (16 << 20)
     held = []
     while True:
-        m = mmap.mmap(-1, len(block))
+        # Private, not shared: mmap.mmap(-1, n) alone is MAP_SHARED, which is
+        # shmem the OOM reaper can't free. Then a killed grabber keeps the
+        # cgroup at its ceiling while it exits on CPUs burn() saturates, and
+        # the kernel takes a second victim: the load's parent, whose death
+        # (PDEATHSIG) takes every storm with it. Private anonymous memory is
+        # reaped at once, so the first kill is enough.
+        m = mmap.mmap(-1, len(block), flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
         m.write(block)  # one copy: every page touched
         held.append(m)
 
