@@ -8242,7 +8242,8 @@ burst past, held back only when a neighbour suffers. Code:
   D045). No lever: levers stay in the capsule (D010).
 - **How it runs (reversible default):** its own unit, in `system.slice`
   beside the capsule, never in the sites' slice. Not root, no sudo: a
-  `DynamicUser=` named `hammerwright-supervisor`, no capabilities,
+  `DynamicUser=` named `hammerwright-supervisor` (now a static system
+  user: "The supervisor runs as a static system user"), no capabilities,
   read-only cgroupfs, `AF_UNIX` only. It changes sites only through
   `systemctl set-property --runtime`, allowed by one polkit rule:
   `manage-units`, verb `set-property`, unit
@@ -8370,3 +8371,49 @@ the acceptance check. Code: `engine_core::supervisor` (`SiteShare`,
   with the reason in the unit file. If it shows the bus daemon rejecting
   dynamic users even with nss-systemd, D047's dynamic user cannot work on
   that host, and the owner must choose another way.
+
+### The supervisor runs as a static system user (D011; changes D047) (v0.1.1, 2026-12-14)
+
+- **What the probe showed:** on the host runner (run 49172785869, at
+  717f704) the bus probe of the entry above failed with the shipped
+  sandbox, with every line left out in turn, and with `DynamicUser=yes`
+  alone, while the same sandbox as a static user reached systemd. The
+  runner, like Ubuntu 26.04 LTS by default, runs the classic dbus-daemon,
+  and it drops connections from a systemd dynamic user even with
+  nss-systemd in place. The dynamic user of D047 cannot work there.
+- **The owner's decision (2026-12-14):** the supervisor runs as a fixed
+  system user, `hammerwright-supervisor`, made at install like the room's
+  `hammerwright-control` (D022). D047's "no fixed system user" is
+  withdrawn; the rest of D047 stands.
+- **How it is made:** `engine host supervisor-user`, as root, safe to
+  repeat: `useradd --system --user-group --no-create-home --home-dir
+  /nonexistent --shell /usr/sbin/nologin`. It is a separate step from
+  `engine control-room install` because the supervisor is not part of the
+  room: a host may run either without the other. The user is in no group
+  but its own (not sudo/wheel, not any site's group: it never reads a
+  site's files). The user helpers the room's installer used moved to
+  `engine-cli/src/sysuser.rs` so both installers share one code path.
+  `engine doctor` warns when the unit is installed without the user, or
+  when the user has a login shell, a user uid or another group.
+- **The unit is no weaker:** `User=`/`Group=hammerwright-supervisor`
+  replace `DynamicUser=yes`. What the dynamic user implied is now written
+  out: `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
+  `NoNewPrivileges=yes`, plus `RestrictSUIDSGID=yes` and `RemoveIPC=yes`.
+  Every other sandbox line stays. A static uid outlives the service, so
+  files it could leave behind matter: it can write only its runtime folder
+  (`ProtectSystem=strict`, private `/tmp`, IPC removed at stop).
+- **The grant is unchanged:** one polkit rule, one `polkit.Result.YES`,
+  `manage-units` with verb `set-property` on
+  `hammerwright-site@<name>.service`, for that user only. No capabilities,
+  no sudo, read-only cgroupfs; the room's sudoers drop-in is untouched
+  (D022, D025). A host without polkit runs without the supervisor, and the
+  D042 ceiling and the slice's limits still hold.
+- **Checks:** `scripts/check-slice.sh` makes the user with the engine as a
+  host would (twice, to prove it is safe to repeat), checks it is a system
+  uid without a login shell and in no other group, and keeps the bus probe
+  and the three `pkcheck` checks as the proof. The host workflow no longer
+  installs `libnss-systemd` or edits `nsswitch.conf`: nothing else needed
+  it.
+- **Not yet:** the Ingotyard role does not install the supervisor (nor the
+  capsule) yet; when it does, it runs `engine host supervisor-user` and
+  installs `polkitd` with it.

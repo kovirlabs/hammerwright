@@ -201,11 +201,19 @@ fn the_supervisor_is_not_root_and_may_only_set_site_properties() {
     let l = lines(&text);
     for want in [
         "ExecStart=/usr/local/bin/engine host supervise",
-        "DynamicUser=yes",
+        // A static system user (made by `engine host supervisor-user`),
+        // not a dynamic one, which the classic dbus-daemon refuses.
         "User=hammerwright-supervisor",
+        "Group=hammerwright-supervisor",
         "Slice=system.slice",
         "NoNewPrivileges=yes",
         "CapabilityBoundingSet=",
+        // What DynamicUser= used to imply.
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "RestrictSUIDSGID=yes",
+        "RemoveIPC=yes",
         "ProtectControlGroups=yes",
         "RestrictAddressFamilies=AF_UNIX",
         "RuntimeDirectory=hammerwright-supervisor",
@@ -213,12 +221,16 @@ fn the_supervisor_is_not_root_and_may_only_set_site_properties() {
         assert!(l.contains(&want), "missing {want}");
     }
     assert!(!l.iter().any(|x| x.starts_with("User=root")));
+    assert!(!l.iter().any(|x| x.starts_with("DynamicUser=")));
+    assert!(!l.iter().any(|x| x.starts_with("SupplementaryGroups=")));
     assert!(!l.iter().any(|x| x.starts_with("AmbientCapabilities=")));
     // The one polkit rule: set-property, on a site's engine unit, for it.
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../deploy/polkit/50-hammerwright-supervisor.rules");
     let rule = std::fs::read_to_string(p).unwrap();
     assert_eq!(rule.matches("polkit.Result.YES").count(), 1);
+    assert_eq!(rule.matches("subject.user").count(), 1);
+    assert!(!rule.contains("subject.isInGroup"));
     for want in [
         "subject.user == \"hammerwright-supervisor\"",
         "action.lookup(\"verb\") == \"set-property\"",

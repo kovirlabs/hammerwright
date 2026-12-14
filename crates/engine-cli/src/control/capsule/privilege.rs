@@ -18,6 +18,7 @@ use anyhow::{Context as _, Result, bail};
 
 use super::sites::SiteEntry;
 use super::store::Store;
+use crate::sysuser::{NOLOGIN, USERADD, group_file, groups, host, is_root, passwd_entry};
 
 /// The room's host user, and its own group of the same name.
 pub const USER: &str = "hammerwright-control";
@@ -29,9 +30,7 @@ pub const WIDE_GROUPS: &[&str] = &["sudo", "wheel", "admin", "root"];
 const SUDO: &str = "/usr/bin/sudo";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const VISUDO: &str = "/usr/sbin/visudo";
-const USERADD: &str = "/usr/sbin/useradd";
 const GPASSWD: &str = "/usr/bin/gpasswd";
-const NOLOGIN: &str = "/usr/sbin/nologin";
 /// smartmontools' reader; the room's SMART scan needs root for the
 /// disk's pass-through commands.
 pub const SMARTCTL: &str = "/usr/sbin/smartctl";
@@ -200,32 +199,6 @@ pub fn check_sudoers<S: AsRef<str>, D: AsRef<str>>(
 
 // ----- the host's user and group files ---------------------------------------------
 
-fn passwd_entry(name: &str) -> Option<(u32, u32)> {
-    let t = std::fs::read_to_string("/etc/passwd").ok()?;
-    t.lines().find_map(|l| {
-        let f: Vec<&str> = l.split(':').collect();
-        (f.len() > 3 && f[0] == name).then(|| Some((f[2].parse().ok()?, f[3].parse().ok()?)))?
-    })
-}
-
-/// (name, gid, members) of each group in a group file's text.
-fn groups(text: &str) -> Vec<(&str, u32, Vec<&str>)> {
-    text.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            if f.len() < 4 {
-                return None;
-            }
-            let members = f[3].split(',').filter(|m| !m.is_empty()).collect();
-            Some((f[0], f[2].parse().ok()?, members))
-        })
-        .collect()
-}
-
-fn group_file() -> String {
-    std::fs::read_to_string("/etc/group").unwrap_or_default()
-}
-
 /// A group's id, from /etc/group (the installer makes the room's group
 /// there with `useradd --system`).
 pub fn group_id(name: &str) -> Option<u32> {
@@ -246,25 +219,14 @@ fn is_member(group: &str) -> bool {
         .any(|(n, _, m)| n == group && m.contains(&USER))
 }
 
-/// The general-root groups the user is in (by membership or as its
+/// The general-root groups a user is in (by membership or as its
 /// primary group).
-pub fn wide_groups(group_text: &str, primary: Option<u32>) -> Vec<String> {
+pub fn wide_groups(user: &str, group_text: &str, primary: Option<u32>) -> Vec<String> {
     groups(group_text)
         .into_iter()
-        .filter(|(n, g, m)| WIDE_GROUPS.contains(n) && (m.contains(&USER) || primary == Some(*g)))
+        .filter(|(n, g, m)| WIDE_GROUPS.contains(n) && (m.contains(&user) || primary == Some(*g)))
         .map(|(n, _, _)| n.to_string())
         .collect()
-}
-
-fn is_root() -> bool {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("Uid:"))
-                .and_then(|r| r.split_whitespace().nth(1).map(|e| e == "0"))
-        })
-        .unwrap_or(false)
 }
 
 /// The group that owns a site folder: the site's own (`hammerwright-<id>`),
@@ -290,18 +252,6 @@ fn site_group(s: &SiteEntry) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(name)
-}
-
-fn host(program: &str, args: &[&str]) -> Result<()> {
-    let st = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .status()
-        .with_context(|| format!("running {program}"))?;
-    if !st.success() {
-        bail!("{program} {} failed: {st}", args.join(" "));
-    }
-    Ok(())
 }
 
 // ----- install and keep current -----------------------------------------------------
@@ -342,7 +292,7 @@ pub fn install(state: &Path, sites: &[SiteEntry]) -> Result<()> {
     }
     write_sudoers(sites)?;
     hand_over(state)?;
-    let wide = wide_groups(&group_file(), passwd_entry(USER).map(|p| p.1));
+    let wide = wide_groups(USER, &group_file(), passwd_entry(USER).map(|p| p.1));
     if !wide.is_empty() {
         eprintln!(
             "warning: {USER} is in {}: take it out (`gpasswd -d {USER} <group>`); the room needs only {SUDOERS}",
@@ -520,7 +470,7 @@ pub fn doctor_report(state: &Path) -> String {
     if user.is_none() {
         warn(format!("{SUDOERS} exists but the user {USER} does not"));
     }
-    for g in wide_groups(&group_file(), user.map(|u| u.1)) {
+    for g in wide_groups(USER, &group_file(), user.map(|u| u.1)) {
         warn(format!(
             "{USER} is in the general-root group {g}; it needs only {SUDOERS}"
         ));
@@ -606,13 +556,18 @@ mod tests {
     #[test]
     fn general_root_groups_are_found() {
         let g = "root:x:0:\nsudo:x:27:alice,hammerwright-control\nwheel:x:10:\nhammerwright-blog:x:990:hammerwright-control\n";
-        assert_eq!(wide_groups(g, Some(989)), vec!["sudo".to_string()]);
+        assert_eq!(wide_groups(USER, g, Some(989)), vec!["sudo".to_string()]);
         assert_eq!(
-            wide_groups(g, Some(10)),
+            wide_groups(USER, g, Some(10)),
             vec!["sudo".to_string(), "wheel".to_string()]
         );
         assert!(
-            wide_groups("hammerwright-blog:x:990:hammerwright-control\n", Some(989)).is_empty()
+            wide_groups(
+                USER,
+                "hammerwright-blog:x:990:hammerwright-control\n",
+                Some(989)
+            )
+            .is_empty()
         );
     }
 

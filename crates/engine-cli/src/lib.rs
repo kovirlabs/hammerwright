@@ -164,6 +164,7 @@ mod server;
     feature = "realtime"
 ))]
 mod storage;
+mod sysuser;
 /// The test client and factories (feature `testing`, for a site crate's
 /// `[dev-dependencies]`): the site's whole server driven in-process on a
 /// fresh database.

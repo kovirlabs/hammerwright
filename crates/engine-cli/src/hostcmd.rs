@@ -47,6 +47,11 @@ pub enum HostCmd {
     /// as runtime properties of hammerwright-site@*.service and logged
     /// with its reason ([supervisor] in /etc/hammerwright/host.toml).
     Supervise,
+    /// Make the supervisor's system user, hammerwright-supervisor, which
+    /// hammerwright-supervisor.service runs as and the polkit rule names:
+    /// a system uid with its own group, no home, no login shell, in no
+    /// other group. Root only; safe to run again.
+    SupervisorUser,
 }
 
 pub fn run(cmd: HostCmd) -> Result<()> {
@@ -68,6 +73,7 @@ pub fn run(cmd: HostCmd) -> Result<()> {
             );
         }
         HostCmd::Supervise => supervise()?,
+        HostCmd::SupervisorUser => supervisor_user()?,
     }
     Ok(())
 }
@@ -165,6 +171,86 @@ fn supervise() -> Result<()> {
     }
 }
 
+/// The supervisor's host user (D011): the polkit rule in deploy/polkit
+/// names it, and it is the rule's only subject.
+pub const SUPERVISOR_USER: &str = "hammerwright-supervisor";
+const SUPERVISOR_UNIT: &str = "hammerwright-supervisor.service";
+/// Its home in /etc/passwd: a folder that never exists, as for other
+/// system users without one.
+const NO_HOME: &str = "/nonexistent";
+
+/// `engine host supervisor-user`: make the user as `engine control-room
+/// install` makes the room's (D022), but with nothing else: no home, no
+/// group but its own, no sudoers. Its one grant is the polkit rule.
+fn supervisor_user() -> Result<()> {
+    use crate::sysuser as p;
+    if !p::is_root() {
+        anyhow::bail!("`engine host supervisor-user` makes a system user: run it as root");
+    }
+    if p::passwd_entry(SUPERVISOR_USER).is_none() {
+        p::host(
+            p::USERADD,
+            &[
+                "--system",
+                "--user-group",
+                "--no-create-home",
+                "--home-dir",
+                NO_HOME,
+                "--shell",
+                p::NOLOGIN,
+                SUPERVISOR_USER,
+            ],
+        )?;
+        println!("Made the system user {SUPERVISOR_USER}.");
+    } else {
+        println!("The system user {SUPERVISOR_USER} is there already.");
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    for w in supervisor_user_warnings(&passwd, &p::group_file(), true) {
+        eprintln!("warning: {w}");
+    }
+    Ok(())
+}
+
+/// What is wrong with the supervisor's user, from the passwd and group
+/// files' text; `installed`: its unit is on this host.
+fn supervisor_user_warnings(passwd: &str, group: &str, installed: bool) -> Vec<String> {
+    use crate::sysuser as p;
+    let u = SUPERVISOR_USER;
+    let Some(f) = passwd
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|f| f.len() > 6 && f[0] == u)
+    else {
+        return if installed {
+            vec![format!(
+                "{SUPERVISOR_UNIT} is installed but the user {u} is not: run `engine host supervisor-user`"
+            )]
+        } else {
+            Vec::new()
+        };
+    };
+    let mut out = Vec::new();
+    let (uid, gid) = (f[2].parse::<u32>().ok(), f[3].parse::<u32>().ok());
+    if uid.is_none_or(|n| n == 0 || n >= 1000) {
+        out.push(format!("{u} has uid {}, not a system uid", f[2]));
+    }
+    if !f[6].ends_with("/nologin") && !f[6].ends_with("/false") {
+        out.push(format!("{u} has the login shell {}", f[6]));
+    }
+    for (name, g, members) in p::groups(group) {
+        if Some(g) == gid && name != u {
+            out.push(format!("{u}'s primary group is {name}, not its own"));
+        }
+        if members.contains(&u) {
+            out.push(format!(
+                "{u} is in the group {name}; it needs no group but its own (its one grant is the polkit rule)"
+            ));
+        }
+    }
+    out
+}
+
 /// Runtime properties (gone at reboot) of one site unit, through systemd
 /// and the polkit rule that allows only this (deploy/polkit).
 fn set_property(unit: &str, set: &[String]) -> Result<()> {
@@ -196,7 +282,17 @@ fn write_drop_in(folder: &Path, file: &str, text: &str) -> Result<PathBuf> {
 
 pub(crate) fn doctor_report() -> String {
     let units: Vec<&Path> = UNIT_DIRS.iter().map(Path::new).collect();
-    report(Path::new(CGROUP_ROOT), &units, host::slice_plan())
+    let mut out = report(Path::new(CGROUP_ROOT), &units, host::slice_plan());
+    let installed = units.iter().any(|d| d.join(SUPERVISOR_UNIT).exists());
+    let read = |f: &str| std::fs::read_to_string(f).unwrap_or_default();
+    let warnings = supervisor_user_warnings(&read("/etc/passwd"), &read("/etc/group"), installed);
+    if !warnings.is_empty() {
+        out.push_str(&format!("\nSupervisor's host user ({SUPERVISOR_USER})\n"));
+        for w in warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
+    }
+    out
 }
 
 /// The storage floor where this site writes, and what holds it
@@ -531,5 +627,31 @@ mod tests {
             // Nothing half-written stays.
             assert_eq!(std::fs::read_dir(t.path().join(dir)).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn the_supervisor_user_is_a_system_user_in_no_other_group() {
+        let good = "root:x:0:0::/root:/bin/bash\n\
+            hammerwright-supervisor:x:991:991::/nonexistent:/usr/sbin/nologin\n";
+        let groups = "root:x:0:\nsudo:x:27:alice\nhammerwright-supervisor:x:991:\n";
+        assert!(supervisor_user_warnings(good, groups, true).is_empty());
+        // Not made yet: only a warning when its unit is installed.
+        assert!(
+            supervisor_user_warnings("root:x:0:0::/root:/bin/bash\n", groups, false).is_empty()
+        );
+        let w = supervisor_user_warnings("root:x:0:0::/root:/bin/bash\n", groups, true);
+        assert!(w[0].contains("engine host supervisor-user"), "{w:?}");
+        // A login shell, a user uid, a wide group, a site's group.
+        let bad = "hammerwright-supervisor:x:1001:27::/home/s:/bin/bash\n";
+        let groups = "sudo:x:27:\nhammerwright-blog:x:990:hammerwright-supervisor\n";
+        let w = supervisor_user_warnings(bad, groups, true);
+        assert_eq!(w.len(), 4, "{w:?}");
+        assert!(w.iter().any(|w| w.contains("not a system uid")));
+        assert!(w.iter().any(|w| w.contains("login shell /bin/bash")));
+        assert!(w.iter().any(|w| w.contains("primary group is sudo")));
+        assert!(
+            w.iter()
+                .any(|w| w.contains("in the group hammerwright-blog"))
+        );
     }
 }

@@ -25,7 +25,7 @@
 #   - the engine refuses to publish past the storage floor, says so, and
 #     raises the operator alert; what is published stays as it was.
 #
-# The PSI supervisor (D011; `engine host supervise`, its shipped unit and
+# The PSI supervisor (D011; `engine host supervise`, its system user, unit and
 # polkit rule) runs from the start. Its own phase comes last: the noisy
 # site's own unit, as shipped but for its ExecStart=, burns every CPU and
 # holds most of its ceiling while the quiet site has visitors. The
@@ -43,8 +43,8 @@
 # memory floor and OOM score are as shipped).
 #
 # Root, systemd and cgroup v2. It installs units (in /run/systemd/system),
-# three users (the capsule's hammerwright-control and its sudoers drop-in
-# too), /etc/hammerwright, /srv/hammerwright (a loop mount) and
+# four users (two sites', the supervisor's hammerwright-supervisor, and the
+# capsule's hammerwright-control with its sudoers drop-in), /etc/hammerwright, /srv/hammerwright (a loop mount) and
 # /usr/local/bin/engine, and removes them, so it only runs on a machine made
 # to be thrown away: CI, or HAMMERWRIGHT_SLICE_HOST=disposable. It refuses a
 # host that has any of these already. Never skips (D015): anything missing
@@ -106,6 +106,7 @@ BUSY_SECONDS="${HAMMERWRIGHT_SLICE_BUSY_SECONDS:-60}"
 LOOSEN_SECONDS="${HAMMERWRIGHT_SLICE_LOOSEN_SECONDS:-300}"
 SUP_UNIT=hammerwright-supervisor.service
 SUP_RUN=/run/hammerwright-supervisor
+SUP_USER=hammerwright-supervisor
 POLKIT_RULE=/etc/polkit-1/rules.d/50-hammerwright-supervisor.rules
 ENGINE=/usr/local/bin/engine
 UNITS=/run/systemd/system
@@ -124,6 +125,7 @@ for s in $SITES; do
 done
 require_free_port "$PORT_NOISY"
 id "$ROOM_USER" >/dev/null 2>&1 && fail_setup "user $ROOM_USER exists; not ours to remove"
+id "$SUP_USER" >/dev/null 2>&1 && fail_setup "user $SUP_USER exists; not ours to remove"
 require_free_port "$PORT_QUIET"
 require_free_port "$PORT_ROOM"
 
@@ -135,6 +137,7 @@ pg() { psql "$1" -q -v ON_ERROR_STOP=1 -Atc "$2" </dev/null; }
 USERS=""
 DBS=""
 ROOM_MADE=""
+SUP_MADE=""
 cleanup() {
   systemctl stop hammerwright-load.service hammerwright-forks.service 2>/dev/null || true
   for s in $SITES; do
@@ -157,6 +160,7 @@ cleanup() {
   done
   for u in $USERS; do userdel "$u" >/dev/null 2>&1 || true; done
   [ -z "$ROOM_MADE" ] || userdel "$ROOM_USER" >/dev/null 2>&1 || true
+  [ -z "$SUP_MADE" ] || userdel "$SUP_USER" >/dev/null 2>&1 || true
 }
 # What the load did and how it ended, before cleanup removes it. The units'
 # stderr (a Python traceback) and the shell's end are only in the journal.
@@ -291,7 +295,15 @@ for s in $SITES; do
   printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:%s\n' "$port" \
     >"$UNITS/hammerwright-site@$s.socket.d/port.conf"
 done
-echo "== the PSI supervisor: its shipped unit and polkit rule, before the sites start"
+echo "== the PSI supervisor: its user, shipped unit and polkit rule, before the sites start"
+# As on a host: its static system user first (twice: safe to repeat).
+SUP_MADE=yes
+"$ENGINE" host supervisor-user >/dev/null || fail_setup "engine host supervisor-user failed"
+expect "making the supervisor's user again changes nothing" "$ENGINE" host supervisor-user
+sup_uid="$(id -u "$SUP_USER")"
+expect "the supervisor's user is a system user ($sup_uid) without a login shell" \
+  sh -c '[ "$1" -lt 1000 ] && getent passwd "$2" | grep -qE ":/(usr/)?s?bin/nologin$"' _ "$sup_uid" "$SUP_USER"
+expect "and in no group but its own ($(id -nG "$SUP_USER"))" [ "$(id -nG "$SUP_USER")" = "$SUP_USER" ]
 install -m 0644 deploy/polkit/50-hammerwright-supervisor.rules "$POLKIT_RULE"
 cp "deploy/systemd/$SUP_UNIT" "$UNITS/"
 systemctl daemon-reload
@@ -306,7 +318,7 @@ for s in $SITES; do
   [ -d "$SUP_RUN/sites/$s" ] || { journalctl -q --no-pager -n 40 -u "$SUP_UNIT" >&2; fail_setup "the supervisor made no share folder for $s"; }
 done
 # The supervisor changes sites only through the system bus and the polkit
-# rule. Probe that path first, with the unit's own sandbox and dynamic user,
+# rule. Probe that path first, with the unit's own sandbox and static user,
 # so a host where it cannot work fails here with the reason rather than as
 # a supervisor that never acts.
 # The [Service] lines of the shipped unit that shape the process.
@@ -333,11 +345,11 @@ else
     r="$(bus_probe $keep | tail -n 1)"
     echo "   without $drop: $r" >&2
   done
-  echo "   DynamicUser=yes alone: $(bus_probe DynamicUser=yes User=hammerwright-supervisor | tail -n 1)" >&2
-  echo "   the sandbox as nobody: $(bus_probe $(printf '%s\n' $props | grep -vE '^(DynamicUser|User)=') User=nobody | tail -n 1)" >&2
+  echo "   its user alone: $(bus_probe User=$SUP_USER Group=$SUP_USER | tail -n 1)" >&2
+  echo "   the sandbox as nobody: $(bus_probe $(printf '%s\n' $props | grep -vE '^(User|Group)=') User=nobody | tail -n 1)" >&2
   echo "   -- the host" >&2
   echo "   $(grep -E '^(passwd|group):' /etc/nsswitch.conf | tr '\n' ' ')" >&2
-  echo "   the supervisor's user: $(getent passwd hammerwright-supervisor || echo 'not resolved')" >&2
+  echo "   the supervisor's user: $(getent passwd "$SUP_USER" || echo 'not resolved')" >&2
   echo "   bus: dbus-broker $(systemctl is-active dbus-broker 2>&1), dbus $(systemctl is-active dbus 2>&1), $(dbus-daemon --version 2>/dev/null | head -n 1); $(systemctl --version | head -n 1)" >&2
   journalctl -q --no-pager -n 30 -u dbus -u dbus-broker -u polkit --since "-5min" >&2 || true
   fail_setup "the supervisor's unit cannot reach systemd over the system bus (see above): it could never change a site"
@@ -629,7 +641,7 @@ journalctl -q --no-pager -o cat -u "$SUP_UNIT" --since "$since" | tail -n 8 | se
 expect "the busy site was held back (level $held)" [ "$held" != none ]
 expect "the journal says why" sh -c 'journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "hammerwright-site@$3.service" | grep -q "tightened"' \
   _ "$SUP_UNIT" "$since" "$NOISY"
-expect "no change was refused (polkit and the dynamic user)" \
+expect "no change was refused (polkit and the supervisor's user)" \
   sh -c '! journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "not changed" >&2' _ "$SUP_UNIT" "$since"
 expect "the neighbour was never held back" \
   sh -c '! journalctl -q --no-pager -o cat -u "$1" --since "$2" | grep "hammerwright-site@$3.service" | grep -q tightened' \

@@ -50,6 +50,19 @@ only over WireGuard; each site keeps a read-only readings page (D032).
   `hwcr0.conf` stays the record. The door reloads a renewed TLS
   certificate without a restart (folder watch and SIGHUP).
 
+### Changed
+- **The supervisor runs as a static system user** (D011; docs:
+  "Deployment", "The supervisor: shares that stretch"). New
+  `engine host supervisor-user` (root, safe to repeat) makes
+  `hammerwright-supervisor`: a system uid, its own group, no home, no
+  login shell. `hammerwright-supervisor.service` runs as it in place of a
+  systemd dynamic user, which the classic dbus-daemon (Ubuntu 26.04 LTS's
+  default) cut off from the bus. The unit keeps every sandbox line and the
+  ones the dynamic user implied; the polkit rule still allows only
+  `set-property` on `hammerwright-site@<name>.service`, now for that user.
+  `engine doctor` warns if the user is missing or has gained a shell or a
+  group. nss-systemd is no longer needed.
+
 ### Fixed
 - The control room's forms work in a browser again: the room sent
   `Referrer-Policy: no-referrer`, under which a browser posts a form with

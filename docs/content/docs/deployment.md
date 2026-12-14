@@ -511,17 +511,26 @@ running site the same nominal share (protected memory and CPU and IO
 weights) and lets a site burst past it. When a neighbour feels pressure
 (PSI), the site using the most of that resource is held back one step at a
 time, and let go step by step once the pressure has stayed low for 30
-seconds. Install the unit and its polkit rule
-(`deploy/polkit/50-hammerwright-supervisor.rules` in
-`/etc/polkit-1/rules.d/`); the `[supervisor]` keys in the host file change
-the thresholds. It needs `polkitd` and nss-systemd (`libnss-systemd`, and
-`systemd` on the `passwd:` and `group:` lines of `/etc/nsswitch.conf`, as
-Ubuntu LTS ships them): its user is a systemd dynamic user, which the bus
-daemon and polkit must resolve before systemd takes a change from it.
-Without them every change fails and the journal says "not changed"; the
-supervisor then waits, doubling up to a minute, before it tries again. A
-host without polkit runs without the supervisor; the ceiling and the
-slice's limits still hold.
+seconds. As root, make its system user, then install the unit and its
+polkit rule:
+
+```sh
+engine host supervisor-user      # hammerwright-supervisor; safe to repeat
+cp deploy/systemd/hammerwright-supervisor.service /etc/systemd/system/
+cp deploy/polkit/50-hammerwright-supervisor.rules /etc/polkit-1/rules.d/
+systemctl daemon-reload && systemctl enable --now hammerwright-supervisor
+```
+
+The user `hammerwright-supervisor` has a system uid, no home, no login
+shell and no group but its own; it has no capabilities and no sudo, and the
+polkit rule lets it do one thing: set runtime properties of
+`hammerwright-site@<name>.service`. `engine doctor` warns if it is missing
+while the unit is installed, or if it has gained a shell or a group. The
+`[supervisor]` keys in the host file change the thresholds. It needs
+`polkitd` (Ubuntu LTS ships it). If systemd refuses a change, the journal
+says "not changed" and the supervisor waits, doubling up to a minute,
+before it tries again. A host without polkit runs without the supervisor;
+the ceiling and the slice's limits still hold.
 
 - **What the site does when held back:** the supervisor writes each site's
   level (0 nominal, 1 to 3 held back) to

@@ -10,6 +10,8 @@
 # change is runtime properties of hammerwright-site@*.service, through the
 # polkit rule in deploy/polkit (nothing else, no other unit, no other verb).
 #
+#   engine host supervisor-user   (as root: the system user
+#                                  hammerwright-supervisor; safe to repeat)
 #   cp hammerwright-supervisor.service /etc/systemd/system/
 #   cp ../polkit/50-hammerwright-supervisor.rules /etc/polkit-1/rules.d/
 #   engine host slice --write && systemctl daemon-reload
@@ -21,12 +23,13 @@ After=hammerwright-sites.slice
 [Service]
 Type=exec
 ExecStart=/usr/local/bin/engine host supervise
-# Its own user, made by systemd while it runs; the polkit rule names it.
-# The bus daemon and polkit resolve it through nss-systemd, so the host
-# needs libnss-systemd and "systemd" in nsswitch.conf (Ubuntu LTS ships
-# both); without them the bus drops its connection and nothing changes.
-DynamicUser=yes
+# Its own system user, made by `engine host supervisor-user`: no home, no
+# login shell, in no group but its own; the polkit rule names it. Not a
+# systemd dynamic user: the classic dbus-daemon (Ubuntu 26.04 LTS's
+# default) drops bus connections from one, so it could never change a
+# site (DECISIONS.md, "The supervisor runs as a static system user").
 User=hammerwright-supervisor
+Group=hammerwright-supervisor
 # The state the control room reads (/run/hammerwright-supervisor/state.json).
 RuntimeDirectory=hammerwright-supervisor
 RuntimeDirectoryMode=0755
@@ -44,11 +47,15 @@ MemoryLow=16M
 MemoryMax=64M
 TasksMax=16
 OOMScoreAdjust=-900
+# What DynamicUser= implied, kept: nothing to write outside its runtime
+# folder, no home, its own /tmp, no set-uid, no IPC left behind.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
 PrivateDevices=yes
 PrivateNetwork=yes
 ProtectKernelTunables=yes

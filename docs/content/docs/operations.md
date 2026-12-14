@@ -120,7 +120,7 @@ change them.
 | One site's memory ceiling | a runaway site getting its neighbours killed | `[reserve] site_memory_percent`, `engine host slice --write` |
 | The reserve | the OS and the control room being left with too little | `[reserve]`, `engine host slice --write` |
 | The storage floor | sites filling the disk | a filesystem or quota of their own, and `[reserve] storage` |
-| The supervisor | a bursting site slowing its neighbours down | `[supervisor]`, `hammerwright-supervisor.service` and its polkit rule ([`engine host supervise`](/docs/cli/#engine-host-supervise)) |
+| The supervisor | a bursting site slowing its neighbours down | `[supervisor]`, `hammerwright-supervisor.service`, its user ([`engine host supervisor-user`](/docs/cli/#engine-host-supervisor-user)) and its polkit rule ([`engine host supervise`](/docs/cli/#engine-host-supervise)) |
 
 [The sites' slice and the host's reserve](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) is in the
 deployment guide, with [one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).

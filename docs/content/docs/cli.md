@@ -164,6 +164,20 @@ change is a journal line with its reason, set as runtime properties of
 in the host file (`deploy/systemd/host.toml.example`). The control room's
 site panel shows each site's share and why.
 
+## engine host supervisor-user
+
+```sh
+engine host supervisor-user
+```
+
+For the host's admin, as root, once before installing
+`hammerwright-supervisor.service`: makes the system user
+`hammerwright-supervisor` that the unit runs as and the polkit rule names,
+with its own group, no home, no login shell and no other group. Safe to run
+again: an existing user is left as it is, with a warning if it has a login
+shell, a user uid or another group. See
+[the supervisor](/docs/deployment/#the-supervisor-shares-that-stretch).
+
 ## engine check
 
 ```sh
