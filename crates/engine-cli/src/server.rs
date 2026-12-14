@@ -1643,7 +1643,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // query). `/_engine/ready`: it can serve this site: the database is
     // reachable (or asleep, which wakes on demand) or the published copy is
     // there to answer from; the schema is at this binary's level (no
-    // pending migrations); not draining. Plain text, no detail.
+    // pending migrations) and not ahead of it by a contract step it doesn't
+    // know; not draining. Plain text, no detail.
     {
         let ready_db = db.clone();
         let index = output.join("index.html");
@@ -1653,6 +1654,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .map(|p| p.is_empty())
                 .unwrap_or(false),
         ));
+        let ahead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_look = std::sync::Arc::new(tokio::sync::Mutex::new(None::<std::time::Instant>));
         let text = |code: axum::http::StatusCode, body: &'static str| {
             (
@@ -1679,7 +1681,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 axum::routing::get(move || {
                     let (db, index) = (ready_db.clone(), index.clone());
                     let (migrations, schema_ok) = (migrations.clone(), schema_ok.clone());
-                    let last_look = last_look.clone();
+                    let (ahead, last_look) = (ahead.clone(), last_look.clone());
                     async move {
                         use axum::http::StatusCode;
                         use std::sync::atomic::Ordering;
@@ -1693,23 +1695,45 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                         if !reachable && !index.is_file() {
                             return no("not ready: database unreachable\n");
                         }
-                        // Schema behind this binary: looked at again at most
-                        // every HEALTH_PROBE_EVERY until it is current (the
-                        // migrations may be applied meanwhile).
-                        if reachable && !schema_ok.load(Ordering::Acquire) {
+                        // Schema behind this binary (pending migrations),
+                        // or ahead of it by a contract step it doesn't know
+                        // (engine_db::migrate::ahead): looked at again at
+                        // most every HEALTH_PROBE_EVERY; once current,
+                        // "behind" isn't asked again.
+                        if reachable {
                             let mut at = last_look.lock().await;
                             if at.is_none_or(|t| t.elapsed() >= HEALTH_PROBE_EVERY) {
                                 *at = Some(std::time::Instant::now());
-                                if let Ok(p) = engine_db::sleep::quietly(
-                                    engine_db::migrate::pending(&db, &migrations),
-                                )
-                                .await
+                                if !schema_ok.load(Ordering::Acquire)
+                                    && let Ok(p) = engine_db::sleep::quietly(
+                                        engine_db::migrate::pending(&db, &migrations),
+                                    )
+                                    .await
                                 {
                                     schema_ok.store(p.is_empty(), Ordering::Release);
+                                }
+                                if let Ok(a) = engine_db::sleep::quietly(engine_db::migrate::ahead(
+                                    &db,
+                                    &migrations,
+                                ))
+                                .await
+                                {
+                                    if !a.is_empty() && !ahead.load(Ordering::Acquire) {
+                                        eprintln!(
+                                            "readiness: the database has contract migrations \
+                                             this binary doesn't know ({}); not ready until \
+                                             it is upgraded",
+                                            a.join(", ")
+                                        );
+                                    }
+                                    ahead.store(!a.is_empty(), Ordering::Release);
                                 }
                             }
                             if !schema_ok.load(Ordering::Acquire) {
                                 return no("not ready: migrations pending\n");
+                            }
+                            if ahead.load(Ordering::Acquire) {
+                                return no("not ready: database ahead of this binary\n");
                             }
                         }
                         text(StatusCode::OK, "ready\n")

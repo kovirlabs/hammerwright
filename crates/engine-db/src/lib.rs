@@ -11,6 +11,7 @@
 //! `[database] url` in `site.toml` (see [`DbConfig`]).
 
 pub mod config;
+pub mod failover;
 pub mod health;
 pub mod leader;
 pub mod migrate;
@@ -49,6 +50,13 @@ pub struct Db {
     ext: Arc<Extension>,
     /// Each compartment's share of the pool ([`share`]).
     pub(crate) shares: Arc<share::Shares>,
+    /// The primary's hosts; the pool follows a failover ([`failover`]).
+    target: Arc<failover::Target>,
+    /// Where `LISTEN` and the publish lock connect (`direct_url`, else
+    /// the same as `target`).
+    direct: Arc<failover::Target>,
+    /// Read replicas (none unless `replica_urls` is set).
+    replicas: Arc<failover::Replicas>,
 }
 
 /// The slot behind [`Db::attach`].
@@ -72,20 +80,16 @@ impl std::fmt::Debug for Extension {
 /// waiting will not change.
 pub async fn reachable(cfg: &DbConfig) -> Result<bool> {
     use sqlx::Connection as _;
-    let opts = cfg.connect_options()?;
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        sqlx::postgres::PgConnection::connect_with(&opts),
-    )
-    .await
-    {
-        Ok(Ok(c)) => {
+    let (cands, rw) = cfg.candidates()?;
+    let target = failover::Target::new(cands, rw);
+    match target.connect(std::time::Duration::from_secs(2)).await {
+        Ok(c) => {
             let _ = c.close().await;
             Ok(true)
         }
-        Ok(Err(sqlx::Error::Io(_))) | Err(_) => Ok(false),
-        Ok(Err(e)) if health::disconnect(&e).is_some() => Ok(false),
-        Ok(Err(e)) => {
+        Err(sqlx::Error::Io(_)) => Ok(false),
+        Err(e) if health::disconnect(&e).is_some() => Ok(false),
+        Err(e) => {
             Err(anyhow::Error::from(e).context(format!("connecting to {}", cfg.redacted_url())))
         }
     }
@@ -106,45 +110,118 @@ impl Db {
         pin::run(self.id, f)
     }
 
+    /// Like [`Db::pinned`], and for a signed-out visitor's page
+    /// (`anonymous`) the reads go to a read replica that is caught up
+    /// ([`failover::Replicas::pick`]), until the first statement that
+    /// writes; that one and everything after it run on the primary.
+    /// Transactions and held connections ([`Db::acquire`]) always use the
+    /// primary. Without replicas this is [`Db::pinned`].
+    pub fn pinned_read<R>(&self, anonymous: bool, f: impl FnOnce() -> R) -> R {
+        match self.replicas.pick().filter(|_| anonymous) {
+            // What it renders may predate the last eviction: not cached.
+            Some(r) => pin::run_read(self.id, r.clone(), || {
+                engine_core::fragments::from_replica(f)
+            }),
+            None => pin::run(self.id, f),
+        }
+    }
+
     /// Connect using a site's database settings.
     pub async fn connect(cfg: &DbConfig) -> Result<Db> {
-        // Prepared statements are kept per connection (sqlx's statement
-        // cache). The engine has a few hundred distinct statements (the
-        // catalogue plus per-type SQL), more than sqlx's default of 100, so
-        // a busy connection would keep re-preparing them. One connection is
-        // opened at start so the first request does not pay for it.
-        // `?host=/run/postgresql` in the URL connects over a Unix socket.
-        let opts = cfg
-            .connect_options()?
-            .statement_cache_capacity(512)
-            // This process's sessions, told apart from others' (a backup, a
-            // migration) before a sleeping database is stopped (`sleep`).
-            .application_name(&format!("hammerwright-engine-{}", std::process::id()));
+        let opts = |o: sqlx::postgres::PgConnectOptions| {
+            // Prepared statements are kept per connection (sqlx's statement
+            // cache). The engine has a few hundred distinct statements (the
+            // catalogue plus per-type SQL), more than sqlx's default of 100,
+            // so a busy connection would keep re-preparing them. Behind
+            // PgBouncer in transaction mode they are protocol-level
+            // statements the pooler tracks (`max_prepared_statements`,
+            // PgBouncer 1.21 or later), never SQL `PREPARE`.
+            o.statement_cache_capacity(512)
+                // This process's sessions, told apart from others' (a
+                // backup, a migration) before a sleeping database is
+                // stopped (`sleep`).
+                .application_name(&format!("hammerwright-engine-{}", std::process::id()))
+        };
+        let target_of = |url: &str| -> Result<Arc<failover::Target>> {
+            let (cands, rw) = DbConfig::candidates_of(url)?;
+            Ok(Arc::new(failover::Target::new(
+                cands.into_iter().map(opts).collect(),
+                rw,
+            )))
+        };
+        let target = target_of(&cfg.url)?;
+        let direct = match &cfg.direct_url {
+            Some(u) if u != &cfg.url => target_of(u)?,
+            _ => target.clone(),
+        };
+        if target.searches() {
+            // Find the primary before the pool's first connection.
+            let c = target
+                .connect(std::time::Duration::from_secs(5))
+                .await
+                .with_context(|| format!("connecting to {}", cfg.redacted_url()))?;
+            use sqlx::Connection as _;
+            let _ = c.close().await;
+        }
+        let mut db = Self::pool_on(cfg, target.clone(), 1)
+            .await
+            .with_context(|| format!("connecting to {}", cfg.redacted_url()))?;
+        db.direct = direct;
+        if !cfg.replica_urls.is_empty() {
+            let mut list = Vec::new();
+            for u in &cfg.replica_urls {
+                let t = target_of(u)?;
+                let name = t.current_host();
+                // Connected lazily: a replica that is down at start is
+                // left out until it answers, not an error.
+                let mut r = Self::pool_on(cfg, t, 0).await?;
+                r.ext = db.ext.clone();
+                list.push((r, name));
+            }
+            let replicas = Arc::new(failover::Replicas::new(list));
+            // Checked once before the first request, then every second.
+            replicas.check(cfg.replica_max_lag).await;
+            failover::Replicas::guard(Arc::downgrade(&replicas), cfg.replica_max_lag);
+            db.replicas = replicas;
+        }
+        Ok(db)
+    }
+
+    /// The pool on `target` (`min` connections opened now; 0: lazily).
+    async fn pool_on(cfg: &DbConfig, target: Arc<failover::Target>, min: u32) -> Result<Db> {
         // sqlx checks a connection with a round trip when it goes back to
         // the pool; checking it again on every checkout too (its default)
         // doubled that. Only a connection idle long enough for the server or
         // a firewall to have dropped it, or idle since before a connection
-        // was seen to break (a database restart), is checked before use.
-        let health = Arc::new(Health::new(Some(opts.clone())));
-        let h = health.clone();
-        let pool = sqlx::postgres::PgPoolOptions::new()
+        // was seen to break (a database restart), is checked before use. A
+        // connection opened before a failover is dropped.
+        let health = Arc::new(Health::new(Some(target.clone())));
+        let (h, t) = (health.clone(), target.clone());
+        let options = sqlx::postgres::PgPoolOptions::new()
             .max_connections(cfg.max_connections)
-            .min_connections(1)
+            .min_connections(min)
             .acquire_timeout(std::time::Duration::from_secs(10))
             .test_before_acquire(false)
             .before_acquire(move |conn, meta| {
+                let stale = t.stale(meta.age);
                 let check = meta.idle_for >= IDLE_CHECK || h.idle_across_break(meta.idle_for);
                 Box::pin(async move {
+                    if stale {
+                        return Ok(false);
+                    }
                     if check {
                         use sqlx::Connection as _;
                         conn.ping().await?;
                     }
                     Ok(true)
                 })
-            })
-            .connect_with(opts)
-            .await
-            .with_context(|| format!("connecting to {}", cfg.redacted_url()))?;
+            });
+        let pool = if min == 0 {
+            options.connect_lazy_with(target.current())
+        } else {
+            options.connect_with(target.current()).await?
+        };
+        target.register(&pool);
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Db {
             pool,
@@ -152,7 +229,26 @@ impl Db {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ext: Arc::default(),
             shares: Arc::new(share::Shares::new(cfg.max_connections)),
+            direct: target.clone(),
+            target,
+            replicas: Arc::default(),
         })
+    }
+
+    /// The primary's hosts and which is current ([`failover`]).
+    pub fn target(&self) -> &Arc<failover::Target> {
+        &self.target
+    }
+
+    /// Where `LISTEN` and the publish lock connect: `direct_url`, else the
+    /// primary ([`failover`]).
+    pub fn direct(&self) -> &Arc<failover::Target> {
+        &self.direct
+    }
+
+    /// The read replicas (empty unless `replica_urls` is set).
+    pub fn replicas(&self) -> &failover::Replicas {
+        &self.replicas
     }
 
     /// Attach a value to this pool and its clones, once: the site's model
@@ -207,13 +303,18 @@ impl Db {
     /// a publish could wait for seconds. The listener's own one-connection
     /// pool (same settings, reconnected by sqlx when it drops) leaves the
     /// shared pool whole.
+    ///
+    /// It connects through `direct_url` when one is set (a pooler in
+    /// transaction mode can't keep a `LISTEN`), and follows a failover
+    /// like the shared pool.
     pub async fn pg_listener(&self) -> Result<sqlx::postgres::PgListener, sqlx::Error> {
         let own = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .min_connections(0)
             .idle_timeout(None)
             .max_lifetime(None)
-            .connect_lazy_with((*self.pool.connect_options()).clone());
+            .connect_lazy_with(self.direct.current());
+        self.direct.register(&own);
         sqlx::postgres::PgListener::connect_with(&own).await
     }
 
@@ -231,7 +332,8 @@ impl Db {
             .min_connections(n)
             .acquire_timeout(std::time::Duration::from_secs(5))
             .test_before_acquire(true)
-            .connect_lazy_with((*self.pool.connect_options()).clone());
+            .connect_lazy_with(self.target.current());
+        self.target.register(&pool);
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 32);
         Db {
             pool,
@@ -239,6 +341,9 @@ impl Db {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ext: self.ext.clone(),
             shares: Arc::new(share::Shares::new(n)),
+            target: self.target.clone(),
+            direct: self.direct.clone(),
+            replicas: Arc::default(),
         }
     }
 
@@ -289,26 +394,55 @@ pub(crate) mod pin {
 
     type PgConn = crate::share::Checked;
 
+    /// The pinned `Db`'s id; between queries, its connection; and inside
+    /// [`crate::Db::pinned_read`], the replica reads come from (then the
+    /// held connection is the replica's) until the first write.
+    struct Slot {
+        id: u64,
+        held: Option<PgConn>,
+        reader: Option<crate::Db>,
+    }
+
     thread_local! {
-        /// The pinned `Db`'s id and, between queries, its connection.
-        static PIN: RefCell<Option<(u64, Option<PgConn>)>> = const { RefCell::new(None) };
+        static PIN: RefCell<Option<Slot>> = const { RefCell::new(None) };
     }
 
     /// Inside [`crate::Db::pinned`] for `db`: the held connection, if any
     /// (the caller gives it back with [`put`]). `None` when not pinned.
     pub(crate) fn take(db: u64) -> Option<Option<PgConn>> {
         PIN.with(|p| match &mut *p.borrow_mut() {
-            Some((id, held)) if *id == db => Some(held.take()),
+            Some(s) if s.id == db => Some(s.held.take()),
             _ => None,
         })
+    }
+
+    /// The replica the pinned work on `db` reads from, if any.
+    pub(crate) fn reader(db: u64) -> Option<crate::Db> {
+        PIN.with(|p| match &*p.borrow() {
+            Some(s) if s.id == db => s.reader.clone(),
+            _ => None,
+        })
+    }
+
+    /// From now on the pinned work on `db` runs on the primary (a write,
+    /// or the replica failed): the replica's held connection goes back.
+    pub(crate) fn to_primary(db: u64) {
+        let back = PIN.with(|p| match &mut *p.borrow_mut() {
+            Some(s) if s.id == db && s.reader.is_some() => {
+                s.reader = None;
+                s.held.take()
+            }
+            _ => None,
+        });
+        drop(back);
     }
 
     /// Give the connection back for the next query (or, if another query
     /// running at the same time already did, to the pool).
     pub(crate) fn put(db: u64, conn: PgConn) {
         let spare = PIN.with(|p| match &mut *p.borrow_mut() {
-            Some((id, held)) if *id == db && held.is_none() => {
-                *held = Some(conn);
+            Some(s) if s.id == db && s.held.is_none() => {
+                s.held = Some(conn);
                 None
             }
             _ => Some(conn),
@@ -317,7 +451,7 @@ pub(crate) mod pin {
     }
 
     /// Restores the previous state even if the work panics.
-    struct Guard(Option<Option<(u64, Option<PgConn>)>>);
+    struct Guard(Option<Option<Slot>>);
 
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -330,7 +464,20 @@ pub(crate) mod pin {
     }
 
     pub(crate) fn run<R>(db: u64, f: impl FnOnce() -> R) -> R {
-        let prev = PIN.with(|p| p.replace(Some((db, None))));
+        enter(db, None, f)
+    }
+
+    pub(crate) fn run_read<R>(db: u64, reader: crate::Db, f: impl FnOnce() -> R) -> R {
+        enter(db, Some(reader), f)
+    }
+
+    fn enter<R>(db: u64, reader: Option<crate::Db>, f: impl FnOnce() -> R) -> R {
+        let slot = Slot {
+            id: db,
+            held: None,
+            reader,
+        };
+        let prev = PIN.with(|p| p.replace(Some(slot)));
         let _guard = Guard(Some(prev));
         f()
     }

@@ -8724,3 +8724,63 @@ same atomic swap" and "zero-downtime deploys". Guide:
   the lock; the edit in the check goes through `engine content set`, not a
   signed-in admin on node B; per-node metrics of the generation served.
 
+
+### Database resilience (v0.1.1, 2026-12-14)
+Spec v1.1, "Database resilience", engine side. Guide:
+`docs/content/docs/scale-out.md` ("The database: failover, replicas and
+poolers"). Code: `engine_db::failover`.
+- **The engine follows a failover; it never makes one.** sqlx takes one
+  host, so a multi-host `url` is split per host (`config::hosts`) and a
+  `Target` keeps which is current. Connecting tries the current host,
+  then the others; with `target_session_attrs=read-write` a host in
+  recovery is passed over. A new primary is switched into every pool made
+  from the target (`Pool::set_connect_options`), and a connection opened
+  before the switch is dropped at checkout (its age against the switch
+  time) instead of being probed: a demoted primary still answers a ping.
+  The search runs where a connection is made anyway (the health probe
+  after a failed query, the publish lock's 2 s check), so there is no
+  extra poller. `25006` (a write on a just-demoted primary) counts as
+  "didn't run" and is retried on the new one. Promotion stays with
+  Patroni or the operator (Ingotyard waits for v0.1.4/v0.1.5).
+- **Replica reads are scoped by the render's pin, not by passing another
+  pool.** Stores keep the one `Db`; `Db::pinned_read` marks the render's
+  thread-local pin with a replica, and a statement on that `Db`, or on a
+  connection held from it, checks out from the replica while it is
+  `health::replica_safe` (a read without row locks, advisory locks,
+  `set_config`). The first statement that may write moves the rest of the
+  render to the primary. Transactions always use the primary. Only
+  signed-out request-rendered pages use it: a signed-in editor never
+  reads their own edit from a lagging replica, and sessions and auth never
+  touch one. Without `replica_urls` the pin has no replica and the path is
+  the one from before (one extra `Option` check per statement).
+- **Lag guard:** each replica is asked once a second, from one task; lag
+  is zero when it has replayed all it received (an idle primary would
+  otherwise look behind), else the age of the last replayed transaction.
+  Over `replica_max_lag` (default 5 s) or no answer: left out until a
+  check passes. A read that fails on a replica is run again on the primary.
+- **PgBouncer transaction mode keeps prepared statements.** The spec asked
+  for none at session level. Turning sqlx's statement cache off doesn't
+  help: sqlx then uses the unnamed statement with a Sync between Parse and
+  Bind, which transaction pooling may split across server connections;
+  and re-parsing every statement costs throughput. So `pooler =
+  "transaction"` requires PgBouncer 1.21+ with `max_prepared_statements`,
+  which tracks protocol-level statements per server connection. The
+  engine already sends no session `SET` through `url` (scope keys are
+  `SET LOCAL`); `LISTEN` and the publish lock use `direct_url`. Doctor
+  warns on a mismatch by port 6432 or a host named like a pooler; it
+  can't ask PgBouncer its mode without its admin console.
+- **Readiness when the database is ahead:** not for every unknown
+  migration, since the previous release runs on the next one's expanded
+  schema during a rolling deploy (see "Published output in generations").
+  `engine_migrations` gains `contract` (set from `-- migrate:contract`),
+  and `/_engine/ready` fails while an applied contract migration is one
+  this binary doesn't know (read through `to_jsonb`, so an older table
+  without the column still works). Checked at most every health interval.
+- **Test:** `crates/engine-cli/tests/db_failover.rs` starts a primary and
+  a `pg_basebackup -R` replica in containers of its own (removed on drop)
+  and checks replica reads (replay paused: the older title), the lag
+  guard, and a kill-and-promote after which the same process serves, takes
+  the lock on the new primary and publishes.
+- **Not done:** replica reads for the JSON API's anonymous GETs and the
+  search page; read-your-writes across requests (a cookie with the last
+  write's LSN); doctor asking PgBouncer's admin console for its mode.

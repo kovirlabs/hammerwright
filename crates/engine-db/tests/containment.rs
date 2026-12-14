@@ -26,6 +26,7 @@ async fn pool(url: &str) -> anyhow::Result<Db> {
     Db::connect(&DbConfig {
         url: url.to_string(),
         max_connections: 1,
+        ..DbConfig::new(url)
     })
     .await
 }

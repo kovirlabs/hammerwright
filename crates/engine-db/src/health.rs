@@ -55,7 +55,9 @@ pub fn disconnect(e: &sqlx::Error) -> Option<Disconnect> {
             _ => Disconnect::Ambiguous,
         }),
         sqlx::Error::Database(d) => match d.code().as_deref() {
-            Some("57P01" | "57P02" | "57P03") => Some(Disconnect::NotRun),
+            // `25006` read-only transaction: a write reached a primary
+            // that was demoted to a standby (a failover); it didn't run.
+            Some("57P01" | "57P02" | "57P03" | "25006") => Some(Disconnect::NotRun),
             Some(c) if c.starts_with("08") => Some(Disconnect::Ambiguous),
             _ => None,
         },
@@ -71,6 +73,26 @@ pub fn is_read(sql: &str) -> bool {
         && !["insert ", "update ", "delete ", "nextval(", "pg_notify("]
             .iter()
             .any(|w| s.contains(w))
+}
+
+/// Whether `sql` may run on a read replica: it only reads ([`is_read`])
+/// and takes no lock, setting or sequence a replica can't give.
+pub fn replica_safe(sql: &str) -> bool {
+    is_read(sql) && {
+        let s = sql.to_ascii_lowercase();
+        ![
+            " for update",
+            " for share",
+            " for no key",
+            " for key share",
+            "advisory",
+            "set_config(",
+            "txid_current",
+            "pg_current_",
+        ]
+        .iter()
+        .any(|w| s.contains(w))
+    }
 }
 
 #[derive(Debug)]
@@ -204,7 +226,7 @@ pub struct Health {
     /// Serialises probes; holds when the last one finished (ms).
     probe: tokio::sync::Mutex<u64>,
     /// How to reach the server (`None` in unit tests: never probes).
-    opts: Option<sqlx::postgres::PgConnectOptions>,
+    target: Option<std::sync::Arc<crate::failover::Target>>,
     // A sleeping database (`crate::sleep`); all idle unless it is on.
     waker: std::sync::OnceLock<Waker>,
     counting: AtomicBool,
@@ -225,7 +247,7 @@ pub struct Health {
 }
 
 impl Health {
-    pub(crate) fn new(opts: Option<sqlx::postgres::PgConnectOptions>) -> Health {
+    pub(crate) fn new(target: Option<std::sync::Arc<crate::failover::Target>>) -> Health {
         Health {
             origin: Instant::now(),
             broken_at: AtomicU64::new(0),
@@ -237,7 +259,7 @@ impl Health {
             last_error: Mutex::new(None),
             up_tx: tokio::sync::watch::channel(true).0,
             probe: tokio::sync::Mutex::new(0),
-            opts,
+            target,
             waker: std::sync::OnceLock::new(),
             counting: AtomicBool::new(false),
             uses: AtomicU64::new(0),
@@ -457,16 +479,11 @@ impl Health {
 
     /// One connection, closed at once: does the server answer?
     pub(crate) async fn connects(&self) -> bool {
-        if let Some(opts) = &self.opts {
+        if let Some(t) = &self.target {
             use sqlx::Connection as _;
             self.probes.fetch_add(1, Ordering::Relaxed);
-            return match tokio::time::timeout(
-                PROBE_TIMEOUT,
-                sqlx::postgres::PgConnection::connect_with(opts),
-            )
-            .await
-            {
-                Ok(Ok(c)) => {
+            return match t.connect(PROBE_TIMEOUT).await {
+                Ok(c) => {
                     let _ = c.close().await;
                     true
                 }
@@ -481,15 +498,11 @@ impl Health {
     /// and this process's own that are busy.
     pub(crate) async fn other_sessions(&self) -> anyhow::Result<i64> {
         use sqlx::Connection as _;
-        let Some(opts) = &self.opts else {
+        let Some(t) = &self.target else {
             return Ok(0);
         };
-        let mut c = tokio::time::timeout(
-            PROBE_TIMEOUT,
-            sqlx::postgres::PgConnection::connect_with(opts),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
+        let opts = t.current();
+        let mut c = t.connect(PROBE_TIMEOUT).await?;
         // Others' sessions, plus this process's that are not idle (a query
         // or a transaction under way; idle ones, LISTEN included, are ended
         // by the shutdown).
@@ -554,26 +567,22 @@ impl Health {
     }
 
     async fn probe_once(&self) -> bool {
-        if let Some(opts) = &self.opts {
+        if let Some(t) = &self.target {
             use sqlx::Connection as _;
             self.probes.fetch_add(1, Ordering::Relaxed);
-            let r = tokio::time::timeout(
-                PROBE_TIMEOUT,
-                sqlx::postgres::PgConnection::connect_with(opts),
-            )
-            .await;
-            return match r {
-                Ok(Ok(c)) => {
+            // Finds the new primary after a failover (`crate::failover`).
+            return match t.connect(PROBE_TIMEOUT).await {
+                Ok(c) => {
                     let _ = c.close().await;
                     self.set_up();
                     true
                 }
-                Ok(Err(e)) => {
-                    self.set_down(&e.to_string());
+                Err(sqlx::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    self.set_down("connecting timed out");
                     false
                 }
-                Err(_) => {
-                    self.set_down("connecting timed out");
+                Err(e) => {
+                    self.set_down(&e.to_string());
                     false
                 }
             };

@@ -195,6 +195,12 @@ impl Migration {
     }
 
     /// With a down step (for [`Migration::rust`]).
+    /// Whether it carries `-- migrate:contract`: it removes or reshapes
+    /// what the previous release's binary uses.
+    pub fn is_contract(&self) -> bool {
+        self.sql.lines().any(|l| l.trim() == CONTRACT_MARKER)
+    }
+
     pub fn with_down(mut self, down: Step) -> Self {
         self.down = Some(down);
         self
@@ -690,6 +696,24 @@ pub async fn pending(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Ids of applied contract migrations (`-- migrate:contract`) that this
+/// binary doesn't know: the database is ahead of it in a way its queries
+/// may not survive, so it isn't ready to serve (`/_engine/ready`). An
+/// unknown expand migration is not counted: the previous release runs
+/// against the next one's expanded schema during a rolling deploy.
+pub async fn ahead(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
+    let exists: bool = sql::TABLE_EXISTS.q().scalar(db).await?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<(String,)> = sql::APPLIED_CONTRACTS.q().fetch_all(db).await?;
+    Ok(ids
+        .into_iter()
+        .map(|(id,)| id)
+        .filter(|id| !migrations.iter().any(|m| &m.id == id))
+        .collect())
+}
+
 /// Apply every pending migration, in order. Returns the ids applied.
 ///
 /// Each migration runs in its own transaction, which first takes a lock
@@ -778,6 +802,7 @@ pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Resul
             .bind(&m.checksum)
             .bind(m.kind.as_str())
             .bind(down_sql)
+            .bind(m.is_contract())
             .execute(&mut tx)
             .await?;
         sql::CLEAR_PROGRESS.bind(&m.id).execute(&mut tx).await?;
@@ -933,6 +958,7 @@ const BOOTSTRAP: &str = "CREATE TABLE IF NOT EXISTS engine_migrations (
 );
 ALTER TABLE engine_migrations ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'schema';
 ALTER TABLE engine_migrations ADD COLUMN IF NOT EXISTS down text;
+ALTER TABLE engine_migrations ADD COLUMN IF NOT EXISTS contract boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS engine_migration_progress (
     id text PRIMARY KEY,
     cursor bigint NOT NULL,
@@ -964,8 +990,11 @@ pub mod sql {
         APPLIED = "SELECT id, checksum FROM engine_migrations ORDER BY id";
         APPLIED_NEWEST = "SELECT id, down FROM engine_migrations ORDER BY applied_at DESC, id DESC";
         CHECKSUM = "SELECT checksum FROM engine_migrations WHERE id = $1";
-        RECORD = "INSERT INTO engine_migrations (id, checksum, kind, down, applied_at)
-            VALUES ($1, $2, $3, $4, clock_timestamp())";
+        RECORD = "INSERT INTO engine_migrations (id, checksum, kind, down, contract, applied_at)
+            VALUES ($1, $2, $3, $4, $5, clock_timestamp())";
+        // Through `to_jsonb` so a table from before the column still reads.
+        APPLIED_CONTRACTS = "SELECT id FROM engine_migrations m
+            WHERE (to_jsonb(m) ->> 'contract') = 'true' ORDER BY id";
         UNRECORD = "DELETE FROM engine_migrations WHERE id = $1";
         LOCK = "SELECT pg_advisory_xact_lock($1)";
         PROGRESS = "SELECT cursor, rows FROM engine_migration_progress WHERE id = $1";

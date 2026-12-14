@@ -286,16 +286,19 @@ fn database(site: &Path) -> String {
                     let ms = started.elapsed().as_millis();
                     let rights = engine_db::roles::inspect(&db).await;
                     let lead = engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await;
+                    let primary = db.target().current_host();
+                    let replicas = db.replicas().status();
                     db.close().await;
-                    anyhow::Ok((ms, rights, lead))
+                    anyhow::Ok((ms, rights, lead, primary, replicas))
                 })
             });
             match r {
-                Ok((ms, rights, lead)) => {
+                Ok((ms, rights, lead, primary, replicas)) => {
                     out.push_str(&format!(
                         "  {}  reachable (connected in {ms} ms)\n",
                         cfg.redacted_url(),
                     ));
+                    out.push_str(&resilience_report(&cfg, &primary, &replicas));
                     out.push_str(&roles_report(&rights, owner_url_set(site)));
                     out.push_str(&nodes_report(&lead));
                 }
@@ -396,6 +399,51 @@ fn nodes_report(lead: &anyhow::Result<(Option<String>, i64)>) -> String {
         drain.as_secs(),
         engine_core::host::DRAIN_ENV
     ));
+    out
+}
+
+/// Failover, replicas and the pooler (DECISIONS.md, "Database
+/// resilience"): the primary in use when the URL lists several hosts,
+/// each replica's lag, and `pooler` not matching the URLs.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn resilience_report(
+    cfg: &engine_db::DbConfig,
+    primary: &str,
+    replicas: &[engine_db::failover::ReplicaStatus],
+) -> String {
+    let mut out = String::new();
+    if cfg.candidates().is_ok_and(|(c, rw)| c.len() > 1 || rw) {
+        out.push_str(&format!("  primary: {primary} (followed on failover)\n"));
+    }
+    for r in replicas {
+        out.push_str(&match (r.usable, r.lag) {
+            (true, Some(l)) => format!(
+                "  replica {}: serves signed-out page reads (lag {:.1} s)\n",
+                r.name,
+                l.as_secs_f64()
+            ),
+            (false, Some(l)) => format!(
+                "  replica {}: LEFT OUT, {:.1} s behind (limit {:.1} s)\n",
+                r.name,
+                l.as_secs_f64(),
+                cfg.replica_max_lag.as_secs_f64()
+            ),
+            (_, None) => format!("  replica {}: LEFT OUT, doesn't answer\n", r.name),
+        });
+    }
+    if cfg.pooler == engine_db::config::Pooler::Transaction {
+        out.push_str("  pooler: transaction mode (LISTEN and the publish lock use direct_url)\n");
+    }
+    for w in cfg.pooler_warnings() {
+        out.push_str(&format!("  warning: {w}\n"));
+    }
     out
 }
 

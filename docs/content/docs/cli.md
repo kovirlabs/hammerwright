@@ -300,7 +300,16 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine api token create --email e --name n [--scope s]... [--days n]` | make an API token for an account (printed once) |
 | `engine api token list` / `revoke <number>` | list tokens (never their secrets) / revoke one |
 
-The database comes from `ENGINE_DATABASE_URL` or `[database] url`. There are
+The database comes from `ENGINE_DATABASE_URL` or `[database] url`, which
+may list several hosts (`postgres://u@db1,db2/site?target_session_attrs=read-write`:
+the engine follows a failover). Further `[database]` keys, each with an
+environment variable that wins: `replica_urls`
+(`ENGINE_DATABASE_REPLICA_URLS`, comma-separated: read replicas for
+signed-out pages), `replica_max_lag` (`ENGINE_DATABASE_REPLICA_MAX_LAG`,
+seconds, default 5), `pooler = "transaction"` (`ENGINE_DATABASE_POOLER`,
+for PgBouncer in transaction mode) and `direct_url`
+(`ENGINE_DATABASE_DIRECT_URL`: the server itself, for `LISTEN` and the
+publish lock). See [Several engine nodes](/docs/scale-out/). There are
 no default accounts: create the first administrator with
 
 ```sh

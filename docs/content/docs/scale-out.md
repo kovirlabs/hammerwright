@@ -109,7 +109,7 @@ release migrated.
 | Check | Path | Fails when |
 |---|---|---|
 | Liveness | `GET /_engine/alive` | the process doesn't answer (it never asks the database) |
-| Readiness | `GET /_engine/ready` | the database can't be reached and there is no published copy to answer from; migrations this binary expects are pending; the node is draining |
+| Readiness | `GET /_engine/ready` | the database can't be reached and there is no published copy to answer from; migrations this binary expects are pending; the database has a contract migration (`-- migrate:contract`) this binary doesn't know; the node is draining |
 
 Both answer plain text with `Cache-Control: no-store` and no detail.
 `/_engine/health` keeps its JSON detail for people and monitoring.
@@ -124,6 +124,60 @@ a node stops at once, as a single node should.
 every 2 s) and serves the shared output folder itself (`NODES_LISTEN`
 sets its address). `engine doctor` shows how many engine processes are connected
 and which one holds the publish lock.
+
+## The database: failover, replicas and poolers
+
+All keys go in `[database]` in `site.toml`; each has an environment
+variable that wins over it.
+
+| Key | Environment | What it does |
+|---|---|---|
+| `url` | `ENGINE_DATABASE_URL` | may list several hosts: `postgres://engine@db1,db2:5433/site?target_session_attrs=read-write` |
+| `replica_urls` | `ENGINE_DATABASE_REPLICA_URLS` (comma-separated) | streaming replicas that serve signed-out visitors' request-rendered pages |
+| `replica_max_lag` | `ENGINE_DATABASE_REPLICA_MAX_LAG` | seconds a replica may be behind before it is left out (default 5) |
+| `pooler` | `ENGINE_DATABASE_POOLER` | `"transaction"` when `url` is PgBouncer in transaction mode |
+| `direct_url` | `ENGINE_DATABASE_DIRECT_URL` | the server itself (not the pooler), for `LISTEN` and the publish lock |
+
+**Failover.** With several hosts in `url` and
+`target_session_attrs=read-write` (or `primary`), the engine uses the
+first host that takes writes. When the primary goes away and a standby is
+promoted (by Patroni, `pg_ctl promote` or a person), the first query that
+fails makes the engine look again: it finds the new primary, every pool
+switches to it, and connections opened to the old one are dropped instead
+of reused. No restart. The leader's publish-lock session checks itself
+every 2 s, so an idle node notices too; it takes the lock again on the new
+primary, and the `LISTEN` connections reconnect there. A write that hits a
+primary just demoted to a standby (`25006 read-only transaction`) didn't
+run, and is run again on the new primary. Requests during the switch may
+answer 503 for a few seconds; published pages are served throughout.
+Nothing here promotes a standby: that is the failover manager's job.
+
+**Read replicas.** A signed-out visitor's page that is rendered per
+request (a `request` route, or a query string) reads from a replica, in
+turn when there are several. Everything else uses the primary: signed-in
+pages, sessions, sign-in, forms, the admin, the API, jobs, publishing, and
+within a page any statement after the first one that writes. Once a
+second each replica is asked how far behind it is
+(`pg_last_xact_replay_timestamp()`, zero when it has replayed everything
+it received); one further behind than `replica_max_lag`, or that doesn't
+answer, serves nothing until it is back, and its reads go to the
+primary. A page may show what was true up to `replica_max_lag` ago; it
+never shows a signed-in editor their own stale edit, because signed-in
+pages read from the primary.
+
+**PgBouncer.** In transaction mode a server session lasts one
+transaction, so nothing the engine sends through `url` relies on session
+state: no `SET` (row-level-security keys are `SET LOCAL` inside each
+transaction), no `LISTEN`, no session advisory lock. Prepared statements
+are protocol-level ones, which PgBouncer 1.21 or later tracks with
+`max_prepared_statements` set above 0 (e.g. 200); older versions or a
+setting of 0 don't work in transaction mode. `LISTEN` and the publish lock
+connect through `direct_url`, which may list several hosts like `url`.
+`engine migrate` uses `owner_url` (or `url`); its locks are per
+transaction. `engine doctor` warns when `url` looks like PgBouncer (port
+6432 or a host named so) and `pooler` isn't set, when `pooler =
+"transaction"` has no `direct_url`, and when `direct_url` looks like the
+pooler. It also shows the primary in use and each replica's lag.
 
 ## What stays per node
 

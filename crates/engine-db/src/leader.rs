@@ -18,6 +18,10 @@
 //! own idle connection, so a takeover after the leader died is bounded by
 //! the server noticing plus one retry.
 //!
+//! After a database failover the leader's check fails, it reconnects to
+//! the new primary and takes the lock there; the session lock on the old
+//! primary went with it.
+//!
 //! A sleeping database (`sleep`) is left alone: the leader's connection is
 //! idle and of this process, so it never holds the database awake, and
 //! nobody leads while it sleeps (there is nothing to publish).
@@ -177,10 +181,12 @@ async fn contend(db: Db, key: i64, tx: &watch::Sender<bool>) {
 }
 
 async fn connect(db: &Db) -> anyhow::Result<sqlx::PgConnection> {
-    let opts = (*db.pool().connect_options()).clone();
-    let mut c = tokio::time::timeout(ATTEMPT, sqlx::PgConnection::connect_with(&opts))
-        .await
-        .map_err(|_| anyhow::anyhow!("timed out"))??;
+    // `direct_url` when one is set (a pooler in transaction mode would
+    // drop a session lock with the transaction), and after a failover the
+    // new primary: the check below fails on the old one's session, and
+    // this finds the new one, so the lock is taken again there
+    // (`crate::failover`).
+    let mut c = db.direct().connect(ATTEMPT).await?;
     // The server notices a vanished peer within SERVER_NOTICES. Settings
     // any role may change for its own session; best effort (a pooler may
     // refuse them).

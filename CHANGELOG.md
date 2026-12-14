@@ -12,6 +12,17 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **Database failover, read replicas and PgBouncer** (spec v1.1 "Database
+  resilience"; docs: "Several engine nodes"). `[database] url` may list
+  several hosts with `target_session_attrs=read-write`: the engine finds
+  the new primary after a failover without a restart, drops connections to
+  the old one, and the publish lock and `LISTEN` reconnect there.
+  `replica_urls` sends signed-out request-rendered page reads to streaming
+  replicas, each left out while it lags more than `replica_max_lag`
+  (default 5 s) or doesn't answer. `pooler = "transaction"` with
+  `direct_url` for PgBouncer; `engine doctor` warns when they don't match
+  the URLs. `/_engine/ready` fails while the database has a contract
+  migration this binary doesn't know.
 - **Published output in generations, rolling deploys and the kill-a-node
   check** (spec v1.1; docs: "Several engine nodes"). `public/` is a link to
   a generation folder that a build switches in one rename; every node
