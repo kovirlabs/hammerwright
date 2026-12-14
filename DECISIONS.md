@@ -4374,9 +4374,9 @@ site's PostgreSQL, no Redis).
   `engine serve` and through the shipped Caddy configuration.
 - **Not done:** regions added to the page after it loaded (an htmx swap)
   are not picked up until the next page load; focus inside a region is
-  lost when it is swapped; cross-process fragment eviction happens only
-  while a process listens (it has subscribers), so it is not the general
-  answer for several engine nodes (that roadmap item stays open).
+  lost when it is swapped. (Cross-process fragment eviction used to happen
+  only while a process had subscribers; since v0.1.1 every serving process
+  listens, see "Several engine nodes on one database".)
 
 ### Dev server tools (2026-11-28)
 Roadmap v0.8, "Developer experience", first half: `engine dev` serves the
@@ -8592,3 +8592,63 @@ dead-letter retry and CDN purge by tag.
   (৳) join both currency tables (`i18n::data::currency` and
   engine-payments' `SYMBOLS`); minor units follow ISO 4217. The tables
   stay separate.
+
+## v0.1.1 scale-out (roadmap item 14)
+
+### Several engine nodes on one database (v0.1.1, 2026-12-14)
+Spec v1.1, "Several engine nodes", "One publisher at a time" and the
+health bullet of self-healing, brought forward: any number of `engine
+serve` processes for one site share one PostgreSQL. Guide:
+`docs/content/docs/scale-out.md`.
+- **Leader lock, not a lock per publish.** `engine_db::leader`: a session
+  `pg_try_advisory_lock(PUBLISH_KEY)` on a connection outside the pool,
+  held for as long as the session lives. Advisory locks are local to a
+  database and each site has its own, so a constant key is site-scoped. A
+  lock per batch (`pg_advisory_lock` around each publish) would also
+  serialise, but every node would still LISTEN, wake and read the change
+  log for every change, and the scheduled maintenance runs would need a
+  second mechanism. With a leader, followers hold one idle connection.
+- **Losing the lease.** The leader pings its session every 2 s and stops
+  publishing on the first failed check, before PostgreSQL may have
+  released the lock (by this side's view never two leaders). The session
+  sets `tcp_keepalives_*` and `tcp_user_timeout` so the server ends a
+  vanished leader's session within about 11 s; a killed process's socket
+  closes and frees the lock at once. Followers retry every 2 s. A new
+  leader catches up from the shared cursor first.
+- **The in-process mutex stays,** inside the lease: session advisory locks
+  are re-entrant per session, so they can't serialise the listener and a
+  maintenance job of the same process. `Publisher::lead()` takes the mutex
+  and then checks the lease; publishing work without it fails with
+  `NOT_LEADER`. Render on miss and asset writes don't need the lease
+  (atomic, idempotent writes of the current render).
+- **Publishes asked for on any node run on the leader through the queue.**
+  `WorkerOptions::leader_kinds` (the Site maintenance page's kinds, D039):
+  a follower's workers leave them in the queue; the leader claims them
+  (`SKIP LOCKED`). Schedules were already safe across nodes (`FOR UPDATE
+  SKIP LOCKED` on the schedule rows), so a scheduled run is queued once
+  and runs on the leader once. Engine jobs of other kinds run on any node.
+- **Fragment eviction on every node.** A hub with an eviction listens on
+  `engine_realtime` for the life of the process, subscribers or not, and
+  evicts everything whenever its session (re)opens. Cost: one idle
+  connection per node. It rides the `realtime` feature (in `app`); a `cms`
+  build without it is a single-node build or relies on the fragment TTL.
+- **Liveness and readiness.** `/_engine/live` was taken (live-region
+  streams), so liveness is `/_engine/alive` (no query); readiness is
+  `/_engine/ready`: database up or asleep, or the published copy present;
+  no pending migrations of this binary (re-checked at most every 10 s
+  while pending); not draining. `/_engine/health` keeps its JSON.
+  `ENGINE_DRAIN_SECONDS` (default 0, at most 60) keeps answering after
+  SIGTERM with readiness failing, so a balancer leaves first; one node
+  stops at once as before. `deploy/Caddyfile.nodes` balances on readiness.
+- **Audit of process memory.** Made safe: publishing (lease), maintenance
+  jobs (leader kinds), the fragment cache (NOTIFY, evict-all on
+  reconnect). Per node, documented with the reason in the guide: API rate
+  limits (the edge counts a shared limit later), the outage form limit
+  (replayed against the database), unsaved visual-editor previews (keep
+  the admin on one node), defence counters (bans are marker files the
+  front door reads), redirects (reloaded from the shared file), the
+  control room's pause lever and socket.
+- **Not done:** `engine rebuild` doesn't take the lock; the control room's
+  pause applies to one node; a shared rate limit; unsaved previews in the
+  database; a `cms` build's cross-node eviction without `realtime`.
+

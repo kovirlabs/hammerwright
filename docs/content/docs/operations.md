@@ -74,6 +74,12 @@ pool. `?format=text` gives the same as lines of text. The report holds no
 secrets: no configuration, no credentials, and a reason that quotes a
 connection URL shows it without its password.
 
+For a load balancer, `GET /_engine/alive` (liveness: the process answers)
+and `GET /_engine/ready` (readiness: it can serve the site, and isn't
+draining) answer plain `200` or `503`; `ENGINE_DRAIN_SECONDS` keeps a
+stopping node answering for a while with readiness failing. See
+[Several engine nodes](/docs/scale-out/).
+
 ## Structured logs
 
 Every line the server logs about a request or a background failure has the
