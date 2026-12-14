@@ -1138,6 +1138,21 @@ below is one of them.
   check` reads `deny.toml`. Both run because the spec asks for both and
   they differ slightly (audit reads the whole lock file, deny the resolved
   graph for the listed targets).
+- **Update** (2026-12-14, spec v1.1 "advisories for the dependencies are
+  checked daily"): the versions now live in one composite action,
+  `.github/actions/cargo-checker` (cached per tool and version in
+  `~/.cargo-tools/<tool>`), used by ci.yml and by the new
+  `advisories.yml`. That workflow runs daily and on dispatch, lists `main`
+  and every `v0.*` branch on origin, drops a skip list kept in the file
+  (`v0.8-*`, `v0.9-*`) and branches already merged into main, and runs both
+  checkers on each branch's own lock file and exceptions in a matrix
+  (`fail-fast: false`); the run fails if any branch does and its summary
+  names the branch and the advisory or yanked crate. Read-only token; it
+  opens no issues. Main's toolchain and actions are used for every branch
+  (the checkers read only the lock file and `cargo metadata`).
+- **Rejected:** opening an issue per finding (needs a write token, and the
+  red scheduled run already notifies); checking every branch including
+  merged ones (their lock files no longer ship).
 
 #### `deny.toml`
 - **Licences:** MIT, Apache-2.0 (also WITH LLVM-exception), BSD-2/3-Clause,

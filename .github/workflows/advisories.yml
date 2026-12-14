@@ -1,0 +1,141 @@
+# Daily check of the dependencies' security advisories and yanked crates on
+# every active branch, not only on the branch a pull request touches: a new
+# RustSec advisory turns up between pushes, and a release branch that nobody
+# pushes to would never see it otherwise.
+#
+# Each branch is checked with its own Cargo.lock, deny.toml and
+# .cargo/audit.toml (its own documented exceptions), using the checker
+# versions pinned in .github/actions/cargo-checker (the same as ci.yml).
+#
+# Active branches: `main` and every `v0.*` branch on origin, minus the
+# patterns in SKIP below and minus branches already merged into main (their
+# lock file no longer ships; main's run covers it).
+#
+# GitHub runs `schedule` workflows only from the default branch, so this file
+# takes effect once it is on main. Read-only: it pushes nothing and opens no
+# issues; a failed run (and its summary, naming the branch and the advisory
+# or yanked crate) is the signal.
+name: advisories
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # Space-separated shell patterns of branch names never checked: the
+  # finished pre-v0.1 milestone branches.
+  SKIP: "v0.8-* v0.9-*"
+
+jobs:
+  branches:
+    name: list active branches
+    runs-on: ubuntu-latest
+    outputs:
+      branches: ${{ steps.list.outputs.branches }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: list
+        name: List the active branches
+        run: |
+          set -eu
+          git ls-remote --heads origin 'v0.*' main | sed 's|.*refs/heads/||' | sort > all.txt
+          : > active.txt
+          while read -r b; do
+            skip=
+            for p in $SKIP; do
+              # Unquoted on purpose: $p is a shell pattern.
+              # shellcheck disable=SC2254
+              case "$b" in $p) skip="skip list ($p)" ;; esac
+            done
+            if [ -z "$skip" ] && [ "$b" != main ] \
+              && git merge-base --is-ancestor "origin/$b" origin/main; then
+              skip="merged into main"
+            fi
+            if [ -n "$skip" ]; then
+              echo "skip $b: $skip"
+            else
+              echo "check $b"
+              echo "$b" >> active.txt
+            fi
+          done < all.txt
+          grep -qx main active.txt
+          echo "branches=$(jq -R . active.txt | jq -sc .)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Branches checked"
+            sed 's/^/- `/; s/$/`/' active.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  check:
+    name: ${{ matrix.branch }}
+    needs: branches
+    runs-on: ubuntu-latest
+    strategy:
+      # Every branch is checked even when one fails; the run fails if any does.
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.branches.outputs.branches) }}
+    steps:
+      # The workflow's own ref (main) for the shared actions and toolchain;
+      # the branch under check beside it in branch/.
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.branch }}
+          path: branch
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: advisories
+      - uses: ./.github/actions/cargo-checker
+        with:
+          tool: cargo-audit
+      - uses: ./.github/actions/cargo-checker
+        with:
+          tool: cargo-deny
+      - name: cargo audit and cargo deny on ${{ matrix.branch }}
+        working-directory: branch
+        env:
+          BRANCH: ${{ matrix.branch }}
+        run: |
+          set -u
+          # The branch may pin another toolchain; the checkers only read the
+          # lock file and `cargo metadata`, so the one installed above does.
+          RUSTUP_TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' ../rust-toolchain.toml)
+          export RUSTUP_TOOLCHAIN
+          fail=
+          cargo audit --deny warnings --color never > ../audit.log 2>&1 || fail="$fail cargo-audit"
+          cargo deny --color never --all-features check > ../deny.log 2>&1 || fail="$fail cargo-deny"
+          cat ../audit.log ../deny.log
+          {
+            if [ -z "$fail" ]; then
+              echo "### \`$BRANCH\`: no advisories, no yanked crates"
+            else
+              echo "### \`$BRANCH\` failed:$fail"
+              echo
+              echo "cargo audit:"
+              echo '```'
+              grep -E '^(Crate|Version|Title|ID|Warning|error):' ../audit.log | head -n 60 || true
+              echo '```'
+              echo "cargo deny:"
+              echo '```'
+              # Headers such as error[vulnerability] or error[yanked], and the
+              # advisory ids under them.
+              grep -E '^(error|warning)(\[[a-z-]+\])?:|ID: ' ../deny.log | head -n 60 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$fail" ]; then
+            echo "::error title=advisories on $BRANCH::$fail failed (see the run summary)"
+            exit 1
+          fi

@@ -1,0 +1,45 @@
+# Installs one of the dependency checkers (cargo-audit or cargo-deny) at the
+# version pinned here and puts it on PATH. ci.yml (on every pull request) and
+# advisories.yml (daily, on every active branch) both use it, so the two
+# always run the same checker versions.
+#
+# Pinned so a new release of a checker cannot turn CI red on its own. The
+# binary is built with `cargo install --locked` and cached per tool and
+# version, so a version bump here is the only thing that rebuilds it.
+name: Dependency checker
+description: Install the pinned cargo-audit or cargo-deny and add it to PATH.
+inputs:
+  tool:
+    description: '"cargo-audit" or "cargo-deny".'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Pick the pinned version
+      id: pin
+      shell: bash
+      run: |
+        set -eu
+        case "${{ inputs.tool }}" in
+          cargo-audit) v=0.23.0 ;;
+          cargo-deny) v=0.22.1 ;;
+          *) echo "::error::unknown checker '${{ inputs.tool }}'"; exit 1 ;;
+        esac
+        echo "version=$v" >> "$GITHUB_OUTPUT"
+    - name: Cache the checker binary
+      uses: actions/cache@v5
+      with:
+        path: ~/.cargo-tools/${{ inputs.tool }}
+        key: cargo-tools-${{ runner.os }}-${{ inputs.tool }}-${{ steps.pin.outputs.version }}
+    - name: Install ${{ inputs.tool }}
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        VERSION: ${{ steps.pin.outputs.version }}
+      run: |
+        set -eu
+        root="$HOME/.cargo-tools/$TOOL"
+        if [ ! -x "$root/bin/$TOOL" ]; then
+          cargo install --locked --root "$root" "$TOOL" --version "$VERSION"
+        fi
+        echo "$root/bin" >> "$GITHUB_PATH"

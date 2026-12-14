@@ -36,9 +36,6 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
   RUST_BACKTRACE: "1"
-  # Pinned so a new release of a checker cannot turn CI red on its own.
-  CARGO_AUDIT_VERSION: "0.23.0"
-  CARGO_DENY_VERSION: "0.22.1"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -179,17 +176,11 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: audit
-      - name: Cache checker binaries
-        uses: actions/cache@v5
+      # Pinned versions: .github/actions/cargo-checker (shared with
+      # advisories.yml, the daily run over every active branch).
+      - uses: ./.github/actions/cargo-checker
         with:
-          path: ~/.cargo-tools
-          key: cargo-tools-${{ runner.os }}-audit-${{ env.CARGO_AUDIT_VERSION }}
-      - name: Install cargo-audit
-        run: |
-          if [ ! -x ~/.cargo-tools/bin/cargo-audit ]; then
-            cargo install --locked --root ~/.cargo-tools cargo-audit --version "$CARGO_AUDIT_VERSION"
-          fi
-          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+          tool: cargo-audit
       # Reads .cargo/audit.toml for the (documented) exceptions.
       - run: cargo audit --deny warnings
 
@@ -201,17 +192,11 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: deny
-      - name: Cache checker binaries
-        uses: actions/cache@v5
+      # Pinned versions: .github/actions/cargo-checker (shared with
+      # advisories.yml, the daily run over every active branch).
+      - uses: ./.github/actions/cargo-checker
         with:
-          path: ~/.cargo-tools
-          key: cargo-tools-${{ runner.os }}-deny-${{ env.CARGO_DENY_VERSION }}
-      - name: Install cargo-deny
-        run: |
-          if [ ! -x ~/.cargo-tools/bin/cargo-deny ]; then
-            cargo install --locked --root ~/.cargo-tools cargo-deny --version "$CARGO_DENY_VERSION"
-          fi
-          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+          tool: cargo-deny
       - run: cargo deny --all-features check
 
   # hammerwright.manifest.toml (versions, licences, release stages) in step
