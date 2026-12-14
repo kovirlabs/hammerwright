@@ -10,6 +10,7 @@ use engine_core::target::{DiskTarget, PublishTarget};
 use engine_s3::cdn::RecordingCdn;
 use engine_s3::config::{CdnConfig, S3Config};
 use engine_s3::creds::{AwsCredentials, CredentialSource, Credentials};
+use engine_s3::sync::CURRENT;
 use engine_s3::{Invalidator, S3, S3Target};
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -63,6 +64,15 @@ async fn keys(s3: &S3) -> Vec<String> {
         .collect()
 }
 
+/// The pointer object (`.engine-current.json`) as JSON, after checking
+/// its headers: never cached, so a reader always sees the switch.
+async fn pointer(s3: &S3, key: &str) -> serde_json::Value {
+    let (body, h) = s3.bucket.get(key).await.unwrap().unwrap();
+    assert_eq!(h["content-type"], "application/json");
+    assert_eq!(h["cache-control"], "no-cache");
+    serde_json::from_slice(&body).unwrap()
+}
+
 /// Without the pre-compressed copies (`.br`, `.gz`), which every text
 /// file has in the bucket and are checked on their own.
 fn plain<S: AsRef<str>>(v: &[S]) -> Vec<String> {
@@ -96,9 +106,12 @@ async fn sync_uploads_only_what_differs() {
     let r = engine_s3::sync(&s3, out.path(), Some(media.path()))
         .await
         .unwrap();
-    assert_eq!(plain(&r.uploaded).len(), 7, "{r:?}");
+    // Seven files, then the pointer, written last (after every file of
+    // the build is in the bucket).
+    assert_eq!(plain(&r.uploaded).len(), 8, "{r:?}");
+    assert_eq!(r.uploaded.last().map(String::as_str), Some(CURRENT));
     // Five text files, two copies each (made on the fly: all are small).
-    assert_eq!(r.uploaded.len(), 17, "{r:?}");
+    assert_eq!(r.uploaded.len(), 18, "{r:?}");
     let (body, h) = s3
         .bucket
         .get("www/articles/one/index.html.br")
@@ -113,6 +126,7 @@ async fn sync_uploads_only_what_differs() {
     assert_eq!(text, "<p>one</p>");
     assert!(r.deleted.is_empty());
     let mut want = vec![
+        "www/.engine-current.json",
         "www/_engine/tagbrush-2.0.1.min.3f2a9c1d0b.css",
         "www/articles/one/index.html",
         "www/articles/two/index.html",
@@ -123,7 +137,15 @@ async fn sync_uploads_only_what_differs() {
     ];
     want.sort();
     assert_eq!(plain(&keys(&s3).await), want);
-    // New media are not invalidated; new pages are.
+    // The pointer names this build: the hash of its manifest, and the
+    // files the sync wrote (seven plus ten copies).
+    let generation = engine_core::builder::sha256_hex(
+        &std::fs::read(out.path().join(".engine-manifest.json")).unwrap(),
+    );
+    let current = pointer(&s3, &format!("www/{CURRENT}")).await;
+    assert_eq!(current["generation"], generation.as_str(), "{current}");
+    assert_eq!(current["files"], 17, "{current}");
+    // New media are not invalidated; new pages are; the pointer is not.
     assert_eq!(
         rec.batches().iter().map(|b| plain(b)).collect::<Vec<_>>(),
         [vec![
@@ -166,7 +188,8 @@ async fn sync_uploads_only_what_differs() {
     assert_eq!(h["content-disposition"], "attachment");
     assert_eq!(h["cache-control"], "public, max-age=31536000, immutable");
 
-    // Nothing changed: nothing uploaded, nothing invalidated.
+    // Nothing changed: nothing uploaded (not even the pointer, whose body
+    // is the same), nothing invalidated. The pointer is not counted.
     let r = engine_s3::sync(&s3, out.path(), Some(media.path()))
         .await
         .unwrap();
@@ -179,8 +202,14 @@ async fn sync_uploads_only_what_differs() {
     write(out.path(), "articles/one/index.html", "<p>one, edited</p>");
     std::fs::remove_dir_all(out.path().join("articles/two")).unwrap();
     let r = engine_s3::sync(&s3, out.path(), None).await.unwrap();
-    assert_eq!(plain(&r.uploaded), ["articles/one/index.html"]);
+    // The file count changed, so the pointer is written again; it is
+    // never deleted.
+    assert_eq!(plain(&r.uploaded), ["articles/one/index.html", CURRENT]);
     assert_eq!(plain(&r.deleted), ["articles/two/index.html"]);
+    assert!(!r.deleted.iter().any(|k| k == CURRENT), "{r:?}");
+    let current = pointer(&s3, &format!("www/{CURRENT}")).await;
+    assert_eq!(current["generation"], generation.as_str(), "{current}");
+    assert_eq!(current["files"], 12, "{current}");
     assert_eq!(r.deleted.len(), 3, "the copies go with the page: {r:?}");
     assert_eq!(
         plain(&rec.batches()[1]),
