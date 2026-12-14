@@ -395,6 +395,8 @@ fn forms(site: &Path) -> Result<Vec<Entry>> {
 /// engine-admin's... `web::router`); the admin is one line.
 const ENGINE: &[(&str, &[&str], &str, &str)] = &[
     ("db-postgres", &["GET"], "/_engine/health", "`serve`"),
+    ("db-postgres", &["GET"], "/_engine/alive", "liveness"),
+    ("db-postgres", &["GET"], "/_engine/ready", "readiness"),
     (
         "realtime",
         &["GET"],

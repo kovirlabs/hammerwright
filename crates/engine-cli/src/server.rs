@@ -533,6 +533,19 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 }
             });
         }
+        // The publish leader lock (DECISIONS.md, "Several engine nodes on
+        // one database"): of the engine processes sharing this database,
+        // the one holding it publishes and runs the maintenance jobs.
+        #[cfg(feature = "publish")]
+        let leader = publisher.as_ref().map(|p| {
+            let mut stop = stop_tx.subscribe();
+            let l =
+                engine_db::leader::Leader::spawn(&db, engine_db::leader::PUBLISH_KEY, async move {
+                    let _ = stop.recv().await;
+                });
+            p.set_leader(l.clone());
+            l
+        });
         #[cfg(feature = "publish")]
         let listener = if let Some(p) = publisher {
             // The site crate's publish hooks (App::on_publish).
@@ -572,6 +585,14 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             let mut wo = wo;
             wo.schedules.extend(crate::jobs::engine_schedules());
             wo.compartments = Some(reg.clone());
+            #[cfg(all(feature = "admin", feature = "publish"))]
+            {
+                wo.leader = leader.clone();
+                wo.leader_kinds = engine_admin::maintenance::ACTIONS
+                    .iter()
+                    .map(|a| a.kind.to_string())
+                    .collect();
+            }
             println!(
                 "Job workers: {} ({} kinds)",
                 wo.concurrency,
@@ -1599,6 +1620,91 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 },
             ),
         );
+        let r = cm::guard(r, &reg, Compartment::Health);
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
+    // Liveness and readiness, for a load balancer in front of several
+    // engine processes (DECISIONS.md, "Several engine nodes on one
+    // database"). `/_engine/alive`: the process runs and answers (never a
+    // query). `/_engine/ready`: it can serve this site: the database is
+    // reachable (or asleep, which wakes on demand) or the published copy is
+    // there to answer from; the schema is at this binary's level (no
+    // pending migrations); not draining. Plain text, no detail.
+    {
+        let ready_db = db.clone();
+        let index = output.join("index.html");
+        let migrations = std::sync::Arc::new(crate::db::migrations_for(&site)?);
+        let schema_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            rt.block_on(engine_db::migrate::pending(&db, &migrations))
+                .map(|p| p.is_empty())
+                .unwrap_or(false),
+        ));
+        let last_look = std::sync::Arc::new(tokio::sync::Mutex::new(None::<std::time::Instant>));
+        let text = |code: axum::http::StatusCode, body: &'static str| {
+            (
+                code,
+                [
+                    (axum::http::header::CACHE_CONTROL, "no-store"),
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    ),
+                ],
+                body,
+            )
+        };
+        let r = axum::Router::new()
+            .route(
+                "/_engine/alive",
+                axum::routing::get(
+                    move || async move { text(axum::http::StatusCode::OK, "alive\n") },
+                ),
+            )
+            .route(
+                "/_engine/ready",
+                axum::routing::get(move || {
+                    let (db, index) = (ready_db.clone(), index.clone());
+                    let (migrations, schema_ok) = (migrations.clone(), schema_ok.clone());
+                    let last_look = last_look.clone();
+                    async move {
+                        use axum::http::StatusCode;
+                        use std::sync::atomic::Ordering;
+                        let no = |why| text(StatusCode::SERVICE_UNAVAILABLE, why);
+                        if engine_core::host::draining() {
+                            return no("not ready: draining\n");
+                        }
+                        db.health().check_recent(HEALTH_PROBE_EVERY).await;
+                        let st = db.health().status();
+                        let reachable = st.up || st.asleep;
+                        if !reachable && !index.is_file() {
+                            return no("not ready: database unreachable\n");
+                        }
+                        // Schema behind this binary: looked at again at most
+                        // every HEALTH_PROBE_EVERY until it is current (the
+                        // migrations may be applied meanwhile).
+                        if reachable && !schema_ok.load(Ordering::Acquire) {
+                            let mut at = last_look.lock().await;
+                            if at.is_none_or(|t| t.elapsed() >= HEALTH_PROBE_EVERY) {
+                                *at = Some(std::time::Instant::now());
+                                if let Ok(p) = engine_db::sleep::quietly(
+                                    engine_db::migrate::pending(&db, &migrations),
+                                )
+                                .await
+                                {
+                                    schema_ok.store(p.is_empty(), Ordering::Release);
+                                }
+                            }
+                            if !schema_ok.load(Ordering::Acquire) {
+                                return no("not ready: migrations pending\n");
+                            }
+                        }
+                        text(StatusCode::OK, "ready\n")
+                    }
+                }),
+            );
         let r = cm::guard(r, &reg, Compartment::Health);
         app_router = Some(match app_router {
             Some(a) => a.merge(r),

@@ -98,6 +98,11 @@ pub use engine_core::builder::sha256_hex;
 /// is purged at the CDN.
 pub const CACHES_CLEARED: &str = "caches cleared";
 
+/// The error of publishing work asked of a process that does not hold the
+/// publish leader lock (another engine process on the database does).
+pub const NOT_LEADER: &str =
+    "this engine process does not hold the publish lock (another one publishes)";
+
 /// When a rendered page is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Write {
@@ -161,7 +166,12 @@ pub struct Publisher {
     index: TagIndex,
     target: Box<dyn PublishTarget>,
     rt: tokio::runtime::Handle,
+    /// Serialises this process's own writes (the leader lock is re-entrant
+    /// per session, so it cannot).
     lock: Mutex<()>,
+    /// The publish leader lock (`engine serve`): only the process holding
+    /// it publishes; `None` (commands, tests) publishes unconditionally.
+    leader: RwLock<Option<engine_db::leader::Leader>>,
     events: broadcast::Sender<PublishReport>,
     /// Paused by an operator (the control room): changes wait in the
     /// change log, the cursor stays, and they are published on resume.
@@ -197,6 +207,7 @@ impl Publisher {
             target,
             rt,
             lock: Mutex::new(()),
+            leader: RwLock::new(None),
             events,
             paused: std::sync::atomic::AtomicBool::new(false),
             compartments: RwLock::new(None),
@@ -366,6 +377,15 @@ impl Publisher {
     pub fn reload(&self, renderer: Renderer) -> Result<PublishReport> {
         self.write_assets_of(&renderer)?;
         *self.renderer.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(renderer);
+        if !self.is_leader() {
+            // The leader re-renders; this process drops what it cached.
+            let r = PublishReport {
+                reason: "templates changed".into(),
+                ..Default::default()
+            };
+            let _ = self.events.send(r.clone());
+            return Ok(r);
+        }
         let mut r = self.rebuild_all()?;
         r.reason = "templates changed".into();
         Ok(r)
@@ -418,6 +438,40 @@ impl Publisher {
 
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The guard for publishing work: refused unless this process holds the
+    /// leader lock (when it has one). Checked after taking the local guard,
+    /// so a batch never starts after the lease was lost.
+    fn lead(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let g = self.guard();
+        if !self.is_leader() {
+            anyhow::bail!(NOT_LEADER);
+        }
+        Ok(g)
+    }
+
+    /// Publish only while `leader` leads (`engine serve` with several
+    /// engine processes on one database).
+    pub fn set_leader(&self, leader: engine_db::leader::Leader) {
+        *self.leader.write().unwrap_or_else(|p| p.into_inner()) = Some(leader);
+    }
+
+    /// Whether this process may publish now.
+    pub fn is_leader(&self) -> bool {
+        self.leader
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_none_or(|l| l.is_leader())
+    }
+
+    /// The leader lock, if this publisher has one.
+    pub fn leader(&self) -> Option<engine_db::leader::Leader> {
+        self.leader
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Tell subscribers: the log printer, and the `request` mode's
@@ -668,7 +722,7 @@ impl Publisher {
         if self.paused() {
             return Ok(PublishReport::default());
         }
-        let _g = self.guard();
+        let _g = self.lead()?;
         let started = Instant::now();
         let cursor = self.block_on(self.index.cursor())?;
         let changes = self.block_on(self.index.pending(cursor, 10_000))?;
@@ -721,7 +775,7 @@ impl Publisher {
 
     /// Re-render the pages carrying any of `tags`.
     pub fn rebuild_tags(&self, tags: &[CacheTag]) -> Result<PublishReport> {
-        let _g = self.guard();
+        let _g = self.lead()?;
         let started = Instant::now();
         let tag_strings: Vec<String> = tags.iter().map(ToString::to_string).collect();
         let mut report = PublishReport {
@@ -759,7 +813,7 @@ impl Publisher {
     /// hash it recorded. With `repair`, the missing and damaged ones are
     /// rendered and written again (reason `repair`).
     pub fn verify(&self, repair: bool) -> Result<Verified> {
-        let _g = self.guard();
+        let _g = self.lead()?;
         let started = Instant::now();
         let mut v = Verified::default();
         for (path, output, sha256) in self.block_on(self.index.all_hashed())? {
@@ -792,7 +846,7 @@ impl Publisher {
     }
 
     fn rebuild_all_with(&self, reason: &str, write: Write) -> Result<PublishReport> {
-        let _g = self.guard();
+        let _g = self.lead()?;
         let started = Instant::now();
         let mut report = PublishReport {
             reason: reason.into(),

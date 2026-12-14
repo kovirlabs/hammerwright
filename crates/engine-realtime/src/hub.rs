@@ -222,8 +222,28 @@ impl Hub {
     }
 
     /// Drop cached fragments of tags that other processes changed.
+    ///
+    /// A process with an eviction listens on the `engine_realtime` channel
+    /// for as long as it runs, whether or not anyone subscribes here: with
+    /// several engine processes on one database, another one's publish or
+    /// edit must reach this one's fragment cache (DECISIONS.md, "Several
+    /// engine nodes on one database").
     pub fn set_evict(&self, evict: Evict) {
         let _ = self.0.evict.set(evict);
+        self.0.wanted.notify_one();
+    }
+
+    /// Whether this process has a cache to evict ([`Hub::set_evict`]).
+    pub(crate) fn evicts(&self) -> bool {
+        self.0.evict.get().is_some()
+    }
+
+    /// Drop every cached fragment: the listening session was (re)opened,
+    /// and whatever was sent while there was none is lost.
+    pub(crate) fn evict_all(&self) {
+        if let Some(e) = self.0.evict.get() {
+            e(&["*".to_string()]);
+        }
     }
 
     /// Open streams now.
@@ -453,7 +473,7 @@ impl Hub {
     pub(crate) async fn wait_wanted(&self) {
         loop {
             let n = self.0.wanted.notified();
-            if self.subscribers() > 0 {
+            if self.subscribers() > 0 || self.evicts() {
                 return;
             }
             n.await;

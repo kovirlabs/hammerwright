@@ -584,9 +584,9 @@ impl Starting {
         // Stop at the shutdown signal, or after the idle period: either way
         // requests in flight finish first (graceful shutdown).
         let shutdown = async move {
-            match idle_exit {
+            let signalled = match idle_exit {
                 Some(d) => tokio::select! {
-                    _ = stop.wait_for(|s| *s) => {}
+                    _ = stop.wait_for(|s| *s) => true,
                     _ = crate::host::idle(d, busy) => {
                         crate::host::note_idle_exit();
                         println!(
@@ -594,10 +594,24 @@ impl Starting {
                              on the next request)",
                             d.as_secs()
                         );
+                        false
                     }
                 },
                 None => {
                     let _ = stop.wait_for(|s| *s).await;
+                    true
+                }
+            };
+            // Draining: readiness fails at once; requests are still
+            // answered for the drain period, so a load balancer takes this
+            // process out of its pool first (DECISIONS.md, "Several engine
+            // nodes on one database").
+            if signalled {
+                crate::host::begin_drain();
+                let d = crate::host::drain_period();
+                if !d.is_zero() {
+                    println!("Draining for {} s before stopping", d.as_secs());
+                    tokio::time::sleep(d).await;
                 }
             }
             if let Some(f) = &on_shutdown {

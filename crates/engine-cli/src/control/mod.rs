@@ -807,7 +807,9 @@ impl ControlRoom {
                     #[cfg(feature = "publish")]
                     if let Some(p) = &self.publisher {
                         p.set_paused(on);
-                        if !on {
+                        // A follower has nothing to catch up: the leader
+                        // publishes (its own pause is its own lever).
+                        if !on && p.is_leader() {
                             let p = p.clone();
                             tokio::task::spawn_blocking(move || {
                                 if let Err(e) = p.process_pending() {

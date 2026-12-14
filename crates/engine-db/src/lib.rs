@@ -12,6 +12,7 @@
 
 pub mod config;
 pub mod health;
+pub mod leader;
 pub mod migrate;
 pub mod records;
 pub mod roles;

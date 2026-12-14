@@ -635,6 +635,35 @@ pub(crate) fn note_idle_exit() {
     IDLE_EXITED.store(true, Ordering::Release);
 }
 
+/// How long the server keeps answering after a shutdown signal, with its
+/// readiness check (`/_engine/ready`) failing, so a load balancer takes it
+/// out of the pool before it stops taking connections. Unset or 0: no
+/// drain (one engine process, nothing to leave). At most [`DRAIN_MAX`].
+pub const DRAIN_ENV: &str = "ENGINE_DRAIN_SECONDS";
+/// The longest drain (systemd's stop timeout is 90 s by default).
+pub const DRAIN_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+static DRAINING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the server is draining (a shutdown was asked for).
+pub fn draining() -> bool {
+    DRAINING.load(Ordering::Acquire)
+}
+
+pub(crate) fn begin_drain() {
+    DRAINING.store(true, Ordering::Release);
+}
+
+/// The drain period from [`DRAIN_ENV`].
+pub fn drain_period() -> std::time::Duration {
+    std::env::var(DRAIN_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_secs)
+        .unwrap_or_default()
+        .min(DRAIN_MAX)
+}
+
 /// Resolves after `quiet` with no request (counted by the server) while
 /// `busy` (running jobs) said nothing was running.
 pub async fn idle(quiet: Duration, busy: Option<Arc<dyn Fn() -> bool + Send + Sync>>) {

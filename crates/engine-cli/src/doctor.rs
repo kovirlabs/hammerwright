@@ -285,17 +285,19 @@ fn database(site: &Path) -> String {
                     .map_err(|_| anyhow::anyhow!("no answer within 5 s"))??;
                     let ms = started.elapsed().as_millis();
                     let rights = engine_db::roles::inspect(&db).await;
+                    let lead = engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await;
                     db.close().await;
-                    anyhow::Ok((ms, rights))
+                    anyhow::Ok((ms, rights, lead))
                 })
             });
             match r {
-                Ok((ms, rights)) => {
+                Ok((ms, rights, lead)) => {
                     out.push_str(&format!(
                         "  {}  reachable (connected in {ms} ms)\n",
                         cfg.redacted_url(),
                     ));
                     out.push_str(&roles_report(&rights, owner_url_set(site)));
+                    out.push_str(&nodes_report(&lead));
                 }
                 Err(e) => out.push_str(&format!(
                     "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
@@ -371,6 +373,34 @@ fn owner_url_set(site: &Path) -> bool {
     feature = "media",
     feature = "realtime"
 ))]
+/// Several engine processes on this database (DECISIONS.md, "Several
+/// engine nodes on one database"): which one publishes, and the checks a
+/// load balancer should use.
+fn nodes_report(lead: &anyhow::Result<(Option<String>, i64)>) -> String {
+    let mut out = String::new();
+    match lead {
+        Ok((who, engines)) => {
+            out.push_str(&format!("  engine processes connected: {engines}\n"));
+            match who {
+                Some(w) => out.push_str(&format!("  publish lock: held by {w}\n")),
+                None if *engines > 0 => out.push_str(
+                    "  publish lock: not held (nobody publishes; is a publishing build serving?)\n",
+                ),
+                None => out.push_str("  publish lock: not held\n"),
+            }
+        }
+        Err(e) => out.push_str(&format!("  publish lock: cannot tell: {e:#}\n")),
+    }
+    let drain = engine_core::host::drain_period();
+    out.push_str(&format!(
+        "  load balancer: liveness GET /_engine/alive, readiness GET /_engine/ready; \
+         drain on stop {} s ({})\n",
+        drain.as_secs(),
+        engine_core::host::DRAIN_ENV
+    ));
+    out
+}
+
 fn roles_report(rights: &anyhow::Result<engine_db::roles::Rights>, owner_set: bool) -> String {
     let mut out = String::new();
     match rights {
