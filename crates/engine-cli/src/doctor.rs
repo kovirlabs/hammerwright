@@ -363,8 +363,9 @@ fn owner_url_set(site: &Path) -> bool {
             .is_some_and(|d| d.contains_key("owner_url"))
 }
 
-/// The two logins (DECISIONS.md, "Two database logins"): what the request
-/// role may do, and whether migrations run as an owner of their own.
+/// Several engine processes on this database (DECISIONS.md, "Several
+/// engine nodes on one database"): which one publishes, and the checks a
+/// load balancer should use.
 #[cfg(any(
     feature = "content",
     feature = "auth",
@@ -373,9 +374,6 @@ fn owner_url_set(site: &Path) -> bool {
     feature = "media",
     feature = "realtime"
 ))]
-/// Several engine processes on this database (DECISIONS.md, "Several
-/// engine nodes on one database"): which one publishes, and the checks a
-/// load balancer should use.
 fn nodes_report(lead: &anyhow::Result<(Option<String>, i64)>) -> String {
     let mut out = String::new();
     match lead {
@@ -401,6 +399,16 @@ fn nodes_report(lead: &anyhow::Result<(Option<String>, i64)>) -> String {
     out
 }
 
+/// The two logins (DECISIONS.md, "Two database logins"): what the request
+/// role may do, and whether migrations run as an owner of their own.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
 fn roles_report(rights: &anyhow::Result<engine_db::roles::Rights>, owner_set: bool) -> String {
     let mut out = String::new();
     match rights {

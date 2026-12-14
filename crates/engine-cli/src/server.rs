@@ -546,6 +546,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             p.set_leader(l.clone());
             l
         });
+        // Read by the job workers only when `jobs` and `admin` are on too.
+        #[cfg(feature = "publish")]
+        let _ = &leader;
         #[cfg(feature = "publish")]
         let listener = if let Some(p) = publisher {
             // The site crate's publish hooks (App::on_publish).
