@@ -171,6 +171,21 @@ jobs:
           cache-key: features
       - run: scripts/check-features.sh
 
+  # The edge binary (crates/engine-edge): its tests, then a small flood
+  # against a local edge (scripts/check-edge.sh: limits hold, the node sees
+  # only what passed). No database. The workspace jobs build and lint it
+  # too; this one runs it.
+  edge:
+    name: edge binary (tests and flood)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: edge
+      - run: cargo test -p engine-edge
+      - run: scripts/check-edge.sh
+
   audit:
     name: cargo audit
     runs-on: ubuntu-latest

@@ -941,6 +941,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-edge"
+version = "0.0.9-alpha"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "engine-forms"
 version = "0.0.9-alpha"
 dependencies = [

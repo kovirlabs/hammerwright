@@ -1,0 +1,72 @@
+# hammerwright-edge: an example config. Check it with
+#   hammerwright-edge --config deploy/edge.toml --check-config
+#
+# The edge speaks plain HTTP. Caddy still does TLS in front of it for now
+# (reverse_proxy to 127.0.0.1:8080), so Caddy is its trusted proxy.
+
+[listen]
+addr = "127.0.0.1:8080"
+# A client must send its whole request head within this time.
+header_read_timeout_ms = 10000
+# Rate-limit buckets kept in memory (a few dozen bytes each).
+counters = 1048576
+
+[forwarded]
+# Proxies whose X-Forwarded-For is believed: Caddy on this host.
+trusted_proxies = ["127.0.0.0/8", "::1"]
+hops = 1
+ipv6_prefix = 64
+
+[upstream]
+# The engine nodes, taken in turn. Each node's [control] trusted_proxies
+# must name the edge's address (127.0.0.1 here), with proxy_hops = 1: the
+# edge sends exactly one X-Forwarded-For entry, the client it named.
+nodes = ["127.0.0.1:3000", "127.0.0.1:3001"]
+# Readiness, not liveness (/_engine/alive): a node that is up but cannot
+# serve gets no traffic.
+health_path = "/_engine/ready"
+health_interval_ms = 2000
+health_timeout_ms = 1000
+eject_after = 3
+eject_ms = 10000
+connect_timeout_ms = 1000
+response_timeout_ms = 30000
+
+# The rules run in this order, cheapest first. Every rule must say what it
+# does when it cannot decide: fail = "open" (let the request on) or
+# fail = "closed" (refuse it). The edge will not start without it.
+
+[[rule]]
+kind = "limits"
+fail = "closed"
+max_connections = 4096
+max_header_bytes = 16384
+max_headers = 100
+max_uri_bytes = 8192
+max_body_bytes = 67108864
+
+[[rule]]
+kind = "sanity"
+fail = "closed"
+methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+[[rule]]
+kind = "ip"
+fail = "closed"
+allow = []
+deny = []
+
+# Open: if the counters are full, a request passes rather than a site
+# going dark; the engine's own limits still apply behind the edge.
+[[rule]]
+kind = "rate_ip"
+fail = "open"
+per_second = 20
+burst = 100
+
+[[rule]]
+kind = "rate_key"
+fail = "open"
+header = "authorization"
+per_second = 10
+burst = 50

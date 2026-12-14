@@ -7794,3 +7794,74 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
 - **Rejected:** reading ci.yml's results from the GitHub API: ci.yml does
   not run on a pushed branch, and waiting on another workflow adds a token
   permission for nothing the script can't build itself.
+
+## v0.1.1 edge (roadmap item 14)
+
+### Edge binary foundation (roadmap item 14, 2026-12-14)
+- **Decision:** a new crate `engine-edge` builds `hammerwright-edge`, a
+  separate process in front of the engine nodes, on hyper and tokio (the
+  HTTP stack the engine already parses with, so edge and engine read a
+  request the same way). It has no database client and does not link
+  engine-core: the edge must keep serving and limiting while the engine
+  or PostgreSQL is down, and a small binary with no feature crates starts
+  fast. It is plain HTTP for now; Caddy keeps TLS in front of it until the
+  edge takes over TLS and ACME later in v0.1.x.
+- **Pipeline:** `[[rule]]` tables become stages that run in a fixed order,
+  cheapest first: `limits` (connection cap, head size and count, URI
+  length, body size), `sanity` (listed methods, origin-form paths without
+  dot segments, NUL, backslash or broken percent-encoding), `ip` (deny,
+  then allow), `rate_ip`, `rate_key`, then the proxy. The config must list
+  them in that order (it is refused otherwise), so the file reads as the
+  pipeline runs. The first refusal stops the request: a request refused
+  by a cheap stage never spends a rate-limit token. The connection cap
+  is enforced at accept, before a byte is read; the parser gets the head
+  limits too (hyper's `max_buf_size`, `max_headers`, header read timeout
+  against slow heads).
+- **Fail open or closed:** each stage returns pass, refuse or *cannot
+  decide* (counter store full or unavailable, no client address, a path
+  that decodes to non-UTF-8, an unreadable `Content-Length`). Every rule
+  must declare `fail = "open"` or `"closed"`; the stage carries it in code
+  (`Stage::fail`) and the pipeline applies it to *cannot decide*. A rule
+  without it makes `--check-config` and start-up fail, naming the rule.
+  The example config closes the cheap checks and opens the rate limits,
+  so a full store never takes a site down (the engine's own limits still
+  apply behind the edge).
+- **Rate limits in memory, behind `CounterStore`:** token buckets in a
+  sharded, bounded map (`[listen] counters`, default 2^20). A bucket that
+  has refilled to its burst equals no bucket, so a full shard drops those,
+  at most once a second (a flood of new addresses can't make every request
+  scan); if it is still full the store says `Full` and the rule's fail mode
+  decides. Keys are a rule index plus a client network (IPv6 by
+  `ipv6_prefix`, /64) or a per-process SipHash of a header value, so the
+  edge never keeps API keys. Chunk 2's shared counters implement the same
+  trait; sharing per-key buckets between nodes will need a cluster-wide
+  hash key in place of the per-process one.
+- **Client and forwarding:** the edge names the client with the engine's
+  `Trust::client` rule, repeated in `engine_edge::net` (the edge doesn't
+  link engine-core; the two must stay the same). It sends the node exactly
+  one `X-Forwarded-For` entry, that client, after dropping the client's
+  own and any `Forwarded`; the engine trusts the edge with
+  `trusted_proxies = [edge]`, `proxy_hops = 1`, whatever stands in front
+  of the edge. Appending instead would make the engine's hop count depend
+  on whether Caddy is in front, and an untrusted client's forged entry
+  could then sit at the counted place.
+- **Proxy:** round robin over nodes that are healthy (last poll of
+  `health_path`, default `/_engine/ready`, answered 2xx; a node starts
+  healthy so a fresh edge serves at once) and not ejected (`eject_after`
+  failures in a row: refused connection, 502-504, or a timeout on a
+  request without a body, for `eject_ms`). What the client causes (a body
+  cut off at `max_body_bytes` while streaming, which answers 413; a slow
+  upload) never counts, or a client could eject healthy nodes. A bodiless GET, HEAD or OPTIONS that can't reach a node is
+  tried once on another; a request with a body never is (it may have been
+  consumed). The pooled hyper client keeps connections to the nodes.
+  WebSocket upgrades are not proxied yet.
+- **Checks:** unit tests per stage, for the order and for fail open and
+  closed (with a store that always fails); an integration test with two
+  fake nodes where one dies (every request still served, the dead one
+  ejected and marked unhealthy); `scripts/check-edge.sh` floods a local
+  edge (ci job `edge`).
+- **Rejected:** Pingora (a proxy framework with no file server or HTTP/3
+  server, both needed later); linking engine-core for `Trust` (pulls the
+  templating and config stack into the edge); sorting rules into order
+  silently (the file would not say what runs); a database or Valkey for
+  counters (planning R5: in memory, shared between edge nodes later).

@@ -6,6 +6,20 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.1
+
+### Added
+- **Edge binary, foundation** (roadmap item 14): `hammerwright-edge`
+  (crate `engine-edge`), its own process in front of the engine nodes. An
+  ordered pipeline, cheapest first: connection and head limits, method and
+  path sanity, IP allow and deny, token-bucket rate limits per network and
+  per key (in memory, so they hold without PostgreSQL), then a round-robin
+  proxy with health checks on `/_engine/ready` and passive ejection. Every
+  rule declares `fail = "open"` or `"closed"`; the edge refuses to start
+  without it. Config in `edge.toml` (`deploy/edge.toml`), checked by
+  `--check-config`. Plain HTTP: Caddy still does TLS in front of it.
+  `scripts/check-edge.sh` floods a local edge in ci (`edge`). Docs: "Edge".
+
 ## [Unreleased] - v0.1.0 prep (roadmap item 13)
 
 The work that prepares the v0.1.0 proving ground. All of it is checked in

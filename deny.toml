@@ -74,6 +74,7 @@ exceptions = [
     { crate = "engine-admin", allow = ["AGPL-3.0-or-later"] },
     { crate = "engine-api", allow = ["AGPL-3.0-or-later"] },
     { crate = "engine-auth", allow = ["AGPL-3.0-or-later"] },
+    { crate = "engine-edge", allow = ["AGPL-3.0-or-later"] },
     { crate = "engine-cdn", allow = ["AGPL-3.0-or-later"] },
     { crate = "engine-cli", allow = ["AGPL-3.0-or-later"] },
     { crate = "engine-content", allow = ["AGPL-3.0-or-later"] },
