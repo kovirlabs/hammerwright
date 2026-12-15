@@ -844,7 +844,6 @@ pub fn publisher(
     cms.publisher()
 }
 
-/// `engine rebuild [--tag T]...`.
 #[cfg(feature = "publish")]
 /// The publish lock for a command run by hand, or a refusal naming the
 /// node that leads (DECISIONS.md, "Published output in generations").
@@ -869,6 +868,8 @@ fn take_publish_lock(conn: &Conn) -> Result<engine_db::leader::Held> {
     })
 }
 
+/// `engine rebuild [--tag T]...`.
+#[cfg(feature = "publish")]
 pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
     use engine_core::tags::CacheTag;
     let tags: Vec<CacheTag> = tags
