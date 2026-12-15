@@ -202,20 +202,24 @@ impl Upstreams {
     pub async fn proxy(
         &self,
         req: Request<Incoming>,
-        client: IpAddr,
+        client: Option<IpAddr>,
         from_trusted_proxy: bool,
         max_body: Option<u64>,
     ) -> Response<Body> {
         let (mut parts, body) = req.into_parts();
         strip_hop_headers(&mut parts.headers);
         // The engine's trust rule (`Trust::client`, one hop) reads the
-        // rightmost entry: the edge sends exactly one, the client it named.
+        // rightmost entry: the edge sends exactly one, the client it named,
+        // or none when the client is unknown (the engine then takes it as
+        // unknown too, never as the edge).
         parts.headers.remove(X_FORWARDED_FOR);
         parts.headers.remove(header::FORWARDED);
-        parts.headers.insert(
-            X_FORWARDED_FOR,
-            HeaderValue::from_str(&client.to_string()).expect("an address is a header value"),
-        );
+        if let Some(client) = client {
+            parts.headers.insert(
+                X_FORWARDED_FOR,
+                HeaderValue::from_str(&client.to_string()).expect("an address is a header value"),
+            );
+        }
         if !from_trusted_proxy || !parts.headers.contains_key(&X_FORWARDED_PROTO) {
             parts
                 .headers

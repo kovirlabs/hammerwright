@@ -95,11 +95,15 @@ The edge uses the same rule as the engine's `Trust::client` (see
 [Control room](/docs/control-room/)). By default the client is the address
 of the connection's other end. When that address is a trusted proxy, the
 client is instead the entry `hops` places from the right of
-`X-Forwarded-For`. A header that is malformed or too short counts as no
-header.
+`X-Forwarded-For` (every line, in order). Only those rightmost `hops`
+entries are read: whatever the client wrote to their left is ignored, even
+bytes that are not text. If they are missing, too few or not addresses,
+the client is **unknown**, never the proxy: the `ip` rules and the
+per-network rate limits then apply their `fail` mode.
 
 To the node, the edge sends **exactly one** `X-Forwarded-For` entry: the
-client it named. Anything the client wrote there is dropped, along with
+client it named (none when the client is unknown, so the node sees it as
+unknown too). Anything the client wrote there is dropped, along with
 any `Forwarded` header. On each engine node, trust the edge with a single
 hop:
 

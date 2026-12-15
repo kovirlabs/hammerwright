@@ -5392,7 +5392,9 @@ assets in engine-admin.
     taken nor force a fallback;
   - if they are malformed, the peer. The allow-list refuses a request
     whose client resolves to a trusted proxy itself (a client it cannot
-    name is never "local").
+    name is never "local"). *Changed 2026-12-15: a client that cannot be
+    named is unknown, never the peer; see "Client unknown behind a proxy"
+    under v0.1.1 edge.*
 
   The first version read only the first header line, took its last
   entry, and trusted it from any peer when `behind_proxy` was set: a
@@ -7865,3 +7867,44 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
   templating and config stack into the edge); sorting rules into order
   silently (the file would not say what runs); a database or Valkey for
   counters (planning R5: in memory, shared between edge nodes later).
+
+### Client unknown behind a proxy (security review, 2026-12-15)
+
+The client rule (`engine_core::control::Trust::client`, repeated as
+`engine_edge::net::Trust::client`) now reads:
+
+- From a peer that is not a trusted proxy (or with `hops = 0`): the peer.
+- From a trusted proxy: every `X-Forwarded-For` line, in order, is read as
+  raw bytes and split on `,`. Only the rightmost `hops` entries are looked
+  at; the client is the leftmost of them. Nothing to their left is decoded
+  or parsed, so no byte the client wrote there can change the answer.
+- If those entries are missing, too few, or not all addresses, the client
+  is **unknown**. The proxy's own address is never used for the client.
+  Before, any line that was not visible ASCII (even one the client added)
+  made the rule fall back to the proxy's address, so the client was
+  counted and filtered as the proxy.
+
+What "unknown" does:
+
+- Edge: `Head::client` is `None`. The IP rules and the per-network rate
+  limit answer "cannot decide" and apply their `fail` mode. The edge then
+  sends the engine no `X-Forwarded-For`, so the engine sees the client as
+  unknown too.
+- Engine gate (blocks, rate limit, "under attack" pass): the client is
+  checked as `UNKNOWN_CLIENT` (0.0.0.0), so every unknown client shares
+  one rate bucket and one pass and none is counted as the proxy. Blocks
+  match it only through a network that covers 0.0.0.0. Without connection
+  info (tests, in-process calls) the gate checks nothing, as before.
+- Defense layer: marks the request `ClientUnknown`, so the `Client`
+  extractor gives no address rather than the peer. Form and API rate
+  limits then use their shared `"unknown"` key; sessions, devices and the
+  audit log record no address; a probe or a wrong door bans nobody.
+- Control listener: an unknown client is refused. The extra check that
+  refused a client equal to the proxy is gone: it only guarded the old
+  fallback.
+
+Both copies run the same cases from `crates/engine-core/tests/forwarded_for.cases`.
+The edge reads the file with `include_str!` rather than taking engine-core
+as a dev-dependency: engine-core has no database client, but it would add
+its C builds (Brotli, libdeflate) and the templating stack to every edge
+test run.

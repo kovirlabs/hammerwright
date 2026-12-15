@@ -20,6 +20,16 @@ change are in [DECISIONS.md](DECISIONS.md).
   `--check-config`. Plain HTTP: Caddy still does TLS in front of it.
   `scripts/check-edge.sh` floods a local edge in ci (`edge`). Docs: "Edge".
 
+### Security
+- **Client address behind a proxy.** From a trusted proxy, only the
+  rightmost `hops` entries of `X-Forwarded-For` are read, as raw bytes;
+  anything the client wrote to their left is ignored, whatever its bytes.
+  If those entries are missing or not addresses, the client is unknown,
+  never the proxy's address: the edge's IP rules and rate limits apply
+  their `fail` mode, the engine's gate puts unknown clients in one shared
+  rate bucket, and the control listener refuses them. Same rule in the
+  engine and the edge, checked by one shared table of cases.
+
 ## [Unreleased] - v0.1.0 prep (roadmap item 13)
 
 The work that prepares the v0.1.0 proving ground. All of it is checked in

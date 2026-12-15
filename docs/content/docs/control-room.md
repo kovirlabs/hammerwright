@@ -189,9 +189,12 @@ One rule names the client everywhere: for blocks, the rate limit, the
   as one list. The client is the entry `proxy_hops` places from the
   right: what your proxies appended, never what the client wrote before
   it.
-- If those entries are malformed, the engine uses the proxy's own
-  address, never a value the client chose. The allow-list then refuses
-  the request: a client it cannot name never counts as the local proxy.
+- Only those rightmost entries are read, so nothing the client wrote to
+  their left (whatever its bytes) changes the answer. If they are
+  missing, too few or not addresses, the client is unknown: never the
+  proxy's own address, and never a value the client chose. Unknown
+  clients share one rate-limit bucket, and the control listener's
+  allow-list refuses them.
 - The rate limit counts IPv6 clients per `/64` (`ipv6_prefix`), since
   one subscriber usually holds a whole `/64`. When its table is full, it
   forgets the address seen least recently. A new address in a full

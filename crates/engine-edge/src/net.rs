@@ -4,7 +4,8 @@
 //! [`Trust::client`] is the same rule as the engine's
 //! `engine_core::control::Trust::client` (DECISIONS.md, "Who the client
 //! is"). The edge does not link engine-core, so the rule is repeated here;
-//! the two must stay the same.
+//! the two must stay the same, and both run the cases in
+//! `engine-core/tests/forwarded_for.cases`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -108,38 +109,35 @@ pub struct Trust {
 }
 
 impl Trust {
-    /// The client's address: the peer, unless the peer is a trusted proxy,
-    /// then the entry `hops` places from the right of every
-    /// `X-Forwarded-For` line joined in order. A malformed or short header
-    /// gives the peer, never a value the client chose.
-    pub fn client(&self, headers: &HeaderMap, peer: IpAddr) -> IpAddr {
+    /// The client's address. From a peer that is not a trusted proxy: the
+    /// peer. From a trusted proxy: the entry `hops` places from the right of
+    /// every `X-Forwarded-For` line joined in order, or `None` (unknown)
+    /// when those rightmost `hops` entries are missing, too few, or not all
+    /// addresses. The proxy's own address is never taken for the client.
+    ///
+    /// Only the rightmost `hops` entries are read, as raw bytes: whatever
+    /// the client wrote to their left (any bytes, any number of lines) is
+    /// neither decoded nor parsed, so it can neither be taken nor make the
+    /// client unknown.
+    pub fn client(&self, headers: &HeaderMap, peer: IpAddr) -> Option<IpAddr> {
         let peer = canonical(peer);
         if !self.is_proxy(peer) {
-            return peer;
+            return Some(peer);
         }
-        // Only the rightmost `hops` entries are parsed: what the client
-        // wrote to their left can neither be taken nor force a fallback.
-        let mut entries: Vec<&str> = Vec::new();
-        for v in headers.get_all("x-forwarded-for") {
-            let Ok(v) = v.to_str() else {
-                return peer;
-            };
-            entries.extend(v.split(',').map(str::trim));
-        }
-        if entries.len() < self.hops {
-            return peer;
-        }
-        let mine = &entries[entries.len() - self.hops..];
-        let mut first = None;
-        for e in mine {
-            match e.parse::<IpAddr>() {
-                Ok(ip) => {
-                    first.get_or_insert(canonical(ip));
+        let mut left = self.hops;
+        for line in headers.get_all("x-forwarded-for").iter().rev() {
+            for entry in line.as_bytes().rsplit(|&b| b == b',') {
+                let ip = std::str::from_utf8(entry.trim_ascii())
+                    .ok()?
+                    .parse::<IpAddr>()
+                    .ok()?;
+                left -= 1;
+                if left == 0 {
+                    return Some(canonical(ip));
                 }
-                Err(_) => return peer,
             }
         }
-        first.unwrap_or(peer)
+        None
     }
 
     pub fn is_proxy(&self, peer: IpAddr) -> bool {
@@ -178,28 +176,63 @@ mod tests {
         assert!("nope".parse::<Net>().is_err());
     }
 
+    /// The shared table (`engine-core/tests/forwarded_for.cases`): the
+    /// engine's copy of the rule runs the same cases.
     #[test]
-    fn forwarded_for_is_believed_only_from_a_trusted_proxy() {
+    fn forwarded_for_follows_the_shared_table() {
+        let table = include_str!("../../engine-core/tests/forwarded_for.cases");
+        let mut n = 0;
+        for case in table
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let mut parts = case.split('|');
+            let mut head = parts.next().unwrap().split_whitespace();
+            let trust = Trust {
+                proxies: vec!["127.0.0.0/8".parse().unwrap(), "::1".parse().unwrap()],
+                hops: head.next().unwrap().parse().unwrap(),
+                ipv6_prefix: 64,
+            };
+            let peer = ip(head.next().unwrap());
+            let want = match head.next().unwrap() {
+                "unknown" => None,
+                a => Some(ip(a)),
+            };
+            let mut h = HeaderMap::new();
+            for line in parts {
+                let v = HeaderValue::from_bytes(&unescape(line.trim())).unwrap();
+                h.append("x-forwarded-for", v);
+            }
+            assert_eq!(trust.client(&h, peer), want, "case: {case}");
+            n += 1;
+        }
+        assert!(n >= 20, "the table was read ({n} cases)");
+    }
+
+    /// `\xHH` as a raw byte.
+    fn unescape(s: &str) -> Vec<u8> {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(b"\\x") {
+                out.push(u8::from_str_radix(&s[i + 2..i + 4], 16).unwrap());
+                i += 4;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ipv6_keys_are_masked() {
         let trust = Trust {
-            proxies: vec!["127.0.0.0/8".parse().unwrap()],
+            proxies: Vec::new(),
             hops: 1,
             ipv6_prefix: 64,
         };
-        let mut h = HeaderMap::new();
-        h.append("x-forwarded-for", HeaderValue::from_static("6.6.6.6"));
-        h.append(
-            "x-forwarded-for",
-            HeaderValue::from_static("1.1.1.1, 203.0.113.5"),
-        );
-        // From the proxy: the rightmost entry, across lines.
-        assert_eq!(trust.client(&h, ip("127.0.0.1")), ip("203.0.113.5"));
-        // From anyone else: the peer.
-        assert_eq!(trust.client(&h, ip("198.51.100.1")), ip("198.51.100.1"));
-        // Malformed rightmost entry: the peer.
-        let mut bad = HeaderMap::new();
-        bad.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4, junk"));
-        assert_eq!(trust.client(&bad, ip("127.0.0.1")), ip("127.0.0.1"));
-        // IPv6 keys are masked.
         assert_eq!(trust.key(ip("2001:db8:1:2:3::9")), ip("2001:db8:1:2::"));
     }
 }

@@ -102,13 +102,10 @@ fn allowed(
     headers: &HeaderMap,
     peer: Option<IpAddr>,
 ) -> bool {
-    let Some(peer) = peer else { return false };
-    let Some(client) = trust.client(headers, Some(peer)) else {
+    // Unknown (no peer, or a trusted proxy that named no client): refused.
+    let Some(client) = trust.client(headers, peer) else {
         return false;
     };
-    if trust.is_proxy(peer) && client == peer {
-        return false;
-    }
     allow.iter().any(|n| n.contains(client))
 }
 
@@ -910,5 +907,9 @@ mod tests {
         // A real local client forwarded by the proxy is let in.
         let wide = vec![Net::parse("10.8.0.0/24").unwrap()];
         assert!(allowed(&proxy, &wide, "127.0.0.1", &["junk, 10.8.0.5"]));
+        // A non-ASCII line the client added to the left is not read either;
+        // non-ASCII where the proxy wrote is unknown, so refused.
+        assert!(allowed(&proxy, &wide, "127.0.0.1", &["\u{e9}", "10.8.0.5"]));
+        assert!(!allowed(&proxy, &wide, "127.0.0.1", &["10.8.0.5, \u{e9}"]));
     }
 }

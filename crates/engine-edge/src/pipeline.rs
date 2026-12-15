@@ -19,8 +19,10 @@ pub struct Head<'a> {
     pub method: &'a Method,
     pub uri: &'a Uri,
     pub headers: &'a HeaderMap,
-    /// As [`Trust::client`] named it.
-    pub client: IpAddr,
+    /// As [`Trust::client`] named it; `None`: behind a trusted proxy whose
+    /// forwarded entry is missing or not an address (the client is unknown,
+    /// and the stages that need it fall back to their `fail` mode).
+    pub client: Option<IpAddr>,
     pub now: Instant,
 }
 
@@ -242,13 +244,13 @@ impl Stage for IpRules {
         }
     }
     fn check(&self, h: &Head) -> Verdict {
-        if h.client.is_unspecified() {
-            return Verdict::Unknown("no client address");
-        }
-        if self.deny.iter().any(|n| n.contains(h.client)) {
+        let Some(client) = h.client else {
+            return Verdict::Unknown("client unknown");
+        };
+        if self.deny.iter().any(|n| n.contains(client)) {
             return refuse("ip", StatusCode::FORBIDDEN, "denied");
         }
-        if !self.allow.is_empty() && !self.allow.iter().any(|n| n.contains(h.client)) {
+        if !self.allow.is_empty() && !self.allow.iter().any(|n| n.contains(client)) {
             return refuse("ip", StatusCode::FORBIDDEN, "not allowed");
         }
         Verdict::Pass
@@ -294,10 +296,10 @@ impl Stage for Rate {
     fn check(&self, h: &Head) -> Verdict {
         let subject = match &self.by {
             RateBy::Ip(trust) => {
-                if h.client.is_unspecified() {
-                    return Verdict::Unknown("no client address");
-                }
-                Subject::Net(trust.key(h.client))
+                let Some(client) = h.client else {
+                    return Verdict::Unknown("client unknown");
+                };
+                Subject::Net(trust.key(client))
             }
             RateBy::Key(name) => {
                 let Some(v) = h.headers.get(name) else {
@@ -459,7 +461,7 @@ mod tests {
         method: Method,
         uri: Uri,
         headers: HeaderMap,
-        client: IpAddr,
+        client: Option<IpAddr>,
     }
 
     fn req(method: &str, uri: &str) -> Req {
@@ -467,7 +469,7 @@ mod tests {
             method: method.parse().unwrap(),
             uri: uri.parse().unwrap(),
             headers: HeaderMap::new(),
-            client: "198.51.100.7".parse().unwrap(),
+            client: Some("198.51.100.7".parse().unwrap()),
         }
     }
 
@@ -560,11 +562,11 @@ mod tests {
         };
         assert_eq!(ip.check(&req("GET", "/").head()), Verdict::Pass);
         let mut r = req("GET", "/");
-        r.client = "198.51.100.66".parse().unwrap();
+        r.client = Some("198.51.100.66".parse().unwrap());
         assert!(matches!(ip.check(&r.head()), Verdict::Refuse(x) if x.status == 403));
-        r.client = "203.0.113.1".parse().unwrap();
+        r.client = Some("203.0.113.1".parse().unwrap());
         assert!(matches!(ip.check(&r.head()), Verdict::Refuse(x) if x.reason == "not allowed"));
-        r.client = IpAddr::from([0, 0, 0, 0]);
+        r.client = None;
         assert!(matches!(ip.check(&r.head()), Verdict::Unknown(_)));
     }
 
@@ -592,9 +594,9 @@ mod tests {
         };
         let by_ip = rate(RateBy::Ip(trust), Fail::Open, store.clone());
         let mut a = req("GET", "/");
-        a.client = "2001:db8::1".parse().unwrap();
+        a.client = Some("2001:db8::1".parse().unwrap());
         let mut b = req("GET", "/");
-        b.client = "2001:db8::2".parse().unwrap(); // same /64
+        b.client = Some("2001:db8::2".parse().unwrap()); // same /64
         assert_eq!(by_ip.check(&a.head()), Verdict::Pass);
         assert_eq!(by_ip.check(&b.head()), Verdict::Pass);
         assert!(matches!(by_ip.check(&a.head()),
@@ -682,10 +684,10 @@ mod tests {
         assert_eq!(p.names(), ["limits", "sanity", "ip", "rate_ip", "rate_key"]);
         // Refused by sanity and by ip: the rate limit never runs.
         let mut bad = req("GET", "/../x");
-        bad.client = "198.51.100.9".parse().unwrap();
+        bad.client = Some("198.51.100.9".parse().unwrap());
         assert_eq!(p.run(&bad.head()).unwrap_err().stage, "sanity");
         let mut denied = req("GET", "/");
-        denied.client = "203.0.113.4".parse().unwrap();
+        denied.client = Some("203.0.113.4".parse().unwrap());
         assert_eq!(p.run(&denied.head()).unwrap_err().stage, "ip");
         assert!(store.is_empty(), "no token spent on refused requests");
         // The first good request from that client still has its one token.
