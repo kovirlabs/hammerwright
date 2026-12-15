@@ -5,7 +5,8 @@
 //! rate limits per network and per key), then the reverse proxy, which
 //! takes the healthy engine nodes in turn. Every rule declares what it does
 //! when it cannot decide (`fail = "open"` or `"closed"`). Rate limits are
-//! counted in memory, so they hold while the engine or PostgreSQL is down.
+//! counted in memory, so they hold while the engine or PostgreSQL is down,
+//! and can be shared with the cell's other doors ([`cluster`]).
 //!
 //! Plain HTTP for now: Caddy still does TLS in front of the edge.
 

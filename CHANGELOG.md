@@ -19,6 +19,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   without it. Config in `edge.toml` (`deploy/edge.toml`), checked by
   `--check-config`. Plain HTTP: Caddy still does TLS in front of it.
   `scripts/check-edge.sh` floods a local edge in ci (`edge`). Docs: "Edge".
+- **Edge: counts shared between front doors** (roadmap item 14): a
+  `[cluster]` table in `edge.toml` makes several doors of one cell share
+  their rate-limit counts. Each door sends what it let through to its peers
+  every `interval_ms` over UDP, signed with HMAC-SHA256 from a 0600 key
+  file; stale, replayed and tampered messages are dropped. While a peer is
+  lost, a `fail = "closed"` rate rule allows its limit divided by the doors
+  and an open one counts locally. `/_edge/status` (loopback only) shows
+  each rule's mode and the peers. No database, no consensus. Docs: "Edge",
+  "Several front doors".
 
 ### Security
 - **Client address behind a proxy.** From a trusted proxy, only the

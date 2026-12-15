@@ -7908,3 +7908,67 @@ The edge reads the file with `include_str!` rather than taking engine-core
 as a dev-dependency: engine-core has no database client, but it would add
 its C builds (Brotli, libdeflate) and the templating stack to every edge
 test run.
+
+### Rate-limit counts shared between front doors (roadmap item 14, 2026-12-15)
+- **Decision:** `engine_edge::cluster::SharedStore` implements
+  `CounterStore` for several doors in one cell (D003), still without
+  PostgreSQL. Each door keeps its token buckets in its own `MemoryStore`,
+  which also notes every token it lets through, in the same shard map under
+  the same lock (so sharing adds no lock to a request). Every `interval_ms`
+  (default 100) the door sends the notes to each peer in UDP datagrams of at
+  most 1400 bytes; a peer spends the same tokens from its own buckets
+  (`MemoryStore::debit`). The count a door checks is therefore its own plus
+  the latest its peers reported: one global token bucket, seen up to one
+  interval late.
+- **Overshoot:** a steady client gets at most about
+  `limit × (1 + peers × interval / window)` through per window
+  (`window = burst / per_second`). A debit may take a bucket below zero
+  (floor: minus the burst), so what the doors let through over the limit
+  before the counts arrived is paid back. A burst sent at every door in
+  one interval can pass once per door; documented.
+- **Messages:** magic, a fingerprint of the rate rules (place, kind, rate,
+  burst, header), the sender's bind address, an epoch (the sender's start
+  time in ns), a sequence number, the send time (unix ms) and entries
+  (rule, subject, tokens), then HMAC-SHA256 with the key from `key_file`
+  (at least 32 bytes, refused unless mode 0600 or tighter, checked at start
+  and by `--check-config`). The receiver checks, in order: shape, tag
+  (constant-time), a listed sender (its own address is not listed, so a
+  reflected message is dropped), the same rules, freshness
+  (`max_age_ms`, default 5 s, both ways, so clocks must agree within it),
+  then a 64-message replay window per sender epoch. A later epoch is a
+  restarted peer; an earlier one is taken only after the current epoch has
+  been silent for `max_age_ms`, when any message kept from before is stale.
+  Every drop is counted by reason in the status.
+- **UDP, no resend:** a lost datagram is a count the peer misses (it errs
+  toward letting a request through, as the open rules already do). TCP
+  would add a connection per peer, head-of-line blocking and reconnect
+  logic for counts that are stale after one interval anyway. An interval
+  sends at most 65,536 entries (about 1,150 datagrams per peer); beyond it,
+  a flood of new subjects is counted locally only (`unsent_entries`).
+- **Peer loss:** a peer not heard for `peer_timeout_ms` (default 1 s; every
+  door sends at least one, possibly empty, datagram per interval) is lost.
+  The store knows each rate rule's `fail` mode: closed rules then take
+  `limit / doors` (rate and burst, burst at least 1), open rules keep the
+  whole limit and count what they still hear. A door starts with its peers
+  lost until it first hears them, so a closed rule is divided for the
+  first interval after start.
+- **Per-key hashes:** `rate_key` header values are hashed with SipHash-1-3
+  (`siphasher`), keyed from HMAC(key, label) when clustered and from
+  `/dev/urandom` otherwise. Every door then files a key under the same
+  bucket and the edge still never keeps the key itself.
+- **Status:** `[listen] status` (refused unless loopback) serves
+  `/_edge/status` on its own listener: a separate listener, because behind
+  Caddy every request on the main one comes from loopback. JSON only;
+  read-only; the edge still never writes to the database and serves no
+  admin pages.
+- **Checks:** unit tests for the replay window, the divided limit, and
+  tampered, re-signed stale, foreign-sender, own-reflected and other-rules
+  datagrams; an integration test with three doors on loopback (a client
+  spread over all three gets 44 to 46 of a global 45; a door killed
+  mid-run shows lost, closed divided, open whole, the two left still
+  sharing; the status endpoint over HTTP; the key file mode);
+  `scripts/check-edge.sh` runs two real doors.
+- **Rejected:** a consensus protocol or a leader (not needed for limits that
+  may be a little loose, and it would stall on partition); gossiping
+  absolute counts (deltas need no clock alignment between buckets); sharing
+  across cells (out of scope); PostgreSQL or Valkey (R5).
