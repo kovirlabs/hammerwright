@@ -205,3 +205,67 @@ fn scenario(db: &str) {
     }
     drop(follower);
 }
+
+/// `engine rebuild` from the command line takes the publish lock, and
+/// refuses, naming the holder, while another process (a leading node)
+/// holds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn rebuild_refuses_while_another_holds_the_publish_lock() {
+    let Some(t) = TestDb::create("rebuild_lock").await else {
+        return;
+    };
+    let url = t.url.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let site = site(dir.path());
+    let s = site.to_str().unwrap().to_string();
+    {
+        let (url, s) = (url.clone(), s.clone());
+        tokio::task::spawn_blocking(move || {
+            engine(&url, &["migrate", "--site", &s], None);
+            engine(&url, &["content", "seed", "--site", &s], None);
+            engine(&url, &["build", "--site", &s], None);
+        })
+        .await
+        .unwrap();
+    }
+    let mut c = engine_db::DbConfig::new(url.clone());
+    c.max_connections = 1;
+    let db = engine_db::Db::connect(&c).await.unwrap();
+    let held = engine_db::leader::try_take(&db, engine_db::leader::PUBLISH_KEY)
+        .await
+        .unwrap()
+        .expect("the lock is free");
+
+    let (u, site_arg) = (url.clone(), s.clone());
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(ENGINE)
+            .env("ENGINE_DATABASE_URL", &u)
+            .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
+            .env("ENGINE_SECRET_KEY", SITE_KEY)
+            .args(["rebuild", "--site", &site_arg])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "rebuilt while the lock was held: {text}"
+    );
+    assert!(
+        text.contains("hammerwright-engine-") && text.contains("holds the publish lock"),
+        "{text}"
+    );
+
+    // Released: the command takes it and rebuilds.
+    drop(held);
+    let (u, site_arg) = (url.clone(), s.clone());
+    let text =
+        tokio::task::spawn_blocking(move || engine(&u, &["rebuild", "--site", &site_arg], None))
+            .await
+            .unwrap();
+    assert!(!text.contains("holds the publish lock"), "{text}");
+    db.close().await;
+    t.cleanup().await;
+}

@@ -12,6 +12,19 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **PgBouncer transaction mode: the 1.21+ requirement is named and
+  checked** (D051; docs: "Databases", "Several engine nodes", "Site
+  configuration"). With `pooler = "transaction"` the engine keeps its
+  prepared statements, which needs PgBouncer 1.21 or later with
+  `max_prepared_statements` above 0. This departs on purpose from the
+  spec's wording, which turns them off. `engine doctor` reads
+  `SHOW VERSION` and `SHOW CONFIG` from PgBouncer's admin console and
+  says "NOT MET" with what falls short, or warns that it can't tell when
+  the console can't be reached; a serving node warns on start when it
+  isn't met. `deploy/pgbouncer.ini` is a working example.
+- **`engine rebuild` takes the publish lock**: it refuses, naming the
+  holder, while a serving node leads, so a rebuild from the command line
+  never races the leader's builds.
 - **Backups with point-in-time restore** (spec v1.1 "Backup and restore";
   docs: "Backups and point-in-time restore"). `engine backup run` takes a
   `pg_basebackup` base backup, the media and the published output into a

@@ -846,6 +846,29 @@ pub fn publisher(
 
 /// `engine rebuild [--tag T]...`.
 #[cfg(feature = "publish")]
+/// The publish lock for a command run by hand, or a refusal naming the
+/// node that leads (DECISIONS.md, "Published output in generations").
+fn take_publish_lock(conn: &Conn) -> Result<engine_db::leader::Held> {
+    use engine_db::leader::{PUBLISH_KEY, holder, try_take};
+    conn.rt.block_on(async {
+        match try_take(&conn.db, PUBLISH_KEY).await? {
+            Some(held) => Ok(held),
+            None => {
+                let who = holder(&conn.db, PUBLISH_KEY)
+                    .await
+                    .ok()
+                    .and_then(|(w, _)| w)
+                    .unwrap_or_else(|| "another process".to_string());
+                bail!(
+                    "{who} holds the publish lock: a serving node leads and publishes, and two \
+                     builds would race. Not rebuilding here; use the Site maintenance page, \
+                     which queues the rebuild for the leader, or run this when no node serves"
+                )
+            }
+        }
+    })
+}
+
 pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
     use engine_core::tags::CacheTag;
     let tags: Vec<CacheTag> = tags
@@ -853,6 +876,9 @@ pub fn rebuild(site: &Path, tags: &[String]) -> Result<()> {
         .map(|t| t.parse::<CacheTag>().map_err(anyhow::Error::from))
         .collect::<Result<_>>()?;
     let conn = connect(site)?;
+    // One publisher at a time: a serving node that leads builds too, and two
+    // builds would race over the generation folder. Held until this returns.
+    let _lock = take_publish_lock(&conn)?;
     let (cfg, _) = builder::load_config(site)?;
     let mut extra = crate::wiring::extras(site, &cfg, Some(&conn.db), conn.rt.handle())?.list;
     let cms = conn.rt.block_on(engine_publish::CmsSite::open(

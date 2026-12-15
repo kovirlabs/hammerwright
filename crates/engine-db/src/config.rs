@@ -28,6 +28,7 @@
 //! replica_urls = ["postgres://engine@db2/example"]  # signed-out page reads
 //! replica_max_lag = 5          # seconds; a replica further behind is left out
 //! pooler = "transaction"       # the url is a PgBouncer in transaction mode
+//!                              # (1.21+, max_prepared_statements > 0)
 //! direct_url = "postgres://engine@db1,db2/example?target_session_attrs=read-write"
 //! ```
 //!
@@ -84,7 +85,9 @@ pub enum Pooler {
     /// PgBouncer (or alike) in transaction mode: a session lasts one
     /// transaction. Nothing relies on session state (no `SET`, no
     /// `LISTEN`, no session advisory lock) on `url`; those use
-    /// `direct_url`.
+    /// `direct_url`. Prepared statements stay on, so it must be
+    /// PgBouncer 1.21 or later with `max_prepared_statements` above 0
+    /// (`crate::pooler` checks).
     Transaction,
 }
 

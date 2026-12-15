@@ -36,8 +36,10 @@ A follower still answers a request for a published page whose file is
 missing by rendering and writing that one page (render on miss): the
 write is atomic and idempotent, and the leader's next batch rewrites it.
 
-`engine rebuild` from the command line doesn't take the lock; run it only when no node serves, or use the Site maintenance
-page, which queues the work for the leader.
+`engine rebuild` from the command line takes the publish lock for as long
+as it runs, so it never races a leader's build. While a serving node
+leads it refuses, naming that node; use the Site maintenance page, which
+queues the work for the leader, or run it when no node serves.
 
 ## Fragment cache
 
@@ -169,15 +171,36 @@ pages read from the primary.
 transaction, so nothing the engine sends through `url` relies on session
 state: no `SET` (row-level-security keys are `SET LOCAL` inside each
 transaction), no `LISTEN`, no session advisory lock. Prepared statements
-are protocol-level ones, which PgBouncer 1.21 or later tracks with
-`max_prepared_statements` set above 0 (e.g. 200); older versions or a
-setting of 0 don't work in transaction mode. `LISTEN` and the publish lock
+stay on: **transaction mode needs PgBouncer 1.21 or later with
+`max_prepared_statements` above 0** (e.g. 200), which tracks the
+engine's protocol-level statements per server connection. An older
+PgBouncer, or the setting at 0, fails queries with "prepared statement
+does not exist". This departs on purpose from the spec, which turns
+prepared statements off in transaction mode: off, the database library
+splits each query in a way transaction pooling can break, and every
+statement is parsed again. `deploy/pgbouncer.ini` is a working example:
+
+```ini
+[pgbouncer]
+pool_mode = transaction
+max_prepared_statements = 200
+ignore_startup_parameters = extra_float_digits
+stats_users = engine
+```
+
+`LISTEN` and the publish lock
 connect through `direct_url`, which may list several hosts like `url`.
 `engine migrate` uses `owner_url` (or `url`); its locks are per
 transaction. `engine doctor` warns when `url` looks like PgBouncer (port
 6432 or a host named so) and `pooler` isn't set, when `pooler =
 "transaction"` has no `direct_url`, and when `direct_url` looks like the
-pooler. It also shows the primary in use and each replica's lag.
+pooler. With `pooler = "transaction"` it asks PgBouncer's admin console
+(database `pgbouncer` on `url`'s host and port, as `url`'s user, which
+must be in `stats_users`) for `SHOW VERSION` and `max_prepared_statements`:
+"NOT MET" names what falls short, and a console it can't reach is a
+warning that it can't tell, never a failure. A serving node asks once on
+start and warns when the requirement isn't met. It also shows the
+primary in use and each replica's lag.
 
 ## What stays per node
 

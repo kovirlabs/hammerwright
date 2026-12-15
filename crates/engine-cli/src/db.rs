@@ -229,6 +229,20 @@ pub fn connect_when_reachable(
                 _ = starting.stopped() => return Ok(None),
             };
             if let Some(db) = got {
+                // Behind PgBouncer in transaction mode, name the 1.21+ and
+                // max_prepared_statements requirement when its admin
+                // console says it isn't met (one connection, off the start
+                // path). "Can't tell" stays quiet here; `engine doctor`
+                // says it.
+                if dbc.pooler == engine_db::config::Pooler::Transaction {
+                    let dbc = dbc.clone();
+                    tokio::spawn(async move {
+                        let v = engine_db::pooler::check(&dbc).await;
+                        if let engine_db::pooler::Verdict::Unmet { .. } = v {
+                            eprintln!("warning: {}", v.doctor_line());
+                        }
+                    });
+                }
                 // Awake: the recorded sleep is over.
                 if let Some(a) = &asleep {
                     let _ = std::fs::remove_file(a.state_file);

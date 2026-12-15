@@ -199,6 +199,24 @@ async fn connect(db: &Db) -> anyhow::Result<sqlx::PgConnection> {
     Ok(c)
 }
 
+/// Lock `key` held by a command (`engine rebuild`) for as long as this
+/// lives: the session that holds it closes on drop, which releases it.
+pub struct Held {
+    _conn: sqlx::PgConnection,
+}
+
+/// Take lock `key` once, for a command run by hand, through `direct_url`
+/// like the serving nodes. `Ok(None)` when someone else holds it (a node
+/// leads: its builds would race this one).
+pub async fn try_take(db: &Db, key: i64) -> anyhow::Result<Option<Held>> {
+    let mut c = db.direct().connect(ATTEMPT).await?;
+    let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        .bind(key)
+        .fetch_one(&mut c)
+        .await?;
+    Ok(taken.then_some(Held { _conn: c }))
+}
+
 /// Who holds lock `key` now (`engine doctor`): the holder's
 /// `application_name` (`hammerwright-engine-<pid>`) and client address,
 /// or `None` when nobody leads; and how many engine processes are

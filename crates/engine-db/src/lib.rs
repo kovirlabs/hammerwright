@@ -15,6 +15,7 @@ pub mod failover;
 pub mod health;
 pub mod leader;
 pub mod migrate;
+pub mod pooler;
 pub mod records;
 pub mod roles;
 pub mod scope;

@@ -8720,8 +8720,8 @@ same atomic swap" and "zero-downtime deploys". Guide:
   the check proves that the switch and the handover keep it so. The v1.1
   acceptance "one engine node and then the primary database are killed"
   is half met: the database's half comes with failover.
-- **Not done:** `engine rebuild` from the command line still doesn't take
-  the lock; the edit in the check goes through `engine content set`, not a
+- **Not done:** (`engine rebuild` takes the lock since 2026-12-15, see
+  "PgBouncer transaction mode needs 1.21+"); the edit in the check goes through `engine content set`, not a
   signed-in admin on node B; per-node metrics of the generation served.
 
 
@@ -8783,7 +8783,40 @@ poolers"). Code: `engine_db::failover`.
   the lock on the new primary and publishes.
 - **Not done:** replica reads for the JSON API's anonymous GETs and the
   search page; read-your-writes across requests (a cookie with the last
-  write's LSN); doctor asking PgBouncer's admin console for its mode.
+  write's LSN). Doctor asks PgBouncer's admin console for its version and
+  `max_prepared_statements` since 2026-12-15 (not `pool_mode`).
+
+
+### PgBouncer transaction mode needs 1.21+ (v0.1.1, 2026-12-15)
+Departs from the spec v1.1 wording ("Database resilience": no prepared
+statements in transaction mode) on purpose; flagged for the owner's
+review. Code: `engine_db::pooler`. Guide: `docs/content/docs/databases.md`
+and `scale-out.md`; example `deploy/pgbouncer.ini`.
+- **Prepared statements stay on with `pooler = "transaction"`**, never
+  turned off (one code path). Off, sqlx sends the unnamed statement with a
+  Sync between Parse and Bind, which transaction pooling may split across
+  server connections, and re-parses every statement. So the requirement
+  is PgBouncer 1.21 or later with `max_prepared_statements` above 0.
+- **How it is checked:** a normal connection through PgBouncer can't
+  tell (`SHOW` goes to the server), so `engine_db::pooler::check` opens
+  one connection to the admin console (database `pgbouncer`, `url`'s host,
+  port and user; simple protocol, no `extra_float_digits`) and reads
+  `SHOW VERSION` and `max_prepared_statements` from `SHOW CONFIG`.
+  `engine doctor` prints "NOT MET" with the reasons, or a warning that it
+  can't tell (console unreachable, user not in `stats_users`), never a
+  failure. `engine serve` runs the same check once, in a spawned task off
+  the start path, and prints only "NOT MET" (most operators won't grant
+  console access, and a start-up warning each time would be noise).
+  `pool_mode` itself isn't checked: it may differ per database.
+- **The example sets `ignore_startup_parameters = extra_float_digits`:**
+  sqlx sends it at startup and PgBouncer refuses a parameter it doesn't
+  know. Docs say so rather than the engine dropping it (floats are read
+  in binary, but text casts in site SQL would change).
+- **`engine rebuild` takes the publish lock** (`leader::try_take`, through
+  `direct_url`) for as long as it runs, and refuses, naming the holder,
+  while another process holds it (the follow-up from "Published output
+  in generations"). It doesn't wait: a leading node holds it for its
+  life. Test: `scale_out::rebuild_refuses_while_another_holds_the_publish_lock`.
 
 
 ### Backups: pg_basebackup and WAL archiving, driven by engine (v0.1.1, 2026-12-14)

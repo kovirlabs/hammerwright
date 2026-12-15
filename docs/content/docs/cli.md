@@ -280,7 +280,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine content revisions <type> [<id or slug>]` | list revisions |
 | `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version |
 | `engine content terms <vocabulary>` | list terms |
-| `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag |
+| `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag; takes the publish lock, and refuses while a serving node leads |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |
 | `engine user list` | list accounts, roles, two-factor state, last sign-in |
 | `engine user setup-link --email e` | print a single-use link (one hour) that adds a passkey and signs in |
@@ -311,7 +311,8 @@ environment variable that wins: `replica_urls`
 (`ENGINE_DATABASE_REPLICA_URLS`, comma-separated: read replicas for
 signed-out pages), `replica_max_lag` (`ENGINE_DATABASE_REPLICA_MAX_LAG`,
 seconds, default 5), `pooler = "transaction"` (`ENGINE_DATABASE_POOLER`,
-for PgBouncer in transaction mode) and `direct_url`
+for PgBouncer in transaction mode, which needs PgBouncer 1.21 or later
+with `max_prepared_statements` above 0; `engine doctor` checks) and `direct_url`
 (`ENGINE_DATABASE_DIRECT_URL`: the server itself, for `LISTEN` and the
 publish lock). See [Several engine nodes](/docs/scale-out/). There are
 no default accounts: create the first administrator with
