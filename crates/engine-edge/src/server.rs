@@ -16,6 +16,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
+use crate::cluster::{SharedStore, hash_keys};
 use crate::config::Config;
 use crate::counter::{CounterStore, MemoryStore};
 use crate::net::{Net, Trust};
@@ -25,6 +26,9 @@ use crate::upstream::{Body, Upstreams, text};
 /// Everything a running edge holds.
 pub struct Edge {
     pub trust: Trust,
+    rules: Vec<crate::config::Rule>,
+    /// The counts shared with the cell's other doors, if any.
+    pub shared: Option<Arc<SharedStore>>,
     pub pipeline: Pipeline,
     pub upstreams: Arc<Upstreams>,
     header_read_timeout: Duration,
@@ -33,11 +37,27 @@ pub struct Edge {
 impl Edge {
     /// The edge for a validated config, counting in memory.
     pub fn new(cfg: &Config) -> Result<Edge, String> {
-        Edge::with_store(cfg, Arc::new(MemoryStore::new(cfg.listen.counters)))
+        Edge::with_store(
+            cfg,
+            Arc::new(MemoryStore::new(cfg.listen.counters)),
+            hash_keys(None),
+        )
+    }
+
+    /// The edge counting with its peers ([`SharedStore::run`] must run
+    /// alongside).
+    pub fn clustered(cfg: &Config, shared: Arc<SharedStore>) -> Result<Edge, String> {
+        let mut edge = Edge::with_store(cfg, shared.clone(), shared.hash_keys())?;
+        edge.shared = Some(shared);
+        Ok(edge)
     }
 
     /// The edge with another counter store.
-    pub fn with_store(cfg: &Config, store: Arc<dyn CounterStore>) -> Result<Edge, String> {
+    pub fn with_store(
+        cfg: &Config,
+        store: Arc<dyn CounterStore>,
+        hash_keys: (u64, u64),
+    ) -> Result<Edge, String> {
         cfg.validate()?;
         let trust = Trust {
             proxies: cfg
@@ -49,9 +69,11 @@ impl Edge {
             hops: cfg.forwarded.hops,
             ipv6_prefix: cfg.forwarded.ipv6_prefix,
         };
-        let pipeline = Pipeline::build(&cfg.rules, &trust, store)?;
+        let pipeline = Pipeline::build(&cfg.rules, &trust, store, hash_keys)?;
         Ok(Edge {
             trust,
+            rules: cfg.rules.clone(),
+            shared: None,
             pipeline,
             upstreams: Arc::new(Upstreams::new(&cfg.upstream)),
             header_read_timeout: Duration::from_millis(cfg.listen.header_read_timeout_ms),
@@ -143,4 +165,55 @@ fn is_transient(e: &std::io::Error) -> bool {
         e.kind(),
         ConnectionAborted | ConnectionReset | Interrupted | WouldBlock
     ) || e.raw_os_error().is_some_and(|c| c == 23 || c == 24) // ENFILE, EMFILE
+}
+
+/// Serves `/_edge/status` (JSON) on its own listener, which the config
+/// keeps to loopback; every other path is 404. One request per connection.
+pub async fn serve_status(
+    listener: TcpListener,
+    edge: Arc<Edge>,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    tokio::pin!(shutdown);
+    loop {
+        let (stream, _) = tokio::select! {
+            _ = &mut shutdown => return Ok(()),
+            a = listener.accept() => match a {
+                Ok(a) => a,
+                Err(e) if is_transient(&e) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        let edge = edge.clone();
+        tokio::spawn(async move {
+            let svc = service_fn(move |req: Request<Incoming>| {
+                let edge = edge.clone();
+                async move {
+                    let res = if req.uri().path() == "/_edge/status" {
+                        let body = crate::cluster::status(
+                            &edge.rules,
+                            edge.shared.as_deref(),
+                            Instant::now(),
+                        );
+                        let mut r = text(hyper::StatusCode::OK, &body.to_string());
+                        r.headers_mut().insert(
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("application/json"),
+                        );
+                        r
+                    } else {
+                        text(hyper::StatusCode::NOT_FOUND, "not found")
+                    };
+                    Ok::<_, Infallible>(res)
+                }
+            });
+            let _ = http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        });
+    }
 }

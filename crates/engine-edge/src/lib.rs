@@ -9,6 +9,7 @@
 //!
 //! Plain HTTP for now: Caddy still does TLS in front of the edge.
 
+pub mod cluster;
 pub mod config;
 pub mod counter;
 pub mod net;
@@ -17,4 +18,4 @@ pub mod server;
 pub mod upstream;
 
 pub use config::Config;
-pub use server::{Edge, serve};
+pub use server::{Edge, serve, serve_status};

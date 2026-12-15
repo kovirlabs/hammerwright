@@ -69,6 +69,10 @@ impl Bucket {
 struct Shard {
     buckets: HashMap<CounterKey, (Bucket, Limit)>,
     swept: Option<Instant>,
+    /// Tokens taken here since the last [`MemoryStore::drain_taken`], for
+    /// the peers (only kept when the store is shared). Under the shard's
+    /// own lock, so sharing adds no lock to a request.
+    taken: HashMap<CounterKey, u32>,
 }
 
 const SHARDS: usize = 16;
@@ -83,11 +87,22 @@ pub struct MemoryStore {
     shards: Vec<Mutex<Shard>>,
     per_shard: usize,
     hasher: std::collections::hash_map::RandomState,
+    record: bool,
 }
 
 impl MemoryStore {
     /// A store holding at most about `capacity` buckets.
     pub fn new(capacity: usize) -> Self {
+        Self::build(capacity, false)
+    }
+
+    /// A store that also notes every token taken, for
+    /// [`MemoryStore::drain_taken`] (the shared store sends them to peers).
+    pub fn recording(capacity: usize) -> Self {
+        Self::build(capacity, true)
+    }
+
+    fn build(capacity: usize, record: bool) -> Self {
         let per_shard = capacity.div_ceil(SHARDS).max(1);
         MemoryStore {
             shards: (0..SHARDS)
@@ -95,12 +110,59 @@ impl MemoryStore {
                     Mutex::new(Shard {
                         buckets: HashMap::new(),
                         swept: None,
+                        taken: HashMap::new(),
                     })
                 })
                 .collect(),
             per_shard,
             hasher: Default::default(),
+            record,
         }
+    }
+
+    fn shard(&self, key: &CounterKey) -> Result<std::sync::MutexGuard<'_, Shard>, StoreError> {
+        self.shards[(self.hasher.hash_one(key) as usize) % SHARDS]
+            .lock()
+            .map_err(|_| StoreError::Unavailable("counter shard poisoned".into()))
+    }
+
+    /// Takes the tokens noted since the last call, shard by shard (each
+    /// lock held only to swap the map out).
+    pub fn drain_taken(&self) -> Vec<(CounterKey, u32)> {
+        let mut out = Vec::new();
+        for s in &self.shards {
+            let taken = match s.lock() {
+                Ok(mut s) if !s.taken.is_empty() => std::mem::take(&mut s.taken),
+                _ => continue,
+            };
+            out.extend(taken);
+        }
+        out
+    }
+
+    /// Spends `n` tokens a peer took from `key`'s bucket. The level may go
+    /// below zero (down to minus the burst), so what the doors together let
+    /// through over the limit is paid back before this door lets more in.
+    /// A new subject in a full shard is not counted (the peer did).
+    pub fn debit(&self, key: CounterKey, n: u32, limit: Limit, now: Instant) {
+        let Ok(mut shard) = self.shard(&key) else {
+            return;
+        };
+        if !shard.buckets.contains_key(&key) && shard.buckets.len() >= self.per_shard {
+            return;
+        }
+        let (bucket, _) = shard.buckets.entry(key).or_insert((
+            Bucket {
+                tokens: f64::from(limit.burst),
+                at: now,
+            },
+            limit,
+        ));
+        let floor = -f64::from(limit.burst);
+        *bucket = Bucket {
+            tokens: (bucket.level(limit, now) - f64::from(n)).max(floor),
+            at: now,
+        };
     }
 
     /// Buckets held now (for tests and the status line).
@@ -118,10 +180,7 @@ impl MemoryStore {
 
 impl CounterStore for MemoryStore {
     fn take(&self, key: CounterKey, limit: Limit, now: Instant) -> Result<Take, StoreError> {
-        let shard = &self.shards[(self.hasher.hash_one(key) as usize) % SHARDS];
-        let mut shard = shard
-            .lock()
-            .map_err(|_| StoreError::Unavailable("counter shard poisoned".into()))?;
+        let mut shard = self.shard(&key)?;
         if !shard.buckets.contains_key(&key) && shard.buckets.len() >= self.per_shard {
             if shard
                 .swept
@@ -151,6 +210,9 @@ impl CounterStore for MemoryStore {
                 tokens: level - 1.0,
                 at: now,
             };
+            if self.record {
+                *shard.taken.entry(key).or_insert(0) += 1;
+            }
             Ok(Take::Allowed)
         } else {
             *bucket = Bucket {

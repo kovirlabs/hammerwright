@@ -16,6 +16,8 @@ pub struct Config {
     #[serde(default)]
     pub forwarded: Forwarded,
     pub upstream: Upstream,
+    /// Other edge doors of the same cell that share the rate-limit counts.
+    pub cluster: Option<Cluster>,
     #[serde(default, rename = "rule")]
     pub rules: Vec<Rule>,
 }
@@ -30,6 +32,35 @@ pub struct Listen {
     /// Rate-limit buckets kept in memory before the store reports full.
     #[serde(default = "d_counters")]
     pub counters: usize,
+    /// Where `/_edge/status` is served: a loopback address only. None: no
+    /// status listener.
+    pub status: Option<SocketAddr>,
+}
+
+/// Rate-limit counts shared with the cell's other doors: each door counts
+/// locally and sends what it let through to every peer each `interval_ms`,
+/// over UDP, signed with the key in `key_file`. No consensus: a door adds
+/// what its peers report to its own buckets.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cluster {
+    /// This door's UDP address, as its peers list it.
+    pub bind: SocketAddr,
+    /// The other doors' `bind` addresses.
+    pub peers: Vec<SocketAddr>,
+    /// The shared HMAC key (at least 32 bytes), readable by its owner only
+    /// (mode 0600 or tighter; checked at start).
+    pub key_file: std::path::PathBuf,
+    #[serde(default = "d_interval_ms")]
+    pub interval_ms: u64,
+    /// A peer not heard from for this long is lost: rate rules with
+    /// `fail = "closed"` then allow their limit divided by the doors.
+    #[serde(default = "d_peer_timeout_ms")]
+    pub peer_timeout_ms: u64,
+    /// A message sent longer ago than this (by the sender's clock) is
+    /// stale and dropped.
+    #[serde(default = "d_max_age_ms")]
+    pub max_age_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -182,6 +213,22 @@ impl Rule {
         }
     }
 
+    /// A rate rule's bucket shape.
+    pub fn rate(&self) -> Option<crate::counter::Limit> {
+        match self {
+            Rule::RateIp(RateIpRule {
+                per_second, burst, ..
+            })
+            | Rule::RateKey(RateKeyRule {
+                per_second, burst, ..
+            }) => Some(crate::counter::Limit {
+                per_second: *per_second,
+                burst: *burst,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn fail(&self) -> Option<Fail> {
         match self {
             Rule::Limits(r) => r.fail,
@@ -226,6 +273,34 @@ impl Config {
         }
         if self.listen.counters == 0 {
             return Err("[listen] counters must be above 0".into());
+        }
+        if let Some(a) = self.listen.status
+            && !a.ip().is_loopback()
+        {
+            return Err(format!(
+                "[listen] status must be a loopback address (127.0.0.1 or ::1), not {a}"
+            ));
+        }
+        if let Some(c) = &self.cluster {
+            if c.peers.is_empty() {
+                return Err("[cluster] peers is empty: list the other doors".into());
+            }
+            if c.peers.contains(&c.bind) {
+                return Err("[cluster] peers must not list this door's own bind".into());
+            }
+            let mut seen = std::collections::HashSet::new();
+            if !c.peers.iter().all(|p| seen.insert(p)) {
+                return Err("[cluster] peers lists a door twice".into());
+            }
+            if c.interval_ms == 0 {
+                return Err("[cluster] interval_ms must be above 0".into());
+            }
+            if c.peer_timeout_ms <= c.interval_ms {
+                return Err("[cluster] peer_timeout_ms must be above interval_ms".into());
+            }
+            if c.max_age_ms < c.interval_ms {
+                return Err("[cluster] max_age_ms must be at least interval_ms".into());
+            }
         }
         for p in &self.forwarded.trusted_proxies {
             p.parse::<Net>()
@@ -306,6 +381,15 @@ impl Config {
     }
 }
 
+fn d_interval_ms() -> u64 {
+    100
+}
+fn d_peer_timeout_ms() -> u64 {
+    1_000
+}
+fn d_max_age_ms() -> u64 {
+    5_000
+}
 fn d_header_read_timeout_ms() -> u64 {
     10_000
 }
@@ -433,5 +517,39 @@ mod tests {
         let e = Config::parse("[listen]\naddr = \"127.0.0.1:0\"\n[upstream]\nnodes = []\n")
             .unwrap_err();
         assert!(e.contains("nodes is empty"), "{e}");
+    }
+
+    #[test]
+    fn the_status_listener_and_the_cluster_are_checked() {
+        let up = "[upstream]\nnodes = [\"127.0.0.1:1\"]\n";
+        let e = Config::parse(&format!(
+            "[listen]\naddr = \"127.0.0.1:0\"\nstatus = \"0.0.0.0:9180\"\n{up}"
+        ))
+        .unwrap_err();
+        assert!(e.contains("loopback"), "{e}");
+        let ok = format!("[listen]\naddr = \"127.0.0.1:0\"\nstatus = \"[::1]:9180\"\n{up}");
+        assert!(Config::parse(&ok).is_ok());
+        let cluster = |body: &str| {
+            Config::parse(&format!(
+                "[listen]\naddr = \"127.0.0.1:0\"\n{up}[cluster]\nbind = \"10.0.0.1:9190\"\nkey_file = \"k\"\n{body}"
+            ))
+        };
+        for (body, want) in [
+            ("peers = []", "peers is empty"),
+            ("peers = [\"10.0.0.1:9190\"]", "own bind"),
+            ("peers = [\"10.0.0.2:9190\", \"10.0.0.2:9190\"]", "twice"),
+            (
+                "peers = [\"10.0.0.2:9190\"]\ninterval_ms = 0",
+                "interval_ms",
+            ),
+            (
+                "peers = [\"10.0.0.2:9190\"]\npeer_timeout_ms = 50",
+                "peer_timeout_ms",
+            ),
+        ] {
+            let e = cluster(body).unwrap_err();
+            assert!(e.contains(want), "{body}: {e}");
+        }
+        assert!(cluster("peers = [\"10.0.0.2:9190\"]").is_ok());
     }
 }

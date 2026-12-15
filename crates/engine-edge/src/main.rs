@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use engine_edge::{Config, Edge, serve};
+use engine_edge::cluster::{SharedStore, read_key};
+use engine_edge::{Config, Edge, serve, serve_status};
 
 /// Hammerwright's edge: ordered checks, cheapest first, in front of a
 /// round-robin proxy to the engine nodes. Plain HTTP; Caddy does TLS in
@@ -27,6 +28,11 @@ fn main() -> Result<()> {
         .with_context(|| format!("reading {}", args.config.display()))?;
     let cfg =
         Config::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", args.config.display()))?;
+    // The key file's mode and length are part of the config check.
+    let key = match &cfg.cluster {
+        Some(c) => Some(read_key(&c.key_file).map_err(anyhow::Error::msg)?),
+        None => None,
+    };
     if args.check_config {
         println!(
             "{}: ok ({} rules, {} upstream nodes)",
@@ -39,11 +45,44 @@ fn main() -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(cfg))
+        .block_on(run(cfg, key))
 }
 
-async fn run(cfg: Config) -> Result<()> {
-    let edge = Arc::new(Edge::new(&cfg).map_err(anyhow::Error::msg)?);
+async fn run(cfg: Config, key: Option<Vec<u8>>) -> Result<()> {
+    let (edge, sharing) = match (&cfg.cluster, key) {
+        (Some(c), Some(key)) => {
+            let shared = Arc::new(SharedStore::new(&cfg, key).map_err(anyhow::Error::msg)?);
+            let sock = tokio::net::UdpSocket::bind(c.bind)
+                .await
+                .with_context(|| format!("binding [cluster] {}", c.bind))?;
+            eprintln!(
+                "edge: sharing counts from {} with {} peers",
+                c.bind,
+                c.peers.len()
+            );
+            let task = tokio::spawn({
+                let shared = shared.clone();
+                async move { shared.run(sock).await }
+            });
+            let edge = Edge::clustered(&cfg, shared).map_err(anyhow::Error::msg)?;
+            (Arc::new(edge), Some(task))
+        }
+        _ => (Arc::new(Edge::new(&cfg).map_err(anyhow::Error::msg)?), None),
+    };
+    let status = match cfg.listen.status {
+        Some(addr) => {
+            let l = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding [listen] status {addr}"))?;
+            eprintln!("edge: status on http://{}/_edge/status", l.local_addr()?);
+            Some(tokio::spawn(serve_status(
+                l,
+                edge.clone(),
+                std::future::pending(),
+            )))
+        }
+        None => None,
+    };
     let listener = tokio::net::TcpListener::bind(cfg.listen.addr)
         .await
         .with_context(|| format!("binding {}", cfg.listen.addr))?;
@@ -58,7 +97,17 @@ async fn run(cfg: Config) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    serve(listener, edge, stop()).await?;
+    let served = serve(listener, edge, stop()).await;
+    for t in [
+        sharing.map(|t| t.abort_handle()),
+        status.map(|t| t.abort_handle()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        t.abort();
+    }
+    served?;
     eprintln!("edge: stopped");
     Ok(())
 }

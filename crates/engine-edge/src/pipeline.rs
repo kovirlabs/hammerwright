@@ -2,7 +2,7 @@
 //! first, before a request is proxied. A stage passes, refuses, or cannot
 //! decide; then its `fail` mode decides.
 
-use std::hash::{BuildHasher, Hasher};
+use std::hash::Hasher;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -272,7 +272,8 @@ pub struct Rate {
     pub by: RateBy,
     pub limit: Limit,
     pub store: Arc<dyn CounterStore>,
-    pub hasher: std::collections::hash_map::RandomState,
+    /// SipHash keys for header values ([`crate::cluster::hash_keys`]).
+    pub hash_keys: (u64, u64),
 }
 
 impl Stage for Rate {
@@ -305,7 +306,8 @@ impl Stage for Rate {
                 let Some(v) = h.headers.get(name) else {
                     return Verdict::Pass;
                 };
-                let mut hs = self.hasher.build_hasher();
+                let (k0, k1) = self.hash_keys;
+                let mut hs = siphasher::sip::SipHasher13::new_with_keys(k0, k1);
                 hs.write(v.as_bytes());
                 Subject::Key(hs.finish())
             }
@@ -348,10 +350,10 @@ impl Pipeline {
         rules: &[Rule],
         trust: &Trust,
         store: Arc<dyn CounterStore>,
+        hash_keys: (u64, u64),
     ) -> Result<Pipeline, String> {
         let mut stages: Vec<Box<dyn Stage>> = Vec::with_capacity(rules.len());
         let mut limits = None;
-        let hasher = std::collections::hash_map::RandomState::new();
         for (i, r) in rules.iter().enumerate() {
             let fail = r
                 .fail()
@@ -398,7 +400,7 @@ impl Pipeline {
                         burst: *burst,
                     },
                     store: store.clone(),
-                    hasher: hasher.clone(),
+                    hash_keys,
                 }),
                 Rule::RateKey(k) => Box::new(Rate {
                     fail,
@@ -411,7 +413,7 @@ impl Pipeline {
                         burst: k.burst,
                     },
                     store: store.clone(),
-                    hasher: hasher.clone(),
+                    hash_keys,
                 }),
             };
             stages.push(stage);
@@ -580,7 +582,7 @@ mod tests {
                 burst: 2,
             },
             store,
-            hasher: Default::default(),
+            hash_keys: (1, 2),
         }
     }
 
@@ -680,7 +682,7 @@ mod tests {
         );
         let cfg = config::Config::parse(&text).unwrap();
         let store = Arc::new(MemoryStore::new(1024));
-        let p = Pipeline::build(&cfg.rules, &trust(), store.clone()).unwrap();
+        let p = Pipeline::build(&cfg.rules, &trust(), store.clone(), (1, 2)).unwrap();
         assert_eq!(p.names(), ["limits", "sanity", "ip", "rate_ip", "rate_key"]);
         // Refused by sanity and by ip: the rate limit never runs.
         let mut bad = req("GET", "/../x");

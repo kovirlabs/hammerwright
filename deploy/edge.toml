@@ -10,6 +10,8 @@ addr = "127.0.0.1:8080"
 header_read_timeout_ms = 10000
 # Rate-limit buckets kept in memory (a few dozen bytes each).
 counters = 1048576
+# /_edge/status (JSON: each rate rule's mode, the peers): loopback only.
+status = "127.0.0.1:9180"
 
 [forwarded]
 # Proxies whose X-Forwarded-For is believed: Caddy on this host.
@@ -31,6 +33,22 @@ eject_after = 3
 eject_ms = 10000
 connect_timeout_ms = 1000
 response_timeout_ms = 30000
+
+# Several front doors in one cell: uncomment on each door, with its own
+# bind and the others as peers. Each door counts locally and sends what it
+# let through to its peers every interval_ms (UDP, HMAC-signed). The key
+# file is the same on every door, at least 32 bytes, mode 0600:
+#   openssl rand -hex 32 > /etc/hammerwright/edge-cluster.key
+#   chmod 600 /etc/hammerwright/edge-cluster.key
+# Every door must run the same rate rules (doors whose rules differ drop
+# each other's counts). See docs: edge, "Several front doors".
+# [cluster]
+# bind = "10.0.0.11:9190"
+# peers = ["10.0.0.12:9190", "10.0.0.13:9190"]
+# key_file = "/etc/hammerwright/edge-cluster.key"
+# interval_ms = 100
+# peer_timeout_ms = 1000
+# max_age_ms = 5000
 
 # The rules run in this order, cheapest first. Every rule must say what it
 # does when it cannot decide: fail = "open" (let the request on) or
