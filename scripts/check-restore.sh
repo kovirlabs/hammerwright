@@ -41,6 +41,8 @@ PGBIN="${HAMMERWRIGHT_PG_BIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | so
   fail "no PostgreSQL server binaries (set HAMMERWRIGHT_PG_BIN)"
 export PATH="$PGBIN:$PATH"
 
+# target/ is missing on a cold cache (no cargo build has run yet).
+mkdir -p "$REPO/target"
 WORK="$(mktemp -d "$REPO/target/check-restore.XXXXXX")"
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true

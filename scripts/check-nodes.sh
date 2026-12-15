@@ -43,6 +43,8 @@ fail() {
 }
 ok() { echo "  ok: $*"; }
 
+# target/ is missing on a cold cache (no cargo build has run yet).
+mkdir -p "$REPO/target"
 WORK="$(mktemp -d "$REPO/target/check-nodes.XXXXXX")"
 PIDA="" PIDB="" UNITS_RUN=""
 cleanup() {

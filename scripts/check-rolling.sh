@@ -39,6 +39,8 @@ fi
 BASE="$(git rev-parse --short "$BASE")"
 echo "== base: $BASE ($(git log -1 --format=%s "$BASE"))"
 
+# target/ is missing on a cold cache (no cargo build has run yet).
+mkdir -p "$REPO/target"
 WORK="$(mktemp -d "$REPO/target/check-rolling.XXXXXX")"
 PID=""
 cleanup() {
