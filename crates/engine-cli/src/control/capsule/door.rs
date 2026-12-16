@@ -127,9 +127,9 @@ pub fn open(cfg: &DoorConfig) -> Result<std::net::TcpListener> {
     if !is_wireguard(&cfg.interface) {
         bail!(
             "{} is not a WireGuard interface (or is not up); the control room only listens there. \
-             Bring it up with `wg-quick up {}`",
+             Bring it up with `systemctl start wg-quick@{}` (after `engine control-room install`)",
             cfg.interface,
-            "<state>/".to_string() + &cfg.interface + ".conf"
+            cfg.interface
         );
     }
     let (a, _) = cfg.net()?;
@@ -488,15 +488,54 @@ pub fn remove_peer(store: &Store, cfg: &DoorConfig, name: &str) -> Result<()> {
     write_interface(store, cfg).map(|_| ())
 }
 
-/// `<state>/<interface>.conf`: the door's side, for `wg-quick up` (or
-/// `wg syncconf` after a change).
+/// Where root's `wg-quick@<interface>` reads the door's interface.
+pub const WG_ETC: &str = "/etc/wireguard";
+
+/// The `[Interface]` section, from checked values only: the key
+/// re-encoded from its 32 bytes, the address re-printed from its parts.
+fn interface_section(private: &str, cfg: &DoorConfig) -> Result<String> {
+    let key = unb64std(private).context("the door's key is not a WireGuard key")?;
+    let (a, p) = cfg.net()?;
+    Ok(format!(
+        "# Written by `engine control-room`; changes here are replaced.\n\
+         [Interface]\nPrivateKey = {}\nAddress = {a}/{p}\nListenPort = {}\n",
+        b64std(&key),
+        cfg.wg_port
+    ))
+}
+
+/// `<etc>/<interface>.conf` for root's `wg-quick@<interface>`, written by
+/// `install` as root: the interface alone, never the room's own file.
+/// wg-quick runs a config's hook lines as root, and the room's state is
+/// the room's to write; the room puts its peers into the kernel itself
+/// when it starts ([`apply`]).
+pub fn write_root_interface(state: &Path, cfg: &DoorConfig, etc: &Path) -> Result<PathBuf> {
+    cfg.check()?;
+    let text = interface_section(&door_key(state)?, cfg)?;
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(etc)
+        .with_context(|| format!("creating {}", etc.display()))?;
+    let p = etc.join(format!("{}.conf", cfg.interface));
+    let tmp = etc.join(format!(".{}.conf.new", cfg.interface));
+    let _ = std::fs::remove_file(&tmp);
+    {
+        use std::io::Write as _;
+        let mut f = key::owner_only(&tmp, false)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &p)?;
+    Ok(p)
+}
+
+/// `<state>/<interface>.conf`: the room's record of the door and its
+/// peers (`wg syncconf` takes it). Root's wg-quick reads its own copy
+/// ([`write_root_interface`]), never this one.
 pub fn write_interface(store: &Store, cfg: &DoorConfig) -> Result<PathBuf> {
     let private = door_key(&store.dir)?;
-    let mut s = format!(
-        "# Written by `engine control-room`; changes here are replaced.\n\
-         [Interface]\nPrivateKey = {private}\nAddress = {}\nListenPort = {}\n",
-        cfg.address, cfg.wg_port
-    );
+    let mut s = interface_section(&private, cfg)?;
     store.read(|d| {
         for p in &d.peers {
             s.push_str(&format!(
@@ -802,6 +841,38 @@ mod tests {
         assert!(certs.reload().is_err());
         assert_eq!(certs.served(), second);
         assert!(handshake(port, &second).await.is_ok());
+    }
+
+    /// Root's wg-quick runs hook lines as root: its file holds the
+    /// interface alone, rebuilt from checked values, owner-only.
+    #[test]
+    fn root_s_interface_file_is_the_interface_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let etc = d.path().join("wireguard");
+        let mut c = cfg();
+        c.origin = "http://localhost:8443".into();
+        let p = write_root_interface(&state, &c, &etc).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let keys: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| l.split(" = ").next().unwrap())
+            .collect();
+        assert_eq!(keys, ["[Interface]", "PrivateKey", "Address", "ListenPort"]);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // A key file with a hook line after it is not a key.
+        std::fs::write(
+            state.join("wg.key"),
+            format!("{}\nPostUp = touch /x\n", door_key(&state).unwrap()),
+        )
+        .unwrap();
+        assert!(write_root_interface(&state, &c, &etc).is_err());
     }
 
     #[test]

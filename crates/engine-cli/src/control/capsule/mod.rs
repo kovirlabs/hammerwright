@@ -432,8 +432,11 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                 state.join(CONFIG).display()
             );
             println!(
-                "Bring the door up with `wg-quick up {}`, then add an operator and a device.",
-                p.display()
+                "Wrote the room's record of the door, {}. Then, as root: \
+                 `engine control-room install` and `systemctl enable --now wg-quick@{}`; \
+                 then add an operator and a device.",
+                p.display(),
+                c.door.interface
             );
         }
         RoomCmd::Serve => return serve(state),
@@ -441,6 +444,16 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
             let sites = CapsuleConfig::load(state)
                 .map(|c| c.sites)
                 .unwrap_or_default();
+            if crate::sysuser::is_root()
+                && let Ok(c) = CapsuleConfig::load(state)
+            {
+                let p = door::write_root_interface(state, &c.door, Path::new(door::WG_ETC))?;
+                println!(
+                    "Wrote {} (root's, the interface alone): `systemctl enable --now wg-quick@{}`.",
+                    p.display(),
+                    c.door.interface
+                );
+            }
             privilege::install(state, &sites)?;
             let n = scan::write_manifest(state, &HostKey::load(state)?, &[])?.len();
             println!(

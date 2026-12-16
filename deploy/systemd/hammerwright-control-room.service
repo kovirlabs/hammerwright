@@ -12,9 +12,10 @@
 #       --endpoint host.example.org:51820
 #   engine control-room site add blog /srv/hammerwright/blog   (each site)
 #   engine control-room install   (as root: the hammerwright-control user,
-#                                  its site groups, /etc/sudoers.d/hammerwright-control)
-#   systemctl enable --now wg-quick@hwcr0   (link /var/lib/hammerwright/control-room/hwcr0.conf
-#                                            to /etc/wireguard/hwcr0.conf)
+#                                  its site groups, /etc/sudoers.d/hammerwright-control,
+#                                  and root's /etc/wireguard/hwcr0.conf, the interface alone)
+#   systemctl enable --now wg-quick@hwcr0   (never link it to the room's state:
+#                                            wg-quick runs hook lines as root)
 #   systemctl enable --now hammerwright-control-room
 # After `site add`/`site remove` (as root) restart the room so it picks up
 # the new site group.

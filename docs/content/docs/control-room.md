@@ -372,14 +372,21 @@ it alone.
 engine control-room init --origin https://control.example.org:8443 \
     --endpoint host.example.org:51820 \
     --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key
-wg-quick up /var/lib/hammerwright/control-room/hwcr0.conf
 engine control-room site add blog /srv/blog
-engine control-room install                # as root: the user, its groups, the sudo list, the manifest
+engine control-room install                # as root: the user, its groups, the sudo list, the manifest,
+                                           # and /etc/wireguard/hwcr0.conf (the interface alone)
+systemctl enable --now wg-quick@hwcr0
 engine control-room operator add ana      # prints a setup link
 engine control-room peer add "ana's phone" # a WireGuard config and QR code
 engine control-room serve                  # or the systemd unit
 engine control-room break-glass            # from a shell on the host
 ```
+
+Root's `wg-quick@hwcr0` reads `/etc/wireguard/hwcr0.conf`, which
+`install` writes, root's own, with the interface alone; never point
+wg-quick at the room's state folder, whose files the room's user can
+write (wg-quick runs a config's hook lines as root). The room puts its
+peers into the kernel itself, when it starts and on every change.
 
 The unit `deploy/systemd/hammerwright-control-room.service` runs it
 as `hammerwright-control` with a watchdog, `Restart=always`,
