@@ -155,7 +155,7 @@ async fn a_lost_door_divides_closed_rules_and_shows_in_status() {
     assert_eq!(a.store.lost(now), 1);
     assert_eq!(ds[1].store.lost(now), 1);
 
-    let v = status(&a.cfg.rules, Some(&a.store), now);
+    let v = status(serde_json::Value::Null, &a.cfg.rules, Some(&a.store), now);
     assert_eq!(v["rules"][0]["mode"], "open");
     assert_eq!(v["rules"][0]["burst"], 30);
     assert_eq!(v["rules"][1]["mode"], "divided");

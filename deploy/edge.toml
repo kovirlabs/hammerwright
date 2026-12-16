@@ -27,6 +27,9 @@ nodes = ["127.0.0.1:3000", "127.0.0.1:3001"]
 # Readiness, not liveness (/_engine/alive): a node that is up but cannot
 # serve gets no traffic.
 health_path = "/_engine/ready"
+# Asked only when a node fails the health check, to log and show
+# "alive, not ready" apart from "down" (/_edge/status). Never routes.
+alive_path = "/_engine/alive"
 health_interval_ms = 2000
 health_timeout_ms = 1000
 eject_after = 3

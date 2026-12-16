@@ -477,8 +477,9 @@ fn v6(ip: IpAddr) -> Ipv6Addr {
     }
 }
 
-/// `/_edge/status`: each rate rule's mode now, and the peers.
-pub fn status(rules: &[Rule], shared: Option<&SharedStore>, now: Instant) -> Value {
+/// `/_edge/status`: each engine node's state, each rate rule's mode now,
+/// and the peers.
+pub fn status(nodes: Value, rules: &[Rule], shared: Option<&SharedStore>, now: Instant) -> Value {
     let lost = shared.map_or(0, |s| s.lost(now));
     let doors = shared.map_or(1, |s| s.doors());
     let rules: Vec<Value> = rules
@@ -504,6 +505,7 @@ pub fn status(rules: &[Rule], shared: Option<&SharedStore>, now: Instant) -> Val
         })
         .collect();
     json!({
+        "nodes": nodes,
         "doors": doors,
         "lost_peers": lost,
         "rules": rules,

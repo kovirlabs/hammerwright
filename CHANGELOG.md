@@ -177,6 +177,12 @@ only over WireGuard; each site keeps a read-only readings page (D032).
   and an open one counts locally. `/_edge/status` (loopback only) shows
   each rule's mode and the peers. No database, no consensus. Docs: "Edge",
   "Several front doors".
+- **Edge: liveness names a node's state** (D049): when a node fails its
+  readiness check, the edge asks `alive_path` (`/_engine/alive`) and logs
+  and shows (`/_edge/status`, `nodes`) `alive, not ready` apart from
+  `down`; routing stays on readiness alone. `scripts/check-edge.sh` now
+  also checks the edge in front of two real engine nodes: drain, kill,
+  exit.
 
 ### Security
 - **Client address behind a proxy.** From a trusted proxy, only the

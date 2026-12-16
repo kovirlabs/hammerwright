@@ -13,11 +13,21 @@
 #   - two doors sharing counts ([cluster]): a client alternating between
 #     them gets about one limit through, not two; with one door killed, the
 #     other's /_edge/status shows the peer lost and the closed rule divided;
-#     a key file readable by others is refused.
+#     a key file readable by others is refused;
+#   - in front of two real engine nodes (`engine serve`, cms preset, on a
+#     database of its own on the test PostgreSQL), the edge routes on
+#     /_engine/ready and probes /_engine/alive (D049): a node draining on
+#     SIGTERM shows as "alive, not ready" in /_edge/status and gets no
+#     traffic; with the other node killed the edge answers 503 while the
+#     draining node still answers directly (readiness routes, liveness
+#     never does); once the drained node exits it shows as "down".
 #
 #   scripts/check-edge.sh
 #
-# No Docker, no database. Needs python3. Ports 18480 to 18486.
+# Needs python3 and curl. The real-node part starts the test PostgreSQL
+# (scripts/lib.sh; or HAMMERWRIGHT_PG_URL names a server) and builds the
+# engine (cms preset) unless HAMMERWRIGHT_ENGINE names a binary.
+# Ports 18480 to 18490.
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
@@ -29,7 +39,13 @@ B_PORT=18483
 A_UDP=18484
 B_UDP=18485
 A_STATUS=18486
-for p in "$EDGE_PORT" "$NODE_PORT" "$A_PORT" "$B_PORT" "$A_STATUS"; do
+# Two real engine nodes, and an edge (with its status) in front of them.
+RA_PORT=18487
+RB_PORT=18488
+R_EDGE=18489
+R_STATUS=18490
+for p in "$EDGE_PORT" "$NODE_PORT" "$A_PORT" "$B_PORT" "$A_STATUS" \
+  "$RA_PORT" "$RB_PORT" "$R_EDGE" "$R_STATUS"; do
   require_free_port "$p"
 done
 
@@ -46,11 +62,19 @@ EDGE_PID=""
 NODE_PID=""
 A_PID=""
 B_PID=""
+RA_PID=""
+RB_PID=""
+R_EDGE_PID=""
+CHECK_DBS=""
 cleanup() {
   stop_pid "$EDGE_PID"
   stop_pid "$NODE_PID"
   stop_pid "$A_PID"
   stop_pid "$B_PID"
+  stop_pid "$R_EDGE_PID"
+  # The real nodes drain for 30 s on SIGTERM: kill them outright.
+  for p in $RA_PID $RB_PID; do kill -9 "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
+  drop_check_dbs
 }
 trap cleanup EXIT INT TERM
 fail() { echo "check-edge: FAIL: $*" >&2; exit 1; }
@@ -339,4 +363,120 @@ if s["lost_peers"] != 1 or modes != [("open", 20), ("divided", 3)] or s["cluster
 print(f"check-edge: door b gone: door a shows {modes}")
 PY
 kill -0 "$A_PID" 2>/dev/null || fail "door a exited"
+stop_pid "$A_PID"
+A_PID=""
+stop_pid "$B_PID"
+B_PID=""
+
+# ---- In front of real engine nodes (D049) ----
+E="${HAMMERWRIGHT_ENGINE:-}"
+if [ -z "$E" ]; then
+  echo "== building the engine (cms preset)"
+  cargo build -q -p engine-cli --features cms
+  E="$PWD/target/debug/engine"
+fi
+[ -x "$E" ] || fail "no engine binary at $E"
+S="$PWD/$WORK/site"
+mkdir -p "$S"
+(cd examples/cms-site && tar --exclude=./public --exclude=./data --exclude='./.public*' -cf - .) |
+  (cd "$S" && tar -xf -)
+check_pg_ready
+check_db edge
+ENGINE_DATABASE_URL=$CHECK_DB_URL
+ENGINE_DATABASE_MAX_CONNECTIONS=4
+ENGINE_SECRET_KEY="edge check site key, not a secret, 0123456789abcdef"
+# Long enough for the steps below to run while node A drains.
+ENGINE_DRAIN_SECONDS=30
+export ENGINE_DATABASE_URL ENGINE_DATABASE_MAX_CONNECTIONS ENGINE_SECRET_KEY ENGINE_DRAIN_SECONDS
+"$E" migrate --site "$S" >/dev/null
+"$E" content seed --site "$S" >/dev/null
+"$E" build --site "$S" >/dev/null
+"$E" serve --site "$S" --port "$RA_PORT" --no-workers >"$WORK/node-a.log" 2>&1 &
+RA_PID=$!
+
+code() { curl -s -o /dev/null -m 5 -w '%{http_code}' "$1" || true; }
+# wait_for SECONDS WHAT COMMAND...: until the command succeeds.
+wait_for() {
+  t=$(($1 * 10))
+  what=$2
+  shift 2
+  until "$@"; do
+    t=$((t - 1))
+    if [ "$t" -le 0 ]; then
+      tail -n 15 "$WORK"/node-a.log "$WORK"/node-b.log "$WORK"/real-edge.log >&2 2>/dev/null || true
+      fail "$what"
+    fi
+    sleep 0.1
+  done
+}
+ready() { [ "$(code "http://127.0.0.1:$1/_engine/ready")" = 200 ]; }
+wait_for 60 "node a never became ready" ready "$RA_PORT"
+# One at a time: a node's start sets up the site's run folder.
+"$E" serve --site "$S" --port "$RB_PORT" --no-workers >"$WORK/node-b.log" 2>&1 &
+RB_PID=$!
+wait_for 60 "node b never became ready" ready "$RB_PORT"
+
+# The default paths: health_path /_engine/ready routes, alive_path
+# /_engine/alive names a node that is up but not ready.
+cat >"$WORK/real-edge.toml" <<TOML
+[listen]
+addr = "127.0.0.1:$R_EDGE"
+status = "127.0.0.1:$R_STATUS"
+
+[upstream]
+nodes = ["127.0.0.1:$RA_PORT", "127.0.0.1:$RB_PORT"]
+health_interval_ms = 200
+health_timeout_ms = 1000
+TOML
+"$BIN" --config "$WORK/real-edge.toml" --check-config >/dev/null || fail "--check-config refused the real-node config"
+"$BIN" --config "$WORK/real-edge.toml" >"$WORK/real-edge.log" 2>&1 &
+R_EDGE_PID=$!
+
+# state INDEX: node INDEX's state in /_edge/status.
+state() {
+  curl -s -m 5 "http://127.0.0.1:$R_STATUS/_edge/status" 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["nodes"][int(sys.argv[1])]["state"])' "$1" \
+      2>/dev/null || true
+}
+is_state() { [ "$(state "$1")" = "$2" ]; }
+# all_ok N URL: N requests, every one 200.
+all_ok() {
+  i=0
+  while [ "$i" -lt "$1" ]; do
+    c=$(code "$2")
+    [ "$c" = 200 ] || fail "request $i to $2 answered $c"
+    i=$((i + 1))
+  done
+}
+wait_for 10 "the edge never named node a ready" is_state 0 ready
+wait_for 10 "the edge never named node b ready" is_state 1 ready
+all_ok 20 "http://127.0.0.1:$R_EDGE/"
+
+# Node A drains: alive, not ready. The edge stops sending it traffic and
+# names its state; the site keeps answering through B.
+kill -TERM "$RA_PID"
+wait_for 10 "the edge never named draining node a \"alive, not ready\"" is_state 0 "alive, not ready"
+[ "$(code "http://127.0.0.1:$RA_PORT/_engine/alive")" = 200 ] || fail "draining node a is not alive"
+[ "$(code "http://127.0.0.1:$RA_PORT/_engine/ready")" = 503 ] || fail "draining node a still says ready"
+all_ok 20 "http://127.0.0.1:$R_EDGE/"
+
+# Node B dies. A is alive and still answers pages directly, but it is not
+# ready, so the edge has no node to route to: 503, never a page from A.
+kill -9 "$RB_PID"
+wait "$RB_PID" 2>/dev/null || true
+RB_PID=""
+wait_for 10 "the edge never named killed node b down" is_state 1 down
+[ "$(code "http://127.0.0.1:$RA_PORT/")" = 200 ] || fail "draining node a stopped answering pages directly"
+c=$(code "http://127.0.0.1:$R_EDGE/")
+[ "$c" = 503 ] || fail "with no node ready the edge answered $c (it must route on readiness only)"
+
+# A's drain ends and it exits: down.
+gone() { ! kill -0 "$RA_PID" 2>/dev/null; }
+wait_for 45 "drained node a never exited" gone
+wait "$RA_PID" 2>/dev/null || true
+RA_PID=""
+wait_for 10 "the edge never named exited node a down" is_state 0 down
+kill -0 "$R_EDGE_PID" 2>/dev/null || fail "the edge in front of the real nodes exited"
+grep -q "alive, not ready" "$WORK/real-edge.log" || fail "the edge did not log node a's state change"
+echo "check-edge: real nodes: draining node alive, not ready (no traffic); none ready: 503; exited: down"
 echo "check-edge: ok"

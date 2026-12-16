@@ -95,6 +95,10 @@ pub struct Upstream {
     /// traffic until it answers 2xx again.
     #[serde(default = "d_health_path")]
     pub health_path: String,
+    /// Asked when the health check fails, to tell a node that is up but
+    /// not ready (draining, say) from one that is down. Never routes.
+    #[serde(default = "d_alive_path")]
+    pub alive_path: String,
     #[serde(default = "d_health_interval_ms")]
     pub health_interval_ms: u64,
     #[serde(default = "d_health_timeout_ms")]
@@ -258,6 +262,9 @@ impl Config {
         if !self.upstream.health_path.starts_with('/') {
             return Err("[upstream] health_path must start with /".into());
         }
+        if !self.upstream.alive_path.starts_with('/') {
+            return Err("[upstream] alive_path must start with /".into());
+        }
         for (k, v) in [
             ("health_interval_ms", self.upstream.health_interval_ms),
             ("health_timeout_ms", self.upstream.health_timeout_ms),
@@ -405,6 +412,9 @@ fn d_ipv6_prefix() -> u8 {
 fn d_health_path() -> String {
     "/_engine/ready".into()
 }
+fn d_alive_path() -> String {
+    "/_engine/alive".into()
+}
 fn d_health_interval_ms() -> u64 {
     2_000
 }
@@ -456,6 +466,7 @@ mod tests {
         let text = include_str!("../../../deploy/edge.toml");
         let c = Config::parse(text).unwrap();
         assert_eq!(c.upstream.health_path, "/_engine/ready");
+        assert_eq!(c.upstream.alive_path, "/_engine/alive");
         assert!(c.rules.iter().all(|r| r.fail().is_some()));
     }
 

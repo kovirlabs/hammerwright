@@ -194,6 +194,7 @@ pub async fn serve_status(
                 async move {
                     let res = if req.uri().path() == "/_edge/status" {
                         let body = crate::cluster::status(
+                            edge.upstreams.status(),
                             &edge.rules,
                             edge.shared.as_deref(),
                             Instant::now(),

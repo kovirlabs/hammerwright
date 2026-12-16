@@ -176,8 +176,21 @@ jobs:
   # only what passed). No database. The workspace jobs build and lint it
   # too; this one runs it.
   edge:
-    name: edge binary (tests and flood)
+    name: edge binary (tests, flood, real engine nodes)
     runs-on: ubuntu-latest
+    # The check's second half runs two real engine nodes behind the edge.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: wrought
+          POSTGRES_PASSWORD: wrought
+          POSTGRES_DB: wrought
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U wrought"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/rust
@@ -185,6 +198,8 @@ jobs:
           cache-key: edge
       - run: cargo test -p engine-edge
       - run: scripts/check-edge.sh
+        env:
+          HAMMERWRIGHT_PG_URL: postgres://wrought:wrought@127.0.0.1:5432/wrought
 
   audit:
     name: cargo audit

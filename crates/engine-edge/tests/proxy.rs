@@ -1,6 +1,7 @@
 //! The edge in front of two fake engine nodes: requests alternate, the
 //! node's view of the client is the one the edge named, and when one node
-//! dies every request still lands on the other.
+//! dies every request still lands on the other; a node that is alive but
+//! not ready gets no traffic and is told apart from a dead one.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -31,6 +32,13 @@ async fn node(name: &'static str) -> (SocketAddr, JoinHandle<()>) {
             let Ok((s, _)) = l.accept().await else { break };
             conns.spawn(async move {
                 let svc = service_fn(move |req: Request<Incoming>| async move {
+                    // "draining" stands in for an engine node that is up
+                    // but not ready (D049): /_engine/ready 503, the rest 200.
+                    if name == "draining" && req.uri().path() == "/_engine/ready" {
+                        let mut r = Response::new(Full::new(Bytes::from("not ready")));
+                        *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                        return Ok::<_, Infallible>(r);
+                    }
                     let xff = req
                         .headers()
                         .get("x-forwarded-for")
@@ -187,6 +195,47 @@ async fn no_usable_node_is_a_503_and_rate_limits_hold() {
     // First: the node refuses (502) and is ejected; then none is usable
     // (503); then the rate limit (429).
     assert_eq!(codes, [502, 503, 503, 429, 429]);
+    let _ = stop.send(());
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn routes_on_ready_and_names_alive_but_not_ready() {
+    let (a, _a) = node("a").await;
+    let (d, _d) = node("draining").await;
+    // Default paths: /_engine/ready routes, /_engine/alive names the state.
+    let cfg = Config::parse(&format!(
+        "[listen]\naddr = \"127.0.0.1:0\"\n\
+         [upstream]\nnodes = [\"{a}\", \"{d}\", \"127.0.0.1:1\"]\n\
+         health_interval_ms = 50\nhealth_timeout_ms = 200\n"
+    ))
+    .unwrap();
+    let edge = Arc::new(Edge::new(&cfg).unwrap());
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = l.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(l, edge.clone(), async {
+        let _ = stopped.await;
+    }));
+    let up = &edge.upstreams;
+    for _ in 0..100 {
+        if up.state(1) != "ready" && up.state(2) == "down" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        [up.state(0), up.state(1), up.state(2)],
+        ["ready", "alive, not ready", "down"]
+    );
+    let s = up.status();
+    assert_eq!(s[1]["state"], "alive, not ready");
+    // Only the ready node gets traffic.
+    let c: C = Client::builder(TokioExecutor::new()).build_http();
+    for _ in 0..6 {
+        let (st, who, _, _) = send(&c, at, "GET", None, "").await;
+        assert_eq!((st.as_u16(), who.as_str()), (200, "a"));
+    }
     let _ = stop.send(());
     server.await.unwrap().unwrap();
 }

@@ -9074,3 +9074,26 @@ test run.
   may be a little loose, and it would stall on partition); gossiping
   absolute counts (deltas need no clock alignment between buckets); sharing
   across cells (out of scope); PostgreSQL or Valkey (R5).
+
+### Edge in front of real engine nodes: readiness routes, liveness names (v0.1.1 acceptance, 2026-12-16)
+- **Decision:** the edge routes on `health_path` (`/_engine/ready`) only.
+  When a node fails that check, the edge also asks `alive_path`
+  (`/_engine/alive`, D049) and records the node as `alive, not ready` or
+  `down`. The state is logged when it changes and shown in `/_edge/status`
+  (`nodes`). The liveness answer never routes and never ejects.
+- **Why:** an operator (and the acceptance check) must tell a draining or
+  migrating node from a dead one. A ready node answers 2xx to readiness,
+  which already proves it is alive, so liveness is asked only on failure.
+  The healthy path keeps one probe per node per interval.
+- **Checks:** `tests/proxy.rs` puts a stand-in node that answers 503 on
+  readiness and 200 on liveness next to a ready node and a dead address,
+  and checks the three states and that only the ready node gets traffic.
+  `scripts/check-edge.sh` now also runs two real `engine serve` nodes
+  (cms preset, a database of its own) behind an edge. A node draining on
+  SIGTERM (`ENGINE_DRAIN_SECONDS`) shows `alive, not ready` while the site
+  keeps answering. With the other node killed, the edge answers 503 while
+  the draining node still serves pages directly. Once the drained node
+  exits, it shows `down`. ci's `edge` job gets a PostgreSQL service for it.
+- **Rejected:** probing both paths every interval (twice the probes for no
+  routing gain); routing on liveness when no node is ready (a draining or
+  schema-behind node would serve; 503 is the honest answer).

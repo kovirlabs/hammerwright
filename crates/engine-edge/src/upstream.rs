@@ -1,6 +1,7 @@
 //! The engine nodes: round robin over the nodes that are healthy and not
-//! ejected, active health checks on a path, passive ejection after failed
-//! requests, and the proxying itself.
+//! ejected, active health checks on a path (readiness routes; liveness
+//! tells a node that is up but not ready from one that is down), passive
+//! ejection after failed requests, and the proxying itself.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -27,6 +28,10 @@ pub struct Node {
     /// The last health check answered 2xx (true until the first check, so
     /// a fresh edge serves at once; passive ejection covers a dead node).
     healthy: AtomicBool,
+    /// The last liveness probe answered 2xx. Asked only when the health
+    /// check fails (a ready node is alive), so it costs nothing while the
+    /// node is ready; it never routes, it names the node's state.
+    alive: AtomicBool,
     /// Failed requests in a row.
     failures: AtomicU32,
     /// Milliseconds since [`Upstreams::base`] until which the node is
@@ -40,6 +45,7 @@ pub struct Upstreams {
     base: Instant,
     client: Client<HttpConnector, Body>,
     health_path: String,
+    alive_path: String,
     health_interval: Duration,
     health_timeout: Duration,
     eject_after: u32,
@@ -94,6 +100,7 @@ impl Upstreams {
                     authority: HeaderValue::from_str(&a.to_string())
                         .expect("a socket address is a header value"),
                     healthy: AtomicBool::new(true),
+                    alive: AtomicBool::new(true),
                     failures: AtomicU32::new(0),
                     ejected_until: AtomicU64::new(0),
                 })
@@ -102,6 +109,7 @@ impl Upstreams {
             base: Instant::now(),
             client,
             health_path: cfg.health_path.clone(),
+            alive_path: cfg.alive_path.clone(),
             health_interval: Duration::from_millis(cfg.health_interval_ms),
             health_timeout: Duration::from_millis(cfg.health_timeout_ms),
             eject_after: cfg.eject_after,
@@ -127,6 +135,34 @@ impl Upstreams {
 
     pub fn ejected(&self, i: usize) -> bool {
         self.nodes[i].ejected_until.load(Ordering::Relaxed) > self.now_ms()
+    }
+
+    /// Node `i`'s state from the last checks: `ready` (gets traffic unless
+    /// ejected), `alive, not ready` (draining, schema behind, database
+    /// unreachable: no traffic, but the process answers) or `down`.
+    pub fn state(&self, i: usize) -> &'static str {
+        let n = &self.nodes[i];
+        if n.healthy.load(Ordering::Relaxed) {
+            "ready"
+        } else if n.alive.load(Ordering::Relaxed) {
+            "alive, not ready"
+        } else {
+            "down"
+        }
+    }
+
+    /// The `upstream` part of `/_edge/status`: each node's state.
+    pub fn status(&self) -> serde_json::Value {
+        let nodes: Vec<serde_json::Value> = (0..self.nodes.len())
+            .map(|i| {
+                serde_json::json!({
+                    "node": self.nodes[i].addr.to_string(),
+                    "state": self.state(i),
+                    "ejected": self.ejected(i),
+                })
+            })
+            .collect();
+        serde_json::Value::Array(nodes)
     }
 
     /// The next usable node in turn, skipping `tried`.
@@ -163,22 +199,31 @@ impl Upstreams {
                 let me = self.clone();
                 async move { (i, me.check(i).await) }
             });
-            for (i, ok) in futures_join(checks).await {
+            for (i, (ready, alive)) in futures_join(checks).await {
                 let n = &self.nodes[i];
-                if n.healthy.swap(ok, Ordering::Relaxed) != ok {
-                    eprintln!(
-                        "edge: node {} {}",
-                        n.addr,
-                        if ok { "healthy" } else { "unhealthy" }
-                    );
+                let was = self.state(i);
+                n.alive.store(alive, Ordering::Relaxed);
+                n.healthy.store(ready, Ordering::Relaxed);
+                let now = self.state(i);
+                if was != now {
+                    eprintln!("edge: node {} {now}", n.addr);
                 }
             }
         }
     }
 
-    async fn check(&self, i: usize) -> bool {
+    /// (ready, alive): the health path, and only when it fails the
+    /// liveness path.
+    async fn check(&self, i: usize) -> (bool, bool) {
+        if self.probe(i, &self.health_path).await {
+            return (true, true);
+        }
+        (false, self.probe(i, &self.alive_path).await)
+    }
+
+    async fn probe(&self, i: usize, path: &str) -> bool {
         let n = &self.nodes[i];
-        let Ok(uri) = format!("http://{}{}", n.addr, self.health_path).parse::<Uri>() else {
+        let Ok(uri) = format!("http://{}{}", n.addr, path).parse::<Uri>() else {
             return false;
         };
         let mut req = Request::new(empty());

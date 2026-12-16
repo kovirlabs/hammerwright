@@ -124,6 +124,7 @@ Hop-by-hop headers are removed in both directions.
 [upstream]
 nodes = ["127.0.0.1:3000", "127.0.0.1:3001"]
 health_path = "/_engine/ready"
+alive_path = "/_engine/alive"
 health_interval_ms = 2000
 health_timeout_ms = 1000
 eject_after = 3
@@ -135,10 +136,15 @@ response_timeout_ms = 30000
 - **Round robin:** each request goes to the next node that is usable.
 - **Health checks:** every `health_interval_ms`, the edge requests
   `health_path` on each node. A node gets no traffic until it answers 2xx
-  again. The default path is the readiness endpoint, `/_engine/ready`,
-  which comes with scale-out. Liveness (`/_engine/alive`) is the wrong
-  probe for routing, because a node can be alive and still unable to
-  serve.
+  again. The default path is the readiness endpoint, `/_engine/ready`.
+  Liveness (`/_engine/alive`) is the wrong probe for routing, because a
+  node can be alive and still unable to serve (draining, say).
+- **Liveness, to name the state:** only when a node fails its health
+  check does the edge also ask `alive_path` (default `/_engine/alive`),
+  so a ready node costs one request per interval. The answer never
+  routes; it tells `alive, not ready` from `down` in the log and in
+  `/_edge/status`. Liveness is `/alive`, not `/live`, because
+  `/_engine/live` serves the pages' live regions (D049).
 - **Passive ejection:** after `eject_after` failed requests in a row, a
   node gets no traffic for `eject_ms`. A failed request is one where the
   node refused the connection, answered 502 to 504, or timed out on a
@@ -233,7 +239,8 @@ a loopback address:
 status = "127.0.0.1:9180"
 ```
 
-It answers JSON: the number of doors, the lost peers, each rate rule's mode
+It answers JSON: each engine node's state (`ready`, `alive, not ready` or
+`down`, and whether it is ejected), the number of doors, the lost peers, each rate rule's mode
 now (`local` without a cluster, `shared`, `open` or `divided` while a peer
 is lost) with the rate and burst it applies, each peer (up, how long since
 it was heard, messages and tokens received), and the messages dropped by
@@ -264,6 +271,16 @@ that:
 - with one door killed, the other's `/_edge/status` shows the peer lost,
   the open rule at its full limit and the closed rule divided;
 - a key file that others can read is refused.
+
+Then it starts two real engine nodes (`engine serve`, on a database of
+its own on the test PostgreSQL) behind a second edge and checks that:
+
+- a node draining after SIGTERM shows as `alive, not ready` and the site
+  keeps answering through the other;
+- with the other node killed, the edge answers 503 even though the
+  draining node still answers when asked directly: readiness routes,
+  liveness never does;
+- once the drained node exits, it shows as `down`.
 
 ci runs it as the `edge` job, after `cargo test -p engine-edge`. Those
 tests include two fake nodes, one of which dies mid-test, and three doors
