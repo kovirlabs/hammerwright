@@ -380,12 +380,13 @@ impl Store {
         match self {
             Store::Folder(root) => {
                 let dest = root.join(rel);
-                fs::create_dir_all(dest.parent().expect("a parent"))?;
+                private_dir(dest.parent().expect("a parent"))?;
                 if take && fs::rename(path, &dest).is_ok() {
-                    return Ok(());
+                    return set_mode(&dest, 0o600);
                 }
                 let tmp = tmp_in(root)?;
                 fs::copy(path, &tmp).with_context(|| format!("copying {}", path.display()))?;
+                set_mode(&tmp, 0o600)?;
                 fs::File::open(&tmp)?.sync_all()?;
                 fs::rename(&tmp, &dest)?;
                 Ok(())
@@ -399,9 +400,16 @@ impl Store {
         match self {
             Store::Folder(root) => {
                 let dest = root.join(rel);
-                fs::create_dir_all(dest.parent().expect("a parent"))?;
+                private_dir(dest.parent().expect("a parent"))?;
                 let tmp = tmp_in(root)?;
-                let mut f = fs::File::create(&tmp)?;
+                let mut f = {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&tmp)?
+                };
                 f.write_all(body)?;
                 f.sync_all()?;
                 fs::rename(&tmp, &dest)?;
@@ -532,7 +540,7 @@ impl Store {
     fn lock(&self) -> Result<Option<fs::File>> {
         match self {
             Store::Folder(root) => {
-                fs::create_dir_all(root)?;
+                private_dir(root)?;
                 let f = fs::File::create(root.join(".lock"))?;
                 if f.try_lock().is_err() {
                     bail!("another backup or prune is running on {}", root.display());
@@ -545,9 +553,81 @@ impl Store {
     }
 }
 
+/// A backup holds the whole database: it never lies where the site is
+/// served from (its output, the output's generations, its media), or a
+/// request could fetch it.
+fn served_outside(cfg: &Config, output: &Path, media: Option<&Path>) -> Result<()> {
+    let mut served = vec![
+        output.to_path_buf(),
+        engine_core::generations::store(output),
+    ];
+    served.extend(media.map(Path::to_path_buf));
+    let mut places = vec![("staging", cfg.staging.clone())];
+    if let Store::Folder(p) = &cfg.to {
+        places.push(("target", p.clone()));
+    }
+    for (what, p) in places {
+        if let Some(s) = served.iter().find(|s| inside(&p, s)) {
+            bail!(
+                "[backup] {what} {} is inside {}, which the site serves: put backups outside it",
+                p.display(),
+                s.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether `p` is `dir` or under it, by its words and, where both exist,
+/// by the paths links resolve to.
+fn inside(p: &Path, dir: &Path) -> bool {
+    fn words(p: &Path) -> PathBuf {
+        let mut o = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    o.pop();
+                }
+                std::path::Component::CurDir => {}
+                c => o.push(c),
+            }
+        }
+        o
+    }
+    /// The nearest existing ancestor resolved, with the rest appended.
+    fn resolved(p: &Path) -> PathBuf {
+        let p = words(p);
+        let mut tail = Vec::new();
+        let mut at = p.as_path();
+        loop {
+            if let Ok(c) = fs::canonicalize(at) {
+                return tail.iter().rev().fold(c, |acc, t| acc.join(t));
+            }
+            match (at.parent(), at.file_name()) {
+                (Some(parent), Some(name)) => {
+                    tail.push(name.to_os_string());
+                    at = parent;
+                }
+                _ => return p,
+            }
+        }
+    }
+    words(p).starts_with(words(dir)) || resolved(p).starts_with(resolved(dir))
+}
+
+/// A folder target's directory: made private (0700) when the room makes it.
+fn private_dir(d: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(d)
+        .with_context(|| format!("{}", d.display()))
+}
+
 fn tmp_in(root: &Path) -> Result<PathBuf> {
     let d = root.join(".tmp");
-    fs::create_dir_all(&d)?;
+    private_dir(&d)?;
     let mut r = [0u8; 8];
     getrandom::getrandom(&mut r).map_err(|e| anyhow::anyhow!("random: {e}"))?;
     Ok(d.join(hex(&r)))
@@ -693,9 +773,11 @@ impl Backup {
         let media = Some(engine_media::MediaConfig::from_site(cfg.media.as_ref())?.dir_for(&site));
         #[cfg(not(feature = "media"))]
         let media = None;
+        let output = site.join(&cfg.site.output);
+        served_outside(&bc, &output, media.as_deref())?;
         Ok(Backup {
             cfg: bc,
-            output: site.join(&cfg.site.output),
+            output,
             site,
             db_url,
             media,
@@ -734,7 +816,7 @@ impl Backup {
         if stage.exists() {
             fs::remove_dir_all(&stage)?;
         }
-        fs::create_dir_all(&stage)?;
+        private_dir(&stage)?;
         let result = self.run_in(&id, started, &stage).await;
         let _ = fs::remove_dir_all(&stage);
         result
@@ -1349,5 +1431,56 @@ mod tests {
         assert!(s.get_file(&object(&sha), &out).await.unwrap().is_none());
         let _l = s.lock().unwrap();
         assert!(s.lock().is_err(), "one at a time");
+    }
+
+    /// The folder a backup is written to, and what is in it, is the
+    /// backup user's alone.
+    #[tokio::test]
+    async fn a_folder_target_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("t");
+        let s = Store::Folder(root.clone());
+        let src = d.path().join("src");
+        fs::write(&src, b"rows").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o644)).unwrap();
+        let (_, sha) = sha_file(&src).unwrap();
+        s.put_file(&object(&sha), &src, &sha, false).await.unwrap();
+        s.put_bytes("backups/x.json", b"{}").await.unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join(object(&sha))), 0o600);
+        assert_eq!(mode(&root.join("backups/x.json")), 0o600);
+    }
+
+    /// A target or staging folder inside what the site serves is refused.
+    #[test]
+    fn backups_never_lie_where_the_site_is_served() {
+        let d = tempfile::tempdir().unwrap();
+        let site = d.path();
+        let output = site.join("public");
+        fs::create_dir_all(site.join(".public.gen/7/backups")).unwrap();
+        std::os::unix::fs::symlink(".public.gen/7", &output).unwrap();
+        let media = site.join("media");
+        let with = |to: &str, staging: &str| Config {
+            to: Store::Folder(site.join(to)),
+            every: None,
+            keep_daily: 7,
+            keep_weekly: 4,
+            fast_checkpoint: false,
+            max_rate: None,
+            staging: site.join(staging),
+        };
+        let ok = |to: &str, staging: &str| {
+            served_outside(&with(to, staging), &output, Some(&media)).is_ok()
+        };
+        assert!(ok("../backups", ".backup-staging"));
+        assert!(ok("backups", ".backup-staging"));
+        assert!(!ok("public/backups", ".backup-staging"));
+        assert!(!ok("public", ".backup-staging"));
+        assert!(!ok("x/../public/b", ".backup-staging"));
+        assert!(!ok(".public.gen/7/backups", ".backup-staging"));
+        assert!(!ok("media/b", ".backup-staging"));
+        assert!(!ok("backups", "public/stage"));
     }
 }
