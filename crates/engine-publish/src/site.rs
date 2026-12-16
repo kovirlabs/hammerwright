@@ -78,6 +78,11 @@ impl CmsSite {
         time("tag index", || {
             self.rt.block_on(index_build(&index, &report, cursor))
         })?;
+        // The other nodes follow the new generation now, not within the
+        // second their own check would take. A lost NOTIFY costs only that.
+        if let Err(e) = self.rt.block_on(index.notify_generation()) {
+            eprintln!("warning: telling the other nodes about the new output: {e:#}");
+        }
         // The build replaced the output folder: its redirect file too. A
         // failure is reported; the build and its pages stand.
         if let Err(e) = self.write_redirects(&report.output) {

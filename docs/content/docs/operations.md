@@ -74,6 +74,14 @@ pool. `?format=text` gives the same as lines of text. The report holds no
 secrets: no configuration, no credentials, and a reason that quotes a
 connection URL shows it without its password.
 
+For a load balancer, `GET /_engine/alive` (liveness: the process answers)
+and `GET /_engine/ready` (readiness: it can serve the site, and isn't
+draining) answer plain `200` or `503`; `ENGINE_DRAIN_SECONDS` keeps a
+stopping node answering for a while with readiness failing. The output
+folder `public/` is a link to its current generation (`.public.gen/<n>/`,
+`ENGINE_KEEP_GENERATIONS` kept, default 3); back up or copy the folder the
+link points to. See [Several engine nodes](/docs/scale-out/).
+
 ## Structured logs
 
 Every line the server logs about a request or a background failure has the
@@ -109,7 +117,8 @@ outside service from a task of its own.
 
 ## The slice, the reserve and the floor
 
-Four limits keep one site, or all of them, from taking the host down. They
+Four limits keep one site, or all of them, from taking the host down, and a
+supervisor shares the sites' part out between them. They
 belong to the hosting admin (`/etc/hammerwright/host.toml`); no site can
 change them.
 
@@ -119,6 +128,7 @@ change them.
 | One site's memory ceiling | a runaway site getting its neighbours killed | `[reserve] site_memory_percent`, `engine host slice --write` |
 | The reserve | the OS and the control room being left with too little | `[reserve]`, `engine host slice --write` |
 | The storage floor | sites filling the disk | a filesystem or quota of their own, and `[reserve] storage` |
+| The supervisor | a bursting site slowing its neighbours down | `[supervisor]`, `hammerwright-supervisor.service`, its user ([`engine host supervisor-user`](/docs/cli/#engine-host-supervisor-user)) and its polkit rule ([`engine host supervise`](/docs/cli/#engine-host-supervise)) |
 
 [The sites' slice and the host's reserve](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) is in the
 deployment guide, with [one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).
@@ -194,3 +204,12 @@ sites' filesystem, or watch it yourself.
 lets one site take every CPU, all the memory its ceiling allows, all the tasks
 and the whole disk. The other site must answer every request (p95 within
 500 ms, none over 5 s), its engine must not be killed or restarted, and the control room must still write its state.
+The control-room capsule runs as its shipped unit (`hammerwright-control-room`,
+in `system.slice`, outside the sites' slice) and must answer within the same
+bounds, without a restart or a memory kill.
+
+## Backups
+
+Scheduled backups of the database (with point-in-time recovery), the
+media and the published output, their retention and the restore are in
+[Backups and point-in-time restore](/docs/backups/).

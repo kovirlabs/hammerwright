@@ -1,0 +1,78 @@
+# The control room's host process (DECISIONS.md, "The control room as a
+# host process (D010)"). It runs outside the sites' slice so it stays up
+# and quick while every site on the host is starved or stopped. It is the
+# only control-room door: a site's own `[control] listen` / `origin` (the
+# in-site door, D013) are retired and fail the site's config load. The
+# full panel (gauges, graphs, previews, every lever) is served here and
+# reaches each site through its control socket.
+#
+# Install: copy to /etc/systemd/system/, then
+#   engine control-room init --origin https://control.example.org:8443 \
+#       --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key \
+#       --endpoint host.example.org:51820
+#   engine control-room site add blog /srv/hammerwright/blog   (each site)
+#   engine control-room install   (as root: the hammerwright-control user,
+#                                  its site groups, /etc/sudoers.d/hammerwright-control,
+#                                  and root's /etc/wireguard/hwcr0.conf, the interface alone)
+#   systemctl enable --now wg-quick@hwcr0   (never link it to the room's state:
+#                                            wg-quick runs hook lines as root)
+#   systemctl enable --now hammerwright-control-room
+# After `site add`/`site remove` (as root) restart the room so it picks up
+# the new site group.
+[Unit]
+Description=Hammerwright control room
+After=network-online.target wg-quick@hwcr0.service
+Wants=network-online.target
+Requires=wg-quick@hwcr0.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/engine control-room serve --state /var/lib/hammerwright/control-room
+# Not root (D022): the room's own system user, a member of each site's
+# group (it reads the site's 0640 key and its 0660 control socket that
+# way); `engine control-room install` makes it. systemd sets the
+# supplementary groups from /etc/group at start.
+# `systemctl reload`: read the door's certificate again now (it is also
+# picked up by itself when the files change).
+ExecReload=/bin/kill -HUP $MAINPID
+User=hammerwright-control
+Group=hammerwright-control
+# The WireGuard door: CAP_NET_ADMIN, not sudo. The door's port (8443) is
+# above 1024 and SO_BINDTODEVICE needs no capability since Linux 5.7, so
+# nothing else. CAP_SYSLOG: the filesystem scan counts errors in the
+# kernel log (/dev/kmsg, closed to others when kernel.dmesg_restrict=1);
+# hence no ProtectKernelLogs either. No CapabilityBoundingSet: it would
+# also bound sudo.
+AmbientCapabilities=CAP_NET_ADMIN CAP_SYSLOG
+StateDirectory=hammerwright/control-room
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=1
+WatchdogSec=10
+# Never the kernel's choice under memory pressure; the sites are.
+OOMScoreAdjust=-1000
+# Outside the sites' slice (hammerwright-sites.slice, D011).
+Slice=system.slice
+CPUWeight=1000
+IOWeight=1000
+MemoryLow=64M
+TasksMax=256
+# The levers' few root commands go through sudo with the exact list in
+# /etc/sudoers.d/hammerwright-control, so the room must be able to gain
+# privileges: NoNewPrivileges stays off. Everything else below holds.
+NoNewPrivileges=no
+ProtectSystem=strict
+# sudo keeps its timestamps here when it can; missing is fine.
+ReadWritePaths=-/run/sudo
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+# AF_NETLINK: WireGuard and sudo (its host and interface lookup).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

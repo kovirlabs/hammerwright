@@ -39,13 +39,15 @@ async fn sign_in_link_and_takeover_through_a_real_provider() {
     let Some(t) = TestDb::create("oidc_e2e").await else {
         return;
     };
-    let port = fixed_port(&[
+    let claim = fixed_port(&[
         31111, 31112, 31113, 31114, 31115, 31116, 31117, 31118, 31119,
     ]);
     let url = t.url.clone();
+    let port = claim.port;
     tokio::task::spawn_blocking(move || scenario(&url, &issuer, port))
         .await
         .unwrap();
+    drop(claim);
     t.cleanup().await;
 }
 

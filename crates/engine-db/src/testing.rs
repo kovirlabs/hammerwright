@@ -3,20 +3,47 @@
 //! Tests that need a database call [`TestDb::create`]. When
 //! `ENGINE_TEST_DATABASE_URL` is unset it returns `None` and the test should
 //! return early (it is skipped, not failed), so `cargo test` stays green on a
-//! machine without a database. Each call creates a fresh database named
-//! `wrought_test_*` next to the one in the URL (a `postgres://` URL);
-//! [`TestDb::cleanup`] drops it.
+//! machine without a database. Each call creates a fresh database next to
+//! the one in the URL (a `postgres://` URL); [`TestDb::cleanup`] drops it.
 //!
 //! ```sh
 //! scripts/test-postgres.sh
 //! ```
 //!
-//! Connection budget: at most [`MAX_CONCURRENT`] test databases exist at a
-//! time per test process (each holds a permit until it is cleaned up or
-//! dropped), and each pool has at most 3 connections, so a parallel run
-//! (one thread per CPU) stays far below the server's `max_connections`
-//! even with `engine serve` child processes and job workers. Override the
-//! cap with `ENGINE_TEST_DB_CONCURRENCY`.
+//! # Sharing one server
+//!
+//! Databases and roles are server-wide, so two test runs on one host (two
+//! checkouts, or a factory job next to a developer's run) share their
+//! names' space. Every name a test makes on the server therefore starts
+//! with [`server_name`]'s `wrought_test_<pid>_`: the process id of the test
+//! binary, unique on the host while it runs. Request roles are
+//! `<database>_app`; tests that make whole sites (`crates/engine-db/tests`)
+//! name them `wrought_test_<pid>_<what>`, so their `_owner` and `_app` roles
+//! carry the pid too.
+//!
+//! A crashed run leaves its databases and roles behind. The first
+//! [`TestDb::create`] of each test binary drops the `wrought_test_<pid>_*`
+//! databases and roles whose `<pid>` no longer runs on this host (Linux:
+//! `/proc/<pid>`), and leaves every other name alone: a run that is still
+//! going keeps its own. Runs sharing a server must share a process-id
+//! namespace (one host, not containers with their own) for this to hold.
+//!
+//! # Connection budget
+//!
+//! `cargo test` runs one test binary at a time, its tests on one thread
+//! per CPU. At most [`MAX_CONCURRENT`] test databases exist at a time per
+//! test binary (each holds a permit until it is cleaned up or dropped). A
+//! database costs at most [`POOL_SIZE`] connections for the test's pool,
+//! [`POOL_SIZE`] more for a request-role pool, and an `engine` child
+//! process the test starts (`ENGINE_DATABASE_MAX_CONNECTIONS` 3 or 4 in
+//! `crates/engine-cli/tests/common`, plus a short-lived admin connection):
+//! about 6 × (3 + 3 + 4 + 1) = 66 per run, under 70 with the sweep's one
+//! connection. Two runs at once need about 140, three about 210, so the
+//! test server's `max_connections` of 300 (`deploy/compose.postgres.yml`,
+//! less 3 reserved for superusers) holds three full runs with room for
+//! `scripts/check-*` alongside. A stock server's 100 holds one run.
+//! Override the cap with `ENGINE_TEST_DB_CONCURRENCY` (lower it when the
+//! server is shared with more runs, or smaller).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -90,14 +117,11 @@ impl TestDb {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let name = format!(
-            "wrought_test_{}_{}_{nanos}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        );
+        let name = server_name(&format!("{}_{nanos}", N.fetch_add(1, Ordering::SeqCst)));
         let admin = Db::connect(&small(admin_url.clone(), 1))
             .await
             .unwrap_or_else(|e| panic!("{TEST_URL_ENV} is set but unusable: {e:#}"));
+        SWEPT.get_or_init(|| sweep_stale(&admin)).await;
         exec(&admin, &format!("CREATE DATABASE {name}"))
             .await
             .expect("creating test database");
@@ -203,6 +227,68 @@ impl TestDb {
     }
 }
 
+/// Prefix of every database and role tests make on the server.
+pub const PREFIX: &str = "wrought_test_";
+
+/// A server-wide name (database or role) for this test process:
+/// `wrought_test_<pid>_<what>`, `what` a lowercase identifier. Another run
+/// on the same server never makes the same name, and [`TestDb::create`]'s
+/// sweep drops it once this process is gone.
+pub fn server_name(what: &str) -> String {
+    format!("{PREFIX}{}_{what}", std::process::id())
+}
+
+/// The process id in a [`server_name`], if the name is one.
+fn owner_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PREFIX)?;
+    let (pid, _) = rest.split_once('_')?;
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Whether the process that made `name` is gone from this host. `false`
+/// when it can't be told (not Linux, or not a [`server_name`]): the name
+/// is then kept.
+fn abandoned(name: &str) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    match owner_pid(name) {
+        Some(pid) => !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        None => false,
+    }
+}
+
+static SWEPT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+/// Drop the test databases, then the test roles, of processes that are
+/// gone (crashed or killed runs). Errors are ignored: another binary may
+/// be sweeping the same names at the same moment.
+async fn sweep_stale(admin: &Db) {
+    // Databases first: a role can't be dropped while a database it owns
+    // (a site's `_owner`) or is granted on is there.
+    for (list, drop) in [
+        (
+            "SELECT datname::text FROM pg_database WHERE datname LIKE 'wrought\\_test\\_%'",
+            "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+        ),
+        (
+            "SELECT rolname::text FROM pg_roles WHERE rolname LIKE 'wrought\\_test\\_%'",
+            "DROP ROLE IF EXISTS \"{}\"",
+        ),
+    ] {
+        let names = crate::query(list)
+            .scalars::<String>(admin)
+            .await
+            .unwrap_or_default();
+        for name in names.iter().filter(|n| abandoned(n)) {
+            let _ = exec(admin, &drop.replace("{}", name)).await;
+        }
+    }
+}
+
 /// Run SQL (tests that set up data by hand).
 pub async fn exec_sql(db: &Db, sql: &str) -> Result<()> {
     exec(db, sql).await
@@ -232,6 +318,23 @@ async fn exec(db: &Db, sql: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_names_carry_the_pid_and_others_are_kept() {
+        let me = std::process::id();
+        assert_eq!(owner_pid(&server_name("roles_a")), Some(me));
+        assert_eq!(owner_pid(&format!("{PREFIX}{me}_0_1_app")), Some(me));
+        // Not this scheme: never swept.
+        assert_eq!(owner_pid("wrought_test_roles_12_a"), None);
+        assert_eq!(owner_pid("wrought_test__1"), None);
+        assert_eq!(owner_pid("hammerwright_check_x_12"), None);
+        assert!(!abandoned(&server_name("x")));
+        assert!(!abandoned("wrought_test_roles_12_a"));
+        if cfg!(target_os = "linux") {
+            // Above the kernel's pid limit (4194304): never a live process.
+            assert!(abandoned("wrought_test_4294967295_x"));
+        }
+    }
 
     #[test]
     fn replaces_database_name() {

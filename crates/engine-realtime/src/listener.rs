@@ -1,9 +1,11 @@
 //! The one `LISTEN engine_realtime` connection of an engine process.
 //!
-//! It exists only while someone in this process subscribes: it connects
-//! when the first subscriber arrives and closes a minute after the last one
-//! left, so a site without live regions (or with nobody watching) holds no
-//! extra connection. Every notification is handed to the hub, which fans
+//! A serving process with a fragment cache ([`Hub::set_evict`]) listens
+//! for as long as it runs: the other engine processes' changes evict its
+//! fragments, and after any reconnect it evicts them all. Otherwise it
+//! exists only while someone in this process subscribes: it connects when
+//! the first subscriber arrives and closes a minute after the last one
+//! left, so a process without live regions holds no extra connection. Every notification is handed to the hub, which fans
 //! it out in memory; subscribers never hold a connection of their own.
 //!
 //! PostgreSQL delivers every notification to a listening session, in
@@ -57,6 +59,10 @@ pub async fn listen(db: Db, hub: Hub, shutdown: impl Future<Output = ()>) {
             }
         };
         hub.set_listening(true);
+        // Changes sent before this session began were not heard: the
+        // fragment cache starts over (at the first connection too, for
+        // what was cached before it).
+        hub.evict_all();
         if lost {
             hub.gap();
             lost = false;
@@ -92,7 +98,7 @@ pub async fn listen(db: Db, hub: Hub, shutdown: impl Future<Output = ()>) {
                     }
                 },
                 _ = tick.tick() => {
-                    if hub.subscribers() > 0 {
+                    if hub.subscribers() > 0 || hub.evicts() {
                         empty_since = None;
                     } else if empty_since
                         .get_or_insert_with(tokio::time::Instant::now)

@@ -315,6 +315,41 @@ async fn translated_content_urls_admin_and_search() {
         .assert_status(200)
         .assert_contains("<html lang=\"ar\" dir=\"rtl\">")
         .assert_contains("عرض الموقع");
+    // The "updated" times in the admin's language too, French and Arabic
+    // (right to left), in the site's zone, written on the server.
+    for (tag, dir) in [("fr", "ltr"), ("ar", "rtl")] {
+        let list = editor
+            .get(&format!(
+                "/_engine/lang/?set={tag}&next=/admin/content/article/"
+            ))
+            .await;
+        let item = editor
+            .get(&format!("/admin/content/article/{en_id}/"))
+            .await;
+        for page in [&list, &item] {
+            page.assert_status(200)
+                .assert_contains(&format!("<html lang=\"{tag}\" dir=\"{dir}\">"));
+            let (at, shown) = first_time(page.text()).expect("an updated time");
+            let when = engine_core::i18n::format::parse_when(&at).expect("a time");
+            let waw = engine_core::i18n::format::zone("Europe/Warsaw").unwrap();
+            let fmt = |t: &str| {
+                engine_core::i18n::format::datetime(
+                    engine_core::i18n::data::for_tag(t),
+                    &when,
+                    &waw,
+                    "medium",
+                    true,
+                )
+            };
+            assert_eq!(shown, fmt(tag), "{tag}: {at}");
+            assert_ne!(shown, fmt("en"), "{tag}: still English");
+            // Kept as written: TagAction would rewrite it in the browser's
+            // language otherwise.
+            page.assert_contains(&format!(
+                "<time datetime=\"{at}\" data-tagaction=\"off\">{shown}</time>"
+            ));
+        }
+    }
     let _ = editor.get("/_engine/lang/?set=en&next=/admin/").await;
 
     // ----- the search page in each language (the index per language is
@@ -366,4 +401,14 @@ async fn translated_content_urls_admin_and_search() {
     assert!(i18n.missing("pl").contains(&"skip-to-content".to_string()));
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first `<time datetime="…">…</time>` of a page: the attribute and
+/// the text shown (unescaped enough for dates: `&amp;` is all they hold).
+fn first_time(html: &str) -> Option<(String, String)> {
+    let rest = &html[html.find("<time datetime=\"")? + 16..];
+    let (at, rest) = rest.split_once('"')?;
+    let rest = &rest[rest.find('>')? + 1..];
+    let (shown, _) = rest.split_once("</time>")?;
+    Some((at.to_string(), shown.replace("&amp;", "&")))
 }

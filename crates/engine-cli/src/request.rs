@@ -14,6 +14,11 @@
 //! on the response when new) and `request` (`path`, `query`, `args`).
 //! Everything else is served from the published files.
 //!
+//! A signed-out visitor's page reads from a read replica when one is set
+//! up and caught up (`[database] replica_urls`; `engine_db::failover`):
+//! until its first write, then on the primary. Signed-in pages, sessions
+//! and forms always use the primary.
+//!
 //! Pages are rendered in full on every request; parts marked with
 //! `fragment()` come from the fragment cache (see
 //! `engine_core::fragments`). Responses say how many fragments were reused:
@@ -345,7 +350,9 @@ impl RequestMode {
                 (Some(compartments::Fault::Timeout), wait) => std::thread::sleep(wait),
                 _ => {}
             }
-            db.pinned(|| {
+            // A signed-out visitor's page reads from a caught-up replica,
+            // when there is one (engine_db::failover).
+            db.pinned_read(!signed_in, || {
                 let route = match r.resolve_path(&path) {
                     Ok(Some(route)) => route,
                     Ok(None) => return Outcome::NotPage,
@@ -385,7 +392,10 @@ impl RequestMode {
                 let set_cookie = Self::cookie_if_used(new_cookie, &csrf, &html);
                 let etag = shared_etag(personal || needs_user, &csrf, &html);
                 let keys = etag.as_ref().and_then(|_| cdn_keys(&rr, &tags));
-                if let (Some(etag), Some(c), Some(epoch)) = (&etag, &fragments, epoch) {
+                // A replica's render may predate the last eviction.
+                if let (Some(etag), Some(c), Some(epoch), false) =
+                    (&etag, &fragments, epoch, stats.replica)
+                {
                     c.remember_page(key, etag.clone(), tags, epoch);
                 }
                 if let Some(etag) = &etag
@@ -508,7 +518,9 @@ impl RequestMode {
         let _permit = self.renders.acquire().await?;
         note_wait(waited);
         let result = tokio::task::spawn_blocking(engine_core::dev::carry(move || {
-            db.pinned(|| fragments::track(|| r.render_with(&route, &ctx)))
+            db.pinned_read(!personal, || {
+                fragments::track(|| r.render_with(&route, &ctx))
+            })
         }))
         .await?;
         let ((html, _tags), stats) = (result.0?, result.1);

@@ -5,7 +5,8 @@
 //! and (d) a state-changing request (POST/PUT/PATCH/DELETE, and HEAD, which
 //! only the resumable uploads have) without the CSRF token, from
 //! an administrator who is otherwise allowed; and (e) every route that
-//! keeps the site in trust or holds personal data, as a developer (D039).
+//! keeps the site in trust or holds personal data (Site maintenance
+//! included), as a developer (D039).
 //! ((c), the retired
 //! `require_totp_for_admins`, went with D012: administrators never use
 //! TOTP.)
@@ -280,6 +281,7 @@ fn scenario(db: &str) {
             "/admin/users/",
             "/admin/security/",
             "/admin/audit/",
+            "/admin/maintenance/",
         ] {
             assert!(
                 !nav.contains(&format!("href=\"{p}\"")),
@@ -303,6 +305,8 @@ fn scenario(db: &str) {
                     "/admin/roles",
                     "/admin/security",
                     "/admin/audit",
+                    // Site maintenance (D039).
+                    "/admin/maintenance",
                 ]
                 .iter()
                 .any(|x| p.starts_with(x))

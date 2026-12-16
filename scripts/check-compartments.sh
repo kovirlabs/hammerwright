@@ -27,7 +27,6 @@ if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
   URL="$HAMMERWRIGHT_PG_URL"
 else
   start_postgres
-  drop_stale_test_databases
   URL="postgres://wrought:wrought@127.0.0.1:${PORT}/wrought"
 fi
 export ENGINE_TEST_DATABASE_URL="$URL"

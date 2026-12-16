@@ -36,6 +36,13 @@ pub struct WorkerOptions {
     /// wait in the queue (claimed again after its breaker's wait, one as
     /// the trial). `None`: every job runs as it comes.
     pub compartments: Option<Arc<Registry>>,
+    /// The publish leader lock (`engine serve` with several engine
+    /// processes on one database): jobs of `leader_kinds` (publishing and
+    /// the Site maintenance page's runs) are claimed only while this
+    /// process leads, so they run on the publishing process and never on
+    /// two at once. `None`: every kind is claimed.
+    pub leader: Option<engine_db::leader::Leader>,
+    pub leader_kinds: Vec<String>,
 }
 
 impl WorkerOptions {
@@ -51,6 +58,8 @@ impl WorkerOptions {
             timeout: Duration::from_secs_f64(cfg.timeout_seconds),
             schedules: cfg.schedules()?,
             compartments: None,
+            leader: None,
+            leader_kinds: Vec::new(),
         })
     }
 }
@@ -240,15 +249,19 @@ pub async fn run(
 
 /// The kinds whose compartment would take a job now (all of them without
 /// compartments).
+/// Without the leader lock, none of `leader_kinds`.
 fn admitted_kinds(opts: &WorkerOptions, kinds: &[String]) -> Vec<String> {
-    match &opts.compartments {
-        None => kinds.to_vec(),
-        Some(reg) => kinds
-            .iter()
-            .filter(|k| reg.would_admit(Compartment::for_job(k)))
-            .cloned()
-            .collect(),
-    }
+    let following = opts.leader.as_ref().is_some_and(|l| !l.is_leader());
+    kinds
+        .iter()
+        .filter(|k| !(following && opts.leader_kinds.contains(k)))
+        .filter(|k| {
+            opts.compartments
+                .as_ref()
+                .is_none_or(|reg| reg.would_admit(Compartment::for_job(k)))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Admission of a claimed job to its compartment; refused (it filled up

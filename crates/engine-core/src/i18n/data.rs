@@ -798,6 +798,10 @@ pub fn currency(code: &str) -> (&str, usize) {
         "AED" => ("د.إ.\u{200f}", 2),
         "SAR" => ("ر.س.\u{200f}", 2),
         "EGP" => ("ج.م.\u{200f}", 2),
+        "KES" => ("Ksh", 2),
+        "TZS" => ("TSh", 2),
+        "UGX" => ("USh", 0),
+        "BDT" => ("৳", 2),
         _ => (code, 2),
     }
 }

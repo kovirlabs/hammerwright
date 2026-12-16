@@ -1,17 +1,19 @@
-//! The host credential (`.engine/control.key`) and break-glass links.
+//! The host credential (`control.key` in [`state_dir`]) and break-glass links.
 //!
 //! The credential is 32 random bytes, hex, in a file only the site's owner
-//! can read (0600, in the 0700 `.engine/` folder with a `.gitignore` of
-//! `*`). It never leaves the host: `engine control` sends it over the
-//! owner-only control socket, and `engine admin break-glass` signs a link
-//! with it. Both work while the database is down, because nothing here
+//! and the site's group can read (0640, in a 0750 folder: the host's
+//! `/var/lib/hammerwright/sites/<site>`, else `.engine/` with a
+//! `.gitignore` of `*`): the group is how the control room's host user,
+//! `hammerwright-control`, reads it (D022). It never leaves the host:
+//! `engine control` sends it over the control socket, and `engine admin
+//! break-glass` signs a link with it. Both work while the database is down, because nothing here
 //! touches the database.
 //!
 //! A break-glass token is `bg1.<nonce>.<expiry>.<mac>`: a random nonce, an
 //! expiry (seconds since 1970, hex) and HMAC-SHA256 over both. The server
 //! takes each nonce once (kept in memory and in
-//! `.engine/break-glass-used` until it expires, so a restart cannot replay
-//! one). With the link, `engine admin break-glass` prints an eight-digit
+//! `break-glass-used` until it expires, so a restart cannot replay
+//! one). With the link, `engine control-room break-glass` prints an eight-digit
 //! confirmation code (an HMAC of the nonce) that is never in the link:
 //! a break-glass operator types it before each dangerous lever, so a link
 //! that leaked through a browser's history alone cannot pull one.
@@ -26,14 +28,15 @@ use sha2::Sha256;
 /// The longest a break-glass link may live.
 pub const MAX_MINUTES: u64 = 15;
 
-/// The site's `.engine/` folder, created owner-only (0700) with a
-/// `.gitignore` of `*` so nothing in it is ever committed.
+/// The site's `.engine/` folder, created 0750 (owner, and the site's group
+/// may enter it: D022) with a `.gitignore` of `*` so nothing in it is ever
+/// committed. Every file in it but the key and the socket stays 0600.
 pub fn engine_dir(site: &Path) -> Result<PathBuf> {
     let dir = site.join(".engine");
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o750);
     b.create(&dir)
         .with_context(|| format!("creating {}", dir.display()))?;
     let ignore = dir.join(".gitignore");
@@ -114,6 +117,10 @@ fn adopt(old: &Path, new: &Path) -> Result<()> {
 
 /// Create (or truncate) `path` readable by the owner only.
 pub fn owner_only(path: &Path, append: bool) -> Result<std::fs::File> {
+    open_mode(path, append, 0o600)
+}
+
+fn open_mode(path: &Path, append: bool, mode: u32) -> Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.create(true);
     if append {
@@ -122,7 +129,7 @@ pub fn owner_only(path: &Path, append: bool) -> Result<std::fs::File> {
         o.write(true).truncate(true);
     }
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
     let f = o
         .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
@@ -141,6 +148,32 @@ impl std::fmt::Debug for HostKey {
 
 pub fn key_path(site: &Path) -> PathBuf {
     state_dir(site).join("control.key")
+}
+
+/// Open an existing site's `.engine/` folder and the key's folder
+/// ([`state_dir`], D033) (0750) and the key (0640) to the site's group, for
+/// sites made before D022 (0700 and 0600). Run by the site's own server
+/// when it starts; never widens anything to others.
+#[cfg(unix)]
+pub fn share_with_group(site: &Path) -> Result<()> {
+    share(&site.join(".engine"), &key_path(site))
+}
+
+#[cfg(unix)]
+fn share(engine: &Path, key: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = key.parent().unwrap_or(engine);
+    for (p, want) in [(engine, 0o750), (folder, 0o750), (key, 0o640)] {
+        let m = std::fs::metadata(p)
+            .with_context(|| format!("{}", p.display()))?
+            .permissions()
+            .mode();
+        if m & 0o777 != want && m & 0o027 == 0 {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(want))
+                .with_context(|| format!("chmod {want:o} {}", p.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn random32() -> Result<[u8; 32]> {
@@ -181,9 +214,9 @@ pub fn same(a: &str, b: &str) -> bool {
 }
 
 impl HostKey {
-    /// Read the site's credential, creating it (0600) the first time.
-    /// Refuses a file others can read: a credential anyone on the host can
-    /// read is no credential.
+    /// Read the site's credential, creating it (0640) the first time.
+    /// Refuses a file others can read or the group can write: a credential
+    /// anyone on the host can read is no credential.
     pub fn load_or_create(site: &Path) -> Result<HostKey> {
         engine_dir(site)?;
         let p = key_path(site);
@@ -193,9 +226,9 @@ impl HostKey {
                 {
                     use std::os::unix::fs::PermissionsExt as _;
                     let mode = std::fs::metadata(&p)?.permissions().mode();
-                    if mode & 0o077 != 0 {
+                    if mode & 0o027 != 0 {
                         bail!(
-                            "{} can be read by other users (mode {:o}): run `chmod 600 {}`",
+                            "{} can be read by other users (mode {:o}): run `chmod 640 {}`",
                             p.display(),
                             mode & 0o777,
                             p.display()
@@ -231,7 +264,7 @@ impl HostKey {
         let p = key_path(site);
         let tmp = p.with_extension("key.tmp");
         {
-            let mut f = owner_only(&tmp, false)?;
+            let mut f = open_mode(&tmp, false, 0o640)?;
             f.write_all(hex(&k).as_bytes())?;
             f.write_all(b"\n")?;
             f.sync_all()?;
@@ -247,6 +280,17 @@ impl HostKey {
             m.update(b"|");
         }
         m.finalize().into_bytes().into()
+    }
+
+    /// A MAC of `data` for one purpose, as hex (the room's file
+    /// manifest); check with [`HostKey::verify`].
+    pub fn sign(&self, purpose: &str, data: &[u8]) -> String {
+        hex(&self.mac(&[b"sign", purpose.as_bytes(), data]))
+    }
+
+    /// Whether `mac` is [`HostKey::sign`]'s for `data` (constant time).
+    pub fn verify(&self, purpose: &str, data: &[u8], mac: &str) -> bool {
+        same(&self.sign(purpose, data), mac)
     }
 
     /// Whether `given` is this credential (constant time).
@@ -312,7 +356,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_key_file_is_owner_only_and_tokens_check() {
+    fn the_key_file_is_group_readable_only_and_tokens_check() {
         let d = tempfile::tempdir().unwrap();
         let k = HostKey::load_or_create(d.path()).unwrap();
         #[cfg(unix)]
@@ -322,12 +366,21 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(m & 0o777, 0o600);
+            assert_eq!(m & 0o777, 0o640);
             let dm = std::fs::metadata(d.path().join(".engine"))
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(dm & 0o777, 0o700);
+            assert_eq!(dm & 0o777, 0o750);
+            // A site from before D022 is opened to its group, no further.
+            std::fs::set_permissions(key_path(d.path()), std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+            share_with_group(d.path()).unwrap();
+            let m = std::fs::metadata(key_path(d.path()))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(m & 0o777, 0o640);
         }
         let again = HostKey::load(d.path()).unwrap();
         assert!(again.matches(&k.text()));
@@ -344,6 +397,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(key_path(d.path()), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            assert!(HostKey::load(d.path()).is_err());
+            // Nor may the group write it.
+            std::fs::set_permissions(key_path(d.path()), std::fs::Permissions::from_mode(0o660))
                 .unwrap();
             assert!(HostKey::load(d.path()).is_err());
         }
@@ -385,5 +442,15 @@ mod tests {
         // Nothing to do, and nothing lost, when both are the same folder.
         adopt(&new, &new).unwrap();
         assert_eq!(read("control.key"), "key");
+
+        // The host made the folder 0700: the key and its folder are opened
+        // to the site's group, which holds the room's user (D022).
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = new.join("control.key");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        share(&old, &key).unwrap();
+        assert_eq!((mode(&new), mode(&key)), (0o750, 0o640));
     }
 }

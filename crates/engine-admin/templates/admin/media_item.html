@@ -15,7 +15,7 @@
 <dt>{{ t("admin-number") }}</dt><dd>{{ m.id }}</dd>
 <dt>{{ t("admin-type") }}</dt><dd>{{ m.mime }}</dd>
 <dt>{{ t("admin-uploaded-as") }}</dt><dd>{{ m.original_name or "—" }}</dd>
-<dt>{{ t("admin-uploaded-2") }}</dt><dd><time datetime="{{ m.created_at }}">{{ m.created_at }}</time></dd>
+<dt>{{ t("admin-uploaded-2") }}</dt><dd>{{ m.created_at | time }}</dd>
 {% if m.url %}<dt>{{ t("admin-address") }}</dt><dd><a href="{{ m.url }}">{{ m.url }}</a></dd>{% else %}<dt>{{ t("admin-visibility") }}</dt><dd>{{ t("admin-private-a-form-attachment-only") }} <a href="/admin/media/{{ m.id }}/file" hx-boost="false">{{ t("admin-download") }}</a></dd>{% endif %}
 {% if m.variants %}<dt>{{ t("admin-copies") }}</dt><dd>{% for v in m.variants %}<a href="{{ v.url }}">{{ v.width }} px</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
 </dl>

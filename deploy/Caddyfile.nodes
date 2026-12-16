@@ -1,0 +1,59 @@
+# Several `engine serve` processes for one site, sharing one PostgreSQL
+# ("Several engine nodes" in docs/content/docs/scale-out.md). Every node
+# serves; the one holding the publish lock publishes, into an output
+# folder all of them (and this Caddy) share. Caddy balances the requests the
+# published files can't answer, and takes a node out of the pool while its
+# readiness check fails: `/_engine/ready` answers 503 while the node can't
+# serve the site (database unreachable and no published copy, migrations
+# pending) and while it drains before stopping (ENGINE_DRAIN_SECONDS, set
+# it above two health intervals). `/_engine/alive` is the liveness check
+# for a supervisor: it fails only when the process doesn't answer.
+#
+# Env: SITE_ROOT (the site's shared output folder, /srv/site/public),
+# ENGINE_NODES (the nodes, space separated:
+# "192.0.2.11:4400 192.0.2.12:4400"). Plain HTTP on :8080 here (NODES_LISTEN changes it); put the site
+# block of Caddyfile.tls in front for HTTPS.
+{
+	admin off
+}
+
+# The pool's policy: least busy node; a node leaves on a failed readiness
+# check (or a failed request) and rejoins when the check passes again.
+(hammerwright_nodes) {
+	lb_policy least_conn
+	lb_try_duration 5s
+	health_uri /_engine/ready
+	health_interval 2s
+	health_timeout 2s
+	health_status 200
+	fail_duration 10s
+}
+
+{$NODES_LISTEN::8080} {
+	root * {$SITE_ROOT:/srv/site/public}
+
+	# Live regions' event streams: never buffered or compressed.
+	@live path /_engine/live
+	handle @live {
+		reverse_proxy {$ENGINE_NODES:127.0.0.1:4400 127.0.0.1:4401} {
+			flush_interval -1
+			import hammerwright_nodes
+		}
+	}
+
+	@published file {
+		try_files {path} {path}/index.html {path}index.html
+	}
+	handle @published {
+		file_server {
+			precompressed br gzip
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy {$ENGINE_NODES:127.0.0.1:4400 127.0.0.1:4401} {
+			import hammerwright_nodes
+		}
+	}
+}

@@ -1,0 +1,75 @@
+# The per-host PSI supervisor (DECISIONS.md, "The PSI supervisor", D011).
+# It reads the pressure of the sites' slice and of each site, gives every
+# running site the same nominal share (memory.low, CPUWeight, IOWeight) and
+# holds back the site that bursts while a neighbour is under pressure,
+# letting it go again after a quiet period. Every change is in the journal
+# with its reason; the control room shows the state read-only.
+#
+# It runs outside the sites' slice, in the host's reserve beside the
+# control room. It is not root and has no sudo: the only thing it may
+# change is runtime properties of hammerwright-site@*.service, through the
+# polkit rule in deploy/polkit (nothing else, no other unit, no other verb).
+#
+#   engine host supervisor-user   (as root: the system user
+#                                  hammerwright-supervisor; safe to repeat)
+#   cp hammerwright-supervisor.service /etc/systemd/system/
+#   cp ../polkit/50-hammerwright-supervisor.rules /etc/polkit-1/rules.d/
+#   engine host slice --write && systemctl daemon-reload
+#   systemctl enable --now hammerwright-supervisor
+[Unit]
+Description=Hammerwright sites' supervisor (pressure-driven shares)
+After=hammerwright-sites.slice
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/engine host supervise
+# Its own system user, made by `engine host supervisor-user`: no home, no
+# login shell, in no group but its own; the polkit rule names it. Not a
+# systemd dynamic user: the classic dbus-daemon (Ubuntu 26.04 LTS's
+# default) drops bus connections from one, so it could never change a
+# site (DECISIONS.md, "The supervisor runs as a static system user").
+User=hammerwright-supervisor
+Group=hammerwright-supervisor
+# The state the control room reads (/run/hammerwright-supervisor/state.json).
+RuntimeDirectory=hammerwright-supervisor
+RuntimeDirectoryMode=0755
+# Kept across its restarts: running sites bind their folder in sites/ and
+# would keep a removed one until they restart.
+RuntimeDirectoryPreserve=yes
+UMask=0022
+Restart=always
+RestartSec=2
+# Outside the sites' slice (D011, D033): it must keep running while the
+# sites are starved.
+Slice=system.slice
+CPUWeight=500
+MemoryLow=16M
+MemoryMax=64M
+TasksMax=16
+OOMScoreAdjust=-900
+# What DynamicUser= implied, kept: nothing to write outside its runtime
+# folder, no home, its own /tmp, no set-uid, no IPC left behind.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+# cgroupfs read-only: it only reads it; systemd writes the properties.
+ProtectControlGroups=yes
+# The system bus only.
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

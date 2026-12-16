@@ -15,7 +15,7 @@ const EVERY: Duration = Duration::from_secs(5);
 fn turn(full: bool, r: Room) -> Option<bool> {
     match full {
         false if r.is_full() => Some(true),
-        true if r.free >= r.floor + r.floor / 10 => Some(false),
+        true if !r.past_watermark() => Some(false),
         _ => None,
     }
 }

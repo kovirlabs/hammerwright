@@ -2,7 +2,7 @@
 {% block content %}
 <h1>Submission #{{ sub.id }}</h1>
 <p><a href="/admin/forms/{{ form }}/">{{ t("admin-back-to-the-list") }}</a></p>
-<p>{{ t("admin-received") }} <time datetime="{{ sub.at }}">{{ sub.at | date }}</time>{% if sub.user %} from the account {{ sub.user }}{% endif %}{% if sub.ip %}, address {{ sub.ip }}{% endif %}.</p>
+<p>{{ t("admin-received") }} {{ sub.at | time }}{% if sub.user %} from the account {{ sub.user }}{% endif %}{% if sub.ip %}, address {{ sub.ip }}{% endif %}.</p>
 <dl>
 {% for r in rows %}
 <dt>{{ r.label }}</dt>

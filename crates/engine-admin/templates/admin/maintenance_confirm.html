@@ -1,0 +1,23 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1><span aria-hidden="true">{{ icon }}</span> {{ t("admin-maintenance-" ~ slug) }}</h1>
+<p>{{ t("admin-maintenance-" ~ slug ~ "-hint") }}</p>
+{% if retry %}
+{% if changed %}<p role="alert"><strong>{{ t("admin-maintenance-dead-changed") }}</strong></p>{% endif %}
+<p><strong>{% if retry.webhook %}{{ t("admin-maintenance-kind-webhook") }}{% else %}<code>{{ retry.kind }}</code>{% endif %}</strong>: {{ t("admin-maintenance-dead-count", n=retry.n) }}</p>
+{% endif %}
+{% if retry and retry.n == 0 %}
+<p>{{ t("admin-maintenance-no-dead") }}</p>
+<p><a href="/admin/maintenance/" class="kit-tap"><span aria-hidden="true">←</span> {{ t("admin-cancel") }}</a></p>
+{% else %}
+<p>{{ t("admin-maintenance-confirm-hint") }}</p>
+<form method="post" action="/admin/maintenance/{{ slug }}/" class="kit-actions">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="confirm" value="yes">
+{% if retry %}<input type="hidden" name="kind" value="{{ retry.kind }}">
+<input type="hidden" name="stamp" value="{{ retry.stamp }}">{% endif %}
+<button type="submit"><span aria-hidden="true">{{ icon }}</span> {% if retry %}{{ t("admin-maintenance-retry-kind", n=retry.n, kind=retry.kind) }}{% else %}{{ t("admin-maintenance-start") }}{% endif %}</button>
+<a href="/admin/maintenance/" class="kit-tap"><span aria-hidden="true">←</span> {{ t("admin-cancel") }}</a>
+</form>
+{% endif %}
+{% endblock %}

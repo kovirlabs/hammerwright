@@ -75,8 +75,10 @@ async fn signup_handler_job_and_published_home_page() {
     note.assert_status(200).assert_text("h1", "First note");
 
     // The publish hook (beside the publish path) logged the pages.
+    // Up to 30 s: a job worker runs it, which waits for CPU on a loaded host
+    // (two test runs at once); the loop ends as soon as the row is there.
     let mut logged = 0;
-    for _ in 0..100 {
+    for _ in 0..600 {
         logged = engine_cli::engine_db::query("SELECT count(*) FROM app_publish_log")
             .scalar::<i64>(app.db())
             .await

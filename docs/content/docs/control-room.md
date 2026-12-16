@@ -1,84 +1,98 @@
 +++
 title = "The control room"
-description = "The operators' panel: status lights, gauges and live graphs, the levers next to them, its own door, break-glass access from the host, and the audit trail of every lever."
+description = "The operators' panel for every site on a host: status, gauges and graphs, the levers with a preview and a passkey re-check, behind its own WireGuard door, break-glass access from the host, and the audit trail of every lever."
 weight = 29
 +++
 
-The **control room** is the operators' panel of a site: administrators
-see every compartment and gauge at a glance and pull levers by hand
-when automation is not enough. It stays reachable when everything else
-struggles (a flood, a failing feature, an attack, a database that is
-down), like a spacecraft's capsule.
+The **control room** is the operators' panel of every site on a host:
+operators see every compartment and gauge at a glance and pull levers by
+hand when automation is not enough. It stays reachable when everything
+else struggles (a flood, a failing feature, an attack, a database that is
+down, every site starved), like a spacecraft's capsule.
 
-It comes with the `admin` feature, at `/admin/control/`.
+It is one host process, `engine control-room serve` (the capsule, D010),
+behind its own WireGuard door, with its own store of operators and
+passkeys (see "On a host" below). Each site has no door of its own: the
+room reaches it through the site's control socket. The in-site door of
+earlier versions (`/admin/control/`, `[control] listen` and `origin`) is
+retired: a `site.toml` that still sets `listen` or `origin` fails to
+load with a message naming the capsule, and `allow`, `session_minutes`,
+`idle_minutes` and `require_2fa` are ignored with a warning.
 
 ## What stays reachable, and why
 
-- **Top priority, never shed.** Its pages are in no
-  [compartment](/docs/compartments/): no breaker, no share and no
-  shedding level ever refuses them.
-- **Reserved capacity:**
-  - its own thread and runtime (the sampler, the control socket and its
-    own listener), so a flood that keeps the site's threads busy does
-    not starve it;
+- **The room is not in a site.** It runs outside the sites' slice, with
+  a watchdog and `OOMScoreAdjust=-1000`, and needs no database.
+- **Each site keeps reserved capacity** for the room's questions:
+  - its own thread and runtime (the sampler and the control socket), so
+    a flood that keeps the site's threads busy does not starve it;
   - its own small database pool, two connections by default
-    (`reserved_connections`), held open for it alone;
-  - no render slot: its pages are rendered from the engine's own
-    templates, with no site template and no optional feature.
-- **Memory, not the database:** everything the panel shows is in
-  memory (the compartments, the levers, five minutes of samples, the
-  last job counts, operator sessions), so it answers with the database
-  down.
+    (`reserved_connections`), held open for it alone.
+- **Memory, not the database:** everything a site reports is in memory
+  (the compartments, the levers, five minutes of samples, the last job
+  counts), so it answers with its database down. A site that is stopped
+  shows "not running", one that does not answer in two seconds "not
+  answering", and the rest of the panel still works.
 
 ## Signing in
 
-Only administrators can use it. Its sign-in is separate from the
-admin's:
+Only the room's operators can use it (a host's super-admins, D018).
+They are not site accounts:
 
-- `/admin/control/login/`: a passkey, nothing else. The page asks the
-  control room for a challenge of its own (a challenge from the site's
-  sign-in page is refused there, and the other way round) and your
-  passkey answers it. There is no password field and no two-factor
-  code: administrators have no password, and a passkey that asks for
-  your PIN or fingerprint is already two factors;
-- sessions are short: 30 minutes at most, 10 minutes idle
-  (`session_minutes`, `idle_minutes`), kept in memory;
-- each lever that cuts service shows what it will do, and asks for your
-  passkey again before it acts: a new challenge each time, answered by
-  a passkey of the account that is signed in (another operator's
-  passkey does not count). Approving another operator's lever asks the
-  same way.
+- `engine control-room operator add NAME` on the host prints a one-time
+  setup link; the operator opens it through the WireGuard door and
+  registers a passkey. Sign-in is a passkey, nothing else: no password
+  field, no two-factor code (a passkey that asks for your PIN or
+  fingerprint is already two factors);
+- sessions are in the room's memory: 30 minutes at most, 10 minutes
+  idle; every POST must come from the room's own page (`Origin`);
+- each lever that cuts service first shows the site's preview (what it
+  does, how to undo it, warnings), then asks for your passkey again: a
+  new challenge each time, from the room's own store, answered by a
+  passkey of the operator who is signed in. Approving another operator's
+  lever asks the same way. Restoring levers (bring back, resume, normal
+  mode, unblock) apply at once: undoing is never harder than breaking.
 
-Passkeys are checked against the site's address (`[site] base_url`,
-scheme, host name and port), so open the control room at that address,
-`/admin/control/`. A browser cannot use the site's passkeys on a page
-reached by IP address, another name or another port, which for now
-includes the separate `listen` address below. With the database down, nothing can check a passkey: use
-`engine admin break-glass` from the host. A break-glass session confirms
-levers with the eight-digit code printed beside its link.
-
-`require_2fa` is no longer used and changes nothing. It is still
-accepted, so older `site.toml` files load.
+With no passkey at hand, `engine control-room break-glass` on the host
+prints a one-time link and an eight-digit code; a break-glass session
+confirms each cutting lever with that code and cannot approve.
 
 ## The panel
 
+The home page has one card per site (answering or not, its mode, its
+database, shedding, compartments not up). Each site's panel, at
+`/site/NAME/`, has:
+
 - **The site:** its mode, what the gate turned away, the blocked
   networks, the rate limit and the "under attack" check.
-- **Compartments:** a status light for each (up, degraded or off) with
-  the reason, and its lever (switch off, or bring back).
+- **Compartments:** the state of each (up, degraded or off) with the
+  reason, and its lever (switch off, or bring back); the hold.
 - **Gauges:** the database pool and each compartment's share of it,
   memory, disk, the job queue, the shedding level, publishing and
   editing, each with its levers.
-- **Traffic:** live graphs of requests a second, latency and errors over
-  the last five minutes.
-- **Other levers:** revoke every session and token, rotate secrets,
-  purge the CDN, roll back.
+- **Traffic:** graphs of requests a second, latency and errors over the
+  last five minutes.
+- **Feature flags**, **other levers** (revoke every session and token,
+  rotate secrets, purge the CDN, roll back) and **approvals** waiting
+  for a second operator.
 
-Every reading is text first, with a meter, light or graph beside it.
-`/admin/control/readings.txt` has them all as plain text. With the
-real-time feed (`realtime`), the readings update every second; when the
-feed is switched off or not compiled in, the page is current when
-loaded and on reload.
+Phone first: one column at 360 px, cards that lay out by their own width,
+every reading as text with a meter or graph beside it, icons always next
+to a text label, and no control that needs hover. Pages are rendered by
+the room on the server and are current when loaded (Refresh reloads).
+
+### Each site's readings, in its own admin
+
+Each site's admin keeps a read-only view of that site's own readings at
+`/admin/readings/` (D032): the gauges, each compartment's state and
+reason, the feature flags and the traffic graphs, rendered by the site
+from the readings it already keeps in memory (no database round trip).
+Super-admins, admins and developers see it (and a "Readings" link in
+the admin's menu); other roles get `404`. It only reads: it has no forms
+and no routes that change anything, and no link to the room's door. A
+line on the page says that the levers are in the control room on the
+host. Phone first like the room: one column at 360 px, cards that lay
+out by their own width, icons beside text labels, nothing on hover.
 
 ## The levers
 
@@ -153,14 +167,10 @@ approves it in the panel (or with `engine control approve <id>`). A
 second operator is a different account. Restore and failover will join
 this rule.
 
-## Its own door
+## The site's settings
 
 ```toml
 [control]
-listen = "127.0.0.1:4401"   # off by default
-allow = ["127.0.0.1", "10.8.0.0/24"]
-session_minutes = 30
-idle_minutes = 10
 two_person = false
 reserved_connections = 2
 trusted_proxies = ["127.0.0.1", "::1"]   # see below
@@ -168,18 +178,10 @@ proxy_hops = 1
 ipv6_prefix = 64
 ```
 
-- `listen` puts the control room on a separate address as well, for
-  example on a management network or a VPN, so a flood of the public
-  address does not reach it. That listener runs on the control room's
-  own thread and answers only the addresses in `allow` (this machine,
-  unless you say otherwise).
-- Every control room answer is `Cache-Control: no-store`, with no CDN
-  header.
-
 ### Who the client is
 
 One rule names the client everywhere: for blocks, the rate limit, the
-"under attack" pass, the audit log and the allow-list.
+"under attack" pass and the audit log.
 
 - The client is the address that connected, unless that address is a
   trusted proxy (`trusted_proxies`). The default trusts this machine when
@@ -189,9 +191,11 @@ One rule names the client everywhere: for blocks, the rate limit, the
   as one list. The client is the entry `proxy_hops` places from the
   right: what your proxies appended, never what the client wrote before
   it.
-- If those entries are malformed, the engine uses the proxy's own
-  address, never a value the client chose. The allow-list then refuses
-  the request: a client it cannot name never counts as the local proxy.
+- Only those rightmost entries are read, so nothing the client wrote to
+  their left (whatever its bytes) changes the answer. If they are
+  missing, too few or not addresses, the client is unknown: never the
+  proxy's own address, and never a value the client chose. Unknown
+  clients share one rate-limit bucket.
 - The rate limit counts IPv6 clients per `/64` (`ipv6_prefix`), since
   one subscriber usually holds a whole `/64`. When its table is full, it
   forgets the address seen least recently. A new address in a full
@@ -273,10 +277,10 @@ Both commands work while the database is down.
 
   It talks to the running server over its control socket. With no
   server running, levers that have state are saved for its next start.
-- `engine admin break-glass` prints a one-time sign-in link, valid for
-  5 minutes (`--minutes`, up to 15), and an eight-digit confirmation
-  code. The link signs in once. Dangerous levers then ask for the code,
-  which is never in the link.
+- `engine control-room break-glass` prints a one-time sign-in link to
+  the room, valid for 5 minutes, and an eight-digit confirmation code.
+  The link signs in once. Dangerous levers then ask for the code, which
+  is never in the link.
 
 The credential behind both is `control.key`: 32 random bytes, readable by
 the site's owner only (0600, in a 0700 folder). It is in
@@ -303,6 +307,99 @@ caller's user id, and every request must carry the credential.
   monitor to watch. Mail and notification alerts come with the
   notifications feature.
 
+## On a host: one control room for every site
+
+On a host, the control room runs as its own process, outside every
+site and outside the sites' share of the machine, so it answers while
+every site on the host is stopped or starved. A host with no sites runs
+it alone.
+
+- **Its own store.** Operators, their passkeys, the devices allowed in
+  and the audit log live in the room's state folder
+  (`/var/lib/hammerwright/control-room`, 0700), not in any site's
+  database. Sign-in is a passkey only; levers that cut service ask for a
+  fresh passkey assertion.
+- **A WireGuard door only.** The room listens on its WireGuard
+  interface (`hwcr0` by default) and nowhere else. The public address
+  never answers on its port, and without WireGuard the room does not
+  start.
+- **Each site's socket.** The room reads every site's gauges and pulls
+  its levers through the site's control socket, asking all sites at
+  once and waiting at most two seconds: a site that does not answer is
+  shown as such, and the rest of the panel still works.
+- **Not root.** The room runs as the system user `hammerwright-control`,
+  a member of each site's group (in shared-user mode, of the one shared
+  group). A site's control key is 0640 and its socket 0660, both in the
+  site's group, so the room reads them as a group member; the socket
+  admits the site's own user and the room's group and refuses everyone
+  else, root included. The few commands the room may run as root
+  (starting or restarting a site's service) are listed exactly in
+  `/etc/sudoers.d/hammerwright-control`, written and checked with
+  `visudo -c` by `engine control-room install`; the user is never in the
+  `sudo` or `wheel` group. Every such call is written to the room's audit
+  log before it runs and again with its outcome. `engine doctor` warns
+  when the drop-in says more than that list or the user is in a
+  general-root group.
+- **https.** Browsers only offer passkeys on https, so the room serves
+  its origin's certificate (`--tls-cert`, `--tls-key`); the name must
+  resolve to the room's WireGuard address. The host's Caddy obtains and
+  renews it by DNS-01 without serving the name; point the room at the
+  files in Caddy's store (it only reads them). A renewed certificate is
+  picked up without a restart: the room watches both files' folders, and
+  `systemctl reload hammerwright-control-room` (SIGHUP) reads them at
+  once. A pair that does not load (a key that is not the certificate's)
+  is refused, the old one keeps serving, and the room's log and alert
+  say so.
+- **Devices take effect at once.** `peer add` and `peer remove` write
+  the door's side to `hwcr0.conf` in the state folder (the record of
+  truth) and set the kernel's WireGuard device to match it through
+  netlink: a revoked device is gone before the command returns, and the
+  devices that stay keep their sessions. Run them as root (or as the
+  room's user, which has `CAP_NET_ADMIN`). When the interface is not up
+  the record is still written, and the room applies it when it starts.
+- **Host scans.** "Host scans" on the room's home page reads each
+  disk's SMART health (through `smartctl --json`, when smartmontools is
+  installed; otherwise it says SMART is not available), each disk
+  filesystem's space and inodes, ext4's own error count and the errors
+  the kernel logged about it since boot, and checks the engine binary
+  (the running image and the file on disk) and the room's unit against
+  a manifest signed with the room's key. `engine control-room manifest`
+  writes it (`install` does); run it again after upgrading the binary.
+  Every run is in the room's audit log; `engine control-room scan`
+  prints the same from a shell.
+
+```sh
+engine control-room init --origin https://control.example.org:8443 \
+    --endpoint host.example.org:51820 \
+    --tls-cert /etc/ssl/control.pem --tls-key /etc/ssl/control.key
+engine control-room site add blog /srv/blog
+engine control-room install                # as root: the user, its groups, the sudo list, the manifest,
+                                           # and /etc/wireguard/hwcr0.conf (the interface alone)
+systemctl enable --now wg-quick@hwcr0
+engine control-room operator add ana      # prints a setup link
+engine control-room peer add "ana's phone" # a WireGuard config and QR code
+engine control-room serve                  # or the systemd unit
+engine control-room break-glass            # from a shell on the host
+```
+
+Root's `wg-quick@hwcr0` reads `/etc/wireguard/hwcr0.conf`, which
+`install` writes, root's own, with the interface alone; never point
+wg-quick at the room's state folder, whose files the room's user can
+write (wg-quick runs a config's hook lines as root). The room puts its
+peers into the kernel itself, when it starts and on every change.
+
+The unit `deploy/systemd/hammerwright-control-room.service` runs it
+as `hammerwright-control` with a watchdog, `Restart=always`,
+`OOMScoreAdjust=-1000`, `CAP_NET_ADMIN` for WireGuard and `CAP_SYSLOG`
+for the kernel log the filesystem scan reads. The sudo list holds one
+read-only `smartctl` line per disk; after adding a disk, run `install`
+again. Run
+`site add` and `site remove` as root: they keep the room's group
+membership and sudo list current, then restart the room so it picks up
+a new group. A site folder must let its group in (0750 or wider for the
+group), and its socket path must fit in `.engine/` (under 100 bytes),
+or the room cannot reach it.
+
 ## Checking it
 
 `scripts/check-control-room.sh` runs the spec's two acceptance tests
@@ -314,4 +411,6 @@ against a real server:
 - stop the database, sign in with break-glass, pull a lever, start the
   database again, and check the lever reaches the audit log.
 
-`crates/engine-cli/tests/control.rs` covers every lever in-process.
+`crates/engine-cli/tests/control.rs` covers every lever in-process;
+the room's pages, previews and re-checks are tested against a stand-in
+site socket in `control::capsule`.

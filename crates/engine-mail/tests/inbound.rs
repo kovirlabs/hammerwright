@@ -261,6 +261,8 @@ fn options() -> WorkerOptions {
         timeout: Duration::from_secs(30),
         schedules: Vec::new(),
         compartments: None,
+        leader: None,
+        leader_kinds: Vec::new(),
     }
 }
 

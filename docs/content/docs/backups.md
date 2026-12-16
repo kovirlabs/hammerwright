@@ -1,0 +1,124 @@
++++
+title = "Backups and point-in-time restore"
+description = "Scheduled backups of the database, media and published output to a folder or a bucket, WAL archiving for point-in-time recovery, retention, and a restore checked file by file."
+weight = 33
++++
+
+`engine backup` backs up the three things a site cannot rebuild from its
+folder: the **database** (a PostgreSQL base backup plus its archived WAL,
+so it can be restored to any moment), the **media store** and the
+**published output**. It uses PostgreSQL's own tools (`pg_basebackup`,
+`archive_command`, `restore_command`), with no third-party backup tool.
+Backups go to a local folder or an S3 bucket (the same client as
+[publishing to a bucket](/docs/buckets/)).
+
+## Settings
+
+```toml
+[backup]
+target = "/var/backups/example"   # a folder, or "s3"
+every = "1d"                      # a scheduled backup (unset: only by hand)
+keep_daily = 7                    # the newest backup of each of the last 7 days
+keep_weekly = 4                   # and of each of the last 4 weeks
+# fast_checkpoint = false         # true: start at once, with a burst of writes
+# max_rate = "32M"                # pg_basebackup --max-rate
+# staging = ".backup-staging"     # a bucket target's staging folder
+```
+
+With `target = "s3"`, `bucket`, `prefix`, `endpoint`, `region`,
+`path_style` and `credentials` work as in `[publish]`. Keys never go in
+`site.toml`: the bucket's credentials come from the environment or the
+machine.
+
+The database login (`[database] direct_url`, else `url`) needs the
+`REPLICATION` attribute and a `replication` line in `pg_hba.conf`, as any
+`pg_basebackup` does. `pg_basebackup` must be on `PATH`, of the server's
+major version or newer.
+
+## Archiving the WAL
+
+Point PostgreSQL's archiving at the engine (`postgresql.conf`), with the
+site folder the engine reads `[backup]` from:
+
+```text
+wal_level = replica
+archive_mode = on
+archive_command = '/usr/local/bin/engine backup wal-push --site /srv/example %p'
+```
+
+`wal-push` stores each finished WAL segment under `wal/`. If the segment
+is there already with the same bytes (PostgreSQL retries after a crash) it
+succeeds; with other bytes it fails rather than overwrite.
+
+## What a backup holds
+
+`engine backup run` (and the scheduled job) takes a base backup with
+`pg_basebackup` (plain format, its WAL streamed alongside, at a lower CPU
+priority), then reads the media folder and the current generation of the
+published output. Every file is stored once under `objects/` by its
+SHA-256, so a table file, photo or page that did not change since the last
+backup is neither stored nor uploaded again. A manifest,
+`backups/<id>.json`, lists every file with its size and SHA-256; it is
+written last, so a backup without a manifest never happened. A folder
+target takes the base backup's files by rename, with no copy.
+
+A backup reads only the database, the media folder and the published
+output: never the site folder, the capsule store or a key file. The cell's
+signing key (in the capsule store) and the site key are never in a
+backup; restore them from where you keep them.
+
+The media and published output are as of the base backup. A media file
+uploaded after it is in the next backup; the published output can always
+be rebuilt from the database with `engine rebuild`.
+
+## The schedule
+
+With `every`, the server's job workers run the backup as the job
+`maintenance.backup`. Like the [Site maintenance](/docs/admin-tools/)
+jobs it runs on the leader only when [several nodes](/docs/scale-out/)
+share a database, and it is refused (logged, not retried) while the disk
+holding the output, the staging folder or a folder target is past the
+storage watermark. After each backup it prunes.
+
+## Retention
+
+`engine backup prune` (also run after each backup) keeps the newest
+backup, the newest of each of the last `keep_daily` days that have one and
+of each of the last `keep_weekly` ISO weeks. It removes the other
+manifests, then the files no kept backup lists and the WAL from before the
+oldest kept backup. `--dry-run` only reports. On a folder target a backup
+and a prune never run at once (a lock file); on a bucket the job's leader
+lock keeps them apart, so don't run `engine backup prune` by hand while a
+backup runs.
+
+## Restoring
+
+```sh
+engine backup list
+engine backup restore --to "2026-12-14T10:15:00Z" --into /srv/restore
+```
+
+`--to` is `latest` (everything archived) or a time (RFC 3339; without a
+zone it is UTC). The restore takes the newest backup that finished by
+then and writes `db/` (a PostgreSQL data folder), `media/` and `public/`
+into the empty folder, checking every file's size and SHA-256 against the
+manifest. It adds `recovery.signal` and, in `postgresql.auto.conf`, a
+`restore_command` that runs `engine backup wal-fetch`, the target time,
+`recovery_target_action = 'promote'` and `archive_mode = 'off'`
+(turn archiving back on once you have checked the result). `--engine`
+names the binary `restore_command` runs, if it is not this one.
+
+Start PostgreSQL of the backup's major version on `db/`: it replays the
+archived WAL up to the time, stops before the first transaction committed
+after it, and opens for writes. Point the site's media folder and output
+at the restored ones (or move them into place), then start the engine.
+
+## The restore check
+
+`scripts/check-restore.sh` (the host workflow's `restore` job) writes
+rows, a media file and published pages to a PostgreSQL of its own, takes a
+backup, writes more rows, notes a time, writes more, and restores to that
+time. The restored data folder is recovered in a fresh container with no
+network, and the check requires exactly the rows up to the time, the media
+and published files of the backup, and that neither the signing key nor
+the site key appears in any backup file.

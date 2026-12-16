@@ -166,6 +166,14 @@ impl<S: Send + Sync> FromRequestParts<S> for Client {
         let mut c = Client::from_headers(&parts.headers, peer);
         if let Some(a) = parts.extensions.get::<ClientAddr>() {
             c.addr = Some(*a);
+        } else if parts
+            .extensions
+            .get::<crate::control::ClientUnknown>()
+            .is_some()
+        {
+            // Behind a trusted proxy that named no client: unknown, never
+            // the proxy's own address.
+            c.addr = None;
         }
         Ok(c)
     }
@@ -317,5 +325,17 @@ mod tests {
         assert_eq!(c.ip().as_deref(), Some("10.0.0.1"));
         let v6 = Client::from_headers(&HeaderMap::new(), Some("2001:db8::7".parse().unwrap()));
         assert_eq!(v6.net().as_deref(), Some("2001:db8::"));
+    }
+
+    #[tokio::test]
+    async fn a_client_the_defense_layer_could_not_name_stays_unknown() {
+        let mut r = axum::http::Request::new(());
+        r.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+        r.extensions_mut().insert(crate::control::ClientUnknown);
+        let (mut parts, ()) = r.into_parts();
+        let c = Client::from_request_parts(&mut parts, &()).await.unwrap();
+        assert_eq!(c.ip(), None, "never the proxy's own address");
+        assert_eq!(c.net(), None);
     }
 }

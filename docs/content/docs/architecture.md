@@ -34,6 +34,7 @@ not compiled at all.
 | `engine-s3` | `s3` | the S3-compatible publish target (SigV4), CDN invalidation (CloudFront, Google Cloud CDN), public media copies |
 | `engine-payments` | `payments` | provider trait, Stripe and fake providers, webhooks, orders, cart, Commerce components (Postgres only) |
 | `engine-realtime` | `realtime` | live regions: server-sent events at `/_engine/live`, an in-memory fan-out fed by the change feed and `NOTIFY engine_realtime`, the `live_region` component |
+| `engine-edge` | — | the edge binary `hammerwright-edge`, its own process in front of the engine nodes: ordered checks (limits, method and path sanity, IP rules, in-memory rate limits, shared between the doors of a cell over signed UDP), then a round-robin proxy with health checks. No database code ([Edge](/docs/edge/)) |
 | `engine-cli` | — | the `engine` binary and the App crate API (`engine_cli::App`, a library): commands, feature wiring, the server |
 
 Single sign-on (`oidc`) and organisations and teams (`organisations`) are

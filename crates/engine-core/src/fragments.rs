@@ -104,18 +104,39 @@ pub struct PageEntry {
 pub struct RenderStats {
     pub hits: u32,
     pub misses: u32,
+    /// It read from a read replica ([`from_replica`]): what it rendered
+    /// may predate the last eviction, so neither its fragments nor its
+    /// page ETag are kept.
+    pub replica: bool,
 }
 
 thread_local! {
     static STATS: Cell<Option<RenderStats>> = const { Cell::new(None) };
+    static FROM_REPLICA: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run a (synchronous) render and count its fragment hits and misses.
 pub fn track<T>(f: impl FnOnce() -> T) -> (T, RenderStats) {
     let prev = STATS.with(|s| s.replace(Some(RenderStats::default())));
     let out = f();
-    let stats = STATS.with(|s| s.replace(prev)).unwrap_or_default();
+    let mut stats = STATS.with(|s| s.replace(prev)).unwrap_or_default();
+    stats.replica = FROM_REPLICA.with(Cell::get);
     (out, stats)
+}
+
+/// Run work whose reads come from a read replica (`engine_db`'s
+/// `Db::pinned_read`). A replica may not yet have the edit whose `NOTIFY`
+/// just evicted a fragment; a fragment rendered from it is served but not
+/// stored, or it would stay stale until the next edit.
+pub fn from_replica<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FROM_REPLICA.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(FROM_REPLICA.with(|c| c.replace(true)));
+    f()
 }
 
 fn count(hit: bool) {
@@ -430,7 +451,9 @@ pub fn fragment_fn(
         let html = html?;
         if let (Some(c), Some(k)) = (cache, ckey) {
             count(false);
-            c.insert(k, html.clone(), recorded.into_vec());
+            if !FROM_REPLICA.with(Cell::get) {
+                c.insert(k, html.clone(), recorded.into_vec());
+            }
         }
         Ok(Value::from_safe_string(html))
     }
@@ -515,14 +538,28 @@ mod tests {
             a, "[L|||][P|Ann||]",
             "no user, request or token in shared; no token at all"
         );
-        assert_eq!(s1, RenderStats { hits: 0, misses: 2 });
+        assert_eq!(
+            s1,
+            RenderStats {
+                hits: 0,
+                misses: 2,
+                replica: false
+            }
+        );
         assert_eq!(tags_a.into_vec(), [CacheTag::singleton("menu")]);
         let ((b, tags_b), s2) = page("Bob", 2);
         assert_eq!(
             b, "[L|||][P|Bob||]",
             "Bob never gets Ann's personal fragment"
         );
-        assert_eq!(s2, RenderStats { hits: 1, misses: 1 });
+        assert_eq!(
+            s2,
+            RenderStats {
+                hits: 1,
+                misses: 1,
+                replica: false
+            }
+        );
         assert_eq!(
             tags_b.into_vec(),
             [CacheTag::singleton("menu")],
@@ -530,14 +567,35 @@ mod tests {
         );
         let ((a2, _), s3) = page("Ann", 1);
         assert_eq!(a2, a);
-        assert_eq!(s3, RenderStats { hits: 2, misses: 0 });
+        assert_eq!(
+            s3,
+            RenderStats {
+                hits: 2,
+                misses: 0,
+                replica: false
+            }
+        );
         // A change to the tag drops every fragment that showed it.
         cache.evict(&["s:menu".into()]);
         let (_, s4) = page("Ann", 1);
-        assert_eq!(s4, RenderStats { hits: 0, misses: 2 });
+        assert_eq!(
+            s4,
+            RenderStats {
+                hits: 0,
+                misses: 2,
+                replica: false
+            }
+        );
         cache.evict(&["s:other".into(), "garbage".into()]);
         let (_, s5) = page("Ann", 1);
-        assert_eq!(s5, RenderStats { hits: 2, misses: 0 });
+        assert_eq!(
+            s5,
+            RenderStats {
+                hits: 2,
+                misses: 0,
+                replica: false
+            }
+        );
     }
 
     #[test]

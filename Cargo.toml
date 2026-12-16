@@ -20,6 +20,9 @@ members = [
     "crates/engine-cdn",
     "crates/engine-webhooks",
     "crates/engine-cli",
+    # The edge binary (hammerwright-edge): its own process in front of the
+    # engine nodes. No database code.
+    "crates/engine-edge",
     # The App crate example: a site as its own Rust crate. A member so
     # `--workspace` checks, lints and tests it; not a default member, so a
     # plain `cargo build` / `cargo test` does not build it.
@@ -63,6 +66,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 include_dir = "0.7"
+# The edge binary's HTTP server and pooled upstream client (already in the
+# tree through axum and reqwest).
+bytes = "1"
+hyper = { version = "1", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
+http-body-util = "0.1"
 minijinja = { version = "2", features = ["loader", "urlencode"] }
 notify = { version = "8", default-features = false }
 percent-encoding = "2"

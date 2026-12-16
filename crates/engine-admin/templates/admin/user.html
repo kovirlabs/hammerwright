@@ -49,12 +49,12 @@
 </form>
 {% if account %}
 <h2>{{ t("admin-sign-in") }}</h2>
-<p>Two-factor sign-in is {% if account.totp_enabled %}on{% else %}off{% endif %}. Last sign-in: {% if account.last_login_at %}<time datetime="{{ account.last_login_at }}">{{ account.last_login_at | date }}</time>{% else %}never{% endif %}.</p>
+<p>Two-factor sign-in is {% if account.totp_enabled %}on{% else %}off{% endif %}. Last sign-in: {% if account.last_login_at %}{{ account.last_login_at | time }}{% else %}never{% endif %}.</p>
 {% if identities %}
 <p>{{ t("admin-linked-sign-in-providers") }}</p>
 <ul>
 {% for i in identities %}
-<li>{{ i.provider }} <small>({{ i.issuer }})</small>{% if i.email %}: {{ i.email }}{% endif %}{% if i.last_used_at %}, last used <time datetime="{{ i.last_used_at }}">{{ i.last_used_at | date }}</time>{% endif %}</li>
+<li>{{ i.provider }} <small>({{ i.issuer }})</small>{% if i.email %}: {{ i.email }}{% endif %}{% if i.last_used_at %}, last used {{ i.last_used_at | time }}{% endif %}</li>
 {% endfor %}
 </ul>
 {% endif %}
