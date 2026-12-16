@@ -218,16 +218,46 @@ primary in use and each replica's lag.
 Sessions, jobs, locks, the change log, the publish cursor and the tag
 index are in PostgreSQL, shared by every node.
 
-## The kill-a-node check
+## The failover drill: a node, then the primary
 
-`scripts/check-nodes.sh` (the host workflow's `nodes` job) runs two nodes
-of the example CMS site on one database behind `deploy/Caddyfile.nodes`,
-with load from the loadgen container on published pages and on a page
-rendered per request. It kills the leader with `SIGKILL`, publishes an edit
-(the other node takes the lock and publishes it, no manual step), starts
-the node again, switches the output to a new generation under load, then
-drains the other node with `SIGTERM` and publishes again. No published
-page may fail. In the host workflow the nodes run in
-`hammerwright-sites.slice` under a site's memory ceiling, and the check
-fails if the kernel killed anything there. The database's half of the
-acceptance (killing the primary) comes with failover.
+`scripts/check-nodes.sh` (the host workflow's `nodes` job) is the drill
+for the whole scale-out setup, and the check for spec v1.1's "one engine
+node and then the primary database are killed under load; no published
+page fails, and editing resumes without manual steps". It runs two nodes
+of the example CMS site behind `deploy/Caddyfile.nodes`, on a PostgreSQL
+primary and a streaming replica of it (`pg_basebackup -R`, in containers
+of the check's own) named together in one `url` with
+`target_session_attrs=read-write`. Load from the loadgen container (wrk)
+runs on published pages and on a page rendered per request for the whole
+drill, and every edit is saved by a signed-in editor through a node's
+admin, as a person would:
+
+1. The leader, node A, is killed with `SIGKILL`. Node B takes the publish
+   lock; an edit saved through B's admin is published.
+2. A starts again and becomes ready; a full build switches the output to
+   a new generation under load.
+3. B drains on `SIGTERM` (readiness off, requests finished, the lock
+   given up at once); A takes the lock and publishes the next edit.
+4. B starts again. The primary is killed with `SIGKILL` and the replica
+   promoted with `pg_ctl promote`, the step Patroni or the operator takes.
+   Nothing is done on the nodes: both answer `/_engine/ready` again, the
+   publish lock is taken again on the new primary, and an edit saved
+   through B's admin is published.
+
+What it proves: no published page request fails during the whole run
+(every one answered 2xx or 3xx, no socket error, and the load still
+running when the drill ends); editing resumes after each kill without a
+manual step; liveness on `/_engine/alive` answers on both nodes every
+time it is asked from the primary's kill on, since it never depends on
+the database. Pages rendered per request may answer 503 for the few
+seconds the database switches; the check counts and shows them. In the
+host workflow the nodes run in `hammerwright-sites.slice` under a site's
+memory ceiling, and the check fails if the kernel killed anything there.
+On failure the job prints the nodes', databases', Caddy's and the load's
+logs (kept in `target/check-nodes-logs/`).
+
+To run the drill on your own setup, do the same by hand: kill a node, then
+stop the primary and promote a standby your way, and watch that published
+pages keep answering, that `/_engine/ready` comes back on every node, and
+that `engine doctor` names the new primary and the leader.
+

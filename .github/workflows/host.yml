@@ -225,15 +225,20 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-db-outage.sh
 
-  # Spec v1.1, the engine-node half of "one engine node and then the primary
-  # database are killed; no published page fails": two nodes on one
-  # database behind deploy/Caddyfile.nodes, the leader killed with SIGKILL
-  # under wrk load, an edit published by the other node, a generation switch
-  # and a drain (scripts/check-nodes.sh; DECISIONS.md, "Published output in
-  # generations"). As root the nodes run in hammerwright-sites.slice under
-  # a site's D042 ceiling, and an OOM kill there fails the job.
+  # Spec v1.1, "one engine node and then the primary database are killed;
+  # no published page fails, and editing resumes without manual steps"
+  # (both halves): two nodes behind deploy/Caddyfile.nodes on a primary and
+  # a streaming replica (containers of the check's own), under wrk load the
+  # leader killed with SIGKILL, an edit through the other node's admin
+  # published by it, a generation switch and a drain; then the primary
+  # killed and the replica promoted, /_engine/alive answering throughout,
+  # readiness back, the publish lock taken on the new primary and an edit
+  # published (scripts/check-nodes.sh; DECISIONS.md, "Published output in
+  # generations" and "Database resilience"). As root the nodes run in
+  # hammerwright-sites.slice under a site's D042 ceiling, and an OOM kill
+  # there fails the job.
   nodes:
-    name: an engine node killed under load (two nodes, one database)
+    name: an engine node, then the primary database, killed under load
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -246,6 +251,13 @@ jobs:
       - run: |
           sudo env "PATH=$PATH" HAMMERWRIGHT_NODES_SLICE=1 \
             "HAMMERWRIGHT_ENGINE=$PWD/target/debug/engine" scripts/check-nodes.sh
+      - name: The check's logs (nodes, databases, Caddy, load)
+        if: failure()
+        run: |
+          for f in target/check-nodes-logs/*; do
+            [ -f "$f" ] || continue
+            echo "== $f"; tail -n 60 "$f"
+          done
 
   # Zero-downtime deploys: the migrations added since the merge-base with
   # main only add (expand/contract), and the merge-base's binary passes its

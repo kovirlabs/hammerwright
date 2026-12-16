@@ -8717,12 +8717,14 @@ same atomic swap" and "zero-downtime deploys". Guide:
   run in `hammerwright-sites.slice` under the D042 ceiling of a site's
   units, and any OOM kill there fails it. Caddy serves published files from
   the shared folder itself, so published pages never depended on a node;
-  the check proves that the switch and the handover keep it so. The v1.1
-  acceptance "one engine node and then the primary database are killed"
-  is half met: the database's half comes with failover.
+  the check proves that the switch and the handover keep it so. Since
+  2026-12-16 it covers both halves of the v1.1 acceptance "one engine
+  node and then the primary database are killed": see "The failover
+  drill" under "Database resilience".
 - **Not done:** (`engine rebuild` takes the lock since 2026-12-15, see
-  "PgBouncer transaction mode needs 1.21+"); the edit in the check goes through `engine content set`, not a
-  signed-in admin on node B; per-node metrics of the generation served.
+  "PgBouncer transaction mode needs 1.21+"); per-node metrics of the
+  generation served. (Edits in the check go through a signed-in editor's
+  admin since 2026-12-16.)
 
 
 ### Database resilience (v0.1.1, 2026-12-14)
@@ -8781,6 +8783,24 @@ poolers"). Code: `engine_db::failover`.
   and checks replica reads (replay paused: the older title), the lag
   guard, and a kill-and-promote after which the same process serves, takes
   the lock on the new primary and publishes.
+- **The failover drill** (2026-12-16): `scripts/check-nodes.sh` runs its
+  two nodes on a primary and a `pg_basebackup -R` replica of its own
+  (containers `wrought-bench-nodes-pg1/pg2`, fixed loopback ports 24432/3)
+  instead of a database on the shared test server, so one run covers both
+  halves of the v1.1 acceptance: after the node kill, generation switch
+  and drain, the primary is killed with SIGKILL under the same wrk load
+  and the replica promoted with `pg_ctl promote` (the failover manager's
+  step; nothing is done on the nodes). It passes when both nodes answer
+  `/_engine/alive` at every 0.2 s probe from the kill on (D049), come back
+  ready, the lock is taken again (an advisory lock held on the new
+  primary), an edit saved through node B's admin is published, and no
+  published request failed with the load still running at the end. Edits
+  are saved by a signed-in **editor** (password sign-in turned on for the
+  check), not an administrator: an administrator's account needs a
+  passkey before the admin opens (D008), which curl can't give; the save
+  path is the same. One script, not a second one beside it: the database
+  half needs the nodes' state the first half leaves (a restarted leader, a
+  drained follower), and one wrk run must span both kills.
 - **Not done:** replica reads for the JSON API's anonymous GETs and the
   search page; read-your-writes across requests (a cookie with the last
   write's LSN). Doctor asks PgBouncer's admin console for its version and

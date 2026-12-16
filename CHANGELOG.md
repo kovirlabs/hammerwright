@@ -57,8 +57,10 @@ only over WireGuard; each site keeps a read-only readings page (D032).
   `.engine-current.json` after the files. `SIGTERM` gives up the publish
   lock as draining begins. `engine migrate lint` and
   `scripts/check-rolling.sh` hold migrations to expand/contract;
-  `scripts/check-nodes.sh` kills the leader under load (host workflow job
-  `nodes`).
+  `scripts/check-nodes.sh` kills the leader under load, then the primary
+  database (its replica promoted), with edits saved through a signed-in
+  editor and no published page failing (host workflow job `nodes`; docs:
+  "Scale-out", "The failover drill").
 - **Held-back sites queue their visitors** (D011; docs: "Deployment", "The
   supervisor: shares that stretch"). The PSI supervisor publishes each
   site's level in a file only that site's unit can see
