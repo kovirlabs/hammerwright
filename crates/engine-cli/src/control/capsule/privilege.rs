@@ -233,9 +233,16 @@ pub fn wide_groups(user: &str, group_text: &str, primary: Option<u32>) -> Vec<St
 /// or the shared group in shared-user mode (D006).
 fn site_group(s: &SiteEntry) -> Result<Option<String>> {
     use std::os::unix::fs::MetadataExt as _;
-    let gid = std::fs::metadata(&s.path)
-        .with_context(|| format!("{}", s.path.display()))?
-        .gid();
+    let meta = std::fs::metadata(&s.path).with_context(|| format!("{}", s.path.display()))?;
+    let gid = meta.gid();
+    if !owners_group(meta.uid(), gid, &std::fs::read_to_string("/etc/passwd").unwrap_or_default())
+    {
+        eprintln!(
+            "warning: {}'s group is not its owner's own group; the room is never added to it",
+            s.path.display()
+        );
+        return Ok(None);
+    }
     if gid == 0 {
         eprintln!(
             "warning: {} belongs to the root group; the room is never added to it",
@@ -252,6 +259,18 @@ fn site_group(s: &SiteEntry) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(name)
+}
+
+/// Whether `gid` is the primary group of the (non-root) user `uid`: a
+/// site's folder belongs to its user's own group (`hammerwright-<id>`, or
+/// the shared user's in shared mode, D006). The room's config is the
+/// room's to write, so a site's path alone never earns it a group.
+fn owners_group(uid: u32, gid: u32, passwd_text: &str) -> bool {
+    uid != 0
+        && passwd_text.lines().any(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            f.len() > 3 && f[2].parse() == Ok(uid) && f[3].parse() == Ok(gid)
+        })
 }
 
 // ----- install and keep current -----------------------------------------------------
@@ -349,6 +368,9 @@ pub fn sites_changed(
 /// `visudo -c`, then rename it into place.
 fn write_sudoers(sites: &[SiteEntry]) -> Result<()> {
     use std::io::Write as _;
+    if let Some(s) = sites.iter().find(|s| !super::sites::name_ok(&s.name)) {
+        bail!("site {:?}: not a site's name; the drop-in is not written", s.name);
+    }
     let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
     let text = sudoers(&names, &disks());
     let tmp = Path::new("/etc/sudoers.d/.hammerwright-control.new");
@@ -500,6 +522,31 @@ pub fn doctor_report(state: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The room joins a site folder's group only when it is the folder
+    /// owner's own primary group, never root's or a service's.
+    #[test]
+    fn the_room_joins_only_a_site_user_s_own_group() {
+        let passwd = "root:x:0:0::/root:/bin/sh\n\
+                      hammerwright-blog:x:990:990::/:/usr/sbin/nologin\n\
+                      postgres:x:120:126::/var/lib/postgresql:/bin/sh\n";
+        assert!(owners_group(990, 990, passwd));
+        assert!(!owners_group(0, 0, passwd), "root's");
+        assert!(!owners_group(0, 998, passwd), "root-owned, another group (docker)");
+        assert!(!owners_group(990, 42, passwd), "the owner's, but not its group (shadow)");
+        assert!(!owners_group(500, 500, passwd), "no such user");
+    }
+
+    /// A name a hand-edited config smuggles in never reaches the drop-in.
+    #[test]
+    fn a_bad_site_name_never_reaches_the_drop_in() {
+        let bad = SiteEntry {
+            name: "x.service, /bin/sh".into(),
+            path: "/srv/x".into(),
+        };
+        let e = write_sudoers(&[bad]).unwrap_err();
+        assert!(e.to_string().contains("not a site's name"), "{e:#}");
+    }
 
     #[test]
     fn the_drop_in_is_the_list_and_nothing_else() {

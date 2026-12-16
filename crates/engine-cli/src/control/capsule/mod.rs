@@ -71,6 +71,13 @@ impl CapsuleConfig {
         })?;
         let c: Self = toml::from_str(&t).with_context(|| format!("reading {}", p.display()))?;
         c.door.check()?;
+        if let Some(s) = c.sites.iter().find(|s| !sites::name_ok(&s.name)) {
+            bail!(
+                "{}: site {:?}: a site's name is 1 to 40 letters, digits, - or _",
+                p.display(),
+                s.name
+            );
+        }
         Ok(c)
     }
 
@@ -142,10 +149,7 @@ impl Room {
 }
 
 fn add_site(c: &mut CapsuleConfig, name: &str, path: &Path) -> Result<()> {
-    let ok = name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if name.is_empty() || name.len() > 40 || !ok {
+    if !sites::name_ok(name) {
         bail!("a site's name is 1 to 40 letters, digits, - or _");
     }
     if c.sites.iter().any(|s| s.name == name) {
@@ -581,4 +585,29 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
     }
     // A root shell just wrote files the room (not root, D022) must read.
     privilege::hand_over(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The config is the room's to write: a site name edited into it by
+    /// hand that units or sudoers could misread is refused on load.
+    #[test]
+    fn a_hand_edited_site_name_is_refused_on_load() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("state");
+        let mut c = CapsuleConfig::example();
+        c.door.origin = "http://localhost:8443".into();
+        c.sites.push(SiteEntry {
+            name: "blog".into(),
+            path: t.path().to_path_buf(),
+        });
+        c.save(&d).unwrap();
+        assert!(CapsuleConfig::load(&d).is_ok());
+        c.sites[0].name = "blog.service, /bin/sh".into();
+        c.save(&d).unwrap();
+        let e = CapsuleConfig::load(&d).unwrap_err();
+        assert!(format!("{e:#}").contains("a site's name"), "{e:#}");
+    }
 }

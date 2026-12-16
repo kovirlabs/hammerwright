@@ -26,6 +26,17 @@ pub struct SiteEntry {
     pub path: PathBuf,
 }
 
+/// A site's name: 1 to 40 letters, digits, - or _. It goes into unit
+/// names and the sudoers drop-in, so nothing else is ever accepted, from
+/// `site add` or from a hand-edited config.
+pub fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 #[derive(Debug, Clone)]
 pub enum SiteState {
     /// The site answered: its readings as text and as data.
