@@ -9097,3 +9097,33 @@ test run.
 - **Rejected:** probing both paths every interval (twice the probes for no
   routing gain); routing on liveness when no node is ready (a draining or
   schema-behind node would serve; 503 is the honest answer).
+
+## v0.1.1 acceptance (roadmap item 14)
+
+### One acceptance run for v0.1.1 (2026-12-16)
+- **Decision:** `scripts/check-acceptance-v011.sh` runs every item 14
+  check in one go. That covers the capsule (`control::` and `control`
+  tests, `check-control-room.sh`), site maintenance (`maintenance`,
+  `maintenance_storage`, engine-admin `maintenance::`, `storage::`) and
+  the PSI supervisor (`supervisor::`, `hostcmd::`, `check-slice.sh`). It
+  also covers scale-out (`scale_out`, `db_failover`, `check-nodes.sh`,
+  both kill halves, D050), backups (`backup::`, `check-restore.sh`), the
+  edge (engine-edge tests, `check-edge.sh` with real nodes) and
+  `check-features.sh`. It follows `check-acceptance-v010-prep.sh`: a test
+  binary or filter that runs nothing, or a skip, fails (D015). Unlike
+  that script, a failing step does not stop the run, and every failure is
+  listed at the end.
+- **In the host workflow:** the job `acceptance-v011` runs it with
+  `--in-host`. It `needs:` `control-room`, `slice`, `nodes` and `restore`,
+  and those scripts are printed as covered rather than run twice. The
+  feature combinations are ci.yml's `features` job. The edge check runs
+  in the job itself, since host.yml has no edge job.
+- **Image tags:** `check-control-room.sh` and `check-speed.sh` build
+  bench/loadgen under tags of their own (`wrought-bench-control-wrk`,
+  `wrought-bench-speed-wrk`), as `check-nodes.sh` already did, and every
+  time (cached). Before, they used `wrought-bench-loadgen` whenever an
+  image of that name existed. On a bench host that name can belong to the
+  proving ground's generator, which is a different image.
+- **Rejected:** a single host job that runs every heavy check in turn.
+  It would be slower than the parallel jobs and would repeat work that
+  they already do on the same commit.

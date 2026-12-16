@@ -261,3 +261,24 @@ stop the primary and promote a standby your way, and watch that published
 pages keep answering, that `/_engine/ready` comes back on every node, and
 that `engine doctor` names the new primary and the leader.
 
+
+The [edge](/docs/edge/) in front of real nodes has a check of its own,
+`scripts/check-edge.sh`. It drains one node and kills the other, and
+checks that the edge routes on `/_engine/ready` alone. It asks
+`/_engine/alive` only to tell a draining node from one that is down.
+
+## v0.1.1 acceptance
+
+```sh
+scripts/check-acceptance-v011.sh
+```
+
+This runs every v0.1.1 (roadmap item 14) check in one go: the control
+room's capsule (`check-control-room.sh`), site maintenance, the PSI
+supervisor with the slice (`check-slice.sh`, root on a throwaway machine
+only), this drill, backups and point-in-time restore
+(`check-restore.sh`), the edge (`check-edge.sh`) and every feature
+combination (`check-features.sh`). A failing step does not stop the run;
+every failure is listed at the end. In the host workflow,
+`acceptance-v011` runs it with `--in-host` and waits for the jobs that
+run the heavy checks.

@@ -183,6 +183,15 @@ only over WireGuard; each site keeps a read-only readings page (D032).
   `down`; routing stays on readiness alone. `scripts/check-edge.sh` now
   also checks the edge in front of two real engine nodes: drain, kill,
   exit.
+- **v0.1.1 acceptance:** `scripts/check-acceptance-v011.sh` runs the
+  capsule, maintenance, supervisor and slice, nodes (both kill halves),
+  restore and edge checks and `check-features.sh`, and lists every
+  failure at the end. host.yml's `acceptance-v011` runs it.
+
+### Fixed
+- `check-control-room.sh` and `check-speed.sh` build their wrk image under
+  tags of their own instead of reusing `wrought-bench-loadgen`, which on a
+  bench host can name the proving ground's generator.
 
 ### Security
 - **Client address behind a proxy.** From a trusted proxy, only the

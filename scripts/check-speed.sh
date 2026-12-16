@@ -55,8 +55,11 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 cargo build --release -q -p engine-cli --features cms
-docker image inspect wrought-bench-loadgen >/dev/null 2>&1 ||
-  docker build -q -t wrought-bench-loadgen bench/loadgen >/dev/null
+# A tag of its own: on a bench host `wrought-bench-loadgen` may name the
+# proving ground's generator, another image. Built every time (cached: a
+# moment), so a stale image of this tag is never used either.
+WRK=wrought-bench-speed-wrk
+docker build -q -t "$WRK" bench/loadgen >/dev/null
 ENGINE="$PWD/target/release/engine"
 cp -r examples/cms-site "$WORK/site"
 rm -rf "$WORK/site/public" "$WORK/site/data"
@@ -86,7 +89,7 @@ load() {
   [ -n "$2" ] && extra="-s /scripts/$2"
   run() {
     docker run --rm --name wrought-bench-speed --network host --cpuset-cpus "$LCPU" \
-      -v "$PWD/bench/loadgen:/scripts:ro" wrought-bench-loadgen \
+      -v "$PWD/bench/loadgen:/scripts:ro" "$WRK" \
       -t 1 -c 32 --timeout 10s $extra -d "$1" "http://127.0.0.1:$APORT$2"
   }
   run 2s "$1" >/dev/null

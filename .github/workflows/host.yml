@@ -564,3 +564,21 @@ jobs:
           path: ~/.cache/hammerwright-release-tools
           key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
       - run: scripts/check-acceptance-v010-prep.sh --in-host
+
+  # v0.1.1 acceptance (roadmap item 14): the capsule, site maintenance, the
+  # PSI supervisor, several nodes, backups and the edge in one run
+  # (scripts/check-acceptance-v011.sh --in-host). The checks that already
+  # have a job here run there once; this job waits for them, so it is
+  # green only when they are. The feature combinations are ci.yml's.
+  acceptance-v011:
+    name: v0.1.1 acceptance (roadmap item 14)
+    needs: [control-room, slice, nodes, restore]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-acceptance-v011.sh --in-host

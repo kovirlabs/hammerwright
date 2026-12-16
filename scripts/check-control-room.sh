@@ -16,8 +16,8 @@
 # (the fault hooks exist only there; Argon2 is optimised even in debug
 # builds), on a PostgreSQL container of its own, `wrought-test-pgcontrol`
 # (port 55497, localhost only), which part 2 stops and starts: the shared
-# wrought-test-postgres is never touched. The flood is wrk (the speed
-# guard's `wrought-bench-loadgen` image, container `wrought-bench-flood`,
+# wrought-test-postgres is never touched. The flood is wrk (bench/loadgen,
+# tagged `wrought-bench-control-wrk`, container `wrought-bench-flood`,
 # host network) through a small TCP relay (scripts/control/relay.py) that
 # connects to the engine from 127.0.0.3, so the flood has a source address
 # of its own (wrk cannot choose one, and a container on Docker's bridge
@@ -64,8 +64,11 @@ docker rm -f -v "$PGNAME" >/dev/null 2>&1 || true
 echo "== building the engine (app preset, fault-injection, debug)"
 cargo build -q -p engine-cli --features app,fault-injection
 ENGINE="$PWD/target/debug/engine"
-docker image inspect wrought-bench-loadgen >/dev/null 2>&1 ||
-  docker build -q -t wrought-bench-loadgen bench/loadgen >/dev/null
+# A tag of its own: on a bench host `wrought-bench-loadgen` may name the
+# proving ground's generator, another image. Built every time (cached: a
+# moment), so a stale image of this tag is never used either.
+WRK=wrought-bench-control-wrk
+docker build -q -t "$WRK" bench/loadgen >/dev/null
 
 echo "== PostgreSQL of its own ($PGNAME, 127.0.0.1:$PGPORT)"
 docker run -d --name "$PGNAME" \
@@ -139,7 +142,7 @@ python3 scripts/control/acceptance.py enrol || { tail -40 "$WORK/room.log"; exit
 # through the relay, from 127.0.0.3.
 taskset -c "$RCPU" python3 scripts/control/relay.py "$RPORT" 127.0.0.1 "$APORT" 127.0.0.3 &
 RELAY=$!
-docker run -d --name "$FLOOD" --network host --cpuset-cpus "$LCPU" wrought-bench-loadgen \
+docker run -d --name "$FLOOD" --network host --cpuset-cpus "$LCPU" "$WRK" \
   -t 2 -c 512 --timeout 10s -d 180s \
   "http://127.0.0.1:$RPORT/articles/flattening-a-plane-sole/?flood=1" >/dev/null
 export FLOOD_SOURCE=127.0.0.3
