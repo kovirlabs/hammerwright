@@ -2036,7 +2036,14 @@ fn health_detail(peer: SocketAddr, headers: &axum::http::HeaderMap, token: Optio
             return true;
         }
     }
-    let proxied = ["x-forwarded-for", "forwarded", "x-real-ip"]
+    // `x-forwarded-proto` too: the edge always sends it, and sends no
+    // `x-forwarded-for` when it could not name the client.
+    let proxied = [
+        "x-forwarded-for",
+        "forwarded",
+        "x-real-ip",
+        "x-forwarded-proto",
+    ]
         .iter()
         .any(|h| headers.contains_key(*h));
     peer.ip().is_loopback() && !proxied
@@ -2140,6 +2147,10 @@ mod tests {
         let mut fwd = HeaderMap::new();
         fwd.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
         assert!(!health_detail(local, &fwd, None));
+        // Through the edge with the client unknown: no `x-forwarded-for`.
+        let mut edge = HeaderMap::new();
+        edge.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!health_detail(local, &edge, None));
         let tok = "health token, long enough";
         let mut auth = HeaderMap::new();
         auth.insert(
