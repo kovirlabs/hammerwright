@@ -1,0 +1,43 @@
+# Who the client is behind a proxy: one table for both copies of the rule,
+# engine_core::control::Trust::client and engine_edge::net::Trust::client
+# (each crate's tests read this file; the two must give the same answers).
+#
+# Trusted proxies: 127.0.0.0/8 and ::1. Each case:
+#   hops peer expected | line | line ...
+# `expected` is an address or `unknown`. Each `| ...` is one X-Forwarded-For
+# line, in order (none: no header; a bare `|`: one empty line). `\xHH` is a
+# raw byte.
+
+# The rightmost entry, across lines joined in order.
+1 127.0.0.1 203.0.113.5 | 6.6.6.6 | 1.1.1.1, 203.0.113.5
+1 127.0.0.1 203.0.113.4 | 198.51.100.66 | 203.0.113.4
+1 127.0.0.1 203.0.113.5 | 1.1.1.1,  203.0.113.5
+# What the client wrote to the left is not read: junk, non-ASCII bytes or a
+# whole line of them never make the client unknown.
+1 127.0.0.1 203.0.113.5 | \xff | 203.0.113.5
+1 127.0.0.1 203.0.113.5 | junk\xff\x80, 203.0.113.5
+1 127.0.0.1 203.0.113.4 | not-an-ip, 203.0.113.4
+2 127.0.0.1 198.51.100.66 | \xff, 198.51.100.66, 203.0.113.4
+# The entries the trusted proxies wrote are junk, non-ASCII, missing or too
+# few: unknown, never the proxy's own address.
+1 127.0.0.1 unknown | 203.0.113.5, \xff
+1 127.0.0.1 unknown | 203.0.113.5 | \xff
+1 127.0.0.1 unknown | 1.2.3.4, junk
+1 127.0.0.1 unknown | 203.0.113.5,
+1 127.0.0.1 unknown |
+1 127.0.0.1 unknown
+2 127.0.0.1 unknown | 203.0.113.4
+2 127.0.0.1 unknown | junk, 203.0.113.4
+2 127.0.0.1 unknown | \xff, 203.0.113.4
+# Two hops: the second from the right, across lines.
+2 127.0.0.1 198.51.100.66 | 198.51.100.66 | 203.0.113.4
+# Not from a trusted proxy: the header is the client's own words.
+1 203.0.113.50 203.0.113.50 | 127.0.0.1
+1 203.0.113.50 203.0.113.50 | \xff
+1 203.0.113.50 203.0.113.50
+# No hops: no proxy is trusted.
+0 127.0.0.1 127.0.0.1 | 10.0.0.1
+# IPv6 and IPv4-mapped addresses, on either side.
+1 ::1 2001:db8::5 | 2001:db8::5
+1 ::ffff:127.0.0.1 203.0.113.5 | 203.0.113.5
+1 127.0.0.1 10.0.0.9 | ::ffff:10.0.0.9

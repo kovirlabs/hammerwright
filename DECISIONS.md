@@ -5399,7 +5399,9 @@ assets in engine-admin.
     taken nor force a fallback;
   - if they are malformed, the peer. The allow-list refuses a request
     whose client resolves to a trusted proxy itself (a client it cannot
-    name is never "local").
+    name is never "local"). *Changed 2026-12-15: a client that cannot be
+    named is unknown, never the peer; see "Client unknown behind a proxy"
+    under v0.1.1 edge.*
 
   The first version read only the first header line, took its last
   entry, and trusted it from any peer when `behind_proxy` was set: a
@@ -8896,3 +8898,179 @@ Code: `crates/engine-cli/src/backup.rs`.
   backups at rest (spec v1.1 "Data protection"), media between base
   backups, a cache of file hashes (each backup reads the media and output
   once to hash them).
+
+## v0.1.1 edge (roadmap item 14)
+
+### Edge binary foundation (roadmap item 14, 2026-12-14)
+- **Decision:** a new crate `engine-edge` builds `hammerwright-edge`, a
+  separate process in front of the engine nodes, on hyper and tokio (the
+  HTTP stack the engine already parses with, so edge and engine read a
+  request the same way). It has no database client and does not link
+  engine-core: the edge must keep serving and limiting while the engine
+  or PostgreSQL is down, and a small binary with no feature crates starts
+  fast. It is plain HTTP for now; Caddy keeps TLS in front of it until the
+  edge takes over TLS and ACME later in v0.1.x.
+- **Pipeline:** `[[rule]]` tables become stages that run in a fixed order,
+  cheapest first: `limits` (connection cap, head size and count, URI
+  length, body size), `sanity` (listed methods, origin-form paths without
+  dot segments, NUL, backslash or broken percent-encoding), `ip` (deny,
+  then allow), `rate_ip`, `rate_key`, then the proxy. The config must list
+  them in that order (it is refused otherwise), so the file reads as the
+  pipeline runs. The first refusal stops the request: a request refused
+  by a cheap stage never spends a rate-limit token. The connection cap
+  is enforced at accept, before a byte is read; the parser gets the head
+  limits too (hyper's `max_buf_size`, `max_headers`, header read timeout
+  against slow heads).
+- **Fail open or closed:** each stage returns pass, refuse or *cannot
+  decide* (counter store full or unavailable, no client address, a path
+  that decodes to non-UTF-8, an unreadable `Content-Length`). Every rule
+  must declare `fail = "open"` or `"closed"`; the stage carries it in code
+  (`Stage::fail`) and the pipeline applies it to *cannot decide*. A rule
+  without it makes `--check-config` and start-up fail, naming the rule.
+  The example config closes the cheap checks and opens the rate limits,
+  so a full store never takes a site down (the engine's own limits still
+  apply behind the edge).
+- **Rate limits in memory, behind `CounterStore`:** token buckets in a
+  sharded, bounded map (`[listen] counters`, default 2^20). A bucket that
+  has refilled to its burst equals no bucket, so a full shard drops those,
+  at most once a second (a flood of new addresses can't make every request
+  scan); if it is still full the store says `Full` and the rule's fail mode
+  decides. Keys are a rule index plus a client network (IPv6 by
+  `ipv6_prefix`, /64) or a per-process SipHash of a header value, so the
+  edge never keeps API keys. Chunk 2's shared counters implement the same
+  trait; sharing per-key buckets between nodes will need a cluster-wide
+  hash key in place of the per-process one.
+- **Client and forwarding:** the edge names the client with the engine's
+  `Trust::client` rule, repeated in `engine_edge::net` (the edge doesn't
+  link engine-core; the two must stay the same). It sends the node exactly
+  one `X-Forwarded-For` entry, that client, after dropping the client's
+  own and any `Forwarded`; the engine trusts the edge with
+  `trusted_proxies = [edge]`, `proxy_hops = 1`, whatever stands in front
+  of the edge. Appending instead would make the engine's hop count depend
+  on whether Caddy is in front, and an untrusted client's forged entry
+  could then sit at the counted place.
+- **Proxy:** round robin over nodes that are healthy (last poll of
+  `health_path`, default `/_engine/ready`, answered 2xx; a node starts
+  healthy so a fresh edge serves at once) and not ejected (`eject_after`
+  failures in a row: refused connection, 502-504, or a timeout on a
+  request without a body, for `eject_ms`). What the client causes (a body
+  cut off at `max_body_bytes` while streaming, which answers 413; a slow
+  upload) never counts, or a client could eject healthy nodes. A bodiless GET, HEAD or OPTIONS that can't reach a node is
+  tried once on another; a request with a body never is (it may have been
+  consumed). The pooled hyper client keeps connections to the nodes.
+  WebSocket upgrades are not proxied yet.
+- **Checks:** unit tests per stage, for the order and for fail open and
+  closed (with a store that always fails); an integration test with two
+  fake nodes where one dies (every request still served, the dead one
+  ejected and marked unhealthy); `scripts/check-edge.sh` floods a local
+  edge (ci job `edge`).
+- **Rejected:** Pingora (a proxy framework with no file server or HTTP/3
+  server, both needed later); linking engine-core for `Trust` (pulls the
+  templating and config stack into the edge); sorting rules into order
+  silently (the file would not say what runs); a database or Valkey for
+  counters (planning R5: in memory, shared between edge nodes later).
+
+### Client unknown behind a proxy (security review, 2026-12-15)
+
+The client rule (`engine_core::control::Trust::client`, repeated as
+`engine_edge::net::Trust::client`) now reads:
+
+- From a peer that is not a trusted proxy (or with `hops = 0`): the peer.
+- From a trusted proxy: every `X-Forwarded-For` line, in order, is read as
+  raw bytes and split on `,`. Only the rightmost `hops` entries are looked
+  at; the client is the leftmost of them. Nothing to their left is decoded
+  or parsed, so no byte the client wrote there can change the answer.
+- If those entries are missing, too few, or not all addresses, the client
+  is **unknown**. The proxy's own address is never used for the client.
+  Before, any line that was not visible ASCII (even one the client added)
+  made the rule fall back to the proxy's address, so the client was
+  counted and filtered as the proxy.
+
+What "unknown" does:
+
+- Edge: `Head::client` is `None`. The IP rules and the per-network rate
+  limit answer "cannot decide" and apply their `fail` mode. The edge then
+  sends the engine no `X-Forwarded-For`, so the engine sees the client as
+  unknown too.
+- Engine gate (blocks, rate limit, "under attack" pass): the client is
+  checked as `UNKNOWN_CLIENT` (0.0.0.0), so every unknown client shares
+  one rate bucket and one pass and none is counted as the proxy. Blocks
+  match it only through a network that covers 0.0.0.0. Without connection
+  info (tests, in-process calls) the gate checks nothing, as before.
+- Defense layer: marks the request `ClientUnknown`, so the `Client`
+  extractor gives no address rather than the peer. Form and API rate
+  limits then use their shared `"unknown"` key; sessions, devices and the
+  audit log record no address; a probe or a wrong door bans nobody.
+- Control listener: an unknown client is refused. The extra check that
+  refused a client equal to the proxy is gone: it only guarded the old
+  fallback.
+
+Both copies run the same cases from `crates/engine-core/tests/forwarded_for.cases`.
+The edge reads the file with `include_str!` rather than taking engine-core
+as a dev-dependency: engine-core has no database client, but it would add
+its C builds (Brotli, libdeflate) and the templating stack to every edge
+test run.
+
+### Rate-limit counts shared between front doors (roadmap item 14, 2026-12-15)
+- **Decision:** `engine_edge::cluster::SharedStore` implements
+  `CounterStore` for several doors in one cell (D003), still without
+  PostgreSQL. Each door keeps its token buckets in its own `MemoryStore`,
+  which also notes every token it lets through, in the same shard map under
+  the same lock (so sharing adds no lock to a request). Every `interval_ms`
+  (default 100) the door sends the notes to each peer in UDP datagrams of at
+  most 1400 bytes; a peer spends the same tokens from its own buckets
+  (`MemoryStore::debit`). The count a door checks is therefore its own plus
+  the latest its peers reported: one global token bucket, seen up to one
+  interval late.
+- **Overshoot:** a steady client gets at most about
+  `limit × (1 + peers × interval / window)` through per window
+  (`window = burst / per_second`). A debit may take a bucket below zero
+  (floor: minus the burst), so what the doors let through over the limit
+  before the counts arrived is paid back. A burst sent at every door in
+  one interval can pass once per door; documented.
+- **Messages:** magic, a fingerprint of the rate rules (place, kind, rate,
+  burst, header), the sender's bind address, an epoch (the sender's start
+  time in ns), a sequence number, the send time (unix ms) and entries
+  (rule, subject, tokens), then HMAC-SHA256 with the key from `key_file`
+  (at least 32 bytes, refused unless mode 0600 or tighter, checked at start
+  and by `--check-config`). The receiver checks, in order: shape, tag
+  (constant-time), a listed sender (its own address is not listed, so a
+  reflected message is dropped), the same rules, freshness
+  (`max_age_ms`, default 5 s, both ways, so clocks must agree within it),
+  then a 64-message replay window per sender epoch. A later epoch is a
+  restarted peer; an earlier one is taken only after the current epoch has
+  been silent for `max_age_ms`, when any message kept from before is stale.
+  Every drop is counted by reason in the status.
+- **UDP, no resend:** a lost datagram is a count the peer misses (it errs
+  toward letting a request through, as the open rules already do). TCP
+  would add a connection per peer, head-of-line blocking and reconnect
+  logic for counts that are stale after one interval anyway. An interval
+  sends at most 65,536 entries (about 1,150 datagrams per peer); beyond it,
+  a flood of new subjects is counted locally only (`unsent_entries`).
+- **Peer loss:** a peer not heard for `peer_timeout_ms` (default 1 s; every
+  door sends at least one, possibly empty, datagram per interval) is lost.
+  The store knows each rate rule's `fail` mode: closed rules then take
+  `limit / doors` (rate and burst, burst at least 1), open rules keep the
+  whole limit and count what they still hear. A door starts with its peers
+  lost until it first hears them, so a closed rule is divided for the
+  first interval after start.
+- **Per-key hashes:** `rate_key` header values are hashed with SipHash-1-3
+  (`siphasher`), keyed from HMAC(key, label) when clustered and from
+  `/dev/urandom` otherwise. Every door then files a key under the same
+  bucket and the edge still never keeps the key itself.
+- **Status:** `[listen] status` (refused unless loopback) serves
+  `/_edge/status` on its own listener: a separate listener, because behind
+  Caddy every request on the main one comes from loopback. JSON only;
+  read-only; the edge still never writes to the database and serves no
+  admin pages.
+- **Checks:** unit tests for the replay window, the divided limit, and
+  tampered, re-signed stale, foreign-sender, own-reflected and other-rules
+  datagrams; an integration test with three doors on loopback (a client
+  spread over all three gets 44 to 46 of a global 45; a door killed
+  mid-run shows lost, closed divided, open whole, the two left still
+  sharing; the status endpoint over HTTP; the key file mode);
+  `scripts/check-edge.sh` runs two real doors.
+- **Rejected:** a consensus protocol or a leader (not needed for limits that
+  may be a little loose, and it would stall on partition); gossiping
+  absolute counts (deltas need no clock alignment between buckets); sharing
+  across cells (out of scope); PostgreSQL or Valkey (R5).

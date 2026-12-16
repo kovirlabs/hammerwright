@@ -627,6 +627,7 @@ pub(crate) async fn client_layer(
         .and_then(|v| v.to_str().ok())
         .and_then(crawler::claimed);
     let Some(ip) = d.client(&req) else {
+        req.extensions_mut().insert(crate::control::ClientUnknown);
         return next.run(req).await;
     };
     req.extensions_mut().insert(crate::control::ClientAddr {

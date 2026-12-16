@@ -155,6 +155,39 @@ only over WireGuard; each site keeps a read-only readings page (D032).
   object: pages and their compressed copies now carry their SHA-256 as
   `x-amz-meta-sha256`; objects uploaded before are compared by ETag.
 
+## [Unreleased] - v0.1.1 edge (roadmap item 14)
+
+### Added
+- **Edge binary, foundation** (roadmap item 14): `hammerwright-edge`
+  (crate `engine-edge`), its own process in front of the engine nodes. An
+  ordered pipeline, cheapest first: connection and head limits, method and
+  path sanity, IP allow and deny, token-bucket rate limits per network and
+  per key (in memory, so they hold without PostgreSQL), then a round-robin
+  proxy with health checks on `/_engine/ready` and passive ejection. Every
+  rule declares `fail = "open"` or `"closed"`; the edge refuses to start
+  without it. Config in `edge.toml` (`deploy/edge.toml`), checked by
+  `--check-config`. Plain HTTP: Caddy still does TLS in front of it.
+  `scripts/check-edge.sh` floods a local edge in ci (`edge`). Docs: "Edge".
+- **Edge: counts shared between front doors** (roadmap item 14): a
+  `[cluster]` table in `edge.toml` makes several doors of one cell share
+  their rate-limit counts. Each door sends what it let through to its peers
+  every `interval_ms` over UDP, signed with HMAC-SHA256 from a 0600 key
+  file; stale, replayed and tampered messages are dropped. While a peer is
+  lost, a `fail = "closed"` rate rule allows its limit divided by the doors
+  and an open one counts locally. `/_edge/status` (loopback only) shows
+  each rule's mode and the peers. No database, no consensus. Docs: "Edge",
+  "Several front doors".
+
+### Security
+- **Client address behind a proxy.** From a trusted proxy, only the
+  rightmost `hops` entries of `X-Forwarded-For` are read, as raw bytes;
+  anything the client wrote to their left is ignored, whatever its bytes.
+  If those entries are missing or not addresses, the client is unknown,
+  never the proxy's address: the edge's IP rules and rate limits apply
+  their `fail` mode, the engine's gate puts unknown clients in one shared
+  rate bucket. Same rule in the engine and the edge, checked by one
+  shared table of cases.
+
 ## [Unreleased] - v0.1.0 prep (roadmap item 13)
 
 The work that prepares the v0.1.0 proving ground. All of it is checked in

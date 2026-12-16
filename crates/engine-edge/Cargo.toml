@@ -1,0 +1,30 @@
+[package]
+name = "engine-edge"
+description = "Hammerwright's edge binary: an ordered pipeline of cheap checks (limits, method and path sanity, IP rules, in-memory rate limits) in front of a round-robin reverse proxy to the engine nodes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "hammerwright-edge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+clap.workspace = true
+hmac = "0.12"
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server", "client"] }
+hyper-util = { workspace = true, features = ["tokio", "client-legacy", "http1"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+siphasher = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+toml.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }

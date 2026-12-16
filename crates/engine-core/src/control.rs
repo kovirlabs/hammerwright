@@ -254,6 +254,17 @@ impl Stats {
     }
 }
 
+/// Where an address is needed for a client [`Trust::client`] could not
+/// name (behind a trusted proxy): the unspecified address, one shared
+/// bucket for every such client.
+pub const UNKNOWN_CLIENT: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+
+/// A request whose client [`Trust::client`] could not name, marked by the
+/// defense layer so the [`crate::web::Client`] extractor does not fall back
+/// to the peer (the proxy).
+#[derive(Debug, Clone, Copy)]
+pub struct ClientUnknown;
+
 /// The client's address as the front door's trust rule resolved it
 /// ([`Trust::client`]), put in the request's extensions by
 /// the defense layer, with its rate-limit key (`net`: IPv6 masked to the
@@ -292,38 +303,38 @@ impl Default for Trust {
 }
 
 impl Trust {
-    /// The client's address: the peer, unless the peer is a trusted proxy,
-    /// then the entry `hops` places from the right of every
-    /// `X-Forwarded-For` line joined in order. A malformed or short header
-    /// gives the peer, never a value the client chose.
+    /// The client's address. From a peer that is not a trusted proxy: the
+    /// peer. From a trusted proxy: the entry `hops` places from the right of
+    /// every `X-Forwarded-For` line joined in order, or `None` (unknown)
+    /// when those rightmost `hops` entries are missing, too few, or not all
+    /// addresses. The proxy's own address is never taken for the client.
+    /// No peer (no connection info): `None`.
+    ///
+    /// Only the rightmost `hops` entries are read, as raw bytes: whatever
+    /// the client wrote to their left (any bytes, any number of lines) is
+    /// neither decoded nor parsed, so it can neither be taken nor make the
+    /// client unknown. The edge repeats this rule
+    /// (`engine_edge::net::Trust::client`); both run the cases in
+    /// `tests/forwarded_for.cases`.
     pub fn client(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<IpAddr> {
         let peer = peer.map(canonical)?;
-        if self.hops == 0 || !self.proxies.iter().any(|n| n.contains(peer)) {
+        if !self.is_proxy(peer) {
             return Some(peer);
         }
-        // Every line, in order, as one list. Only the entries the trusted
-        // proxies appended (the rightmost `hops`) are read: what the client
-        // wrote to their left is never parsed, so it can neither be taken
-        // nor force a fallback.
-        let mut entries: Vec<String> = Vec::new();
-        for v in headers.get_all("x-forwarded-for") {
-            let Ok(v) = v.to_str() else {
-                return Some(peer);
-            };
-            entries.extend(v.split(',').map(|e| e.trim().to_string()));
-        }
-        if entries.len() < self.hops {
-            return Some(peer);
-        }
-        let mine = &entries[entries.len() - self.hops..];
-        let mut parsed = Vec::with_capacity(mine.len());
-        for e in mine {
-            match e.parse::<IpAddr>() {
-                Ok(ip) => parsed.push(canonical(ip)),
-                Err(_) => return Some(peer),
+        let mut left = self.hops;
+        for line in headers.get_all("x-forwarded-for").iter().rev() {
+            for entry in line.as_bytes().rsplit(|&b| b == b',') {
+                let ip = std::str::from_utf8(entry.trim_ascii())
+                    .ok()?
+                    .parse::<IpAddr>()
+                    .ok()?;
+                left -= 1;
+                if left == 0 {
+                    return Some(canonical(ip));
+                }
             }
         }
-        Some(parsed[0])
+        None
     }
 
     /// Whether `peer` is one of the trusted proxies.
@@ -486,8 +497,8 @@ impl Gate {
         *self.key.write().unwrap_or_else(|p| p.into_inner()) = key;
     }
 
-    /// The client's address of a request (the peer, or behind a proxy the
-    /// last `X-Forwarded-For` entry).
+    /// The client's address of a request (the peer, or behind a trusted
+    /// proxy the entry it forwarded; `None`: unknown, see [`Trust::client`]).
     pub fn client(&self, req: &Request) -> Option<IpAddr> {
         let peer = req
             .extensions()
@@ -595,7 +606,15 @@ impl Gate {
     }
 
     fn check(&self, flags: u32, req: &Request) -> Verdict {
-        let ip = self.client(req);
+        // A connection whose client is unknown (behind a trusted proxy that
+        // forwarded no usable address) is checked as `UNKNOWN_CLIENT`: all
+        // such requests share one rate bucket and one pass, and are never
+        // counted as the proxy. Without connection info nothing is checked.
+        let ip = self.client(req).or_else(|| {
+            req.extensions()
+                .get::<axum::extract::ConnectInfo<SocketAddr>>()
+                .map(|_| UNKNOWN_CLIENT)
+        });
         if flags & BLOCKS != 0
             && let Some(ip) = ip
             && self.is_blocked(ip)
@@ -623,7 +642,7 @@ impl Gate {
             ));
         }
         if flags & CHALLENGE != 0 {
-            let ip = ip.unwrap_or(IpAddr::from([0, 0, 0, 0]));
+            let ip = ip.unwrap_or(UNKNOWN_CLIENT);
             let ok =
                 cookie(req.headers(), self.pass_cookie()).is_some_and(|v| self.pass_ok(ip, &v));
             if !ok {
@@ -907,44 +926,86 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_addresses_count_only_from_a_trusted_proxy() {
-        let proxy = Some("127.0.0.1".parse().unwrap());
-        let stranger: Option<IpAddr> = Some("203.0.113.50".parse().unwrap());
-        let one = |v: &str| {
-            let mut h = HeaderMap::new();
-            h.insert("x-forwarded-for", v.parse().unwrap());
-            h
+    fn unknown_clients_share_one_bucket_and_never_the_proxys() {
+        let g = Gate::new([0; 32], false, trust());
+        g.set_rate(1);
+        let req = |xff: &[u8]| {
+            let mut r = Request::new(axum::body::Body::empty());
+            r.headers_mut()
+                .insert("x-forwarded-for", HeaderValue::from_bytes(xff).unwrap());
+            r.extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    4000,
+                ))));
+            r
         };
-        let t = trust();
-        // One line: the entry the front door appended (the rightmost).
-        assert_eq!(
-            t.client(&one("10.0.0.1, 203.0.113.4"), proxy),
-            Some("203.0.113.4".parse().unwrap())
-        );
-        // Two lines, joined in order: still the last one appended, not the
-        // last entry of the first line.
-        let mut two = HeaderMap::new();
-        two.append("x-forwarded-for", "198.51.100.66".parse().unwrap());
-        two.append("x-forwarded-for", "203.0.113.4".parse().unwrap());
-        assert_eq!(t.client(&two, proxy), Some("203.0.113.4".parse().unwrap()));
-        // Two hops: the second from the right.
-        let t2 = Trust { hops: 2, ..trust() };
-        assert_eq!(
-            t2.client(&two, proxy),
-            Some("198.51.100.66".parse().unwrap())
-        );
-        assert_eq!(t2.client(&one("203.0.113.4"), proxy), proxy, "too short");
-        // Not from a trusted proxy: the header is the client's own words.
-        assert_eq!(t.client(&one("127.0.0.1"), stranger), stranger);
-        // Malformed where the proxy wrote: the peer, never what the client
-        // wrote. Junk the client put to the left is not read at all.
-        assert_eq!(t.client(&one("203.0.113.4, not-an-ip"), proxy), proxy);
-        assert_eq!(
-            t.client(&one("not-an-ip, 203.0.113.4"), proxy),
-            Some("203.0.113.4".parse().unwrap())
-        );
-        assert_eq!(t.client(&one(""), proxy), proxy);
-        // No proxies trusted: always the peer.
-        assert_eq!(Trust::default().client(&one("10.0.0.1"), proxy), proxy);
+        let limited = |r: &Request| matches!(g.check(RATE, r), Verdict::Answer(_));
+        let mut n = 0;
+        while !limited(&req(b"203.0.113.5, \xff")) {
+            n += 1;
+            assert!(n < 1000, "the unknown bucket never ran out");
+        }
+        // Every unknown client shares that bucket...
+        assert!(limited(&req(b"junk")));
+        // ...a client to the right of a non-ASCII line keeps its own...
+        assert!(!limited(&req(b"\xff, 198.51.100.7")));
+        // ...and the proxy's address was never counted.
+        assert!(g.allow_rate("127.0.0.1".parse().unwrap()));
+    }
+
+    /// The shared table: the edge's copy of the rule runs the same cases.
+    #[test]
+    fn forwarded_addresses_follow_the_shared_table() {
+        let table = include_str!("../tests/forwarded_for.cases");
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut n = 0;
+        for case in table
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let mut parts = case.split('|');
+            let mut head = parts.next().unwrap().split_whitespace();
+            let t = Trust {
+                proxies: vec![
+                    Net::parse("127.0.0.0/8").unwrap(),
+                    Net::parse("::1").unwrap(),
+                ],
+                hops: head.next().unwrap().parse().unwrap(),
+                ..Trust::default()
+            };
+            let peer = ip(head.next().unwrap());
+            let want = match head.next().unwrap() {
+                "unknown" => None,
+                a => Some(ip(a)),
+            };
+            let mut h = HeaderMap::new();
+            for line in parts {
+                let v = axum::http::HeaderValue::from_bytes(&unescape(line.trim())).unwrap();
+                h.append("x-forwarded-for", v);
+            }
+            assert_eq!(t.client(&h, Some(peer)), want, "case: {case}");
+            n += 1;
+        }
+        assert!(n >= 20, "the table was read ({n} cases)");
+        // No connection info: unknown.
+        assert_eq!(trust().client(&HeaderMap::new(), None), None);
+    }
+
+    /// `\xHH` as a raw byte.
+    fn unescape(s: &str) -> Vec<u8> {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(b"\\x") {
+                out.push(u8::from_str_radix(&s[i + 2..i + 4], 16).unwrap());
+                i += 4;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        out
     }
 }
