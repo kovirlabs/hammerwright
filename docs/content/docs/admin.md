@@ -197,6 +197,10 @@ save: if someone changed the item meanwhile, nothing is published) or
 and can withdraw a request. The item's history of requests and decisions is
 on its edit page.
 
+Admins can give a type (or one section of it) several review steps, each
+for a role or one person, with quorums, due dates, reassignment and
+comments: see [Review workflows](/docs/workflow/).
+
 ### Taxonomy
 
 Terms are created when an item first uses them. **Taxonomy** renames terms

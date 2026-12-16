@@ -117,6 +117,11 @@ fn scenario(db: &str) {
     wait_for("engine serve", || {
         TcpStream::connect(("127.0.0.1", port)).is_ok()
     });
+    // It listens before its database is connected (503 until then); with
+    // another test's server starting at the same time that takes longer.
+    wait_for("engine serve's database", || {
+        Browser::new(port).get("/account/login/").status == 200
+    });
     let public = site.join("public");
 
     // --- Signed out: no admin, no account page --------------------------
@@ -792,5 +797,409 @@ fn scenario(db: &str) {
     }
     assert_eq!(admin.get("/admin/").status, 303);
 
+    drop(server);
+}
+
+/// One statement against the test database (setup and checks).
+fn db_exec(db: &str, sql: &str) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut c = engine_db::DbConfig::new(db.to_string());
+        c.max_connections = 1;
+        let d = engine_db::Db::connect(&c).await.unwrap();
+        engine_db::testing::exec_sql(&d, sql).await.unwrap();
+        d.close().await;
+    });
+}
+
+fn db_i64(db: &str, sql: &str) -> i64 {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut c = engine_db::DbConfig::new(db.to_string());
+        c.max_connections = 1;
+        let d = engine_db::Db::connect(&c).await.unwrap();
+        let n = engine_db::testing::query_i64(&d, sql).await.unwrap();
+        d.close().await;
+        n
+    })
+}
+
+/// Spec v1.2, configurable approvals: a two-step workflow approved by two
+/// different roles (a quorum of two at the first step), reassignment,
+/// threaded comments, the overdue notice (once) and the publish at the
+/// last step.
+#[cfg(feature = "workflow")]
+#[tokio::test(flavor = "multi_thread")]
+async fn two_step_workflow_with_quorum_reassignment_and_overdue() {
+    let Some(t) = TestDb::create("two_step_workflow").await else {
+        return;
+    };
+    let url = t.url.clone();
+    tokio::task::spawn_blocking(move || workflow_scenario(&url))
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
+#[cfg(feature = "workflow")]
+fn workflow_scenario(db: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site"),
+        &site,
+    );
+    let s = site.to_str().unwrap();
+    engine(db, &["migrate", "--site", s], None);
+    engine(db, &["content", "seed", "--site", s], None);
+    engine(db, &["build", "--site", s], None);
+    // A writer may write but not publish; legal reviews but never publishes.
+    db_exec(
+        db,
+        r#"INSERT INTO engine_roles (name, label, is_admin, grants) VALUES
+           ('writer', 'Writer', false, '{"types": {"*": {"view": true, "create": true, "edit": true}}}'),
+           ('legal', 'Legal', false, '{"types": {"*": {"view": true, "edit": true}}}')"#,
+    );
+    engine(
+        db,
+        &[
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            "admin@example.org",
+            "--name",
+            "Admin",
+            "--password-stdin",
+        ],
+        Some(&format!("{ADMIN_PW}\n")),
+    );
+    for (who, role) in [
+        ("w1", "writer"),
+        ("l1", "legal"),
+        ("l2", "legal"),
+        ("ed1", "editor"),
+        ("ed2", "editor"),
+    ] {
+        engine(
+            db,
+            &[
+                "user",
+                "create",
+                "--site",
+                s,
+                "--email",
+                &format!("{who}@example.org"),
+                "--name",
+                who,
+                "--role",
+                role,
+                "--password-stdin",
+            ],
+            Some(&format!("{ED_PW}\n")),
+        );
+    }
+    let uid = |who: &str| {
+        db_i64(
+            db,
+            &format!("SELECT id FROM engine_users WHERE email = '{who}@example.org'"),
+        )
+    };
+    passwords_on(db, Path::new(s));
+    let (server, port) = serve(db, Path::new(s), &dir.path().join("serve.log"), &[]);
+    let notices = |template: &str, who: &str| {
+        server
+            .log()
+            .matches(&format!(
+                "notify: `{template}` message for {who}@example.org"
+            ))
+            .count()
+    };
+
+    // --- The definition (admins only) -----------------------------------
+    let mut admin = Browser::new(port);
+    // The server answers before its database is connected.
+    wait_for("the sign-in page", || {
+        admin.get("/account/login/").status == 200
+    });
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
+    let page = admin.get("/admin/workflows/");
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("Legal") && !page.body.contains("value=\"super_admin\""),
+        "privileged roles are not offered"
+    );
+    let acsrf = hidden(&page.body, "_csrf");
+    let def = |b: &mut Browser, role1: &str| {
+        b.post(
+            "/admin/workflows/",
+            &[
+                ("_csrf", &acsrf),
+                ("action", "save"),
+                ("type", "article"),
+                ("section", ""),
+                ("name", "Press review"),
+                ("step_name_1", "Legal check"),
+                ("step_role_1", role1),
+                ("step_user_1", ""),
+                ("step_quorum_1", "2"),
+                ("step_due_1", "24"),
+                ("step_name_2", "Editor sign-off"),
+                ("step_role_2", "editor"),
+                ("step_user_2", ""),
+                ("step_quorum_2", "1"),
+                ("step_due_2", "48"),
+            ],
+        )
+    };
+    assert_eq!(def(&mut admin, "admin").status, 303);
+    assert_eq!(
+        db_i64(db, "SELECT count(*) FROM engine_workflow_def"),
+        0,
+        "a privileged role is refused"
+    );
+    assert_eq!(def(&mut admin, "legal").status, 303);
+    assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 2);
+    let mut w1 = Browser::new(port);
+    assert_eq!(w1.login("w1@example.org", ED_PW).status, 303);
+    assert_eq!(
+        w1.get("/admin/workflows/").status,
+        403,
+        "not for editors' roles"
+    );
+
+    // --- Sent for review: step 1 goes to legal ----------------------------
+    engine(
+        db,
+        &[
+            "content",
+            "create",
+            "--site",
+            s,
+            "article",
+            "--set",
+            "title=Quarterly results",
+            "--set",
+            "body=Numbers.",
+        ],
+        None,
+    );
+    let id = db_i64(
+        db,
+        "SELECT id FROM content_article WHERE slug = 'quarterly-results'",
+    );
+    let edit_url = format!("/admin/content/article/{id}/");
+    let review_url = format!("{edit_url}review/");
+    let act = |b: &mut Browser, fields: &[(&str, &str)]| {
+        let edit = b.get(&edit_url);
+        assert_eq!(edit.status, 200, "{}", edit.body);
+        let (csrf, version) = (hidden(&edit.body, "_csrf"), hidden(&edit.body, "_version"));
+        let mut f: Vec<(&str, &str)> = vec![("_csrf", &csrf), ("_version", &version)];
+        f.extend_from_slice(fields);
+        b.post(&review_url, &f)
+    };
+    let edit = w1.get(&edit_url);
+    assert!(
+        edit.body.contains("Steps of “Press review”"),
+        "{}",
+        edit.body
+    );
+    let r = act(
+        &mut w1,
+        &[("action", "submit"), ("note", "Ready for review.")],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    wait_for("legal to be told", || {
+        notices("workflow_assigned", "l1") == 1 && notices("workflow_assigned", "l2") == 1
+    });
+    assert_eq!(
+        notices("workflow_assigned", "ed1"),
+        0,
+        "editors wait for step 2"
+    );
+    assert_eq!(notices("workflow_review", "ed1"), 0, "no one-step notice");
+
+    let mut ed1 = Browser::new(port);
+    assert_eq!(ed1.login("ed1@example.org", ED_PW).status, 303);
+    let r = act(&mut ed1, &[("action", "approve")]);
+    assert_eq!(r.status, 403, "an editor does not act on the legal step");
+
+    // --- Quorum: two different legal reviewers ----------------------------
+    let mut l1 = Browser::new(port);
+    assert_eq!(l1.login("l1@example.org", ED_PW).status, 303);
+    let r = act(&mut l1, &[("action", "approve")]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(
+        r.location().contains("notice=step-approved"),
+        "{}",
+        r.location()
+    );
+    assert_eq!(
+        db_i64(
+            db,
+            &format!("SELECT step::bigint FROM engine_workflow WHERE item_id = {id}")
+        ),
+        1,
+        "one of two"
+    );
+    let again = l1.get(&edit_url);
+    assert!(
+        !again.body.contains("Approve this step"),
+        "one approval per person"
+    );
+
+    // Reassigned to l2, who sees it as theirs.
+    let r = act(
+        &mut l1,
+        &[("action", "reassign"), ("assignee", &uid("l2").to_string())],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(
+        db_i64(
+            db,
+            &format!("SELECT assignee FROM engine_workflow WHERE item_id = {id}")
+        ),
+        uid("l2")
+    );
+    wait_for("the reassignment notice", || {
+        notices("workflow_assigned", "l2") == 2
+    });
+    let r = act(
+        &mut l1,
+        &[
+            ("action", "reassign"),
+            ("assignee", &uid("ed1").to_string()),
+        ],
+    );
+    assert_eq!(r.status, 400, "only the step's people can take it");
+    let mut l2 = Browser::new(port);
+    assert_eq!(l2.login("l2@example.org", ED_PW).status, 303);
+    let queue = l2.get("/admin/review/");
+    assert!(
+        queue.body.contains("Assigned to me (1)") && queue.body.contains("Quarterly results"),
+        "{}",
+        queue.body
+    );
+    assert!(queue.body.contains("class=\"card\""), "cards");
+    let r = act(&mut l2, &[("action", "approve")]);
+    assert!(r.location().contains("notice=advanced"), "{}", r.location());
+    assert_eq!(
+        db_i64(
+            db,
+            &format!("SELECT step::bigint FROM engine_workflow WHERE item_id = {id}")
+        ),
+        2
+    );
+    assert_eq!(
+        db_i64(db, "SELECT count(*) FROM engine_workflow_approval"),
+        0,
+        "cleared for the next step"
+    );
+    wait_for("the editors to be told", || {
+        notices("workflow_assigned", "ed1") == 1 && notices("workflow_assigned", "ed2") == 1
+    });
+
+    // --- Comments, threaded and length-checked ----------------------------
+    let r = act(
+        &mut ed1,
+        &[("action", "comment"), ("body", "Is the date right?")],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let first = db_i64(db, "SELECT max(id) FROM engine_workflow_comment");
+    let r = act(
+        &mut w1,
+        &[
+            ("action", "comment"),
+            ("body", "Yes, checked."),
+            ("parent", &first.to_string()),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let long = "x".repeat(4001);
+    assert_eq!(
+        act(&mut w1, &[("action", "comment"), ("body", &long)]).status,
+        400
+    );
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM engine_workflow_comment WHERE parent_id IS NOT NULL"
+        ),
+        1
+    );
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM engine_workflow_log WHERE action = 'comment'"
+        ),
+        2
+    );
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM engine_audit WHERE source = 'workflow' AND note = 'comment'"
+        ),
+        2
+    );
+    let page = w1.get(&edit_url);
+    assert!(page.body.contains("Is the date right?") && page.body.contains("Yes, checked."));
+
+    // --- Overdue: the job tells the step's people once --------------------
+    db_exec(
+        db,
+        &format!(
+            "UPDATE engine_workflow SET due_at = now() - interval '1 hour' WHERE item_id = {id}"
+        ),
+    );
+    for _ in 0..2 {
+        db_exec(
+            db,
+            "INSERT INTO engine_jobs (kind, payload) VALUES ('engine.workflow.due', '{}')",
+        );
+    }
+    wait_for("the overdue notices", || {
+        notices("workflow_due", "ed1") == 1 && notices("workflow_due", "ed2") == 1
+    });
+    wait_for("both due jobs to run", || {
+        db_i64(
+            db,
+            "SELECT count(*) FROM engine_jobs WHERE kind = 'engine.workflow.due' AND status = 'done'",
+        ) >= 2
+    });
+    assert_eq!(notices("workflow_due", "ed1"), 1, "sent once");
+    assert!(server.log().contains("\"overdue\":true"));
+    let queue = ed1.get("/admin/review/");
+    assert!(queue.body.contains("Overdue (1)"), "{}", queue.body);
+
+    // --- The last step publishes (versioned save) --------------------------
+    let r = act(&mut ed1, &[("action", "approve"), ("note", "")]);
+    assert!(
+        r.location().contains("notice=approved"),
+        "{} {}",
+        r.status,
+        r.location()
+    );
+    wait_for("the article to be published", || {
+        site.join("public/articles/quarterly-results/index.html")
+            .is_file()
+    });
+    assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow"), 0);
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM engine_workflow_log WHERE action = 'approve-step'"
+        ),
+        2
+    );
+    wait_for("the writer to hear", || {
+        notices("workflow_decision", "w1") == 1
+    });
     drop(server);
 }

@@ -7,6 +7,7 @@
 {% else %}
 <p>{{ t("mail-decision-back-text", who=decided_by, kind=type_label | lower, title=('<strong>' ~ (item_title | e) ~ '</strong>') | safe) }}</p>
 {% endif %}
+{% if step_name and not approved %}<p>{{ t("mail-decision-back-at-step", step=step_name) }}</p>{% endif %}
 {% if note %}<blockquote style="margin:0;padding-left:12px;border-left:3px solid #d6d3d1">{{ note }}</blockquote>{% endif %}
 <p><a href="{{ edit_url }}">{{ t("mail-open-in-admin") }}</a></p>
 {% endblock %}

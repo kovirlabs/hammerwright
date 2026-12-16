@@ -62,6 +62,15 @@ pub fn engine_schedules() -> Vec<Schedule> {
         every: Duration::from_secs(3600),
         payload: serde_json::json!({}),
     }];
+    // Due-soon and overdue review steps (`workflow`): once across nodes,
+    // like every schedule (its row is locked by the node that runs it).
+    #[cfg(feature = "workflow")]
+    v.push(Schedule {
+        name: engine_admin::workflow::DUE_KIND.into(),
+        kind: engine_admin::workflow::DUE_KIND.into(),
+        every: Duration::from_secs(900),
+        payload: serde_json::json!({}),
+    });
     v
 }
 
@@ -154,6 +163,28 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
                     key: format!("job_failed:{}", d.kind),
                 })
                 .await;
+            }
+        });
+    }
+    // Due-soon and overdue notices of review steps (`workflow`).
+    #[cfg(feature = "workflow")]
+    {
+        let auth = alerts_auth(
+            cfg,
+            db,
+            public_url,
+            // Like the server's: the log while no SMTP server is set up.
+            #[cfg(feature = "mail")]
+            Some(&mailer).filter(|m| m.configured()),
+        )?;
+        handlers.register(engine_admin::workflow::DUE_KIND, move |_ctx| {
+            let auth = auth.clone();
+            async move {
+                let (soon, late) = engine_admin::workflow::due_notices(&auth).await?;
+                if soon + late > 0 {
+                    eprintln!("workflow: {soon} review step(s) due soon, {late} overdue: notified");
+                }
+                Ok(())
             }
         });
     }

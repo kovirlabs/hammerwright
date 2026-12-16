@@ -9156,3 +9156,43 @@ test run.
   generations or the media folder is refused when the backup opens.
 - **Rejected:** relying on `pg_basebackup`'s own file modes, which
   leave the manifests and copied media at the umask.
+
+## v0.1.2 editorial at scale
+
+### Configurable approvals grow the one-step workflow (spec v1.2, 2026-12-16)
+
+- **Context:** the `workflow` feature had one step (draft, review,
+  published). v1.2 asks for multi-step approvals per content type and
+  section, with assignments, due dates, comments and notifications.
+- **Decision:** the same feature and tables grow; there is no second
+  implementation. `workflow/0002_steps` is expand-only (new tables,
+  nullable or defaulted columns, a wider CHECK on the log's actions), so
+  the previous release runs against it during a rolling deploy. A
+  definition is per type and optional section (`''`, `path:<prefix>`,
+  `term:<name>`; a section wins over the whole type). Items no definition
+  covers, and items sent before one existed (`def_id` null), keep the
+  one-step review unchanged. Quorum counts distinct approvers at the
+  current step; the submitter never approves their own item. Moving on is
+  guarded by `WHERE step = <current>`, so two approvals at once advance
+  it once. The last step publishes through the versioned save and keeps
+  the publish re-check (D020).
+- **Decision:** steps name a role by exact name or one user. Only roles
+  that do content work can be named: `editor` and roles made in the
+  admin. The spec's list (editor, admin, super_admin) is narrowed because
+  privileged roles hold no content rights (R14, D039): an admin or
+  super-admin step could never be acted on. The CHECK refuses developer,
+  admin and super_admin. Asked of the owner; reversible by widening the
+  CHECK if privileged review is ever wanted.
+- **Decision:** due-soon (24 hours before) and overdue notices come from
+  the built-in schedule `engine.workflow.due` (every 15 minutes). The
+  schedule row is locked by the node that enqueues it, and each notice's
+  flag is set by the same `UPDATE … RETURNING` that picks it, so a notice
+  goes out once per step even if two nodes run the job.
+- **Decision:** workflow tables (definitions, steps, per-item state,
+  approvals, comments, log) are cell-local editorial state, not federated
+  site data (D040): they are not shared between sites or carried by
+  content exchange.
+- **Rejected:** a separate "approvals" feature beside `workflow` (two code
+  paths); role ranks where a higher role meets a lower step (privileged
+  roles have no content to review); a table of sent notices (two flags on
+  the item's row do it without another table).

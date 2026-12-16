@@ -1,18 +1,33 @@
-//! The `workflow` feature: draft → review → published, preview and
-//! notifications.
+//! The `workflow` feature: draft → review → published, preview, comments
+//! and notifications, with configurable multi-step approvals (spec v1.2).
 //!
 //! * An editor who may edit but not publish a type submits a draft for
-//!   review (with a note). Everyone who may publish that type is notified
-//!   (by email with the `mail` feature, else in the server log).
-//! * A reviewer previews the draft rendered by the site's own templates
-//!   (`/admin/content/<type>/<id>/preview/`), then approves it (it is
-//!   published, version-checked like any save) or sends it back with a
-//!   note. The submitter is notified either way.
-//! * `/admin/review/` lists what waits for the signed-in user.
+//!   review (with a note).
+//! * With no definition for the item (`/admin/workflows/`), it is the one
+//!   step of v0.3: everyone who may publish the type is notified (by email
+//!   with the `mail` feature, else in the server log), and one of them
+//!   approves it (it is published, version-checked like any save) or sends
+//!   it back with a note.
+//! * With a definition (per content type, optionally per section: a term
+//!   or a path prefix), the item goes through its ordered steps. Each step
+//!   names a role that does content work (editor or a role made in the
+//!   admin; privileged roles hold no content rights, D039) or one user, a
+//!   quorum (how many different people must approve) and how long it may
+//!   take. The people of the step are
+//!   notified when it starts; anyone of them, or an admin, can reassign it
+//!   to one person. The last step's approval publishes through the normal
+//!   versioned save and keeps the publish re-check (D020). Sending back
+//!   ends the review at any step.
+//! * Due-soon and overdue notices come from the `engine.workflow.due` job
+//!   ([`due_notices`]), which runs once across nodes.
+//! * Threaded comments on the item (length-checked, in the history and the
+//!   audit log).
+//! * `/admin/review/` lists what is assigned to the signed-in user, to
+//!   their team (a role they hold) and what is overdue, as cards.
 //!
 //! An item under review is still a draft in its content table; the
 //! `engine_workflow` row marks it, and `engine_workflow_log` keeps the
-//! history.
+//! history. All of it is cell-local state, not federated site data (D040).
 
 use crate::Refusal;
 use axum::Form;
@@ -21,8 +36,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use engine_auth::notify::Message;
 use engine_auth::web::{FormData, see_other};
-use engine_auth::{Action, Session};
+use engine_auth::{Access, Action, Auth, Session};
 use engine_content::store::{Changes, Item, Key, SaveError, Status};
+use engine_content::types::{FieldKind, TypeDef};
 use minijinja::{Value, context};
 
 use crate::Admin;
@@ -33,64 +49,209 @@ fn db(a: &Admin) -> &engine_db::Db {
     a.auth().db()
 }
 
+/// The job kind of the due-soon and overdue notices.
+pub const DUE_KIND: &str = "engine.workflow.due";
+/// How long before a step is due its people get the due-soon notice.
+pub const DUE_SOON_SECONDS: i64 = 24 * 3600;
+/// The longest comment, in characters.
+pub const MAX_COMMENT: usize = 4000;
+/// Comments shown per item (the oldest first).
+const MAX_COMMENTS: i64 = 500;
 /// The `workflow` feature's statements (see `engine_db::sql`).
 pub mod sql {
     engine_db::statements! {
         WAITING = "SELECT w.submitted_by, coalesce(nullif(u.name, ''), u.email) AS by,
-                w.submitted_at, w.note
+                w.submitted_at, w.note, w.def_id, w.step, w.assignee,
+                coalesce(nullif(v.name, ''), v.email) AS assignee_name, w.due_at
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
+            LEFT JOIN engine_users v ON v.id = w.assignee
             WHERE w.item_type = $1 AND w.item_id = $2";
         LOG = "INSERT INTO engine_workflow_log (item_type, item_id, action, user_id, note, at)
             VALUES ($1, $2, $3, $4, $5, $6)";
         CLEAR = "DELETE FROM engine_workflow WHERE item_type = $1 AND item_id = $2";
+        CLEAR_APPROVALS = "DELETE FROM engine_workflow_approval WHERE item_type = $1 AND item_id = $2";
         HISTORY = "SELECT l.action, coalesce(nullif(u.name, ''), u.email) AS by, l.note, l.at
             FROM engine_workflow_log l LEFT JOIN engine_users u ON u.id = l.user_id
-            WHERE l.item_type = $1 AND l.item_id = $2 ORDER BY l.id DESC LIMIT 10";
-        SUBMIT = "INSERT INTO engine_workflow (item_type, item_id, submitted_by, note, submitted_at)
-            VALUES ($1, $2, $3, $4, $5)
+            WHERE l.item_type = $1 AND l.item_id = $2 ORDER BY l.id DESC LIMIT 20";
+        SUBMIT = "INSERT INTO engine_workflow (item_type, item_id, submitted_by, note, submitted_at,
+                def_id, step, assignee, due_at, title, due_soon_sent, overdue_sent)
+            VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8,
+                $5::timestamptz + make_interval(hours => $9::int), $10, false, false)
             ON CONFLICT (item_type, item_id) DO UPDATE
             SET submitted_by = excluded.submitted_by, note = excluded.note,
-                submitted_at = excluded.submitted_at";
+                submitted_at = excluded.submitted_at, def_id = excluded.def_id,
+                step = excluded.step, assignee = excluded.assignee, due_at = excluded.due_at,
+                title = excluded.title, due_soon_sent = false, overdue_sent = false";
+        ADVANCE = "UPDATE engine_workflow SET step = $4, assignee = $5,
+                due_at = $6::timestamptz + make_interval(hours => $7::int), title = $8,
+                due_soon_sent = false, overdue_sent = false
+            WHERE item_type = $1 AND item_id = $2 AND step = $3";
+        REASSIGN = "UPDATE engine_workflow SET assignee = $4
+            WHERE item_type = $1 AND item_id = $2 AND step = $3";
+        APPROVE = "INSERT INTO engine_workflow_approval (item_type, item_id, step, user_id, at)
+            VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING";
+        APPROVALS = "SELECT count(*) FROM engine_workflow_approval
+            WHERE item_type = $1 AND item_id = $2 AND step = $3";
+        APPROVED_BY = "SELECT user_id FROM engine_workflow_approval
+            WHERE item_type = $1 AND item_id = $2 AND step = $3";
         QUEUE = "SELECT w.item_type, w.item_id, w.submitted_by,
-                coalesce(nullif(u.name, ''), u.email) AS by, w.submitted_at, w.note
+                coalesce(nullif(u.name, ''), u.email) AS by, w.submitted_at, w.note,
+                w.def_id, w.step, w.assignee, coalesce(nullif(v.name, ''), v.email) AS assignee_name,
+                w.due_at
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
-            ORDER BY w.submitted_at";
+            LEFT JOIN engine_users v ON v.id = w.assignee
+            ORDER BY w.due_at NULLS LAST, w.submitted_at";
+        DEFS = "SELECT id, item_type, section, name FROM engine_workflow_def
+            ORDER BY item_type, section, id";
+        STEPS = "SELECT def_id, position, name, role, user_id, quorum, due_hours
+            FROM engine_workflow_step ORDER BY def_id, position";
+        COMMENTS = "SELECT c.id, c.parent_id, coalesce(nullif(u.name, ''), u.email) AS by, c.body, c.at
+            FROM engine_workflow_comment c LEFT JOIN engine_users u ON u.id = c.user_id
+            WHERE c.item_type = $1 AND c.item_id = $2 ORDER BY c.id LIMIT $3";
+        COMMENT_PARENT = "SELECT 1 FROM engine_workflow_comment
+            WHERE id = $1 AND item_type = $2 AND item_id = $3";
+        COMMENT = "INSERT INTO engine_workflow_comment (item_type, item_id, parent_id, user_id, body, at)
+            VALUES ($1, $2, $3, $4, $5, $6) RETURNING id";
+        DUE_SOON = "UPDATE engine_workflow SET due_soon_sent = true
+            WHERE due_at IS NOT NULL AND due_at > $1 AND due_at <= $2
+                AND NOT due_soon_sent AND NOT overdue_sent
+            RETURNING item_type, item_id, def_id, step, assignee, submitted_by, title, due_at";
+        OVERDUE = "UPDATE engine_workflow SET overdue_sent = true, due_soon_sent = true
+            WHERE due_at IS NOT NULL AND due_at <= $1 AND NOT overdue_sent
+            RETURNING item_type, item_id, def_id, step, assignee, submitted_by, title, due_at";
     }
+}
+
+/// One step of a definition.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Step {
+    pub def_id: i64,
+    pub position: i32,
+    pub name: String,
+    pub role: Option<String>,
+    pub user_id: Option<i64>,
+    pub quorum: i32,
+    pub due_hours: i32,
+}
+
+/// A workflow definition: a content type, an optional section and its
+/// ordered steps.
+#[derive(Clone, Debug)]
+pub struct Def {
+    pub id: i64,
+    pub item_type: String,
+    pub section: String,
+    pub name: String,
+    pub steps: Vec<Step>,
+}
+
+/// Every definition with its steps (a handful of rows).
+pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
+    let defs: Vec<(i64, String, String, String)> = sql::DEFS.q().fetch_all(db).await?;
+    let steps: Vec<Step> = sql::STEPS.q().fetch_all(db).await?;
+    Ok(defs
+        .into_iter()
+        .map(|(id, item_type, section, name)| Def {
+            id,
+            item_type,
+            section,
+            name,
+            steps: steps.iter().filter(|s| s.def_id == id).cloned().collect(),
+        })
+        .collect())
+}
+
+impl Step {
+    /// Whether `user` (with `acc`) is one of the step's people: the named
+    /// user, or a holder of the role (by name). A step whose named user was
+    /// deleted has no people of its own (see [`may_act`]).
+    pub fn admits(&self, user: i64, acc: &Access) -> bool {
+        match (&self.role, self.user_id) {
+            (_, Some(u)) => u == user,
+            (Some(r), None) => acc.roles.iter().any(|x| x == r),
+            (None, None) => false,
+        }
+    }
+}
+
+/// Whether a definition's section (`''`, `path:<prefix>`, `term:<name>`)
+/// covers `item`.
+pub fn section_matches(section: &str, t: &TypeDef, item: &Item) -> bool {
+    if section.is_empty() {
+        return true;
+    }
+    if let Some(p) = section.strip_prefix("path:") {
+        let path = format!("/{}", item.slug.trim_start_matches('/'));
+        let p = format!("/{}", p.trim().trim_start_matches('/'));
+        return path.starts_with(&p);
+    }
+    if let Some(term) = section.strip_prefix("term:") {
+        let term = term.trim();
+        let is = |v: &serde_json::Value| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(term));
+        return t
+            .fields
+            .iter()
+            .filter(|f| matches!(f.kind, FieldKind::Terms))
+            .filter_map(|f| item.fields.get(&f.name).and_then(|v| v.as_array()))
+            .flatten()
+            .any(|v| is(v) || ["slug", "name"].iter().any(|k| v.get(*k).is_some_and(is)));
+    }
+    false
+}
+
+/// The definition for `item`: one for its section over one for the whole
+/// type. `None`: the one-step workflow.
+pub fn definition_for<'d>(defs: &'d [Def], t: &TypeDef, item: &Item) -> Option<&'d Def> {
+    defs.iter()
+        .filter(|d| d.item_type == t.name && !d.steps.is_empty())
+        .filter(|d| section_matches(&d.section, t, item))
+        .max_by_key(|d| !d.section.is_empty())
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    submitted_by: Option<i64>,
+    by: Option<String>,
+    submitted_at: engine_db::Timestamp,
+    note: String,
+    def_id: Option<i64>,
+    step: Option<i32>,
+    assignee: Option<i64>,
+    assignee_name: Option<String>,
+    due_at: Option<engine_db::Timestamp>,
 }
 
 #[derive(sqlx::FromRow)]
 struct QueueRow {
     item_type: String,
     item_id: i64,
-    submitted_by: Option<i64>,
-    by: Option<String>,
-    submitted_at: engine_db::Timestamp,
-    note: String,
+    #[sqlx(flatten)]
+    w: Row,
 }
 
-#[derive(sqlx::FromRow)]
-struct WaitingRow {
-    submitted_by: Option<i64>,
-    by: Option<String>,
-    submitted_at: engine_db::Timestamp,
-    note: String,
+/// Where a stepped review stands: its definition, the current step (1-based,
+/// clamped to the steps there are now) and whether it is the last.
+struct At<'d> {
+    def: &'d Def,
+    step: &'d Step,
+    n: i32,
+    last: bool,
 }
 
-struct Waiting {
-    submitted_by: Option<i64>,
-    by: Option<String>,
-    submitted_at: String,
-    note: String,
+fn at<'d>(defs: &'d [Def], w: &Row) -> Option<At<'d>> {
+    let def = defs.iter().find(|d| Some(d.id) == w.def_id)?;
+    let len = i32::try_from(def.steps.len()).ok().filter(|l| *l > 0)?;
+    let n = w.step.unwrap_or(1).clamp(1, len);
+    Some(At {
+        def,
+        step: &def.steps[(n - 1) as usize],
+        n,
+        last: n == len,
+    })
 }
 
-async fn waiting(a: &Admin, ty: &str, id: i64) -> anyhow::Result<Option<Waiting>> {
-    let row: Option<WaitingRow> = sql::WAITING.bind(ty).bind(id).fetch_optional(db(a)).await?;
-    Ok(row.map(|r| Waiting {
-        submitted_by: r.submitted_by,
-        by: r.by,
-        submitted_at: r.submitted_at.iso(),
-        note: r.note,
-    }))
+async fn waiting(a: &Admin, ty: &str, id: i64) -> anyhow::Result<Option<Row>> {
+    Ok(sql::WAITING.bind(ty).bind(id).fetch_optional(db(a)).await?)
 }
 
 async fn log(
@@ -113,6 +274,150 @@ async fn log(
     Ok(())
 }
 
+fn tr(id: &str) -> String {
+    engine_core::i18n::t(id, &[])
+}
+
+/// A message page whose title and text are catalogue keys.
+fn say(a: &Admin, s: &Session, status: StatusCode, title: &str, message: &str) -> Response {
+    a.message(s, status, &tr(title), &tr(message))
+}
+
+/// A UTC time for notices: `2026-12-19 14:00 UTC`.
+fn when(ts: &engine_db::Timestamp) -> String {
+    ts.0.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+/// Whether `acc` may act on step `st` of a `ty` item: one of its people,
+/// with view rights, and publish rights at the last step.
+/// A step left with no people (its named user was deleted) falls to
+/// those who may publish the type.
+fn may_act(acc: &Access, user: i64, ty: &str, st: &Step, last: bool) -> bool {
+    let orphan = st.role.is_none() && st.user_id.is_none();
+    (st.admits(user, acc) || (orphan && acc.can(ty, Action::Publish)))
+        && acc.can(ty, Action::View)
+        && (!last || acc.can(ty, Action::Publish))
+}
+
+/// The people to notify for a step: its assignee if it has one, else
+/// everyone who may act on it, except `except`.
+async fn step_people(
+    auth: &Auth,
+    ty: &str,
+    st: &Step,
+    last: bool,
+    assignee: Option<i64>,
+    except: Option<i64>,
+) -> anyhow::Result<Vec<engine_auth::User>> {
+    if let Some(id) = assignee {
+        return Ok(auth
+            .user(id)
+            .await?
+            .filter(|u| u.active)
+            .into_iter()
+            .collect());
+    }
+    let mut out = Vec::new();
+    for u in auth.users().await? {
+        if !u.active || Some(u.id) == except {
+            continue;
+        }
+        if may_act(&auth.access(&u).await?, u.id, ty, st, last) {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
+
+async fn notify(auth: &Auth, to: &engine_auth::User, template: &str, data: serde_json::Value) {
+    let msg = Message {
+        to: to.email.clone(),
+        to_name: to.name.clone(),
+        template: template.into(),
+        data,
+    };
+    if let Err(e) = auth.notifier().send(msg).await {
+        eprintln!("workflow: notifying {}: {e:#}", to.email);
+    }
+}
+
+/// Tell a step's people it is theirs (`workflow_assigned`).
+#[allow(clippy::too_many_arguments)]
+async fn announce(
+    auth: &Auth,
+    ty: &str,
+    type_label: &str,
+    id: i64,
+    title: &str,
+    at: &At<'_>,
+    assignee: Option<i64>,
+    except: Option<i64>,
+    due: &engine_db::Timestamp,
+) {
+    match step_people(auth, ty, at.step, at.last, assignee, except).await {
+        Ok(list) => {
+            let url = format!("{}/admin/content/{ty}/{id}/", auth.public_url());
+            for u in list {
+                notify(
+                    auth,
+                    &u,
+                    "workflow_assigned",
+                    serde_json::json!({
+                        "item_title": title, "type_label": type_label,
+                        "step_name": at.step.name, "workflow_name": at.def.name,
+                        "due": when(due), "review_url": url,
+                    }),
+                )
+                .await;
+            }
+        }
+        Err(e) => eprintln!("workflow: finding a step's people: {e:#}"),
+    }
+}
+
+/// Everyone (else) who may publish `ty` (the one-step workflow).
+async fn reviewers(auth: &Auth, ty: &str, except: i64) -> anyhow::Result<Vec<engine_auth::User>> {
+    let mut out = Vec::new();
+    for u in auth.users().await? {
+        if !u.active || u.id == except {
+            continue;
+        }
+        if auth.access(&u).await?.can(ty, Action::Publish) {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
+
+/// The comments of an item as a tree (replies under what they answer).
+async fn comments(a: &Admin, ty: &str, id: i64) -> anyhow::Result<Vec<Value>> {
+    type C = (
+        i64,
+        Option<i64>,
+        Option<String>,
+        String,
+        engine_db::Timestamp,
+    );
+    let rows: Vec<C> = sql::COMMENTS
+        .bind(ty)
+        .bind(id)
+        .bind(MAX_COMMENTS)
+        .fetch_all(db(a))
+        .await?;
+    fn tree(rows: &[C], parent: Option<i64>, depth: u8) -> Vec<Value> {
+        rows.iter()
+            .filter(|r| r.1 == parent || (depth == 0 && r.1.is_some_and(|p| !rows.iter().any(|x| x.0 == p))))
+            .map(|(cid, _, by, body, at)| {
+                context! {
+                    id => cid, by, body, at => at.iso(),
+                    replies => if depth < 8 { tree(rows, Some(*cid), depth + 1) } else { Vec::new() },
+                }
+            })
+            .collect()
+    }
+    Ok(tree(&rows, None, 0))
+}
+
 /// The workflow box of the edit page.
 pub(crate) async fn item_state(
     a: &Admin,
@@ -125,24 +430,124 @@ pub(crate) async fn item_state(
     if published && w.is_some() {
         // Published by other means meanwhile: the review is over.
         sql::CLEAR.bind(ty).bind(item.id).execute(db(a)).await?;
+        sql::CLEAR_APPROVALS
+            .bind(ty)
+            .bind(item.id)
+            .execute(db(a))
+            .await?;
     }
     let w = w.filter(|_| !published);
+    let defs = definitions(db(a)).await?;
+    let t = a.store().registry().get(ty).cloned();
     let can_publish = s.access.can(ty, Action::Publish);
     let can_edit = s.access.can(ty, Action::Edit);
+    let me = s.user.id;
+    let now = engine_db::Timestamp::now();
     let rows: Vec<(String, Option<String>, String, engine_db::Timestamp)> =
         sql::HISTORY.bind(ty).bind(item.id).fetch_all(db(a)).await?;
     let history = rows
         .into_iter()
         .map(|(action, by, note, at)| context! { action, by, note, at => at.iso() })
         .collect::<Vec<_>>();
+    let stepped = w.as_ref().and_then(|w| at(&defs, w));
+    // The steps an item would go through, before it is sent.
+    let planned = t
+        .as_ref()
+        .and_then(|t| definition_for(&defs, t, item))
+        .filter(|_| w.is_none() && !published);
+    let steps_of = |d: &Def, current: Option<i32>, approvals: i64| {
+        d.steps
+            .iter()
+            .map(|st| {
+                context! {
+                    name => st.name, role => st.role, quorum => st.quorum,
+                    named => st.user_id.is_some(),
+                    current => current == Some(st.position),
+                    done => current.is_some_and(|c| st.position < c),
+                    approvals => if current == Some(st.position) { approvals } else { 0 },
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let (
+        steps,
+        workflow_name,
+        can_review,
+        last,
+        quorum_left,
+        mine_approved,
+        can_reassign,
+        candidates,
+    ) = match &stepped {
+        Some(at) => {
+            let approved: Vec<(i64,)> = sql::APPROVED_BY
+                .bind(ty)
+                .bind(item.id)
+                .bind(at.n)
+                .fetch_all(db(a))
+                .await?;
+            let approved: Vec<i64> = approved.into_iter().map(|(u,)| u).collect();
+            let n = approved.len() as i64;
+            let mine = approved.contains(&me);
+            let submitter = w.as_ref().and_then(|w| w.submitted_by) == Some(me);
+            let acts = may_act(&s.access, me, ty, at.step, at.last) && !submitter;
+            let can_reassign = acts || (s.access.is_admin() && s.access.can(ty, Action::View));
+            let mut candidates = Vec::new();
+            if can_reassign && at.step.user_id.is_none() {
+                for u in step_people(
+                    a.auth(),
+                    ty,
+                    at.step,
+                    at.last,
+                    None,
+                    w.as_ref().and_then(|w| w.submitted_by),
+                )
+                .await?
+                {
+                    let current = w.as_ref().and_then(|w| w.assignee) == Some(u.id);
+                    candidates.push(context! { id => u.id, name => u.display_name(), current });
+                }
+            }
+            (
+                steps_of(at.def, Some(at.n), n),
+                Some(at.def.name.clone()),
+                acts && !mine,
+                at.last,
+                (i64::from(at.step.quorum) - n).max(0),
+                mine,
+                can_reassign && !candidates.is_empty(),
+                candidates,
+            )
+        }
+        None => (
+            planned.map(|d| steps_of(d, None, 0)).unwrap_or_default(),
+            planned.map(|d| d.name.clone()),
+            w.is_some() && can_publish,
+            true,
+            0,
+            false,
+            false,
+            Vec::new(),
+        ),
+    };
     Ok(context! {
         state => if published { "published" } else if w.is_some() { "review" } else { "draft" },
         by => w.as_ref().and_then(|w| w.by.clone()),
-        at => w.as_ref().map(|w| w.submitted_at.clone()),
+        at => w.as_ref().map(|w| w.submitted_at.iso()),
         note => w.as_ref().map(|w| w.note.clone()),
-        can_submit => !published && w.is_none() && can_edit && !can_publish,
-        can_review => !published && w.is_some() && can_publish,
-        can_withdraw => w.as_ref().is_some_and(|w| w.submitted_by == Some(s.user.id)),
+        assignee => w.as_ref().and_then(|w| w.assignee_name.clone()),
+        due => w.as_ref().and_then(|w| w.due_at.as_ref()).filter(|_| stepped.is_some()).map(|d| d.iso()),
+        overdue => w.as_ref().and_then(|w| w.due_at.as_ref()).filter(|_| stepped.is_some()).is_some_and(|d| d.unix() <= now.unix()),
+        workflow_name, steps,
+        step_name => stepped.as_ref().map(|at| at.step.name.clone()),
+        last, quorum_left, mine_approved,
+        can_submit => !published && w.is_none() && can_edit && (!can_publish || planned.is_some()),
+        can_review,
+        can_withdraw => w.as_ref().is_some_and(|w| w.submitted_by == Some(me)),
+        can_reassign, candidates,
+        can_comment => can_edit || can_publish,
+        comments => comments(a, ty, item.id).await?,
+        max_comment => MAX_COMMENT,
         preview_url => format!("/admin/content/{ty}/{}/preview/", item.id),
         history => history,
     })
@@ -233,34 +638,17 @@ pub(crate) async fn preview(
     }
 }
 
-/// Everyone (else) who may publish `ty`.
-async fn reviewers(a: &Admin, ty: &str, except: i64) -> anyhow::Result<Vec<engine_auth::User>> {
-    let mut out = Vec::new();
-    for u in a.auth().users().await? {
-        if !u.active || u.id == except {
-            continue;
-        }
-        if a.auth().access(&u).await?.can(ty, Action::Publish) {
-            out.push(u);
-        }
-    }
-    Ok(out)
-}
-
-async fn notify(a: &Admin, to: &engine_auth::User, template: &str, data: serde_json::Value) {
-    let msg = Message {
-        to: to.email.clone(),
-        to_name: to.name.clone(),
-        template: template.into(),
-        data,
-    };
-    if let Err(e) = a.auth().notifier().send(msg).await {
-        eprintln!("workflow: notifying {}: {e:#}", to.email);
-    }
+/// Clean a note or comment: trimmed, no control characters but newlines.
+fn clean(v: Option<&str>) -> String {
+    v.unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect()
 }
 
 /// `POST /admin/content/<type>/<id>/review/` with `action` = `submit`,
-/// `approve`, `reject` or `withdraw`.
+/// `approve`, `reject`, `withdraw`, `reassign` or `comment`.
 pub(crate) async fn review(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -278,92 +666,217 @@ pub(crate) async fn review(
     };
     let t = a.store().registry().get(&ty).cloned().expect("checked");
     let title = crate::content::title_of(&t, &item);
-    let note: String = form
-        .get("note")
-        .unwrap_or("")
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
-        .take(2000)
-        .collect();
+    let note: String = clean(form.get("note")).chars().take(2000).collect();
     let base = a.auth().public_url().to_string();
     let edit_url = format!("{base}/admin/content/{ty}/{id}/");
-    let w = match waiting(&a, &ty, id).await {
-        Ok(w) => w,
+    let here = format!("/admin/content/{ty}/{id}/");
+    let (w, defs) = match tokio::try_join!(waiting(&a, &ty, id), definitions(db(&a))) {
+        Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
     let me = s.user.display_name().to_string();
+    let now = engine_db::Timestamp::now();
+    let auth = a.auth();
     match form.get("action") {
         Some("submit") => {
             if !s.access.can(&ty, Action::Edit) {
                 return a.forbidden(&s, &format!("edit {} items", ty));
             }
             if item.status == Status::Published {
-                return a.message(
+                return say(
+                    &a,
                     &s,
                     StatusCode::CONFLICT,
-                    "Already published",
-                    "This item is already on the site.",
+                    "admin-wf-already-published",
+                    "admin-wf-already-published-text",
                 );
             }
+            let def = definition_for(&defs, &t, &item);
+            let first = def.map(|d| &d.steps[0]);
             let r = sql::SUBMIT
                 .bind(ty.as_str())
                 .bind(id)
                 .bind(s.user.id)
                 .bind(note.as_str())
-                .bind(engine_db::Timestamp::now())
+                .bind(now)
+                .bind(def.map(|d| d.id))
+                .bind(first.map(|_| 1i32))
+                .bind(first.and_then(|st| st.user_id))
+                .bind(first.map(|st| st.due_hours))
+                .bind(title.as_str())
                 .execute(db(&a))
                 .await;
             if let Err(e) = r {
                 return a.error(&s, e);
             }
+            let _ = sql::CLEAR_APPROVALS
+                .bind(ty.as_str())
+                .bind(id)
+                .execute(db(&a))
+                .await;
             let _ = log(&a, &ty, id, "submit", s.user.id, &note).await;
-            match reviewers(&a, &ty, s.user.id).await {
-                Ok(list) => {
-                    for u in list {
-                        notify(
-                            &a,
-                            &u,
-                            "workflow_review",
-                            serde_json::json!({
-                                "item_title": title, "type_label": t.label, "submitted_by": me,
-                                "note": note, "review_url": edit_url,
-                                "preview_url": format!("{edit_url}preview/"),
-                            }),
-                        )
-                        .await;
-                    }
+            match def {
+                Some(d) => {
+                    let at = At {
+                        def: d,
+                        step: &d.steps[0],
+                        n: 1,
+                        last: d.steps.len() == 1,
+                    };
+                    let due = now.plus_seconds(i64::from(at.step.due_hours) * 3600);
+                    announce(
+                        auth,
+                        &ty,
+                        &t.label,
+                        id,
+                        &title,
+                        &at,
+                        at.step.user_id,
+                        Some(s.user.id),
+                        &due,
+                    )
+                    .await;
                 }
-                Err(e) => eprintln!("workflow: finding reviewers: {e:#}"),
+                None => match reviewers(auth, &ty, s.user.id).await {
+                    Ok(list) => {
+                        for u in list {
+                            notify(
+                                auth,
+                                &u,
+                                "workflow_review",
+                                serde_json::json!({
+                                    "item_title": title, "type_label": t.label, "submitted_by": me,
+                                    "note": note, "review_url": edit_url,
+                                    "preview_url": format!("{edit_url}preview/"),
+                                }),
+                            )
+                            .await;
+                        }
+                    }
+                    Err(e) => eprintln!("workflow: finding reviewers: {e:#}"),
+                },
             }
-            see_other(&format!("/admin/content/{ty}/{id}/?notice=submitted"))
+            see_other(&format!("{here}?notice=submitted"))
         }
         Some(action @ ("approve" | "reject")) => {
-            if !s.access.can(&ty, Action::Publish) {
-                return a.forbidden(&s, &format!("publish {} items", ty));
+            let Some(w) = w else {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-wf-not-in-review",
+                    "admin-wf-not-in-review-text",
+                );
+            };
+            let stepped = at(&defs, &w);
+            let last = stepped.as_ref().is_none_or(|at| at.last);
+            match &stepped {
+                Some(at) => {
+                    if !may_act(&s.access, s.user.id, &ty, at.step, at.last) {
+                        return a.forbidden(&s, &tr("admin-wf-forbidden-step"));
+                    }
+                    if w.submitted_by == Some(s.user.id) {
+                        return a.forbidden(&s, &tr("admin-wf-forbidden-own"));
+                    }
+                }
+                None => {
+                    if !s.access.can(&ty, Action::Publish) {
+                        return a.forbidden(&s, &format!("publish {} items", ty));
+                    }
+                }
             }
             if action == "approve"
-                && let Some(r) = a
-                    .publish_recheck(&s, &format!("/admin/content/{ty}/{id}/"))
-                    .await
+                && last
+                && let Some(r) = a.publish_recheck(&s, &here).await
             {
                 return r;
             }
-            let Some(w) = w else {
-                return a.message(
-                    &s,
-                    StatusCode::CONFLICT,
-                    "Not in review",
-                    "This item is not waiting for review (any more).",
-                );
-            };
+            if action == "approve"
+                && let Some(at) = &stepped
+            {
+                let r = sql::APPROVE
+                    .bind(ty.as_str())
+                    .bind(id)
+                    .bind(at.n)
+                    .bind(s.user.id)
+                    .bind(now)
+                    .execute(db(&a))
+                    .await;
+                let count: Result<(i64,), _> = match r {
+                    Ok(_) => {
+                        sql::APPROVALS
+                            .bind(ty.as_str())
+                            .bind(id)
+                            .bind(at.n)
+                            .fetch_one(db(&a))
+                            .await
+                    }
+                    Err(e) => Err(e),
+                };
+                let count = match count {
+                    Ok((c,)) => c,
+                    Err(e) => return a.error(&s, e),
+                };
+                if count < i64::from(at.step.quorum) {
+                    let _ = log(&a, &ty, id, "approve-step", s.user.id, &note).await;
+                    return see_other(&format!("{here}?notice=step-approved"));
+                }
+                if !at.last {
+                    let next = &at.def.steps[at.n as usize];
+                    let moved = sql::ADVANCE
+                        .bind(ty.as_str())
+                        .bind(id)
+                        .bind(at.n)
+                        .bind(at.n + 1)
+                        .bind(next.user_id)
+                        .bind(now)
+                        .bind(next.due_hours)
+                        .bind(title.as_str())
+                        .execute(db(&a))
+                        .await;
+                    match moved {
+                        Ok(1) => {
+                            let _ = sql::CLEAR_APPROVALS
+                                .bind(ty.as_str())
+                                .bind(id)
+                                .execute(db(&a))
+                                .await;
+                            let _ = log(&a, &ty, id, "approve-step", s.user.id, &note).await;
+                            let nat = At {
+                                def: at.def,
+                                step: next,
+                                n: at.n + 1,
+                                last: at.n + 2 > at.def.steps.len() as i32,
+                            };
+                            let due = now.plus_seconds(i64::from(next.due_hours) * 3600);
+                            announce(
+                                auth,
+                                &ty,
+                                &t.label,
+                                id,
+                                &title,
+                                &nat,
+                                next.user_id,
+                                w.submitted_by,
+                                &due,
+                            )
+                            .await;
+                        }
+                        // Someone else's approval moved it on meanwhile.
+                        Ok(_) => {}
+                        Err(e) => return a.error(&s, e),
+                    }
+                    return see_other(&format!("{here}?notice=advanced"));
+                }
+            }
             if action == "approve" {
                 let Some(version) = form.get("_version").and_then(|v| v.parse::<i32>().ok()) else {
-                    return a.message(
+                    return say(
+                        &a,
                         &s,
                         StatusCode::BAD_REQUEST,
-                        "Form incomplete",
-                        "Reload the page and try again.",
+                        "admin-wf-form-incomplete",
+                        "admin-wf-reload-and-retry",
                     );
                 };
                 match a
@@ -379,11 +892,12 @@ pub(crate) async fn review(
                 {
                     Ok(_) => {}
                     Err(SaveError::Conflict { .. }) => {
-                        return a.message(
+                        return say(
+                            &a,
                             &s,
                             StatusCode::CONFLICT,
-                            "Changed meanwhile",
-                            "Someone saved this item after you opened it, so it was not published. Reload it, check the changes and approve again.",
+                            "admin-wf-changed-meanwhile",
+                            "admin-wf-changed-meanwhile-text",
                         );
                     }
                     Err(e) => return a.error(&s, e),
@@ -392,18 +906,24 @@ pub(crate) async fn review(
             if let Err(e) = sql::CLEAR.bind(ty.as_str()).bind(id).execute(db(&a)).await {
                 return a.error(&s, e);
             }
+            let _ = sql::CLEAR_APPROVALS
+                .bind(ty.as_str())
+                .bind(id)
+                .execute(db(&a))
+                .await;
             let _ = log(&a, &ty, id, action, s.user.id, &note).await;
             if let Some(uid) = w.submitted_by
                 && uid != s.user.id
-                && let Ok(Some(u)) = a.auth().user(uid).await
+                && let Ok(Some(u)) = auth.user(uid).await
             {
                 notify(
-                    &a,
+                    auth,
                     &u,
                     "workflow_decision",
                     serde_json::json!({
                         "item_title": title, "type_label": t.label, "decided_by": me,
                         "approved": action == "approve", "note": note, "edit_url": edit_url,
+                        "step_name": stepped.as_ref().map(|at| at.step.name.clone()),
                     }),
                 )
                 .await;
@@ -413,43 +933,240 @@ pub(crate) async fn review(
             } else {
                 "returned"
             };
-            see_other(&format!("/admin/content/{ty}/{id}/?notice={notice}"))
+            see_other(&format!("{here}?notice={notice}"))
+        }
+        Some("reassign") => {
+            let Some(w) = w else {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-wf-not-in-review",
+                    "admin-wf-not-in-review-text",
+                );
+            };
+            let Some(at) = at(&defs, &w) else {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-wf-no-steps",
+                    "admin-wf-no-steps-text",
+                );
+            };
+            let allowed = (may_act(&s.access, s.user.id, &ty, at.step, at.last)
+                && w.submitted_by != Some(s.user.id))
+                || s.access.is_admin();
+            if !allowed {
+                return a.forbidden(&s, &tr("admin-wf-forbidden-step"));
+            }
+            let target = form.get("assignee").and_then(|v| v.parse::<i64>().ok());
+            let user = match target {
+                Some(uid) => auth.user(uid).await.ok().flatten().filter(|u| u.active),
+                None => None,
+            };
+            let Some(user) = user else {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::BAD_REQUEST,
+                    "admin-wf-form-incomplete",
+                    "admin-wf-reload-and-retry",
+                );
+            };
+            let ok = match auth.access(&user).await {
+                Ok(acc) => {
+                    may_act(&acc, user.id, &ty, at.step, at.last) && w.submitted_by != Some(user.id)
+                }
+                Err(e) => return a.error(&s, e),
+            };
+            if !ok {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::BAD_REQUEST,
+                    "admin-wf-not-eligible",
+                    "admin-wf-not-eligible-text",
+                );
+            }
+            if let Err(e) = sql::REASSIGN
+                .bind(ty.as_str())
+                .bind(id)
+                .bind(at.n)
+                .bind(user.id)
+                .execute(db(&a))
+                .await
+            {
+                return a.error(&s, e);
+            }
+            let _ = log(&a, &ty, id, "reassign", s.user.id, user.display_name()).await;
+            let due = w.due_at.unwrap_or(now);
+            announce(
+                auth,
+                &ty,
+                &t.label,
+                id,
+                &title,
+                &at,
+                Some(user.id),
+                None,
+                &due,
+            )
+            .await;
+            see_other(&format!("{here}?notice=reassigned"))
+        }
+        Some("comment") => {
+            if !(s.access.can(&ty, Action::Edit) || s.access.can(&ty, Action::Publish)) {
+                return a.forbidden(&s, &format!("edit {} items", ty));
+            }
+            let body = clean(form.get("body"));
+            if body.is_empty() || body.chars().count() > MAX_COMMENT {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::BAD_REQUEST,
+                    "admin-wf-comment-length",
+                    "admin-wf-comment-length-text",
+                );
+            }
+            let parent = form
+                .get("parent")
+                .filter(|v| !v.is_empty())
+                .map(|v| v.parse::<i64>());
+            let parent = match parent {
+                None => None,
+                Some(Ok(p)) => match sql::COMMENT_PARENT
+                    .bind(p)
+                    .bind(ty.as_str())
+                    .bind(id)
+                    .fetch_optional::<(i32,)>(db(&a))
+                    .await
+                {
+                    Ok(Some((_,))) => Some(p),
+                    Ok(None) => return a.not_found(&s),
+                    Err(e) => return a.error(&s, e),
+                },
+                Some(Err(_)) => return a.not_found(&s),
+            };
+            let (cid,): (i64,) = match sql::COMMENT
+                .bind(ty.as_str())
+                .bind(id)
+                .bind(parent)
+                .bind(s.user.id)
+                .bind(body.as_str())
+                .bind(now)
+                .fetch_one(db(&a))
+                .await
+            {
+                Ok(c) => c,
+                Err(e) => return a.error(&s, e),
+            };
+            let short: String = body.chars().take(200).collect();
+            let _ = log(&a, &ty, id, "comment", s.user.id, &short).await;
+            audit_comment(&a, &s, &headers, &ty, id, cid, parent).await;
+            see_other(&format!("{here}?notice=commented#c{cid}"))
         }
         Some("withdraw") => {
             if w.is_none_or(|w| w.submitted_by != Some(s.user.id)) {
                 return a.forbidden(&s, "withdraw someone else's request");
             }
             let _ = sql::CLEAR.bind(ty.as_str()).bind(id).execute(db(&a)).await;
+            let _ = sql::CLEAR_APPROVALS
+                .bind(ty.as_str())
+                .bind(id)
+                .execute(db(&a))
+                .await;
             let _ = log(&a, &ty, id, "withdraw", s.user.id, "").await;
-            see_other(&format!("/admin/content/{ty}/{id}/?notice=withdrawn"))
+            see_other(&format!("{here}?notice=withdrawn"))
         }
-        _ => a.message(
+        _ => say(
+            &a,
             &s,
             StatusCode::BAD_REQUEST,
-            "Unknown action",
-            "Reload the page and try again.",
+            "admin-wf-unknown-action",
+            "admin-wf-reload-and-retry",
         ),
     }
 }
 
-/// `GET /admin/review/`: drafts waiting for review that this user may
-/// publish, and their own requests.
+/// A comment in the audit log (who, on what; the text stays in the
+/// workflow's own table).
+async fn audit_comment(
+    a: &Admin,
+    s: &Session,
+    headers: &HeaderMap,
+    ty: &str,
+    id: i64,
+    comment: i64,
+    parent: Option<i64>,
+) {
+    use engine_content::lifecycle::{Action as LAction, Event};
+    let mut after = serde_json::Map::new();
+    after.insert("workflow_comment".into(), comment.into());
+    if let Some(p) = parent {
+        after.insert("in_reply_to".into(), p.into());
+    }
+    let ev = Event {
+        id: engine_content::lifecycle::random_hex(8),
+        source: "workflow",
+        object_type: ty.to_string(),
+        object_id: id.to_string(),
+        action: LAction::Update,
+        actor: Admin::actor(s, headers),
+        before: None,
+        after: Some(after),
+        note: Some("comment".into()),
+        locale: None,
+        group: None,
+        sensitive: Vec::new(),
+    };
+    let r = async {
+        let mut tx = db(a).begin().await?;
+        engine_content::lifecycle::audit::write(&mut tx, &ev).await?;
+        tx.commit().await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = r {
+        eprintln!("workflow: recording a comment in the audit log: {e:#}");
+    }
+}
+
+/// `GET /admin/review/`: what is assigned to the signed-in user, to their
+/// team, what is overdue, and their own requests, as cards.
 pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -> Response {
     let s = match a.require(&headers, &uri).await {
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let rows: Vec<QueueRow> = match sql::QUEUE.q().fetch_all(db(&a)).await {
-        Ok(r) => r,
+    let (rows, defs) = match tokio::try_join!(
+        async { Ok::<Vec<QueueRow>, anyhow::Error>(sql::QUEUE.q().fetch_all(db(&a)).await?) },
+        definitions(db(&a))
+    ) {
+        Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
-    let mut items = Vec::new();
+    let me = s.user.id;
+    let now = engine_db::Timestamp::now().unix();
+    let (mut assigned, mut team, mut overdue, mut sent) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for r in rows {
         let Some(t) = a.store().registry().get(&r.item_type).cloned() else {
             continue;
         };
-        let mine = r.submitted_by == Some(s.user.id);
-        if !(s.access.can(&t.name, Action::Publish) || mine) {
+        let mine = r.w.submitted_by == Some(me);
+        let stepped = at(&defs, &r.w);
+        let (to_me, of_team) = match &stepped {
+            Some(at) => {
+                let acts = !mine && may_act(&s.access, me, &t.name, at.step, at.last);
+                let to_me = acts
+                    && (r.w.assignee == Some(me)
+                        || (r.w.assignee.is_none() && at.step.user_id == Some(me)));
+                (to_me, acts && !to_me)
+            }
+            None => (false, !mine && s.access.can(&t.name, Action::Publish)),
+        };
+        if !(to_me || of_team || mine) {
             continue;
         }
         let Ok(Some(item)) = a.store().get(&t.name, &Key::Id(r.item_id), None).await else {
@@ -458,16 +1175,101 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
         if item.status == Status::Published {
             continue;
         }
-        items.push(context! {
+        let late = stepped.is_some() && r.w.due_at.as_ref().is_some_and(|d| d.unix() <= now);
+        let card = context! {
             ty => t.name, type_label => t.label, id => item.id,
             title => crate::content::title_of(&t, &item),
-            by => r.by, at => r.submitted_at.iso(), note => r.note, mine,
-        });
+            by => r.w.by, at => r.w.submitted_at.iso(), note => r.w.note, mine,
+            step => stepped.as_ref().map(|at| at.step.name.clone()),
+            step_n => stepped.as_ref().map(|at| at.n),
+            steps => stepped.as_ref().map(|at| at.def.steps.len()),
+            assignee => r.w.assignee_name,
+            due => r.w.due_at.as_ref().filter(|_| stepped.is_some()).map(|d| d.iso()),
+            overdue => late,
+        };
+        if late && (to_me || of_team) {
+            overdue.push(card.clone());
+        }
+        if to_me {
+            assigned.push(card);
+        } else if of_team {
+            team.push(card);
+        } else {
+            sent.push(card);
+        }
     }
     a.page(
         StatusCode::OK,
         "admin/review.html",
-        a.base(&s, "Waiting for review"),
-        context! { items },
+        a.base(&s, &tr("admin-waiting-for-review")),
+        context! { assigned, team, overdue, sent },
     )
+}
+
+/// The due-soon and overdue notices (job `engine.workflow.due`, every 15
+/// minutes). Each notice goes out once per step: the flags are set by the
+/// same statement that picks the rows, so two nodes running it at once
+/// never both send one. Returns how many items were due soon and overdue.
+pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
+    type Due = (
+        String,
+        i64,
+        Option<i64>,
+        Option<i32>,
+        Option<i64>,
+        Option<i64>,
+        String,
+        engine_db::Timestamp,
+    );
+    let now = engine_db::Timestamp::now();
+    let db = auth.db();
+    let soon: Vec<Due> = sql::DUE_SOON
+        .bind(now)
+        .bind(now.plus_seconds(DUE_SOON_SECONDS))
+        .fetch_all(db)
+        .await?;
+    let late: Vec<Due> = sql::OVERDUE.bind(now).fetch_all(db).await?;
+    if soon.is_empty() && late.is_empty() {
+        return Ok((0, 0));
+    }
+    let defs = definitions(db).await?;
+    for (overdue, list) in [(false, &soon), (true, &late)] {
+        for (ty, id, def_id, step, assignee, submitter, title, due) in list {
+            let w = Row {
+                submitted_by: *submitter,
+                by: None,
+                submitted_at: now,
+                note: String::new(),
+                def_id: *def_id,
+                step: *step,
+                assignee: *assignee,
+                assignee_name: None,
+                due_at: Some(*due),
+            };
+            let Some(at) = at(&defs, &w) else { continue };
+            let people = match step_people(auth, ty, at.step, at.last, *assignee, *submitter).await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("workflow: finding a step's people: {e:#}");
+                    continue;
+                }
+            };
+            let url = format!("{}/admin/content/{ty}/{id}/", auth.public_url());
+            for u in people {
+                notify(
+                    auth,
+                    &u,
+                    "workflow_due",
+                    serde_json::json!({
+                        "item_title": if title.is_empty() { format!("{ty} {id}") } else { title.clone() },
+                        "step_name": at.step.name, "workflow_name": at.def.name,
+                        "due": when(due), "overdue": overdue, "review_url": url,
+                    }),
+                )
+                .await;
+            }
+        }
+    }
+    Ok((soon.len(), late.len()))
 }

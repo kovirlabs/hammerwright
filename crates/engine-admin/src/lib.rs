@@ -49,6 +49,8 @@ mod translations;
 mod webhooks;
 #[cfg(feature = "workflow")]
 pub mod workflow;
+#[cfg(feature = "workflow")]
+mod workflowdefs;
 
 use std::sync::Arc;
 
@@ -182,10 +184,16 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
     if !cfg!(feature = "workflow") {
         return Vec::new();
     }
-    vec![engine_db::Migration::new(
-        "workflow/0001_workflow",
-        include_str!("../migrations/postgres/workflow_0001_workflow.sql"),
-    )]
+    vec![
+        engine_db::Migration::new(
+            "workflow/0001_workflow",
+            include_str!("../migrations/postgres/workflow_0001_workflow.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0002_steps",
+            include_str!("../migrations/postgres/workflow_0002_steps.sql"),
+        ),
+    ]
 }
 
 impl Admin {
@@ -494,6 +502,7 @@ impl Admin {
                 forms => self.has_forms() && a.can_edit_forms(),
                 moderation => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
+                workflows => cfg!(feature = "workflow") && a.is_admin(),
                 media => self.has_media() && a.can_manage_media(),
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
@@ -810,7 +819,11 @@ pub fn router(admin: Admin) -> Router {
     let r = r
         .route("/admin/content/{ty}/{id}/preview/", get(workflow::preview))
         .route("/admin/content/{ty}/{id}/review/", post(workflow::review))
-        .route("/admin/review/", get(workflow::queue));
+        .route("/admin/review/", get(workflow::queue))
+        .route(
+            "/admin/workflows/",
+            get(workflowdefs::list).post(workflowdefs::save),
+        );
     #[cfg(feature = "forms")]
     let r = r
         .route("/admin/forms/", get(formsadmin::list))

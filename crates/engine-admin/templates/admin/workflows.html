@@ -1,0 +1,70 @@
+{% extends "admin/base.html" %}
+{% macro steps(prefix, rows) %}
+<fieldset>
+<legend>{{ t("admin-wf-steps-legend") }}</legend>
+<p>{{ t("admin-wf-steps-help") }}</p>
+{% for r in rows %}
+<fieldset class="card">
+<legend>{{ t("admin-wf-step-n", n=r.n) }}</legend>
+<p><label for="{{ prefix }}-name-{{ r.n }}">{{ t("admin-wf-step-name") }}</label>
+<input id="{{ prefix }}-name-{{ r.n }}" name="step_name_{{ r.n }}" value="{{ r.name or '' }}" maxlength="200"></p>
+<p><label for="{{ prefix }}-role-{{ r.n }}">{{ t("admin-wf-step-role") }}</label>
+<select id="{{ prefix }}-role-{{ r.n }}" name="step_role_{{ r.n }}">
+<option value="">{{ t("admin-wf-role-none") }}</option>
+{% for role in roles %}<option value="{{ role.name }}"{% if r.role == role.name %} selected{% endif %}>{{ role.label }}</option>
+{% endfor %}
+</select></p>
+<p><label for="{{ prefix }}-user-{{ r.n }}">{{ t("admin-wf-step-user") }}</label>
+<input id="{{ prefix }}-user-{{ r.n }}" name="step_user_{{ r.n }}" type="email" value="{{ r.user or '' }}" autocomplete="off"></p>
+<p><label for="{{ prefix }}-quorum-{{ r.n }}">{{ t("admin-wf-step-quorum") }}</label>
+<input id="{{ prefix }}-quorum-{{ r.n }}" name="step_quorum_{{ r.n }}" type="number" min="1" max="20" value="{{ r.quorum }}" inputmode="numeric"></p>
+<p><label for="{{ prefix }}-due-{{ r.n }}">{{ t("admin-wf-step-due") }}</label>
+<input id="{{ prefix }}-due-{{ r.n }}" name="step_due_{{ r.n }}" type="number" min="1" max="8760" value="{{ r.due_hours }}" inputmode="numeric"></p>
+</fieldset>
+{% endfor %}
+</fieldset>
+{% endmacro %}
+{% block content %}
+<h1>{{ t("admin-workflows") }}</h1>
+<p>{{ t("admin-wf-intro") }}</p>
+{% for d in defs %}
+<section class="card" aria-labelledby="wf-{{ d.id }}">
+<h2 id="wf-{{ d.id }}">{{ d.name }}</h2>
+<p>{{ d.type_label }}{% if d.section %}, {{ d.section }}{% endif %}</p>
+<form method="post" action="/admin/workflows/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="id" value="{{ d.id }}">
+<input type="hidden" name="type" value="{{ d.ty }}">
+<p><label for="wf-{{ d.id }}-name">{{ t("admin-wf-name") }}</label>
+<input id="wf-{{ d.id }}-name" name="name" value="{{ d.name }}" maxlength="200" required></p>
+<p><label for="wf-{{ d.id }}-section">{{ t("admin-wf-section") }}</label>
+<input id="wf-{{ d.id }}-section" name="section" value="{{ d.section }}" maxlength="200" aria-describedby="wf-section-help"></p>
+{{ steps("wf-" ~ d.id, d.rows) }}
+<p><button type="submit" name="action" value="save">{{ t("admin-wf-save", name=d.name) }}</button></p>
+</form>
+<form method="post" action="/admin/workflows/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="id" value="{{ d.id }}">
+<p><button type="submit" name="action" value="delete">{{ t("admin-wf-delete", name=d.name) }}</button></p>
+</form>
+</section>
+{% endfor %}
+<section aria-labelledby="wf-new">
+<h2 id="wf-new">{{ t("admin-wf-new") }}</h2>
+<form method="post" action="/admin/workflows/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="wf-new-type">{{ t("admin-type") }}</label>
+<select id="wf-new-type" name="type">
+{% for ty in types %}<option value="{{ ty.name }}">{{ ty.label }}</option>
+{% endfor %}
+</select></p>
+<p><label for="wf-new-name">{{ t("admin-wf-name") }}</label>
+<input id="wf-new-name" name="name" maxlength="200" required></p>
+<p><label for="wf-new-section">{{ t("admin-wf-section") }}</label>
+<input id="wf-new-section" name="section" maxlength="200" aria-describedby="wf-section-help"></p>
+<p id="wf-section-help">{{ t("admin-wf-section-help") }}</p>
+{{ steps("wf-new", new_rows) }}
+<p><button type="submit" name="action" value="save">{{ t("admin-wf-create") }}</button></p>
+</form>
+</section>
+{% endblock %}

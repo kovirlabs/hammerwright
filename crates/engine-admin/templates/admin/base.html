@@ -23,6 +23,7 @@
 {% if nav.role_requests %}<li><a href="/admin/role-requests/">{{ t("admin-role-requests") }}</a></li>{% endif %}
 {% if nav.security %}<li><a href="/admin/security/">{{ t("admin-security") }}</a></li>{% endif %}
 {% if nav.review %}<li><a href="/admin/review/">{{ t("admin-review") }}</a></li>{% endif %}
+{% if nav.workflows %}<li><a href="/admin/workflows/">{{ t("admin-workflows") }}</a></li>{% endif %}
 {% if nav.forms %}<li><a href="/admin/forms/">{{ t("admin-forms") }}</a></li>{% endif %}
 {% if nav.moderation %}<li><a href="/admin/moderation/">{{ t("admin-moderation") }}</a></li>{% endif %}
 {% if nav.media %}<li><a href="/admin/media/" hx-boost="false">{{ t("admin-media") }}</a></li>{% endif %}
@@ -66,6 +67,10 @@
   "approved": t("admin-notice-approved"),
   "returned": t("admin-notice-returned"),
   "withdrawn": t("admin-notice-withdrawn"),
+  "step-approved": t("admin-notice-step-approved"),
+  "advanced": t("admin-notice-advanced"),
+  "reassigned": t("admin-notice-reassigned"),
+  "commented": t("admin-notice-commented"),
   "form-saved": t("admin-notice-form-saved"),
   "form-created": t("admin-notice-form-created"),
   "form-deleted": t("admin-notice-form-deleted"),

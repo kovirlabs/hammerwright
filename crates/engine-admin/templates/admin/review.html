@@ -1,23 +1,35 @@
 {% extends "admin/base.html" %}
+{#- Cards, one column at 360 px; every action is a text-labelled link or
+    button, nothing appears on hover only (D005). -#}
+{% macro card(i) %}
+<article class="card" aria-labelledby="rv-{{ i.ty }}-{{ i.id }}">
+<h3 id="rv-{{ i.ty }}-{{ i.id }}">{{ i.title }}</h3>
+<dl>
+<dt>{{ t("admin-type") }}</dt><dd>{{ i.type_label }}</dd>
+{% if i.step %}<dt>{{ t("admin-wf-step") }}</dt><dd>{{ t("admin-wf-step-n-of", n=i.step_n, of=i.steps, name=i.step) }}</dd>{% endif %}
+<dt>{{ t("admin-wf-assignee") }}</dt><dd>{{ i.assignee or t("admin-wf-team") }}</dd>
+<dt>{{ t("admin-sent-by") }}</dt><dd>{{ i.by or t("admin-someone") }}{% if i.mine %} ({{ t("admin-yours") }}){% endif %}, {{ i.at | time }}</dd>
+{% if i.due %}<dt>{{ t("admin-wf-due-label") }}</dt><dd>{% if i.overdue %}<strong>{{ t("admin-wf-overdue") }}</strong>, {% endif %}{{ i.due | time }}</dd>{% endif %}
+{% if i.note %}<dt>{{ t("admin-note") }}</dt><dd>{{ i.note }}</dd>{% endif %}
+</dl>
+<p><a href="/admin/content/{{ i.ty }}/{{ i.id }}/">{{ t("admin-wf-open-to-review", title=i.title) }}</a></p>
+</article>
+{% endmacro %}
 {% block content %}
 <h1>{{ t("admin-waiting-for-review") }}</h1>
-{% if items %}
-<table tabindex="0">
-<caption>{{ t("admin-drafts-sent-for-review-that-you-may") }}</caption>
-<thead><tr><th scope="col">{{ t("admin-item") }}</th><th scope="col">{{ t("admin-type") }}</th><th scope="col">{{ t("admin-sent-by") }}</th><th scope="col">{{ t("admin-since") }}</th><th scope="col">{{ t("admin-note") }}</th></tr></thead>
-<tbody>
-{% for i in items %}
-<tr>
-<th scope="row"><a href="/admin/content/{{ i.ty }}/{{ i.id }}/">{{ i.title }}</a>{% if i.mine %} <small>{{ t("admin-yours") }}</small>{% endif %}</th>
-<td data-label="{{ t('admin-type') }}">{{ i.type_label }}</td>
-<td data-label="{{ t('admin-sent-by') }}">{{ i.by or "someone" }}</td>
-<td data-label="{{ t('admin-since') }}">{{ i.at | time }}</td>
-<td data-label="{{ t('admin-note') }}">{{ i.note }}</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-{% else %}
+{% if not (assigned or team or overdue or sent) %}
 <p>{{ t("admin-nothing-is-waiting-for-you") }}</p>
 {% endif %}
+{% for key, list in [("assigned", assigned), ("team", team), ("overdue", overdue), ("sent", sent)] %}
+<section aria-labelledby="rv-{{ key }}">
+<h2 id="rv-{{ key }}">{{ t("admin-wf-queue-" ~ key) }} ({{ list | length }})</h2>
+{% if list %}
+<div class="grid">
+{% for i in list %}{{ card(i) }}{% endfor %}
+</div>
+{% else %}
+<p>{{ t("admin-wf-queue-empty") }}</p>
+{% endif %}
+</section>
+{% endfor %}
 {% endblock %}

@@ -1,0 +1,8 @@
+{% block subject %}{% if overdue %}{{ t("mail-overdue-subject", title=item_title) }}{% else %}{{ t("mail-due-soon-subject", title=item_title) }}{% endif %}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{% if overdue %}{{ t("mail-overdue-text", step=step_name, title="\"" ~ item_title ~ "\"", due=due) }}{% else %}{{ t("mail-due-soon-text", step=step_name, title="\"" ~ item_title ~ "\"", due=due) }}{% endif %}
+
+{{ review_url }}
+{% endblock %}

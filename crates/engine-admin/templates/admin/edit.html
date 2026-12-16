@@ -126,6 +126,17 @@
 {% else %}
 <p>{% if workflow.can_submit %}{{ t("admin-draft-send") }}{% else %}{{ t("admin-draft-not-on-site") }}{% endif %}</p>
 {% endif %}
+{% if workflow.steps %}
+<h3>{{ t("admin-wf-steps-of", name=workflow.workflow_name) }}</h3>
+<ol>
+{% for st in workflow.steps %}<li>{% if st.current %}<strong>{{ st.name }}</strong> ({{ t("admin-wf-current-step") }}){% else %}{{ st.name }}{% endif %}{% if st.done %} ({{ t("admin-wf-step-done") }}){% endif %}{% if st.quorum > 1 %}: {{ t("admin-wf-quorum-of", n=st.quorum) }}{% endif %}{% if st.current and st.quorum > 1 %}, {{ t("admin-wf-approvals-so-far", n=st.approvals) }}{% endif %}</li>
+{% endfor %}
+</ol>
+{% if workflow.state == "review" %}
+<p>{% if workflow.assignee %}{{ t("admin-wf-assigned-to", who=workflow.assignee) }}{% else %}{{ t("admin-wf-assigned-to-team") }}{% endif %}{% if workflow.due %} {% if workflow.overdue %}<strong>{{ t("admin-wf-overdue-since") }}</strong>{% else %}{{ t("admin-wf-due") }}{% endif %} {{ workflow.due | time }}.{% endif %}</p>
+{% if workflow.mine_approved %}<p>{{ t("admin-wf-you-approved", n=workflow.quorum_left) }}</p>{% endif %}
+{% endif %}
+{% endif %}
 <p><a href="{{ workflow.preview_url }}">{% if workflow.state != "published" %}{{ t("admin-preview-draft") }}{% else %}{{ t("admin-preview") }}{% endif %}</a></p>
 {% if workflow.can_submit %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
@@ -141,7 +152,18 @@
 <input type="hidden" name="_version" value="{{ item.version }}">
 <p><label for="wf-decision-note">{{ t("admin-note-for-the-author-optional") }}</label>
 <textarea id="wf-decision-note" name="note" rows="2" maxlength="2000"></textarea></p>
-<p><button type="submit" name="action" value="approve">{{ t("admin-approve-and-publish") }}</button> <button type="submit" name="action" value="reject">{{ t("admin-send-back-for-changes") }}</button></p>
+<p><button type="submit" name="action" value="approve">{% if workflow.last %}{{ t("admin-approve-and-publish") }}{% else %}{{ t("admin-wf-approve-step") }}{% endif %}</button> <button type="submit" name="action" value="reject">{{ t("admin-send-back-for-changes") }}</button></p>
+</form>
+{% endif %}
+{% if workflow.can_reassign %}
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="wf-assignee">{{ t("admin-wf-reassign-to") }}</label>
+<select id="wf-assignee" name="assignee">
+{% for c in workflow.candidates %}<option value="{{ c.id }}"{% if c.current %} selected{% endif %}>{{ c.name }}</option>
+{% endfor %}
+</select></p>
+<p><button type="submit" name="action" value="reassign">{{ t("admin-wf-reassign") }}</button></p>
 </form>
 {% endif %}
 {% if workflow.can_withdraw %}
@@ -150,11 +172,43 @@
 <p><button type="submit" name="action" value="withdraw">{{ t("admin-withdraw-the-review-request") }}</button></p>
 </form>
 {% endif %}
+{% if workflow.comments or workflow.can_comment %}
+<h3 id="wf-comments">{{ t("admin-wf-comments") }}</h3>
+{% if workflow.comments %}
+<ul class="wf-comments">
+{% for c in workflow.comments recursive %}
+<li id="c{{ c.id }}"><p><strong>{{ c.by or t("admin-someone") }}</strong>, {{ c.at | time }}</p>
+<p class="wf-comment-body">{{ c.body }}</p>
+{% if workflow.can_comment %}
+<details><summary>{{ t("admin-wf-reply") }}</summary>
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="parent" value="{{ c.id }}">
+<p><label for="wf-reply-{{ c.id }}">{{ t("admin-wf-your-reply") }}</label>
+<textarea id="wf-reply-{{ c.id }}" name="body" rows="2" maxlength="{{ workflow.max_comment }}" required></textarea></p>
+<p><button type="submit" name="action" value="comment">{{ t("admin-wf-send-reply") }}</button></p>
+</form>
+</details>
+{% endif %}
+{% if c.replies %}<ul>{{ loop(c.replies) }}</ul>{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if workflow.can_comment %}
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="wf-comment">{{ t("admin-wf-new-comment") }}</label>
+<textarea id="wf-comment" name="body" rows="3" maxlength="{{ workflow.max_comment }}" required></textarea></p>
+<p><button type="submit" name="action" value="comment">{{ t("admin-wf-add-comment") }}</button></p>
+</form>
+{% endif %}
+{% endif %}
 {% if workflow.history %}
 <details>
 <summary>{{ t("admin-review-history") }}</summary>
 <ul>
-{% for h in workflow.history %}<li>{{ h.at | time }}: {{ h.action }} by {{ h.by or "someone" }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
+{% for h in workflow.history %}<li>{{ h.at | time }}: {{ t("admin-wf-action-" ~ h.action) }}, {{ h.by or t("admin-someone") }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
 {% endfor %}
 </ul>
 </details>

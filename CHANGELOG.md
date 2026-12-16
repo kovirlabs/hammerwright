@@ -6,6 +6,25 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.2 editorial at scale
+
+### Added
+- **Configurable approvals** (spec v1.2; docs: "Review workflows").
+  Workflows per content type and optional section (`path:` prefix or
+  `term:`), with ordered steps, each for a role or one named person, a
+  quorum and a due time. Items get a current step, an assignee and a due
+  date; steps can be reassigned; threaded comments (up to 4000
+  characters, in the history and the audit log). Notices by mail (or the
+  log) for assignment, due soon, overdue (job `engine.workflow.due`, once
+  across nodes) and sending back. The last step publishes through the
+  versioned save with the publish re-check. `/admin/workflows/` (admins)
+  and a card-based `/admin/review/` (assigned to me, my team, overdue,
+  sent by me). Migration `workflow/0002_steps` is expand-only.
+
+### Changed
+- Items no workflow covers keep the one-step review unchanged. The review
+  history on the edit page names each action in the site's language.
+
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 
 The control room as its own host process (the capsule, D010), reached
