@@ -235,8 +235,11 @@ fn site_group(s: &SiteEntry) -> Result<Option<String>> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = std::fs::metadata(&s.path).with_context(|| format!("{}", s.path.display()))?;
     let gid = meta.gid();
-    if !owners_group(meta.uid(), gid, &std::fs::read_to_string("/etc/passwd").unwrap_or_default())
-    {
+    if !owners_group(
+        meta.uid(),
+        gid,
+        &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+    ) {
         eprintln!(
             "warning: {}'s group is not its owner's own group; the room is never added to it",
             s.path.display()
@@ -369,7 +372,10 @@ pub fn sites_changed(
 fn write_sudoers(sites: &[SiteEntry]) -> Result<()> {
     use std::io::Write as _;
     if let Some(s) = sites.iter().find(|s| !super::sites::name_ok(&s.name)) {
-        bail!("site {:?}: not a site's name; the drop-in is not written", s.name);
+        bail!(
+            "site {:?}: not a site's name; the drop-in is not written",
+            s.name
+        );
     }
     let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
     let text = sudoers(&names, &disks());
@@ -532,8 +538,14 @@ mod tests {
                       postgres:x:120:126::/var/lib/postgresql:/bin/sh\n";
         assert!(owners_group(990, 990, passwd));
         assert!(!owners_group(0, 0, passwd), "root's");
-        assert!(!owners_group(0, 998, passwd), "root-owned, another group (docker)");
-        assert!(!owners_group(990, 42, passwd), "the owner's, but not its group (shadow)");
+        assert!(
+            !owners_group(0, 998, passwd),
+            "root-owned, another group (docker)"
+        );
+        assert!(
+            !owners_group(990, 42, passwd),
+            "the owner's, but not its group (shadow)"
+        );
         assert!(!owners_group(500, 500, passwd), "no such user");
     }
 

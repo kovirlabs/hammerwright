@@ -9127,3 +9127,32 @@ test run.
 - **Rejected:** a single host job that runs every heavy check in turn.
   It would be slower than the parallel jobs and would repeat work that
   they already do on the same commit.
+
+## v0.1.1 review gate (2026-12-16)
+
+### The room's own files never widen what root does for it (D022, D025)
+
+- **Context:** after `install` hands the state folder to
+  `hammerwright-control`, everything in it is the room's to write. Root
+  read three things from there: the site list (names into the sudoers
+  drop-in, paths whose group the room joins) and, through the documented
+  link, the door's `wg-quick` file, whose hook lines wg-quick runs as
+  root.
+- **Decision:** root treats the room's files as untrusted. Site names
+  are checked on every load and again before the drop-in is written;
+  the room joins a site folder's group only when it is the folder
+  owner's own primary group (never root's, never a group a service
+  owns a file in); `install` writes `/etc/wireguard/<iface>.conf`
+  itself, root's and 0600, with the interface alone, rebuilt from
+  checked values, and the room puts its peers into the kernel itself.
+- **Rejected:** linking `/etc/wireguard/<iface>.conf` to the state file
+  (the room's user could add a hook line); a fixed allow-list of group
+  names (`hammerwright-*`), which would break hand-made site users.
+
+### Backups stay private and outside what the site serves
+
+- **Decision:** a folder target's directories are 0700 and its files
+  0600, and a target or staging folder inside the output, the output's
+  generations or the media folder is refused when the backup opens.
+- **Rejected:** relying on `pg_basebackup`'s own file modes, which
+  leave the manifests and copied media at the umask.

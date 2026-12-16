@@ -2044,8 +2044,8 @@ fn health_detail(peer: SocketAddr, headers: &axum::http::HeaderMap, token: Optio
         "x-real-ip",
         "x-forwarded-proto",
     ]
-        .iter()
-        .any(|h| headers.contains_key(*h));
+    .iter()
+    .any(|h| headers.contains_key(*h));
     peer.ip().is_loopback() && !proxied
 }
 
