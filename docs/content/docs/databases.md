@@ -176,6 +176,32 @@ For `engine serve` with jobs, 5–10 is plenty; `engine build` renders on
 several threads and needs no more, because whole-site renders read the
 content once into memory (see the render dial page).
 
+**PgBouncer: transaction mode needs 1.21 or later.** Those prepared
+statements stay on behind a pooler. With `[database] pooler =
+"transaction"`, PgBouncer must be **version 1.21 or later with
+`max_prepared_statements` above 0**; an older one, or the setting at 0,
+fails queries with "prepared statement does not exist". Session mode has
+no such need. A minimal `pgbouncer.ini` (the full example is
+`deploy/pgbouncer.ini`):
+
+```ini
+[pgbouncer]
+pool_mode = transaction
+max_prepared_statements = 200        ; above 0: required
+ignore_startup_parameters = extra_float_digits
+stats_users = engine                 ; lets engine doctor check the two above
+```
+
+This departs on purpose from the v1.1 spec, which says to turn prepared
+statements off in transaction mode: with them off, the database library
+splits each query in a way transaction pooling can break, and every
+statement is parsed again, which costs throughput. `engine doctor` asks
+PgBouncer's admin console for its version and `max_prepared_statements`
+and names the requirement when either falls short (a running node warns
+on start too); when it can't reach the console it says it can't tell, as
+a warning. `LISTEN` and the publish lock go to `direct_url`, the server
+itself. See [Several engine nodes](/docs/scale-out/).
+
 **Indexes.** `engine types sync` creates, for every content type, a partial
 index of the published rows in list order (`..._published_newest`), which
 every listing, pattern route and `list_items()` uses. Sites made before 0.6

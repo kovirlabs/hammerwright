@@ -5,6 +5,7 @@ engine_db::statements! {
     TAGS_OF = "SELECT tag FROM engine_page_tags WHERE path = $1 ORDER BY tag";
     PAGE_SHA256 = "SELECT sha256 FROM engine_pages WHERE path = $1";
     ALL_PAGES ="SELECT path, output FROM engine_pages ORDER BY path";
+    ALL_PAGES_HASHED = "SELECT path, output, sha256 FROM engine_pages ORDER BY path";
     COUNT_UNKNOWN_PATHS = "SELECT count(*) FROM unnest($1::text[]) AS p(path)
         WHERE NOT EXISTS (SELECT 1 FROM engine_pages e WHERE e.path = p.path)";
     REMOVE_PAGE = "DELETE FROM engine_pages WHERE path = $1";
@@ -13,6 +14,9 @@ engine_db::statements! {
     // reach the disk, like the pages it describes (written, not fsynced).
     ASYNC_COMMIT = "SET LOCAL synchronous_commit = off";
     SET_CURSOR = "UPDATE engine_publish_state SET last_change = $1";
+    // Every node's realtime listener (`engine_realtime`) follows the
+    // output link at once (engine_core::generations).
+    NOTIFY_GENERATION = "SELECT pg_notify('engine_realtime', $1)";
     LATEST_CHANGE = "SELECT COALESCE(max(id), 0) FROM engine_changes";
     CURSOR = "SELECT last_change FROM engine_publish_state";
     PENDING = "SELECT id, content_type, item_id, op FROM engine_changes

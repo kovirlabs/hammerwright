@@ -6,9 +6,9 @@
 <dt>{{ t("admin-kind") }}</dt><dd><code>{{ job.kind }}</code></dd>
 <dt>{{ t("status") }}</dt><dd>{{ job.status }}</dd>
 <dt>{{ t("admin-attempts") }}</dt><dd>{{ job.attempts }} of {{ job.max_attempts }}</dd>
-<dt>{{ t("admin-queued") }}</dt><dd><time datetime="{{ job.created_at }}">{{ job.created_at }}</time></dd>
-<dt>{% if job.status == "queued" %}Runs at{% else %}Last scheduled for{% endif %}</dt><dd><time datetime="{{ job.run_at }}">{{ job.run_at }}</time></dd>
-{% if job.finished_at %}<dt>{{ t("admin-finished") }}</dt><dd><time datetime="{{ job.finished_at }}">{{ job.finished_at }}</time></dd>{% endif %}
+<dt>{{ t("admin-queued") }}</dt><dd>{{ job.created_at | time }}</dd>
+<dt>{% if job.status == "queued" %}Runs at{% else %}Last scheduled for{% endif %}</dt><dd>{{ job.run_at | time }}</dd>
+{% if job.finished_at %}<dt>{{ t("admin-finished") }}</dt><dd>{{ job.finished_at | time }}</dd>{% endif %}
 {% if job.locked_by %}<dt>{{ t("admin-worker") }}</dt><dd><code>{{ job.locked_by }}</code></dd>{% endif %}
 <dt>{{ t("admin-last-error") }}</dt><dd>{% if job.last_error %}<pre tabindex="0">{{ job.last_error }}</pre>{% else %}none{% endif %}</dd>
 </dl>

@@ -27,6 +27,8 @@ fn worker() -> WorkerOptions {
         timeout: Duration::from_secs(30),
         schedules: Vec::new(),
         compartments: None,
+        leader: None,
+        leader_kinds: Vec::new(),
     }
 }
 
@@ -74,7 +76,7 @@ async fn purges_go_through_the_job_queue_and_are_retried() {
     };
     let rec = Arc::new(RecordingPurger::new(30, Duration::ZERO));
     let mut handlers = Handlers::new();
-    engine_cdn::register(&mut handlers, rec.clone());
+    engine_cdn::register(&mut handlers, engine_cdn::Purge::new(rec.clone()));
     // Two batches before the job runs: one job, one request.
     let a = cfg.purge_keys(&["i:article:1", "c:article"], false);
     let b = cfg.purge_keys(&["s:site"], false);

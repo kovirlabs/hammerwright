@@ -72,7 +72,7 @@ fn the_control_rooms_state_is_outside_the_sites_folder() {
         root.join("%i")
     );
     assert!(!root.starts_with("/srv"));
-    assert!(l.contains(&"StateDirectoryMode=0700"));
+    assert!(l.contains(&"StateDirectoryMode=0750"));
 }
 
 /// Every template service is a site's (one instance per site); a service
@@ -165,4 +165,98 @@ fn every_site_unit_has_a_memory_ceiling_below_the_slice() {
         assert!(lines(&unit(name)).contains(&"RemoveIPC=yes"), "{name}");
     }
     assert!(!unit("hammerwright-pg@.service").contains("RemoveIPC"));
+}
+
+/// D022: the control room runs as its own user, never root, with only the
+/// WireGuard and kernel-log capabilities, reloads its certificate on
+/// `systemctl reload`, and keeps its watchdog, restart and OOM shield.
+#[test]
+fn the_control_room_is_not_root() {
+    let text = unit("hammerwright-control-room.service");
+    let l = lines(&text);
+    for want in [
+        "User=hammerwright-control",
+        "Group=hammerwright-control",
+        "AmbientCapabilities=CAP_NET_ADMIN CAP_SYSLOG",
+        "ExecReload=/bin/kill -HUP $MAINPID",
+        "WatchdogSec=10",
+        "Restart=always",
+        "OOMScoreAdjust=-1000",
+        "ProtectSystem=strict",
+    ] {
+        assert!(l.contains(&want), "missing {want}");
+    }
+    assert!(!l.iter().any(|x| x.starts_with("User=root")));
+    assert!(
+        !l.iter()
+            .any(|x| x.starts_with("AmbientCapabilities=") && x.contains("CAP_SYS_ADMIN"))
+    );
+    // The scan reads /dev/kmsg: the kernel's logs must stay visible.
+    assert!(!l.contains(&"ProtectKernelLogs=yes"));
+}
+
+#[test]
+fn the_supervisor_is_not_root_and_may_only_set_site_properties() {
+    let text = unit("hammerwright-supervisor.service");
+    let l = lines(&text);
+    for want in [
+        "ExecStart=/usr/local/bin/engine host supervise",
+        // A static system user (made by `engine host supervisor-user`),
+        // not a dynamic one, which the classic dbus-daemon refuses.
+        "User=hammerwright-supervisor",
+        "Group=hammerwright-supervisor",
+        "Slice=system.slice",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        // What DynamicUser= used to imply.
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "RestrictSUIDSGID=yes",
+        "RemoveIPC=yes",
+        "ProtectControlGroups=yes",
+        "RestrictAddressFamilies=AF_UNIX",
+        "RuntimeDirectory=hammerwright-supervisor",
+    ] {
+        assert!(l.contains(&want), "missing {want}");
+    }
+    assert!(!l.iter().any(|x| x.starts_with("User=root")));
+    assert!(!l.iter().any(|x| x.starts_with("DynamicUser=")));
+    assert!(!l.iter().any(|x| x.starts_with("SupplementaryGroups=")));
+    assert!(!l.iter().any(|x| x.starts_with("AmbientCapabilities=")));
+    // The one polkit rule: set-property, on a site's engine unit, for it.
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../deploy/polkit/50-hammerwright-supervisor.rules");
+    let rule = std::fs::read_to_string(p).unwrap();
+    assert_eq!(rule.matches("polkit.Result.YES").count(), 1);
+    assert_eq!(rule.matches("subject.user").count(), 1);
+    assert!(!rule.contains("subject.isInGroup"));
+    for want in [
+        "subject.user == \"hammerwright-supervisor\"",
+        "action.lookup(\"verb\") == \"set-property\"",
+        "/^hammerwright-site@[A-Za-z0-9_-]+\\.service$/",
+    ] {
+        assert!(rule.contains(want), "missing {want}");
+    }
+    // And no sudo: the room's sudoers list is not widened for it (D022).
+    assert!(!l.iter().any(|x| x.contains("sudo")));
+}
+
+#[test]
+fn a_site_sees_only_its_own_share_from_the_supervisor() {
+    let site = unit("hammerwright-site@.service");
+    let l = lines(&site);
+    assert!(l.contains(
+        &"BindReadOnlyPaths=-/run/hammerwright-supervisor/sites/%i:/run/hammerwright-share"
+    ));
+    assert!(l.contains(&"InaccessiblePaths=-/run/hammerwright-supervisor"));
+    // Read-write nowhere near it.
+    assert!(
+        !l.iter()
+            .any(|x| x.starts_with("ReadWritePaths=") && x.contains("/run/"))
+    );
+    // Its folders survive the supervisor's restarts, for the running sites'
+    // binds.
+    let sup = unit("hammerwright-supervisor.service");
+    assert!(lines(&sup).contains(&"RuntimeDirectoryPreserve=yes"));
 }

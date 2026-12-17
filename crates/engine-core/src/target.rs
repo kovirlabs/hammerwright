@@ -21,6 +21,18 @@ use anyhow::{Context, Result, bail};
 
 use crate::precompress;
 
+/// What the manifest check found at one published file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCheck {
+    Intact,
+    Missing,
+    /// Other bytes than recorded, or a compressed copy that is stale or
+    /// should not be there.
+    Damaged,
+    /// The target can't tell.
+    Unknown,
+}
+
 pub trait PublishTarget: Send + Sync {
     /// Short name for messages (`disk`, `s3`).
     fn name(&self) -> &str;
@@ -48,6 +60,14 @@ pub trait PublishTarget: Send + Sync {
     /// bytes). `None` otherwise.
     fn read_head(&self, _rel: &Path, _n: usize) -> Option<Vec<u8>> {
         None
+    }
+
+    /// The manifest check (the Site maintenance page, D039): whether the
+    /// file at `rel` still holds the bytes whose SHA-256 (hex) the tag index
+    /// recorded, with the compressed copies a complete write leaves.
+    /// Targets that can't read back cheaply say [`FileCheck::Unknown`].
+    fn check(&self, _rel: &Path, _sha256: &str) -> FileCheck {
+        FileCheck::Unknown
     }
 
     /// Whether a re-rendered page whose bytes equal its last published
@@ -270,6 +290,28 @@ impl PublishTarget for DiskTarget {
         check_rel(rel).is_ok() && self.root.join(rel).is_file()
     }
 
+    fn check(&self, rel: &Path, sha256: &str) -> FileCheck {
+        if check_rel(rel).is_err() {
+            return FileCheck::Unknown;
+        }
+        let path = self.root.join(rel);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return FileCheck::Missing;
+        };
+        match std::fs::read(&path) {
+            Ok(body) if crate::builder::sha256_hex(&body) == sha256 => {
+                if copies_fresh(&path, &meta, body.len()) {
+                    FileCheck::Intact
+                } else {
+                    FileCheck::Damaged
+                }
+            }
+            Ok(_) => FileCheck::Damaged,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileCheck::Missing,
+            Err(_) => FileCheck::Damaged,
+        }
+    }
+
     fn read_head(&self, rel: &Path, n: usize) -> Option<Vec<u8>> {
         use std::io::Read;
         check_rel(rel).ok()?;
@@ -321,13 +363,19 @@ fn unchanged_with_copies(path: &Path, body: &[u8]) -> bool {
     if meta.len() != body.len() as u64 || std::fs::read(path).ok().as_deref() != Some(body) {
         return false;
     }
-    let due = precompress::compressible(path) && body.len() >= precompress::MIN_BYTES;
+    copies_fresh(path, &meta, body.len())
+}
+
+/// Whether the compressed copies beside `path` (whose body is `len` bytes)
+/// are the ones a complete write leaves.
+fn copies_fresh(path: &Path, meta: &std::fs::Metadata, len: usize) -> bool {
+    let due = precompress::compressible(path) && len >= precompress::MIN_BYTES;
     precompress::Encoding::ALL.iter().all(|e| {
         let side = e.sidecar(path);
         match std::fs::symlink_metadata(&side) {
             Err(_) => true, // absent: either not due or no gain; both fine
             Ok(_) if !due => false,
-            Ok(_) => precompress::fresh(&meta, &side).is_some(),
+            Ok(_) => precompress::fresh(meta, &side).is_some(),
         }
     })
 }
@@ -569,6 +617,32 @@ mod tests {
         );
         let (head, _) = get("Accept-Encoding: br\r\n").await;
         assert!(head.starts_with("http/1.1 404"), "{head}");
+    }
+
+    #[test]
+    fn the_manifest_check_finds_missing_and_damaged_files() {
+        let d = tempfile::tempdir().unwrap();
+        let t = DiskTarget::new(d.path());
+        let body = "<p>kept</p>".repeat(100);
+        let sha = crate::builder::sha256_hex(body.as_bytes());
+        let rel = Path::new("a/index.html");
+        assert_eq!(t.check(rel, &sha), FileCheck::Missing);
+        t.put(rel, body.as_bytes()).unwrap();
+        assert_eq!(t.check(rel, &sha), FileCheck::Intact);
+        assert_eq!(t.check(Path::new("../x"), &sha), FileCheck::Unknown);
+        // A compressed copy left over from another body.
+        let br = d.path().join("a/index.html.br");
+        assert!(br.is_file());
+        let stale = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&br)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+        assert_eq!(t.check(rel, &sha), FileCheck::Damaged);
+        std::fs::write(d.path().join(rel), "other").unwrap();
+        assert_eq!(t.check(rel, &sha), FileCheck::Damaged);
     }
 
     #[cfg(unix)]

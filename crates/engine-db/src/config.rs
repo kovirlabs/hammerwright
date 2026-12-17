@@ -17,6 +17,25 @@
 //! other commands use `url`, a role that may read and write rows and no
 //! more (see [`crate::roles`]).
 //!
+//! Database resilience (DECISIONS.md, "Database resilience"; guide:
+//! `docs/content/docs/scale-out.md`):
+//!
+//! ```toml
+//! [database]
+//! # Several hosts: the one that takes writes is used, and a failover is
+//! # followed without a restart.
+//! url = "postgres://engine@db1,db2/example?target_session_attrs=read-write"
+//! replica_urls = ["postgres://engine@db2/example"]  # signed-out page reads
+//! replica_max_lag = 5          # seconds; a replica further behind is left out
+//! pooler = "transaction"       # the url is a PgBouncer in transaction mode
+//!                              # (1.21+, max_prepared_statements > 0)
+//! direct_url = "postgres://engine@db1,db2/example?target_session_attrs=read-write"
+//! ```
+//!
+//! Environment: `ENGINE_DATABASE_REPLICA_URLS` (comma- or
+//! space-separated), `ENGINE_DATABASE_REPLICA_MAX_LAG`,
+//! `ENGINE_DATABASE_POOLER`, `ENGINE_DATABASE_DIRECT_URL`.
+//!
 //! PostgreSQL is the only database. A `sqlite:` URL (accepted up to 0.7) is
 //! refused with a message saying what to do instead.
 
@@ -32,18 +51,77 @@ pub const OWNER_URL_ENV: &str = "ENGINE_DATABASE_OWNER_URL";
 /// Environment variable that overrides `max_connections`.
 pub const MAX_ENV: &str = engine_core::limits::DB_MAX_ENV;
 
+/// Environment variable that overrides `[database] replica_urls`.
+pub const REPLICA_URLS_ENV: &str = "ENGINE_DATABASE_REPLICA_URLS";
+/// Environment variable that overrides `[database] replica_max_lag`.
+pub const REPLICA_MAX_LAG_ENV: &str = "ENGINE_DATABASE_REPLICA_MAX_LAG";
+/// Environment variable that overrides `[database] pooler`.
+pub const POOLER_ENV: &str = "ENGINE_DATABASE_POOLER";
+/// Environment variable that overrides `[database] direct_url`.
+pub const DIRECT_URL_ENV: &str = "ENGINE_DATABASE_DIRECT_URL";
+
+/// A replica further behind than this serves no reads, by default.
+pub const DEFAULT_REPLICA_MAX_LAG: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Section {
     url: Option<String>,
     owner_url: Option<String>,
     max_connections: Option<u32>,
+    #[serde(default)]
+    replica_urls: Vec<String>,
+    replica_max_lag: Option<f64>,
+    pooler: Option<String>,
+    direct_url: Option<String>,
+}
+
+/// What `url` reaches: the server itself, or a pooler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pooler {
+    /// The server, or a pooler in session mode: a connection is a session.
+    #[default]
+    Session,
+    /// PgBouncer (or alike) in transaction mode: a session lasts one
+    /// transaction. Nothing relies on session state (no `SET`, no
+    /// `LISTEN`, no session advisory lock) on `url`; those use
+    /// `direct_url`. Prepared statements stay on, so it must be
+    /// PgBouncer 1.21 or later with `max_prepared_statements` above 0
+    /// (`crate::pooler` checks).
+    Transaction,
+}
+
+impl Pooler {
+    fn parse(s: &str) -> Result<Pooler> {
+        match s.trim() {
+            "" | "none" | "session" => Ok(Pooler::Session),
+            "transaction" => Ok(Pooler::Transaction),
+            other => bail!(
+                "[database] pooler = \"{other}\": expected \"transaction\" (PgBouncer in \
+                 transaction mode) or \"session\" (the default)"
+            ),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pooler::Session => "session",
+            Pooler::Transaction => "transaction",
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct DbConfig {
     pub url: String,
     pub max_connections: u32,
+    /// Streaming replicas for signed-out page reads (`failover`).
+    pub replica_urls: Vec<String>,
+    pub replica_max_lag: std::time::Duration,
+    pub pooler: Pooler,
+    /// A URL that reaches the server itself, not a pooler: `LISTEN` and
+    /// the publish lock use it. `None`: `url`.
+    pub direct_url: Option<String>,
 }
 
 impl std::fmt::Debug for DbConfig {
@@ -51,6 +129,17 @@ impl std::fmt::Debug for DbConfig {
         f.debug_struct("DbConfig")
             .field("url", &self.redacted_url())
             .field("max_connections", &self.max_connections)
+            .field(
+                "replica_urls",
+                &self
+                    .replica_urls
+                    .iter()
+                    .map(|u| redact(u))
+                    .collect::<Vec<_>>(),
+            )
+            .field("replica_max_lag", &self.replica_max_lag)
+            .field("pooler", &self.pooler)
+            .field("direct_url", &self.direct_url.as_deref().map(redact))
             .finish()
     }
 }
@@ -60,6 +149,10 @@ impl DbConfig {
         DbConfig {
             url: url.into(),
             max_connections: engine_core::limits::db_connections(engine_core::resources::get()),
+            replica_urls: Vec::new(),
+            replica_max_lag: DEFAULT_REPLICA_MAX_LAG,
+            pooler: Pooler::Session,
+            direct_url: None,
         }
     }
 
@@ -74,6 +167,26 @@ impl DbConfig {
                 .ok()
                 .filter(|n| *n > 0)
                 .ok_or_else(|| anyhow::anyhow!("{MAX_ENV} must be a whole number above 0"))?;
+        }
+        if let Some(c) = cfg.as_mut() {
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+            if let Some(v) = env(REPLICA_URLS_ENV) {
+                c.replica_urls = v
+                    .split([',', ' ', '\n'])
+                    .filter(|u| !u.trim().is_empty())
+                    .map(|u| u.trim().to_string())
+                    .collect();
+            }
+            if let Some(v) = env(REPLICA_MAX_LAG_ENV) {
+                c.replica_max_lag = max_lag(v.trim().parse().ok(), REPLICA_MAX_LAG_ENV)?;
+            }
+            if let Some(v) = env(POOLER_ENV) {
+                c.pooler = Pooler::parse(&v)?;
+            }
+            if let Some(v) = env(DIRECT_URL_ENV) {
+                c.direct_url = Some(v);
+            }
+            c.check_all()?;
         }
         Ok(cfg)
     }
@@ -124,9 +237,98 @@ impl DbConfig {
         let cfg = DbConfig {
             url,
             max_connections: max,
+            replica_urls: s.replica_urls,
+            replica_max_lag: match s.replica_max_lag {
+                Some(v) => max_lag(Some(v), "[database] replica_max_lag")?,
+                None => DEFAULT_REPLICA_MAX_LAG,
+            },
+            pooler: Pooler::parse(s.pooler.as_deref().unwrap_or(""))?,
+            direct_url: s.direct_url,
         };
-        cfg.check_url()?;
+        cfg.check_all()?;
         Ok(Some(cfg))
+    }
+
+    /// [`DbConfig::check_url`] for every URL.
+    fn check_all(&self) -> Result<()> {
+        self.check_url()?;
+        hosts(&self.url)?;
+        for u in self.replica_urls.iter().chain(&self.direct_url) {
+            DbConfig::new(u.clone()).check_url()?;
+            hosts(u)?;
+        }
+        Ok(())
+    }
+
+    /// One set of connection settings per host of `url` (one unless it is
+    /// a multi-host URL), and whether only a writable host will do
+    /// (`target_session_attrs=read-write`).
+    pub fn candidates(&self) -> Result<(Vec<sqlx::postgres::PgConnectOptions>, bool)> {
+        Self::candidates_of(&self.url)
+    }
+
+    pub(crate) fn candidates_of(
+        url: &str,
+    ) -> Result<(Vec<sqlx::postgres::PgConnectOptions>, bool)> {
+        use std::str::FromStr;
+        DbConfig::new(url).check_url()?;
+        let (urls, rw) = hosts(url)?;
+        let opts = urls
+            .iter()
+            .map(|u| {
+                sqlx::postgres::PgConnectOptions::from_str(u)
+                    .with_context(|| format!("database url {}", redact(url)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((opts, rw))
+    }
+
+    /// What `engine doctor` warns about: `pooler` not matching what the
+    /// URLs look like (PgBouncer's port is 6432, or a host named so).
+    pub fn pooler_warnings(&self) -> Vec<String> {
+        let pooled = |url: &str| {
+            Self::candidates_of(url).is_ok_and(|(o, _)| {
+                o.iter().any(|o| {
+                    let h = o.get_host().to_ascii_lowercase();
+                    o.get_port() == 6432 || h.contains("pgbouncer") || h.contains("pooler")
+                })
+            })
+        };
+        let mut w = Vec::new();
+        match self.pooler {
+            Pooler::Session if pooled(&self.url) => w.push(
+                "url looks like PgBouncer (port 6432 or its host name) but [database] pooler \
+                 isn't set: in transaction mode set pooler = \"transaction\" and a direct_url \
+                 to the server itself, or LISTEN and the publish lock break"
+                    .to_string(),
+            ),
+            Pooler::Session => {}
+            Pooler::Transaction => match &self.direct_url {
+                None => w.push(
+                    "pooler = \"transaction\" without direct_url: LISTEN and the publish lock \
+                     go through the pooler, which drops them with each transaction; set \
+                     direct_url to the server itself"
+                        .to_string(),
+                ),
+                Some(d) if d == &self.url => w.push(
+                    "direct_url is the same as url: with pooler = \"transaction\" it must reach \
+                     the server itself, not the pooler"
+                        .to_string(),
+                ),
+                Some(d) if pooled(d) => w.push(
+                    "direct_url looks like PgBouncer (port 6432 or its host name): it must reach \
+                     the server itself"
+                        .to_string(),
+                ),
+                Some(_) => {}
+            },
+        }
+        w
+    }
+
+    /// The URL `LISTEN` and the publish lock use: `direct_url`, else `url`.
+    pub fn direct(&self) -> &str {
+        self.direct_url.as_deref().unwrap_or(&self.url)
     }
 
     /// Error unless the URL names a PostgreSQL database.
@@ -150,18 +352,88 @@ impl DbConfig {
         }
     }
 
-    /// The sqlx connection settings of the URL.
+    /// The sqlx connection settings of the URL (its first host, for a
+    /// multi-host URL).
     pub fn connect_options(&self) -> Result<sqlx::postgres::PgConnectOptions> {
-        use std::str::FromStr;
-        self.check_url()?;
-        sqlx::postgres::PgConnectOptions::from_str(&self.url)
-            .with_context(|| format!("database url {}", self.redacted_url()))
+        Ok(self.candidates()?.0.remove(0))
     }
 
     /// The URL with any password replaced by `***`, for messages.
     pub fn redacted_url(&self) -> String {
         redact(&self.url)
     }
+}
+
+fn max_lag(v: Option<f64>, what: &str) -> Result<std::time::Duration> {
+    match v {
+        Some(s) if s.is_finite() && s > 0.0 && s <= 3600.0 => {
+            Ok(std::time::Duration::from_secs_f64(s))
+        }
+        _ => bail!("{what} must be a number of seconds above 0 (at most 3600)"),
+    }
+}
+
+/// Split a multi-host URL (`postgres://u:p@h1:5432,h2/db?...`) into one URL
+/// per host, without `target_session_attrs` (sqlx doesn't know it), and
+/// whether that asked for a writable host. A one-host URL without it comes
+/// back unchanged.
+pub fn hosts(url: &str) -> Result<(Vec<String>, bool)> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Ok((vec![url.to_string()], false));
+    };
+    let (authority, tail) = match rest.find(['/', '?']) {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    let (userinfo, hostlist) = match authority.rsplit_once('@') {
+        Some((u, h)) => (format!("{u}@"), h),
+        None => (String::new(), authority),
+    };
+    let (path, query) = match tail.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (tail, None),
+    };
+    let mut rw = false;
+    let mut kept = Vec::new();
+    let mut had_attrs = false;
+    for pair in query.into_iter().flat_map(|q| q.split('&')) {
+        match pair.split_once('=') {
+            Some(("target_session_attrs", v)) => {
+                had_attrs = true;
+                rw = match v {
+                    "read-write" | "primary" => true,
+                    "any" => false,
+                    other => bail!(
+                        "database url {}: target_session_attrs={other} isn't supported (use \
+                         read-write or any; replicas go in replica_urls)",
+                        redact(url)
+                    ),
+                }
+            }
+            _ => kept.push(pair),
+        }
+    }
+    let list: Vec<&str> = hostlist.split(',').collect();
+    if list.len() == 1 && !had_attrs {
+        return Ok((vec![url.to_string()], false));
+    }
+    if list.iter().any(|h| h.trim().is_empty()) {
+        bail!(
+            "database url {}: an empty host in the host list",
+            redact(url)
+        );
+    }
+    let q = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    };
+    Ok((
+        list.iter()
+            .map(|h| format!("{scheme}://{userinfo}{h}{path}{q}"))
+            .collect(),
+        rw,
+    ))
 }
 
 /// Replace the password in `scheme://user:password@host/...` with `***`.
@@ -239,5 +511,84 @@ mod tests {
         assert!(!format!("{c:?}").contains("p%40ss"));
         let err = DbConfig::new("sqlite://u:pw@x").check_url().unwrap_err();
         assert!(!err.to_string().contains(":pw@"), "{err}");
+    }
+
+    #[test]
+    fn multi_host_urls_split_per_host() {
+        let (h, rw) = hosts(
+            "postgres://u:p@db1:5432,db2/site?target_session_attrs=read-write&sslmode=disable",
+        )
+        .unwrap();
+        assert!(rw);
+        assert_eq!(
+            h,
+            [
+                "postgres://u:p@db1:5432/site?sslmode=disable",
+                "postgres://u:p@db2/site?sslmode=disable"
+            ]
+        );
+        let one = "postgres://u@h/db?host=/run/postgresql";
+        assert_eq!(hosts(one).unwrap(), (vec![one.to_string()], false));
+        let (h, rw) = hosts("postgres://h1,h2/db").unwrap();
+        assert_eq!((h.len(), rw), (2, false));
+        assert_eq!(
+            hosts("postgres://h/db?target_session_attrs=primary").unwrap(),
+            (vec!["postgres://h/db".to_string()], true)
+        );
+        assert!(hosts("postgres://h/db?target_session_attrs=standby").is_err());
+        assert!(hosts("postgres://h1,,h2/db").is_err());
+        let c = DbConfig::new("postgres://a@x,y:6000/d?target_session_attrs=read-write");
+        let (o, rw) = c.candidates().unwrap();
+        assert!(rw);
+        assert_eq!((o[1].get_host(), o[1].get_port()), ("y", 6000));
+        assert_eq!(c.connect_options().unwrap().get_host(), "x");
+    }
+
+    #[test]
+    fn resilience_keys() {
+        let t = table(
+            "url = 'postgres://a@h/db'\nreplica_urls = ['postgres://a@r1/db', 'postgres://a@r2/db']\n\
+             replica_max_lag = 2.5\npooler = 'transaction'\ndirect_url = 'postgres://a@h:5432/db'\n",
+        );
+        let c = DbConfig::from_parts(Some(&t), None).unwrap().unwrap();
+        assert_eq!(c.replica_urls.len(), 2);
+        assert_eq!(c.replica_max_lag, std::time::Duration::from_millis(2500));
+        assert_eq!(c.pooler, Pooler::Transaction);
+        assert_eq!(c.direct(), "postgres://a@h:5432/db");
+        let d = DbConfig::from_parts(Some(&table("url = 'postgres://a@h/db'")), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (d.replica_max_lag, d.pooler, d.direct()),
+            (
+                DEFAULT_REPLICA_MAX_LAG,
+                Pooler::Session,
+                "postgres://a@h/db"
+            )
+        );
+        assert!(c.pooler_warnings().is_empty());
+        let mut p = DbConfig::new("postgres://a@bouncer:6432/db");
+        assert!(p.pooler_warnings()[0].contains("pooler isn't set"));
+        p.pooler = Pooler::Transaction;
+        assert!(p.pooler_warnings()[0].contains("without direct_url"));
+        p.direct_url = Some("postgres://a@pgbouncer/db".into());
+        assert!(p.pooler_warnings()[0].contains("server itself"));
+        p.direct_url = Some("postgres://a@db/db".into());
+        assert!(p.pooler_warnings().is_empty());
+        assert!(
+            DbConfig::new("postgres://a@db/db")
+                .pooler_warnings()
+                .is_empty()
+        );
+        for bad in [
+            "url = 'postgres://a@h/db'\npooler = 'statement'",
+            "url = 'postgres://a@h/db'\nreplica_max_lag = 0",
+            "url = 'postgres://a@h/db'\nreplica_urls = ['mysql://r/db']",
+        ] {
+            assert!(
+                DbConfig::from_parts(Some(&table(bad)), None).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

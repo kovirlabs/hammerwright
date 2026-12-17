@@ -6,6 +6,203 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.1 capsule (roadmap item 14)
+
+The control room as its own host process (the capsule, D010), reached
+only over WireGuard; each site keeps a read-only readings page (D032).
+
+### Added
+- **PgBouncer transaction mode: the 1.21+ requirement is named and
+  checked** (D051; docs: "Databases", "Several engine nodes", "Site
+  configuration"). With `pooler = "transaction"` the engine keeps its
+  prepared statements, which needs PgBouncer 1.21 or later with
+  `max_prepared_statements` above 0. This departs on purpose from the
+  spec's wording, which turns them off. `engine doctor` reads
+  `SHOW VERSION` and `SHOW CONFIG` from PgBouncer's admin console and
+  says "NOT MET" with what falls short, or warns that it can't tell when
+  the console can't be reached; a serving node warns on start when it
+  isn't met. `deploy/pgbouncer.ini` is a working example.
+- **`engine rebuild` takes the publish lock**: it refuses, naming the
+  holder, while a serving node leads, so a rebuild from the command line
+  never races the leader's builds.
+- **Backups with point-in-time restore** (spec v1.1 "Backup and restore";
+  docs: "Backups and point-in-time restore"). `engine backup run` takes a
+  `pg_basebackup` base backup, the media and the published output into a
+  folder or an S3 bucket, each file stored once by its SHA-256 under a
+  manifest of checksums; `[backup] every` schedules it as a leader-only
+  job refused past the disk watermark. `engine backup wal-push` and
+  `wal-fetch` are PostgreSQL's archive and restore commands; `prune`
+  keeps `keep_daily` and `keep_weekly`; `restore --to <time|latest>`
+  rebuilds a data folder for point-in-time recovery, the media and the
+  output, checked file by file. `scripts/check-restore.sh` (host job
+  `restore`) restores to a noted time in a fresh container and checks
+  the rows, files and that no signing key is in the backup.
+- **Database failover, read replicas and PgBouncer** (spec v1.1 "Database
+  resilience"; docs: "Several engine nodes"). `[database] url` may list
+  several hosts with `target_session_attrs=read-write`: the engine finds
+  the new primary after a failover without a restart, drops connections to
+  the old one, and the publish lock and `LISTEN` reconnect there.
+  `replica_urls` sends signed-out request-rendered page reads to streaming
+  replicas, each left out while it lags more than `replica_max_lag`
+  (default 5 s) or doesn't answer. `pooler = "transaction"` with
+  `direct_url` for PgBouncer; `engine doctor` warns when they don't match
+  the URLs. `/_engine/ready` fails while the database has a contract
+  migration this binary doesn't know.
+- **Published output in generations, rolling deploys and the kill-a-node
+  check** (spec v1.1; docs: "Several engine nodes"). `public/` is a link to
+  a generation folder that a build switches in one rename; every node
+  follows it (NOTIFY plus a once-a-second stat); unchanged files are hard
+  links; old generations are cleared after `ENGINE_KEEP_GENERATIONS`
+  swaps, sooner past the disk watermark. A bucket gets the pointer object
+  `.engine-current.json` after the files. `SIGTERM` gives up the publish
+  lock as draining begins. `engine migrate lint` and
+  `scripts/check-rolling.sh` hold migrations to expand/contract;
+  `scripts/check-nodes.sh` kills the leader under load, then the primary
+  database (its replica promoted), with edits saved through a signed-in
+  editor and no published page failing (host workflow job `nodes`; docs:
+  "Scale-out", "The failover drill").
+- **Held-back sites queue their visitors** (D011; docs: "Deployment", "The
+  supervisor: shares that stretch"). The PSI supervisor publishes each
+  site's level in a file only that site's unit can see
+  (`/run/hammerwright-share/share.json`, and for a future edge under
+  `/run/hammerwright-supervisor/sites/`). Held back, the engine queues
+  visitors' requests for fewer places with a 2-second bound before a `503`,
+  and pauses background jobs; sign-in, editing, health and the control
+  room keep their shares. A stale file counts as nominal. A small
+  `Balancer` interface (host summary, per-site pressure and share, a
+  "would move" hint) has only a local no-op for now.
+  `scripts/check-slice.sh` now runs the supervisor as shipped, with its
+  polkit rule, and fails unless a busy site is held back while its
+  neighbour has visitors, the neighbour and the capsule stay within their
+  latency bounds, and the busy site is let go once the load stops.
+  `scripts/check-memory.sh` reports the supervisor's memory.
+- **The capsule in the starvation and phone checks** (D033, D005; docs:
+  "Operations"). `scripts/check-slice.sh` runs the control room as its
+  shipped unit, outside the sites' slice, and fails unless it answers within
+  the neighbour's bounds while one site takes everything; `check-phone.sh`
+  checks the room's pages at 360 and 390 px, right to left and on slow 3G.
+- **Each site's readings, read-only, in its own admin** (D032; docs:
+  "The control room"). `/admin/readings/` shows the site's gauges,
+  compartments with their state and reason, feature flags and the last
+  five minutes of traffic, from the readings the site keeps in memory.
+  Super-admins, admins and developers only; other roles get `404`. GET
+  only: levers stay in the control-room capsule, and the page says so
+  without linking to its door.
+- **Control room: host scans, live WireGuard, certificate reload**
+  (docs: "The control room", "On a host"). The room's "Host scans" page
+  (and `engine control-room scan`) reads SMART through `smartctl --json`
+  (or says it is not available), filesystem space, inodes and kernel-log
+  errors, and checks the engine binary and the room's unit against a
+  manifest signed with the room's key (`engine control-room manifest`);
+  each run is audited. `peer add`/`peer remove` set the kernel's
+  WireGuard device through netlink, so a revoked device is gone at once;
+  `hwcr0.conf` stays the record. The door reloads a renewed TLS
+  certificate without a restart (folder watch and SIGHUP).
+
+### Changed
+- **The supervisor runs as a static system user** (D011; docs:
+  "Deployment", "The supervisor: shares that stretch"). New
+  `engine host supervisor-user` (root, safe to repeat) makes
+  `hammerwright-supervisor`: a system uid, its own group, no home, no
+  login shell. `hammerwright-supervisor.service` runs as it in place of a
+  systemd dynamic user, which the classic dbus-daemon (Ubuntu 26.04 LTS's
+  default) cut off from the bus. The unit keeps every sandbox line and the
+  ones the dynamic user implied; the polkit rule still allows only
+  `set-property` on `hammerwright-site@<name>.service`, now for that user.
+  `engine doctor` warns if the user is missing or has gained a shell or a
+  group. nss-systemd is no longer needed.
+
+### Fixed
+- The control room's forms work in a browser again: the room sent
+  `Referrer-Policy: no-referrer`, under which a browser posts a form with
+  `Origin: null`, and its same-origin check refused every sign-in, setup
+  and lever form. It now sends `same-origin`. The browser checks
+  (`scripts/check-a11y.sh`, `scripts/check-control-room.sh`) drive the
+  capsule on a loopback door that only fault-injection debug builds have
+  (D026), so they would catch this.
+
+### Removed
+- **Breaking: the in-site control-room door** (D010; docs: "The control
+  room"). `/admin/control/` and its sign-in, sessions and live feed are
+  gone from every site; operators use the control-room capsule
+  (`engine control-room serve`), whose pages now carry the full panel
+  (cards per site, gauges, graphs, compartments, flags, approvals, every
+  lever) with the site's preview before a lever and a fresh passkey
+  re-check from the room's own store. A `site.toml` that still sets
+  `[control] listen` or `origin` (D013, retired) fails to load with a
+  message naming the capsule; `allow`, `session_minutes`, `idle_minutes`
+  and `require_2fa` are ignored with a warning. `engine admin
+  break-glass` is retired in favour of `engine control-room break-glass`;
+  `engine control` keeps working from a host shell with no database.
+
+## [Unreleased] - v0.1.1 site maintenance (roadmap item 14)
+
+### Added
+- **Site maintenance page** (`/admin/maintenance/`, D039), for a site's
+  administrators and super-admins: re-render all pages or those of some
+  cache tags; check every published file against the hashes recorded when
+  it was published and write missing or damaged ones again (on disk and,
+  now, in an S3 bucket); rebuild the search and tag indexes; clear the
+  render caches; retry every dead background job of one kind, webhook
+  deliveries included, after a confirmation page that shows how many; and
+  purge the CDN by cache tag (where `[cache.cdn] purge` is set; never the
+  whole site). Each action is a low-priority background job, audited,
+  refused while the server sheds load or is short of storage, one at a time
+  with a cooldown, and the heavy ones ask for a fresh passkey check. Each
+  action's card shows the counts of its last successful run. Phone first:
+  cards and text-labelled buttons.
+- An S3 publish target answers the manifest check with one HEAD request per
+  object: pages and their compressed copies now carry their SHA-256 as
+  `x-amz-meta-sha256`; objects uploaded before are compared by ETag.
+
+## [Unreleased] - v0.1.1 edge (roadmap item 14)
+
+### Added
+- **Edge binary, foundation** (roadmap item 14): `hammerwright-edge`
+  (crate `engine-edge`), its own process in front of the engine nodes. An
+  ordered pipeline, cheapest first: connection and head limits, method and
+  path sanity, IP allow and deny, token-bucket rate limits per network and
+  per key (in memory, so they hold without PostgreSQL), then a round-robin
+  proxy with health checks on `/_engine/ready` and passive ejection. Every
+  rule declares `fail = "open"` or `"closed"`; the edge refuses to start
+  without it. Config in `edge.toml` (`deploy/edge.toml`), checked by
+  `--check-config`. Plain HTTP: Caddy still does TLS in front of it.
+  `scripts/check-edge.sh` floods a local edge in ci (`edge`). Docs: "Edge".
+- **Edge: counts shared between front doors** (roadmap item 14): a
+  `[cluster]` table in `edge.toml` makes several doors of one cell share
+  their rate-limit counts. Each door sends what it let through to its peers
+  every `interval_ms` over UDP, signed with HMAC-SHA256 from a 0600 key
+  file; stale, replayed and tampered messages are dropped. While a peer is
+  lost, a `fail = "closed"` rate rule allows its limit divided by the doors
+  and an open one counts locally. `/_edge/status` (loopback only) shows
+  each rule's mode and the peers. No database, no consensus. Docs: "Edge",
+  "Several front doors".
+- **Edge: liveness names a node's state** (D049): when a node fails its
+  readiness check, the edge asks `alive_path` (`/_engine/alive`) and logs
+  and shows (`/_edge/status`, `nodes`) `alive, not ready` apart from
+  `down`; routing stays on readiness alone. `scripts/check-edge.sh` now
+  also checks the edge in front of two real engine nodes: drain, kill,
+  exit.
+- **v0.1.1 acceptance:** `scripts/check-acceptance-v011.sh` runs the
+  capsule, maintenance, supervisor and slice, nodes (both kill halves),
+  restore and edge checks and `check-features.sh`, and lists every
+  failure at the end. host.yml's `acceptance-v011` runs it.
+
+### Fixed
+- `check-control-room.sh` and `check-speed.sh` build their wrk image under
+  tags of their own instead of reusing `wrought-bench-loadgen`, which on a
+  bench host can name the proving ground's generator.
+
+### Security
+- **Client address behind a proxy.** From a trusted proxy, only the
+  rightmost `hops` entries of `X-Forwarded-For` are read, as raw bytes;
+  anything the client wrote to their left is ignored, whatever its bytes.
+  If those entries are missing or not addresses, the client is unknown,
+  never the proxy's address: the edge's IP rules and rate limits apply
+  their `fail` mode, the engine's gate puts unknown clients in one shared
+  rate bucket. Same rule in the engine and the edge, checked by one
+  shared table of cases.
+
 ## [Unreleased] - v0.1.0 prep (roadmap item 13)
 
 The work that prepares the v0.1.0 proving ground. All of it is checked in
@@ -165,6 +362,12 @@ one run by `scripts/check-acceptance-v010-prep.sh` (host job
   the site's folder, output folder and engine address as arguments,
   `hammerwright_site_at`; `hammerwright_site` now imports it with the
   environment's values, and its Caddy configuration is unchanged.
+
+### Fixed
+- Admin times (updated, created, last used, jobs) now show in the admin's
+  chosen language and time zone, with the zone named, instead of being
+  rewritten in the browser's language; a new `time` template filter writes
+  them. Currency symbols for KES, TZS, UGX and BDT.
 
 ### Security
 - The memory a social card takes is bounded by the card's size: a title of

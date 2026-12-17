@@ -4374,9 +4374,9 @@ site's PostgreSQL, no Redis).
   `engine serve` and through the shipped Caddy configuration.
 - **Not done:** regions added to the page after it loaded (an htmx swap)
   are not picked up until the next page load; focus inside a region is
-  lost when it is swapped; cross-process fragment eviction happens only
-  while a process listens (it has subscribers), so it is not the general
-  answer for several engine nodes (that roadmap item stays open).
+  lost when it is swapped. (Cross-process fragment eviction used to happen
+  only while a process had subscribers; since v0.1.1 every serving process
+  listens, see "Several engine nodes on one database".)
 
 ### Dev server tools (2026-11-28)
 Roadmap v0.8, "Developer experience", first half: `engine dev` serves the
@@ -5239,6 +5239,13 @@ wiring is `engine-cli/src/compartments.rs` and `server.rs`.
   or job after the wait; health shows when); webhooks in the fault matrix.
 
 ### The control room (2026-11-30)
+**Superseded in part (2026-12-06) by "The control room as a host
+process (D010)" below**: the room's door, sign-in store and host-level
+readings move to one host process; the site keeps its gate and its
+socket. The in-site door below (`/admin/control/`, `[control] listen`,
+its sessions, D013's `[control] origin`) was removed on 2026-12-07: see
+"Retiring the in-site door" under D010.
+
 Roadmap v0.9, "The control room: the capsule": the operators' panel,
 reserved capacity, its own door, break-glass, the levers, manual over
 automatic and the two-person rule, on top of the compartments core.
@@ -5392,7 +5399,9 @@ assets in engine-admin.
     taken nor force a fallback;
   - if they are malformed, the peer. The allow-list refuses a request
     whose client resolves to a trusted proxy itself (a client it cannot
-    name is never "local").
+    name is never "local"). *Changed 2026-12-15: a client that cannot be
+    named is unknown, never the peer; see "Client unknown behind a proxy"
+    under v0.1.1 edge.*
 
   The first version read only the first header line, took its last
   entry, and trusted it from any peer when `behind_proxy` was set: a
@@ -7794,3 +7803,1356 @@ no glyphs. fontdue also brought the unmaintained ttf-parser.
 - **Rejected:** reading ci.yml's results from the GitHub API: ci.yml does
   not run on a pushed branch, and waiting on another workflow adds a token
   permission for nothing the script can't build itself.
+
+## v0.1.1 capsule (roadmap item 14)
+
+### The control room as a host process (D010) (v0.1.1, 2026-12-06)
+Owner decision D010 (with D011's hard reserve): the control room must
+stay up while every site on the host is starved, so it cannot live in a
+site's process. It is now one host process, `engine control-room
+serve` (`control::capsule`), supersedes the door, sessions and sign-in
+store of "The control room" above, and keeps everything else there
+(the gate, the levers, break-glass, manual over automatic).
+- **One host process, outside the sites' slice.** The unit
+  (`deploy/systemd/hammerwright-control-room.service`) is `Type=notify`
+  with `WatchdogSec=10`, `Restart=always`, `OOMScoreAdjust=-1000` and
+  `Slice=system.slice`; D011's `hammerwright-sites.slice` with its hard
+  limits comes in a later chunk. One current-thread runtime: the
+  watchdog ping comes from the same runtime that serves the door, so a
+  wedged room stops pinging and systemd restarts it.
+- **Its own store, no database.** Operators, passkeys, setup links
+  (hashed), WireGuard peers: `state.json` (0600) in the state folder
+  (0700, refused otherwise), replaced whole (write beside, sync, rename)
+  because it is tiny and rarely written. The audit log is
+  `audit.jsonl`, appended and synced before the answer; a failed write
+  alerts but never undoes the action. Files, not PostgreSQL: the
+  owner's "no site Postgres dependency", and a database of its own would
+  be one more thing to keep alive inside the reserve. PostgreSQL stays
+  the only database for site data.
+- **Passkeys only.** Sign-in and lever re-checks use
+  `engine_auth::webauthn` (pure functions, no database) against the
+  room's own relying party, `[door] origin`. Challenges are in memory
+  (at most 256, five minutes, one use, bound to purpose and operator);
+  sessions in memory (64, 30 minutes, 10 idle, `SameSite=Strict`,
+  `__Host-` on https). Every POST must carry the room's own `Origin`.
+  Operators get their first passkey from a one-time setup link printed
+  by `engine control-room operator add` on the host. This replaces
+  D013's `[control] origin` once the in-site door is removed.
+- **The WireGuard door.** The room binds its address on the WireGuard
+  interface with `SO_BINDTODEVICE`, so the same address reached through
+  the public interface finds no socket; it refuses to start when the
+  interface is not WireGuard (`DEVTYPE=wireguard` in sysfs), never
+  falling back to another address. This is the owner's "black hole
+  except to holders of a key": without a peer key nothing answers at
+  all. Peers are made by the room: an X25519 pair (`x25519-dalek` 3,
+  audited, BSD-3; version 3 because 2 pins curve25519-dalek 4.1.3, which
+  RUSTSEC-2026-0620 flags; 3 brings the patched 5.1, checked against
+  RFC 7748's test vector), the next free address, a client config shown once as
+  a QR code (terminal or SVG) whose private key is never kept, and the
+  door's side written as `<state>/<interface>.conf` for `wg-quick`.
+  Applying peers to the kernel through netlink came in job 170 (see
+  "Host scans, live WireGuard and certificate reload" below); the host
+  still needs `wg-quick` to bring the interface up.
+- **Each site's socket.** The room asks every site's existing control
+  socket (`Op::Status`, `Op::Lever`) in parallel with
+  `socket::ask_within` (2 s for readings, 30 s for levers), so a stopped
+  site shows "not running" and a starved one "not answering" while the
+  rest of the panel works. The gate's fast path stays in the site
+  process. (Job 150 had the socket accept root and ran the room as
+  root; D022 replaced that, see "The room's host user" below.)
+- **Break-glass from a host shell** signs a link with the room's own
+  host credential (`<state>/.engine/control.key`, same format and checks
+  as a site's); each nonce works once, across restarts. Cutting levers
+  then take the printed eight-digit code instead of a passkey.
+- **Pages.** Plain HTML rendered by the room with the engine's
+  `passkey.mjs`, readable on a phone over a slow tunnel; the full panel
+  moved over on 2026-12-07 ("Retiring the in-site door" below).
+- **TLS on the door.** Browsers only offer passkeys on https (or
+  localhost), so an https `[door] origin` needs `tls_cert` and `tls_key`
+  (PEM; rustls with ring, already in the tree), and a plain http origin
+  is refused unless it is `localhost` (a tunnel, the tests). Handshakes
+  run in their own tasks with a 10 s limit, so a slow peer never holds
+  the accept loop. How the certificate is obtained and renewed for a
+  name that resolves to a WireGuard address (DNS-01 through the host's
+  Caddy, or a private CA on the operators' devices) was settled by D021
+  (DNS-01 through Caddy); a renewed certificate is reloaded without a
+  restart since job 170.
+
+#### The room's host user and narrow sudo (D022, 2026-12-07)
+Owner decision D022 (Q26): the room is not root. Code:
+`control::capsule::privilege`, `control::socket::Peers`,
+`control::key::share_with_group`.
+- **User and groups.** `engine control-room install` (root, after
+  `init`, safe to repeat) makes the system user `hammerwright-control`
+  (`useradd --system --user-group`, shell `/usr/sbin/nologin`, home the
+  0700 state folder it is given, no other home) and adds it to the group
+  owning each site folder: the site's own `hammerwright-<id>`, or the one
+  shared group in shared-user mode (D006), so no mode switch is needed.
+  It is never added to group 0 or a general-root group (`sudo`, `wheel`,
+  `admin`, `root`). `site add`/`site remove` run as root keep the
+  membership current (a group still used by another site is kept) and
+  rewrite the drop-in; the room picks up a new group when restarted
+  (systemd sets supplementary groups at start). Any room command run by
+  root hands the state folder back to the user afterwards.
+- **Group-readable key and socket.** A site's `.engine/` is 0750, its
+  `control.key` 0640 (refused if others can read it or the group can
+  write it) and `control.sock` 0660; every other file there stays 0600.
+  A site from before D022 is opened to its group by its own server at
+  start, never wider. The socket admits a caller (`SO_PEERCRED`) whose
+  uid is the key's owner or whose effective group is
+  `hammerwright-control` (looked up once at start); root and other
+  members of the site's group are refused. Rejected: admitting the site
+  group (a shared group would let one site steer another).
+- **Narrow sudo, one list.** The enum `Privileged` is the only list of
+  root commands (now: `systemctl start|restart
+  hammerwright-site@<name>.service` per site); the drop-in
+  `/etc/sudoers.d/hammerwright-control` (0440, NOPASSWD, exact paths
+  and arguments) is rendered from it, written beside under a dotted name
+  sudo ignores, checked with `visudo -c` and renamed in. Job 160 adds
+  levers' commands as variants. `engine doctor` warns when the drop-in
+  has any rule beyond the list (exact comparison when the room's config
+  is readable, otherwise each rule must be one of the room's forms;
+  `#include` and `Defaults` count as rules), lacks one, or the user is
+  in a general-root group. Owner's words asked for "added to the sudoer's
+  group automatically"; D022 settled on the drop-in instead, pending the
+  owner's confirmation.
+- **Audit.** `privilege::run` writes `privileged` to the room's
+  append-only log before running `sudo -n --`, and refuses to run when
+  that entry cannot be written; the outcome (`privileged done` /
+  `privileged failed`, exit status and stderr, 300 chars) follows.
+- **Unit.** `User=`/`Group=hammerwright-control`,
+  `AmbientCapabilities=CAP_NET_ADMIN` (WireGuard), nothing for the port
+  (8443) or `SO_BINDTODEVICE` (unprivileged since Linux 5.7).
+  `NoNewPrivileges=no` and no `CapabilityBoundingSet`, because sudo must
+  work; `AF_NETLINK` allowed for WireGuard and sudo. Watchdog,
+  `Restart=always`, `OOMScoreAdjust=-1000` kept.
+- **Limits.** A site whose socket path is too long falls back to
+  `$XDG_RUNTIME_DIR`, which the room cannot enter; keep site paths
+  short. The cross-user behaviour (a real second user refused, the room
+  reading as its group) needs root to test and is for the v0.1.1 review
+  gate on a host; the unit tests cover the admission rule, key modes,
+  the drop-in check and the audit. **Touches the privilege boundary:
+  flagged for the v0.1.1 review gate.**
+
+#### Retiring the in-site door; the full panel in the room (2026-12-07)
+D010, second capsule chunk. **D013 is retired**: the owner's answer to
+Q15 made `[control] origin` an interim measure until the capsule's
+WireGuard door and store existed; they do now, so the in-site door goes
+with it. Code: `control::view` (site side), `control::capsule::panel`
+(room side), `control::socket` (`panel`, `flag`).
+- **No door on a site.** `/admin/control/` and its sign-in, sessions,
+  break-glass links, readings endpoints and live feed are removed from
+  the site's admin, with their templates, `control-1.css/.mjs`, the
+  admin nav link, the gate's `/admin/control/` exemption and the site's
+  `control` passkey purpose (`Auth::control_login`). The site keeps its
+  gate, levers, readings, reserved pool and control socket.
+- **Config.** `[control] listen` or `origin` in `site.toml` fails the
+  load (`SiteConfig::validate` and the room's own parse, one function,
+  `engine_core::config::control_retired`) with a message naming the
+  capsule: a site that sets them expects a door that is gone, and a
+  silent ignore would leave operators locked out without knowing why.
+  `allow`, `session_minutes`, `idle_minutes` and `require_2fa` only
+  tuned that door: dropped with a warning (backlog 2026-12-04).
+  `engine admin break-glass` stays as a hidden command that fails with
+  the same pointer (`engine control-room break-glass`).
+- **The panel's data, not its HTML, crosses the socket.** A new `panel`
+  op returns `control::view::Panel` (readings flattened to text, meter
+  values, graph points for the 300 samples, compartments, flags,
+  approvals, what this build has); the room renders it. The overview
+  keeps the light `status` op, so the home page with many sites never
+  moves five minutes of samples per site. Rejected: rendering in the
+  site (the room would serve a site's HTML, and a starved site would
+  render slowly).
+- **Preview, then a fresh passkey.** Every lever form opens the site's
+  preview (`lever` with `preview: true`): effect, reverse, warnings.
+  Applying a cutting lever needs a fresh assertion to a `confirm`
+  challenge bound to the signed-in operator, checked against the room's
+  own store (`webauthn`, no database), or the break-glass code. Never a
+  password or TOTP. Restoring levers apply at once. Approvals need the
+  same re-check, and break-glass sessions cannot approve (checked in the
+  room; the site's `Operator` no longer carries a break-glass marker).
+  Feature flags are switches, audited, no re-check (as before). Every
+  action is in the room's `audit.jsonl` and the site's audit log as
+  `NAME (control room)`; `engine control` shows as `USER (shell)`
+  (the socket's new `via` field).
+- **Phone first (D005).** One inline sheet: a single column at 360 px,
+  cards with `container-type: inline-size` that switch their readings
+  to two columns from 26 rem of their own width, 44 px targets, visible
+  focus, inline SVG icons that are always `aria-hidden` beside a text
+  label, `<meter>` gauges, SVG polylines for the graphs, nothing on
+  hover, dark scheme by preference. No live feed: pages are current
+  when loaded (a Refresh link); a feed through the tunnel is a later
+  choice.
+- **Break-glass with no database** is unchanged: `engine control` on the
+  socket with the host key, and offline levers saved for the next start.
+- **Touches auth: flagged for the v0.1.1 review gate.**
+
+### The browser checks reach the capsule on a loopback door (D026) (v0.1.1, 2026-12-07)
+Owner decision D026 (Q31). The browser and acceptance checks drove the
+in-site door, which is gone; the capsule listens on a WireGuard
+interface only, which a CI runner does not have. Code:
+`control::capsule::door` (`LOOPBACK_DOOR`, `loopback`).
+- **The gate is the software passkey's**: `cfg(all(feature =
+  "fault-injection", debug_assertions))`. Only there may `[door]` name
+  `interface = "lo"`, and then only with the address `127.0.0.1` and an
+  `http://localhost` origin; the room logs `LOOPBACK DOOR` at start.
+  Every other build refuses `lo` like any interface that is not
+  WireGuard (`this_build_has_no_loopback_door`; the gated build's test,
+  `the_loopback_door_is_127_0_0_1_only`, proves nothing wider opens).
+  Nothing else changes: passkey sign-in from the room's own store, the
+  `confirm` re-check (or the break-glass code) on cutting levers, the
+  Origin check on every post.
+- **`engine control softkey create FILE ORIGIN`** (same gate) answers
+  the room's `setup` creation options, so the acceptance registers its
+  operator through a real setup link (`engine control-room operator
+  add`), as a phone would; `sign` is unchanged.
+- **check-a11y.sh** builds `app,fault-injection` (one binary for the
+  whole run; the fault hooks are inert unless injected, the pages are
+  the same) and, for every `db+admin` site, runs a room of its own on
+  `localhost:59311` (`HAMMERWRIGHT_A11Y_CONTROL_PORT`): signed out (the
+  sign-in page, a setup page, a break-glass page), then signed in as an
+  operator who registered a passkey with Chromium's virtual
+  authenticator, then through a break-glass link: home, the site's
+  panel (which must show its compartment rows), two lever previews, a
+  refused apply (403), a restoring lever's answer and the host scans' cards (since job 170). The saved HTML is
+  TagChecked with the admin's. The break-glass alert must be in the
+  room's log.
+- **check-control-room.sh** proves the same two boxes against the room:
+  sign-in within 5 s and the three levers under the flood (each opens
+  the site's preview and is re-checked with a fresh passkey), and
+  break-glass with the database stopped (link used once, wrong code
+  refused, a lever with the printed code, the host record replayed, the
+  room's audit log has the sign-in and the lever). One property changed
+  because the thing it tested is gone: the in-site door could not check
+  a passkey with the database down and pointed to break-glass; the
+  room's passkeys are in its own store, so the check now requires a
+  passkey sign-in to *work* with the site's database stopped.
+- **Rejected:** a network namespace with a real WireGuard interface in
+  the checks (root or user namespaces on every runner, for no more
+  coverage of the pages), and a release-build flag (D026 keeps release
+  builds WireGuard-only).
+
+### Host scans, live WireGuard and certificate reload (v0.1.1, 2026-12-07)
+D010 third capsule chunk (job 170), with D021 and D025. Code:
+`control::capsule::{scan, wg, door}`, `privilege::Privileged::Smart`.
+- **The door's certificate reloads itself.** rustls asks a resolver
+  (`door::CertStore`) for the pair on each handshake; the pair is
+  swapped whole under a lock, so a handshake in flight keeps the one it
+  started with and no connection drops. Triggers: an inotify watch on
+  the certificate's and key's folders (the `notify` crate, already in
+  the tree; Caddy writes beside and renames, which a watch on the file
+  itself would lose) and SIGHUP (`ExecReload`). Events are gathered for
+  one second, so a pair written one file at a time is read once. A
+  digest of both files' bytes tells a renewal from a touch. A pair that
+  fails (unreadable, key not the certificate's) is refused and the old
+  one keeps serving, with an audit entry and an alert. Rejected: polling
+  the mtime (wakes the room forever for an event every 60 days), and a
+  restart on renewal (drops operators mid-crisis).
+- **Tests use a generated certificate.** `rcgen` (ring, no aws-lc-rs) is
+  a dev-dependency only. The handshake test binds the door's socket on
+  `lo` with `SO_BINDTODEVICE` (the same call a WireGuard door makes),
+  completes a real TLS handshake, renames a renewed pair into place,
+  waits for the watch, and proves the old certificate is no longer
+  served and a mismatched key is refused.
+- **WireGuard through generic netlink, one path.** `wg::apply` reads the
+  kernel's peers (`WG_CMD_GET_DEVICE`) and sends only the difference
+  (`WG_CMD_SET_DEVICE`): removed peers with `REMOVE_ME`, the record's
+  peers with `REPLACE_ALLOWEDIPS` and their one /32, 32 peers a message.
+  Peers that stay keep their sessions; a full `REPLACE_PEERS` would make
+  every connected device handshake again. No new dependency: the
+  socket is `socket2`'s, the messages are built and parsed by hand
+  (about 150 lines, no unsafe code). `<state>/hwcr0.conf` stays the
+  record of truth: `peer add`/`remove` write it first, then apply; the
+  room applies it again at start, before the door opens, so a device
+  revoked while the room was down is gone before it can knock. A
+  failure (interface down, no `CAP_NET_ADMIN`) keeps the record and is
+  audited (`wireguard not applied`). **Rejected: `wg syncconf` as a
+  fallback.** It uses the same netlink family with the same permission,
+  so it fails exactly when netlink does, and it would be a second code
+  path and a runtime dependency on `wireguard-tools`. The round trip
+  against a real device is the env-gated test
+  `apply_round_trip_in_a_namespace` (needs a WireGuard interface,
+  e.g. in `unshare -rn`); unprivileged user namespaces are off on the
+  factory host, so it ran only up to the kernel's `EPERM` there.
+- **Scans run when asked, never in the background.** The room's idle
+  cost stays nil (D011's reserve). "Host scans" posts to `/scans/`; the
+  work runs in `spawn_blocking`; every run is one `scan` audit entry
+  naming each card's state.
+  - *SMART*: `smartctl --json=c -H -A -i /dev/<disk>` needs root for
+    the pass-through commands, so it is a new `Privileged::Smart`
+    variant (D025): one exact rule per whole disk in /sys/block (names of
+    letters and digits only), rendered into the drop-in by `install`
+    and checked exactly by `engine doctor`; each call is audited by
+    `privilege::read`. Its exit status is a bit mask, so bits 0–1
+    (could not run) fail and the rest grade the card. No smartctl, or a
+    device without SMART (a VM's disk), shows "not available" with the
+    reason. A disk added later needs `install` again (doctor says so).
+  - *Filesystems*: `/proc/self/mounts` (disk filesystems, each device
+    once), `statvfs` through `rustix` (already in the tree; no unsafe
+    code in engine-cli), ext4's `errors_count` in sysfs, and the kernel
+    log's filesystem and block-layer complaints since boot from
+    /dev/kmsg, counted by device. /dev/kmsg is closed when
+    `kernel.dmesg_restrict=1`, so the unit adds `CAP_SYSLOG` to its
+    ambient capabilities (narrower than sudo; D022 prefers capabilities)
+    and keeps `ProtectKernelLogs` off. 85 % space or inodes warns, 95 %
+    fails; a read-only mount or any logged error warns.
+  - *Integrity*: `<state>/manifest.json` lists SHA-256 of the engine
+    binary and the room's unit (and any `--also` files), MACed with the
+    room's host key; `install` writes it, `engine control-room manifest`
+    rewrites it after an upgrade. The scan hashes `/proc/self/exe` (the
+    running image, even if the file was replaced) and each listed file.
+    **Limit:** the key lives with the room, so this catches a binary or
+    unit changed by anything but root or the room's own user, and
+    corruption; it is not a defence against root. A release-signed
+    manifest comes with the images and A/B slots (v0.1.4, item 17).
+- **Not here:** the one-shot recovery boot, debug shell and A/B slots
+  (v0.1.4, item 17); D011's `hammerwright-sites.slice` and the PSI
+  supervisor (next capsule chunk).
+- **Touches the privilege boundary (a new sudo rule and a capability):
+  flagged for the v0.1.1 review gate.**
+
+### Each site's readings, read-only, in its own admin (D032) (v0.1.1, 2026-12-09)
+Owner decision D032 (issue #26): each site's `/admin` keeps a read-only
+view of that site's own readings; levers (anything that changes state)
+live in the control-room capsule only (D010). Code:
+`engine_core::readings`, `engine_admin::readings`,
+`templates/admin/readings.html`.
+- **One page, `/admin/readings/`, not `/admin/control/`.** The old path
+  stays retired, so nothing that remembers the in-site door finds a
+  page there. Gauges (database, memory, disk, shedding, jobs,
+  publishing), the gate's state (mode, turned away, rate limit, the
+  check, the hold), compartments with state and reason, feature flags
+  and the 300-sample graphs.
+- **The same readings as the room, in process.** `View` and `Item` move
+  from `control::view` to `engine_core::readings` (re-exported, so the
+  socket's `panel` answer is unchanged); a `readings::Page` carries them
+  with the meter maxima, and `readings::Source` (implemented by the
+  site's `ControlRoom`) hands it to the admin. Reading it is memory only:
+  no database round trip, no socket. Rejected: asking the control socket
+  from the admin (a round trip to itself), or a copy of the room's
+  renderer (two code paths for the same readings).
+- **Who.** Super-admin, admin, developer (`Access::is_privileged`), on
+  the admin origin like every admin page; other roles get `404`, and the
+  menu link shows only to those who can open it. A member with no admin
+  access is stopped by the admin's own gate first, as everywhere.
+- **GET only.** No forms, no buttons, no lever previews, approvals or
+  break-glass; one `get` route. `tests/control.rs`
+  (`the_readings_page_only_reads`) sends POST, PUT, PATCH and DELETE to
+  the page and to lever-like paths under it, expects `404`/`405`, and
+  checks the gate's mode, the compartments and the flags are unchanged.
+- **Levers named, not linked.** A plain-text note says the levers are in
+  the control room on the host. No link to the WireGuard door: its
+  address is the host's business, and a link from a site's admin would
+  publish it to every privileged account.
+- **Phone first (D005).** One column at 360 px: cards (`.card`, the
+  kit's) in the kit's `.grid`, each a size container whose readings switch
+  to two columns from 26 rem of its own width; `<meter>` gauges, SVG
+  polylines, inline icons `aria-hidden` beside a text label, nothing on
+  hover. A small stylesheet of its own (`readings-1.css`, loaded by the
+  page only) for what the kit has no element for. Cache: `private,
+  no-store`, as every `/admin/` page. The admin crawl of
+  `check-a11y.sh` opens it with the passkey rule on (D014).
+- **Unchanged from job 160:** `[control] listen`/`origin` still fail the
+  load; no sign-in, sessions, break-glass or live feed on the site.
+- **Strings:** English in `en.ftl` (new `admin-readings-*`, plus the
+  existing `control-*` labels); other languages fall back to English
+  until translated, as the room's labels do.
+
+### v0.1.1-capsule rebased onto main after v0.1.0 prep (2026-12-13)
+- **Rebased, not merged:** the capsule's commits were replayed one by one
+  onto `main` (with the v0.1-prep merge). Its earlier merge of v0.9-roles
+  dropped out (main has it), and the serde/lettre lockfile commit became
+  empty. Conflicts were the admin's nav and assets, the locale counts, the
+  a11y scripts and the lockfile; none changed a decision.
+- **The retired in-site room stays retired.** Main's changes to it
+  (`panel.rs`: compressed UI files) went with it. Kept from main: the
+  host-shell role code (D019, `engine user role-code`), which never used
+  the room; the `break_glass` alerts in `engine-auth/src/alerts.rs`;
+  the control files in the host's state folder (D033, `key::state_dir`),
+  including the move of `.engine/` files and their waiting audit entries.
+  The a11y check uses main's port (29310) and 29311 for the capsule's
+  loopback door (D026).
+- **The site key's folder is readable by the site's group** (D022 meets
+  D033): the room's user reads each site's `control.key` through the
+  site's group, so the unit's `StateDirectoryMode` is 0750 (was 0700) and
+  the server opens that folder and the key (0640) to the group when it
+  starts, as it did for `.engine/`. Lever state, used links and waiting
+  audit entries stay 0600.
+
+### The capsule in the starvation check and the phone gates (v0.1.1, 2026-12-13)
+- **The starvation check runs the capsule as shipped.** `scripts/check-slice.sh`
+  sets up the room as a host would (`control-room init`, `site add` for both
+  sites, `install`: its user, the sites' groups, sudoers) and starts
+  `hammerwright-control-room.service` from `deploy/systemd/`, less only its
+  `wg-quick@hwcr0` lines (the check asserts that is the whole difference).
+  It must run in `system.slice` as `hammerwright-control`, with the unit's
+  memory floor, CPU weight and OOM score; answer every request within the
+  neighbour's bounds while the noisy site takes everything, and again with
+  the slice out of tasks; and end with no restart, the same invocation and
+  no memory kill in its cgroup. This is D033's acceptance ("can't starve its
+  neighbours or the capsule"); the per-site ceiling (D042) and the check's
+  strictness are unchanged.
+- **Loopback door, so a fault-injection build.** The room's real door needs
+  a WireGuard device and a peer in another network namespace: a socket bound
+  to `hwcr0` never sees the host's own traffic, which arrives on `lo`. What
+  the check measures is CPU, memory, tasks and disk, not the tunnel, so it
+  uses the checks' loopback door (D026), as the browser checks do, and the
+  `slice` job builds `--features app,fault-injection`. A real WireGuard
+  round-trip under load is left out on purpose.
+- **Phone-first gates for the capsule's pages** (D005): `scripts/check-phone.sh`
+  also runs `phone-check.mjs --room` against the capsule: signed out its
+  sign-in and a break-glass link's confirmation page, as an operator its
+  home, a site's panel and the host scans, at 360 and 390 px, with the same
+  tap-target, sideways-scroll and size limits, and its sign-in and panel on
+  slow 3G. The room has no translations (its pages say `lang="en"`), so
+  right to left is its pages with `dir="rtl"` set: the layout an Arabic room
+  would need. Translating the room is not decided.
+
+### The PSI supervisor: elastic shares between sites (D011, D033) (v0.1.1, 2026-12-13)
+
+D011's third point: one host, many sites, each with a nominal share it can
+burst past, held back only when a neighbour suffers. Code:
+`engine_core::supervisor`, `engine host supervise`,
+`deploy/systemd/hammerwright-supervisor.service`,
+`deploy/polkit/50-hammerwright-supervisor.rules`.
+- **Nominal share, computed:** every running `hammerwright-site@` unit gets
+  the same `memory.low` (`[supervisor] protect_percent` of the sites'
+  memory, default 50%, divided evenly, at most the ceiling), `CPUWeight=`
+  and `IOWeight=` (default 100). Recomputed when a site starts or stops;
+  nothing is set per site. `engine host slice --write` gives the slice and
+  `hammerwright.slice` the same total as `MemoryLow=`, because a child's
+  protection counts only within its parents'.
+- **Tightening:** each look (2 s) reads `memory|cpu|io.pressure`
+  (`some avg10`), `memory.current`, `cpu.stat` and `io.stat` of the slice
+  and each site. When a site's pressure reaches `pressure_high` (10%), the
+  other site using the most of that resource, and more than an even part,
+  is held back one step: `memory.high` a quarter of the room between the
+  nominal share and the ceiling below what it uses, or its weight halved.
+  At most one step per resource every 10 s, the time `avg10` needs to show
+  a step. Floors: `memory.high` never under the nominal `memory.low`; a
+  weight never under an eighth of the nominal one. A lone site, or sites
+  using the same, are never held back: there is no neighbour to protect.
+- **The neighbour's pressure must be someone else's doing** (2026-12-14,
+  host run 49226161630): the site whose pressure triggers a step is never
+  one held back on any resource, nor one busier overall than the site to
+  be held back (busy overall: the sum of its parts of the sites' memory,
+  CPU time and I/O since the last look). The run's journal showed why: the
+  busy site, already at `CPUWeight=12`, felt 18.9% CPU pressure of its own
+  doing while the quiet site serving visitors briefly used more CPU, and
+  the quiet site was held back for it (D011 says never). The same holds
+  for I/O, which a site serving visitors uses more of than one burning
+  CPU. Cost: two sites each bursting a different resource no longer hold
+  each other back; only the less busy one counts as the neighbour, so the
+  busier one is held back. Rejected: comparing pressure per resource only
+  (the cause), or skipping every victim that tops some resource (the busy
+  site would never be held back while the quiet one tops I/O).
+- **Hysteresis:** a resource counts as quiet when every site not held back
+  on it is under `pressure_low` (2%); after `quiet_seconds` (30) quiet, and
+  30 s after its last change, every held-back site is let go one step. A
+  pressure between the two thresholds does neither. `memory.high` going
+  past the ceiling (D042) becomes `infinity`; a weight stops at nominal.
+- **Logged with its reason:** each change is one journal line (unit,
+  properties, reason); the latest state, with the reason and when, is
+  `/run/hammerwright-supervisor/state.json`, which the control room's site
+  panel shows read-only ("Share of the host", `control-supervisor-*` keys,
+  D045). No lever: levers stay in the capsule (D010).
+- **How it runs (reversible default):** its own unit, in `system.slice`
+  beside the capsule, never in the sites' slice. Not root, no sudo: a
+  `DynamicUser=` named `hammerwright-supervisor` (now a static system
+  user: "The supervisor runs as a static system user"), no capabilities,
+  read-only cgroupfs, `AF_UNIX` only. It changes sites only through
+  `systemctl set-property --runtime`, allowed by one polkit rule:
+  `manage-units`, verb `set-property`, unit
+  `hammerwright-site@<name>.service`, that user. Runtime properties live in
+  `/run` and go at reboot, so a host always starts from the nominal shares.
+  Rejected: writing the cgroup files directly (systemd would overwrite them
+  at its next reload, and the unit would need write access to cgroupfs);
+  widening the room's sudoers list or a sudo group (D022, D025). A change
+  systemd refuses is logged and the site is set again from its nominal
+  share at the next look.
+- **Not covered yet:** only `hammerwright-site@` units are steered; a site's
+  `-pg@` and `-migrate@` keep the ceiling alone. The rule's exact match
+  under polkit and `DynamicUser=` needs a host run (polkit resolves the
+  dynamic user through nss-systemd); `scripts/check-slice.sh` runs the
+  supervisor since the next entry. Several runaway sites together are now held back one
+  by one while their neighbours feel it, but the kernel may still act
+  first in a fast storm (D042's remaining gap narrows, it does not close).
+
+### Held-back sites queue their visitors; a balancer interface (D011) (v0.1.1, 2026-12-13)
+
+The supervisor's second half: what a site does while it is held back, and
+the acceptance check. Code: `engine_core::supervisor` (`SiteShare`,
+`publish_shares`, `Balancer`), `Registry::queue` and
+`Registry::spawn_host_watch` in `engine_core::compartments`.
+- **Published per site, in a file:** each look (2 s) the supervisor writes
+  `/run/hammerwright-supervisor/sites/<site>/share.json`: `level` (0 the
+  nominal share, 1 to 3 the most steps held back on any resource: a halved
+  weight is a step, a weight at its eighth floor is 3; a `memory.high` step
+  is a quarter of the room between nominal and ceiling), the resources, when
+  it changed and `at`. The site's unit binds only its own folder read-only at
+  `/run/hammerwright-share` and cannot see `/run/hammerwright-supervisor`
+  (the other sites' shares and `state.json` were readable by every site
+  before). A file, not the control socket: the future edge reads the same
+  files without a connection per site, and a site needs no listener for it.
+  The supervisor makes a folder for every folder in `/srv/hammerwright` too,
+  so a site's unit finds its bind at its first start after a boot; its
+  runtime folder is kept across its own restarts (`RuntimeDirectoryPreserve=`)
+  so a running site's bind never points at a removed one.
+- **Fails open:** no file, an unreadable one or one older than 30 s
+  (`STALE_AFTER`) is the nominal share. A held-back site whose supervisor
+  stops is back to normal within 32 s.
+- **The engine's admission, one path:** the engine reads the file every 2 s.
+  At a level above 0 the shedding level is at least 1 (background jobs wait,
+  as under the engine's own overload), and visitors' work (priority
+  `pages`: pages, app, forms, search, API, realtime handshakes, payments)
+  waits for a place before its compartment admits it: the pages' work share
+  halved per level, at least 2 places, at most 2 s (`HOST_QUEUE_WAIT`), and
+  at most 4 waiting per place (`HOST_QUEUE_DEPTH`, so the queue's memory is
+  bounded); past either it is refused `503`, `Retry-After: 2`. Sign-in,
+  editing (the admin), health and the control room never queue: their
+  shares are reserved. At level 0 the check is one atomic load. The wait is
+  not reported as the engine's own queue, so it never raises the engine's
+  shedding into sign-in and editing. Rejected: refusing at once (a short
+  burst would turn into errors, where a queue of 2 s smooths it); queueing
+  by session (needs the cookie read before admission; the priority classes
+  already separate visitors from the admin).
+- **A balancer interface, no balancer:** `Balancer` (`wants_summary`,
+  `report(HostSummary)`) with `Local`, a no-op the supervisor calls each
+  look. `HostSummary` holds the sites' memory and ceiling, the slice's
+  pressure and per site its memory, pressure, share, level and a
+  `would_move` hint (held back at the top level for at least a quiet
+  period: this host can't give it more). No site is moved; moving sites
+  between hosts is past the stop line (D003, D004).
+- **Acceptance (`scripts/check-slice.sh`, last phase):** the supervisor and
+  its polkit rule as shipped, from before the sites start. The noisy site's
+  own unit, as shipped but for `ExecStart=` (its ceiling, `OOMPolicy=kill`,
+  its nominal share; no kill-priority setting, D042), burns every CPU and
+  holds four fifths of its ceiling for 60 s while the quiet site has one
+  visitor per CPU at once. It fails unless the noisy site's share file
+  shows a level above 0 and the journal says "tightened" with no refused
+  change, the quiet site is never held back, the quiet site and the
+  capsule answer within the starvation bounds (p95 500 ms, worst 5 s), the
+  noisy site is back at `memory.high` max and `cpu.weight` 100 within 300 s
+  of the load's end, nothing was restarted or killed, and each site sees
+  only its own share. The runner installs `polkitd` if it lacks it.
+- **Memory (D024):** `scripts/check-memory.sh` runs a supervisor on an empty
+  slice folder (`ENGINE_SUPERVISOR_SLICE`, `ENGINE_SUPERVISOR_SHARES`) and
+  reports its memory (1,984 KiB anonymous on the factory host; advisory,
+  its unit caps it at 64 MiB). The engine's idle anonymous memory stays
+  under the 6,144 KiB budget (5,076 KiB).
+- **Remaining gap:** several runaway sites together are held back one per
+  resource every 10 s; a fast storm can still fill the slice before that,
+  and the kernel then chooses among all sites (D042's gap narrows; it does
+  not close). The queue applies to the engine only: until the edge reads the
+  same files, published files keep being served at full speed, which is
+  intended (they are the cheapest work). Only `hammerwright-site@` units are
+  steered.
+
+### The supervisor's bus path: a probe, nss-systemd, and a back-off (D011, D047) (v0.1.1, 2026-12-13)
+
+- **What failed:** on the host runner (run 49119705746) every
+  `systemctl set-property` from `hammerwright-supervisor.service` failed with
+  "Transport endpoint is not connected": the system bus closed the
+  connection before systemd or polkit saw the request (sd-bus reports
+  `ENOTCONN` when the bus drops a client during authentication or `Hello`).
+  The supervisor never acted, and nine slice checks failed.
+- **Likely cause, not yet proven:** the bus daemon checks every
+  connecting uid by name through NSS. If nss-systemd is missing, it can't
+  resolve a `DynamicUser=` uid and rejects the connection. polkit needs the
+  same lookup for `subject.user`. Nothing in the unit's sandbox touches
+  `/run/dbus/system_bus_socket`. `ProtectSystem=strict` does not stop a
+  connection to a socket, and the unit allows `AF_UNIX`. The runner could
+  not be reproduced locally (the factory host takes no units), so the
+  check now proves or disproves this on the next host run.
+- **Changes:** no unit line is relaxed, and the polkit rule is unchanged.
+  The host workflow installs `libnss-systemd` and adds `systemd` to
+  `nsswitch.conf` when the image lacks them, as on an Ubuntu LTS host.
+  The deployment docs list nss-systemd as a requirement next to `polkitd`.
+- **A probe that names the cause:** `scripts/check-slice.sh` asks systemd
+  for a site unit's name over the bus right after the supervisor starts.
+  It does this in a transient unit with the shipped unit's own `[Service]`
+  lines and dynamic user. If the probe fails, the check fails at once and
+  says why. It repeats the probe with each line left out, with
+  `DynamicUser=yes` alone, and with the sandbox as `nobody`. It also prints
+  the NSS lines, whether the dynamic user resolves, which bus daemon runs,
+  and the bus and polkit journals. Three new `pkcheck` checks confirm that
+  polkit lets the supervisor set a site's properties but not start one or
+  touch the capsule's unit. No existing check, limit or bound changed.
+- **Back-off:** a failed change now holds the supervisor's next tries back
+  (`Backoff`): one interval, then doubling up to 60 s, and the first change
+  that goes through ends it. Pressure is still read and the state written
+  meanwhile; sites that missed a change are set again from their nominal
+  share at the next try.
+- **If the probe shows a sandbox line instead:** relax only that one line,
+  with the reason in the unit file. If it shows the bus daemon rejecting
+  dynamic users even with nss-systemd, D047's dynamic user cannot work on
+  that host, and the owner must choose another way.
+
+### The supervisor runs as a static system user (D011; changes D047) (v0.1.1, 2026-12-14)
+
+- **What the probe showed:** on the host runner (run 49172785869, at
+  717f704) the bus probe of the entry above failed with the shipped
+  sandbox, with every line left out in turn, and with `DynamicUser=yes`
+  alone, while the same sandbox as a static user reached systemd. The
+  runner, like Ubuntu 26.04 LTS by default, runs the classic dbus-daemon,
+  and it drops connections from a systemd dynamic user even with
+  nss-systemd in place. The dynamic user of D047 cannot work there.
+- **The owner's decision (2026-12-14):** the supervisor runs as a fixed
+  system user, `hammerwright-supervisor`, made at install like the room's
+  `hammerwright-control` (D022). D047's "no fixed system user" is
+  withdrawn; the rest of D047 stands.
+- **How it is made:** `engine host supervisor-user`, as root, safe to
+  repeat: `useradd --system --user-group --no-create-home --home-dir
+  /nonexistent --shell /usr/sbin/nologin`. It is a separate step from
+  `engine control-room install` because the supervisor is not part of the
+  room: a host may run either without the other. The user is in no group
+  but its own (not sudo/wheel, not any site's group: it never reads a
+  site's files). The user helpers the room's installer used moved to
+  `engine-cli/src/sysuser.rs` so both installers share one code path.
+  `engine doctor` warns when the unit is installed without the user, or
+  when the user has a login shell, a user uid or another group.
+- **The unit is no weaker:** `User=`/`Group=hammerwright-supervisor`
+  replace `DynamicUser=yes`. What the dynamic user implied is now written
+  out: `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
+  `NoNewPrivileges=yes`, plus `RestrictSUIDSGID=yes` and `RemoveIPC=yes`.
+  Every other sandbox line stays. A static uid outlives the service, so
+  files it could leave behind matter: it can write only its runtime folder
+  (`ProtectSystem=strict`, private `/tmp`, IPC removed at stop).
+- **The grant is unchanged:** one polkit rule, one `polkit.Result.YES`,
+  `manage-units` with verb `set-property` on
+  `hammerwright-site@<name>.service`, for that user only. No capabilities,
+  no sudo, read-only cgroupfs; the room's sudoers drop-in is untouched
+  (D022, D025). A host without polkit runs without the supervisor, and the
+  D042 ceiling and the slice's limits still hold.
+- **Checks:** `scripts/check-slice.sh` makes the user with the engine as a
+  host would (twice, to prove it is safe to repeat), checks it is a system
+  uid without a login shell and in no other group, and keeps the bus probe
+  and the three `pkcheck` checks as the proof. The host workflow no longer
+  installs `libnss-systemd` or edits `nsswitch.conf`: nothing else needed
+  it.
+- **Not yet:** the Ingotyard role does not install the supervisor (nor the
+  capsule) yet; when it does, it runs `engine host supervisor-user` and
+  installs `polkitd` with it.
+
+## v0.1.1 site maintenance (roadmap item 14, from 2026-12-13)
+
+### Site maintenance page, part 1: guards and four actions (D039) (v0.1.1, 2026-12-13)
+
+Each site's `/admin/maintenance/` (`engine_admin::maintenance`) queues
+maintenance work a site administrator may run without a lever (levers stay
+in the control room, D010; the D032 readings stay read-only). Part 2 adds
+dead-letter retry and CDN purge by tag.
+- **Who:** `Access::is_admin` (admin, super-admin), checked on the server
+  for every route, the nav only mirroring it. Developers and content roles
+  get the usual 403 (`admin_gate`'s developer list covers it).
+- **Never in the request:** each action is a job (`maintenance.*`) in the
+  `jobs` compartment (background priority, the first that shedding
+  refuses), registered by `engine serve` only where it has a publisher
+  (`engine-cli/src/maintenance.rs`); `engine jobs work` doesn't claim them.
+- **Guards, in order:** role; shedding (`shed_level() > 0`, 503) and the
+  disk watermark (`Room::past_watermark`, a tenth above the storage floor,
+  507: the same tenth after which the `storage_full` alert counts room
+  again, now one function); heavy actions (re-render all, check and repair,
+  rebuild indexes) go through a confirmation page (`GET
+  /admin/maintenance/{action}/`) behind a credential check within
+  `recheck::CHANGE_MINUTES` (the g2a window for security changes), and the
+  POST checks it again; then one at a time plus a cooldown per action.
+- **One at a time and cooldowns:** `Jobs::enqueue_once` locks the kind's
+  row in `engine_job_once` (migration `jobs/0002_once`), refuses while its
+  last job is queued or running (409) or until the cooldown since it was
+  queued has passed (429), and queues the job in the caller's transaction,
+  with the audit entry (`maintenance`, object `site/<action>`). A keyed
+  table, not a scan of `engine_jobs` (which holds every email). Cooldowns:
+  30 min for the heavy three, 5 min for clearing caches, 2 min for a
+  re-render by tag. Two attempts, then dead (the usual operator alert).
+- **Actions:** re-render all (`Publisher::rebuild_all`, as `engine
+  rebuild`) or by tag (1 to 20 cache tags, parsed as `CacheTag`); check and
+  repair (`Publisher::verify(true)`: every row of the tag index against the
+  file, `PublishTarget::check` = SHA-256 of the bytes plus the compressed
+  copies' freshness; missing or damaged pages are rendered and written
+  even where the index holds their hash); rebuild indexes (search
+  `reindex_all`, then `Publisher::rebuild_index`: every route rendered,
+  tags and hashes recorded afresh, a file written only where its bytes
+  differ); clear caches (`Publisher::clear_caches`: an event that drops the
+  fragment cache and resets live regions, and purges nothing at the CDN).
+- **Not checked:** a bucket target can't read its objects back cheaply;
+  its files count as "not readable on this target" and are left alone.
+  (Part 2 checks them; see below.)
+- **Rejected:** running small actions in the request (one code path, and a
+  big site's "small" action is not); a cooldown read from `engine_jobs`
+  (a scan, and two requests at once would both pass); the 4-hour publish
+  re-check window for heavy actions (they are integrity actions, like
+  security changes).
+
+### Site maintenance page, part 2: dead-letter retry, CDN purge by tag, bucket check, run counts (D039) (v0.1.1, 2026-12-13)
+
+- **Same guards:** both new actions are entries of `ACTIONS` and go through
+  part 1's guards (role, shedding, watermark, one at a time, cooldown,
+  audit in the job's transaction). The retry is heavy (passkey re-check
+  and confirmation), 5-minute cooldown; the purge is light, 2 minutes.
+- **Retry dead jobs of a kind:** the page lists the dead jobs by kind
+  (`Jobs::matching(Bulk::Retry)`), never the page's own `maintenance.*`
+  (retrying one would skip its guards). The confirmation page
+  (`?kind=`) shows the count and carries a stamp of the set
+  (`Jobs::dead_of_kind`, the Q20 pattern); the POST compares it again and
+  on a change shows the new count (409) instead of queuing. The job
+  retries that kind's dead jobs up to the newest id the administrator saw
+  (`Jobs::dead_ids`, then `Jobs::retry_many`): one that died after the
+  confirmation is not theirs to retry. Dead `engine.webhook` jobs first
+  have their failed deliveries opened again (`engine_webhooks::reopen`),
+  or the job would skip them.
+- **CDN purge by tag:** 1 to 20 cache tags (each at most 200 bytes, no
+  control characters, parsed as `CacheTag`, so `hw:all` and `*` are
+  refused), turned into keys by `CdnConfig::purge_keys` (each tag, its
+  collection, the shortened lists) and sent by `engine_cdn::Purge`, which
+  now holds the purger and its pacing for the whole process, so the
+  publish purges and this one keep the purger's interval between them.
+  The audit entry keeps the tags `escape_default`-escaped (an item id may
+  hold quotes). Offered only where the server has a purger and a
+  publisher. No "purge everything" (v0.1.7 brings the fake CDNs for it).
+- **Bucket check:** `S3Target::put` writes `x-amz-meta-sha256` (the
+  page's SHA-256) on the page and its compressed copies; `check` is a HEAD
+  per object, compared with the recorded hash, plus the local mirror's own
+  check (a damaged mirror is rewritten with the bucket). An object without
+  the header (`engine build --sync`) is compared by ETag with the MD5 of
+  the mirror's bytes once those match the hash; an ETag that is no MD5
+  (multipart, SSE-KMS) stays "not readable". Rejected: downloading every
+  object (cost and egress), a stored MD5 per page (a second hash column
+  for one target).
+- **Run counts:** a maintenance job that succeeds records its counts on
+  its `engine_job_once` row (`ok_at`, `ok_summary`, migration
+  `jobs/0003_once_summary`; `Jobs::once_summary`): files checked,
+  repaired, not readable; pages re-rendered (written or unchanged),
+  removed; documents indexed; jobs retried; tags purged. A failed run
+  records nothing, so the card shows the last successful one. A failure
+  to record is logged, never a reason to run the job again.
+
+## v0.1.1 test databases (roadmap item 14)
+
+### Test databases on a shared server (Q44, v0.1.1, 2026-12-13)
+- **Problem:** two full `cargo test --workspace` runs at once against
+  `wrought-test-postgres` failed at setup (`engine-media` `partial`:
+  "connecting to test database … pool timed out while waiting for an open
+  connection"; `engine-mail` `smtp`: "the database is unavailable") and
+  passed alone. Names did not collide and connections peaked at 44 of
+  300. The server log showed the cause: every test's `DROP DATABASE`
+  forces an immediate checkpoint, and with fsync on, one took 9 s (4.9 s
+  of fsync) on a busy disk; new connections waited behind it past the
+  pool's 10 s timeout.
+- **Decision:** the test server runs without durability (`fsync`,
+  `full_page_writes`, `synchronous_commit` off): in
+  `deploy/compose.postgres.yml` for a new container, and by `ALTER SYSTEM`
+  plus a reload in `start_postgres` for the running one (never a restart,
+  the container stays up). The data is throwaway. Benchmarks that use the
+  same server (`check-speed`, `check-memory`) now see a server that does
+  not wait on the disk, which is what they measure the engine against
+  anyway.
+- **Names:** every server-wide name a test makes is
+  `wrought_test_<pid>_…` (`engine_db::testing::server_name`); the roles
+  and containment tests used `wrought_test_<word>_<pid>`, which the old
+  shell sweep read as a dead pid and dropped under a live run. The sweep
+  moved into `TestDb::create` (once per test binary, databases then roles,
+  only those whose pid has no `/proc` entry), replacing
+  `drop_stale_test_databases` in `scripts/lib.sh`: one code path, and it
+  also covers a plain `cargo test`.
+- **Ports:** `fixed_port` (OIDC redirect URIs) claims its port with a lock
+  file in the temporary folder, held while the test runs; two runs had
+  both seen 31111 free and both bound it.
+- **Budget:** 6 test databases per binary × about 11 connections = about
+  70 per run; 300 holds three runs plus the check scripts
+  (`engine_db::testing` module doc, docs "Testing").
+- **Rejected:** reusing databases between tests to avoid the checkpoints
+  (breaks "a fresh, empty database" and adds a reset path); retrying the
+  connect in `TestDb::create` (hides the stall from setup, but the
+  engine processes the tests start hit the same stall).
+
+## v0.1.1 admin times and currency symbols (roadmap item 14)
+
+### Engine times are formatted on the server (2026-12-13)
+
+- **Cause:** the admin's "updated" times showed in English ("Dec 11,
+  2026, 7:58 PM") whatever language the admin chose. The server already
+  wrote them in the request's language and zone (the language layer's
+  task-local scope reaches every render; `current_or_builtin()` was not
+  at fault). TagAction 0.2.0, loaded on every engine page, then rewrote
+  every `<time datetime="…T…Z">` in the browser with
+  `Intl.DateTimeFormat(undefined, …)`: the browser's language and zone,
+  no zone named.
+- **Choice:** the engine's pages write `{{ when | time }}` (engine-auth's
+  `Ui`), one filter giving `<time datetime="…" data-tagaction="off">`
+  with the text of the `date` filter: the reader's chosen language, their
+  account's or cookie's zone (else the site's), the zone named. Every
+  `<time>` in the admin templates goes through it, including the ones
+  that printed raw ISO text for TagAction to format. TagAction's other
+  behaviours on the page are untouched (`data-tagaction="off"` is per
+  element here).
+- **Rejected:** patching the vendored TagAction (it would stop matching
+  upstream 0.2.0); turning TagAction off for whole pages (tables and menus
+  need it); keeping the client rewrite with the page's `lang` (it would
+  still use the browser's zone, not the account's, and name none).
+- **Currencies:** KES (Ksh), TZS (TSh), UGX (USh, no minor unit) and BDT
+  (৳) join both currency tables (`i18n::data::currency` and
+  engine-payments' `SYMBOLS`); minor units follow ISO 4217. The tables
+  stay separate.
+
+## v0.1.1 scale-out (roadmap item 14)
+
+### Several engine nodes on one database (v0.1.1, 2026-12-14)
+Spec v1.1, "Several engine nodes", "One publisher at a time" and the
+health bullet of self-healing, brought forward: any number of `engine
+serve` processes for one site share one PostgreSQL. Guide:
+`docs/content/docs/scale-out.md`.
+- **Leader lock, not a lock per publish.** `engine_db::leader`: a session
+  `pg_try_advisory_lock(PUBLISH_KEY)` on a connection outside the pool,
+  held for as long as the session lives. Advisory locks are local to a
+  database and each site has its own, so a constant key is site-scoped. A
+  lock per batch (`pg_advisory_lock` around each publish) would also
+  serialise, but every node would still LISTEN, wake and read the change
+  log for every change, and the scheduled maintenance runs would need a
+  second mechanism. With a leader, followers hold one idle connection.
+- **Losing the lease.** The leader pings its session every 2 s and stops
+  publishing on the first failed check, before PostgreSQL may have
+  released the lock (by this side's view never two leaders). The session
+  sets `tcp_keepalives_*` and `tcp_user_timeout` so the server ends a
+  vanished leader's session within about 11 s; a killed process's socket
+  closes and frees the lock at once. Followers retry every 2 s. A new
+  leader catches up from the shared cursor first.
+- **The in-process mutex stays,** inside the lease: session advisory locks
+  are re-entrant per session, so they can't serialise the listener and a
+  maintenance job of the same process. `Publisher::lead()` takes the mutex
+  and then checks the lease; publishing work without it fails with
+  `NOT_LEADER`. Render on miss and asset writes don't need the lease
+  (atomic, idempotent writes of the current render).
+- **Publishes asked for on any node run on the leader through the queue.**
+  `WorkerOptions::leader_kinds` (the Site maintenance page's kinds, D039):
+  a follower's workers leave them in the queue; the leader claims them
+  (`SKIP LOCKED`). Schedules were already safe across nodes (`FOR UPDATE
+  SKIP LOCKED` on the schedule rows), so a scheduled run is queued once
+  and runs on the leader once. Engine jobs of other kinds run on any node.
+- **Fragment eviction on every node.** A hub with an eviction listens on
+  `engine_realtime` for the life of the process, subscribers or not, and
+  evicts everything whenever its session (re)opens. Cost: one idle
+  connection per node. It rides the `realtime` feature (in `app`); a `cms`
+  build without it is a single-node build or relies on the fragment TTL.
+- **Liveness and readiness.** `/_engine/live` was taken (live-region
+  streams), so liveness is `/_engine/alive` (no query); readiness is
+  `/_engine/ready`: database up or asleep, or the published copy present;
+  no pending migrations of this binary (re-checked at most every 10 s
+  while pending); not draining. `/_engine/health` keeps its JSON.
+  `ENGINE_DRAIN_SECONDS` (default 0, at most 60) keeps answering after
+  SIGTERM with readiness failing, so a balancer leaves first; one node
+  stops at once as before. `deploy/Caddyfile.nodes` balances on readiness.
+- **Audit of process memory.** Made safe: publishing (lease), maintenance
+  jobs (leader kinds), the fragment cache (NOTIFY, evict-all on
+  reconnect). Per node, documented with the reason in the guide: API rate
+  limits (the edge counts a shared limit later), the outage form limit
+  (replayed against the database), unsaved visual-editor previews (keep
+  the admin on one node), defence counters (bans are marker files the
+  front door reads), redirects (reloaded from the shared file), the
+  control room's pause lever and socket.
+- **Not done:** `engine rebuild` doesn't take the lock; the control room's
+  pause applies to one node; a shared rate limit; unsaved previews in the
+  database; a `cms` build's cross-node eviction without `realtime`.
+
+### Published output in generations (v0.1.1, 2026-12-14)
+Spec v1.1, "Published output goes to shared or replicated storage with the
+same atomic swap" and "zero-downtime deploys". Guide:
+`docs/content/docs/scale-out.md`.
+- **A link switched by rename, not a folder swapped.** The old build
+  removed `public/` and renamed the staging folder in: a moment with no
+  output, and on a shared folder another node could see it. Now `public`
+  is a relative symlink to `.public.gen/<n>/`; `rename(2)` of a new link
+  over it is one step on a local disk and on NFS alike. A plain folder
+  from before becomes a generation at the next build (one rename-gap,
+  once). `engine_core::generations`.
+- **Builds make generations; publishes between them don't.** Copying or
+  linking the whole tree for each edit would make a one-page publish cost
+  O(site); per-file atomic renames into the current generation stay as on
+  one node. Builds hard-link files whose bytes didn't change (and their
+  compressed copies) from the previous generation, so a generation costs
+  disk for what changed only, and an unchanged build writes almost
+  nothing. Safe because published files are only ever replaced by rename.
+- **Nodes follow the link, they don't pin it.** The server used to
+  canonicalise its root once. `generations::Root` re-resolves the link at
+  most once a second (one `realpath`, amortised over every request in that
+  second) and at once on the leader's `NOTIFY engine_realtime,
+  '!generation'`, heard by the always-on realtime listener. A node a
+  second behind serves the previous generation, which is why at least two
+  are kept.
+- **The floor is asked before anything is made.** A build asks
+  `storage::admit` before it creates its staging folder, before each
+  hard link and the manifest, and `generations::swap_in` asks once before
+  it makes the store folder or the link. A full disk is then refused as
+  "storage floor reached" with nothing created (D033), never as the
+  system's ENOSPC part-way; a refused swap removes the finished staging
+  folder and leaves the published generation. Host run 49309613056 caught
+  the staging folder made first.
+- **Clearing:** `ENGINE_KEEP_GENERATIONS` (default 3, minimum 2) after each
+  swap; past the disk watermark (`storage::Room::past_watermark`) only the
+  current and previous ones. The current one is never removed.
+- **A bucket has no folders to switch** (the CDN serves its objects
+  directly). `engine build` uploads new and changed objects, then writes
+  `.engine-current.json` (the manifest's SHA-256) as the commit point,
+  then deletes what the build dropped. Generation-prefixed keys would need
+  a CDN function to follow a pointer: not worth it before multi-region.
+- **Draining gives up the lock first.** `engine serve` releases the
+  publish lock when draining begins (`host::wait_drain`), not when the
+  server stops: another node publishes during the drain. A batch already
+  running finishes; its file writes are atomic renders of the same state,
+  and the new leader catches up from the shared cursor, so the overlap is
+  at worst a page written twice.
+- **Expand and contract for migrations.** `engine_db::migrate::lint` flags
+  dropping tables, views, types, functions or columns, renames, type
+  changes, `SET NOT NULL`, required columns without a default and
+  `TRUNCATE` (comments, strings and dollar-quoted bodies ignored; the down
+  part skipped). A later release's contract step carries `-- migrate:contract`.
+  `scripts/check-rolling.sh` lints migrations added since the merge-base,
+  builds the merge-base binary (from `git archive`, its own target folder)
+  and runs its smoke test (pages published and rendered per request, an edit published) against the
+  new schema. An old binary ignores migrations it doesn't know, so that
+  part needed no change.
+- **The kill-a-node check** (`scripts/check-nodes.sh`, host job `nodes`):
+  two nodes behind `deploy/Caddyfile.nodes` (now `NODES_LISTEN`), wrk load
+  on published and per-request pages; SIGKILL of the leader, an edit
+  published by the other node, a restart, a generation switch under load,
+  a drain, and no failed published request. In the host workflow the nodes
+  run in `hammerwright-sites.slice` under the D042 ceiling of a site's
+  units, and any OOM kill there fails it. Caddy serves published files from
+  the shared folder itself, so published pages never depended on a node;
+  the check proves that the switch and the handover keep it so. Since
+  2026-12-16 it covers both halves of the v1.1 acceptance "one engine
+  node and then the primary database are killed": see "The failover
+  drill" under "Database resilience".
+- **Not done:** (`engine rebuild` takes the lock since 2026-12-15, see
+  "PgBouncer transaction mode needs 1.21+"); per-node metrics of the
+  generation served. (Edits in the check go through a signed-in editor's
+  admin since 2026-12-16.)
+
+
+### Database resilience (v0.1.1, 2026-12-14)
+Spec v1.1, "Database resilience", engine side. Guide:
+`docs/content/docs/scale-out.md` ("The database: failover, replicas and
+poolers"). Code: `engine_db::failover`.
+- **The engine follows a failover; it never makes one.** sqlx takes one
+  host, so a multi-host `url` is split per host (`config::hosts`) and a
+  `Target` keeps which is current. Connecting tries the current host,
+  then the others; with `target_session_attrs=read-write` a host in
+  recovery is passed over. A new primary is switched into every pool made
+  from the target (`Pool::set_connect_options`), and a connection opened
+  before the switch is dropped at checkout (its age against the switch
+  time) instead of being probed: a demoted primary still answers a ping.
+  The search runs where a connection is made anyway (the health probe
+  after a failed query, the publish lock's 2 s check), so there is no
+  extra poller. `25006` (a write on a just-demoted primary) counts as
+  "didn't run" and is retried on the new one. Promotion stays with
+  Patroni or the operator (Ingotyard waits for v0.1.4/v0.1.5).
+- **Replica reads are scoped by the render's pin, not by passing another
+  pool.** Stores keep the one `Db`; `Db::pinned_read` marks the render's
+  thread-local pin with a replica, and a statement on that `Db`, or on a
+  connection held from it, checks out from the replica while it is
+  `health::replica_safe` (a read without row locks, advisory locks,
+  `set_config`). The first statement that may write moves the rest of the
+  render to the primary. Transactions always use the primary. Only
+  signed-out request-rendered pages use it: a signed-in editor never
+  reads their own edit from a lagging replica, and sessions and auth never
+  touch one. Without `replica_urls` the pin has no replica and the path is
+  the one from before (one extra `Option` check per statement).
+- **Lag guard:** each replica is asked once a second, from one task; lag
+  is zero when it has replayed all it received (an idle primary would
+  otherwise look behind), else the age of the last replayed transaction.
+  Over `replica_max_lag` (default 5 s) or no answer: left out until a
+  check passes. A read that fails on a replica is run again on the primary.
+- **PgBouncer transaction mode keeps prepared statements.** The spec asked
+  for none at session level. Turning sqlx's statement cache off doesn't
+  help: sqlx then uses the unnamed statement with a Sync between Parse and
+  Bind, which transaction pooling may split across server connections;
+  and re-parsing every statement costs throughput. So `pooler =
+  "transaction"` requires PgBouncer 1.21+ with `max_prepared_statements`,
+  which tracks protocol-level statements per server connection. The
+  engine already sends no session `SET` through `url` (scope keys are
+  `SET LOCAL`); `LISTEN` and the publish lock use `direct_url`. Doctor
+  warns on a mismatch by port 6432 or a host named like a pooler; it
+  can't ask PgBouncer its mode without its admin console.
+- **Readiness when the database is ahead:** not for every unknown
+  migration, since the previous release runs on the next one's expanded
+  schema during a rolling deploy (see "Published output in generations").
+  `engine_migrations` gains `contract` (set from `-- migrate:contract`),
+  and `/_engine/ready` fails while an applied contract migration is one
+  this binary doesn't know (read through `to_jsonb`, so an older table
+  without the column still works). Checked at most every health interval.
+- **Test:** `crates/engine-cli/tests/db_failover.rs` starts a primary and
+  a `pg_basebackup -R` replica in containers of its own (removed on drop)
+  and checks replica reads (replay paused: the older title), the lag
+  guard, and a kill-and-promote after which the same process serves, takes
+  the lock on the new primary and publishes.
+- **The failover drill** (2026-12-16): `scripts/check-nodes.sh` runs its
+  two nodes on a primary and a `pg_basebackup -R` replica of its own
+  (containers `wrought-bench-nodes-pg1/pg2`, fixed loopback ports 24432/3)
+  instead of a database on the shared test server, so one run covers both
+  halves of the v1.1 acceptance: after the node kill, generation switch
+  and drain, the primary is killed with SIGKILL under the same wrk load
+  and the replica promoted with `pg_ctl promote` (the failover manager's
+  step; nothing is done on the nodes). It passes when both nodes answer
+  `/_engine/alive` at every 0.2 s probe from the kill on (D049), come back
+  ready, the lock is taken again (an advisory lock held on the new
+  primary), an edit saved through node B's admin is published, and no
+  published request failed with the load still running at the end. Edits
+  are saved by a signed-in **editor** (password sign-in turned on for the
+  check), not an administrator: an administrator's account needs a
+  passkey before the admin opens (D008), which curl can't give; the save
+  path is the same. One script, not a second one beside it: the database
+  half needs the nodes' state the first half leaves (a restarted leader, a
+  drained follower), and one wrk run must span both kills.
+- **Not done:** replica reads for the JSON API's anonymous GETs and the
+  search page; read-your-writes across requests (a cookie with the last
+  write's LSN). Doctor asks PgBouncer's admin console for its version and
+  `max_prepared_statements` since 2026-12-15 (not `pool_mode`).
+
+
+### PgBouncer transaction mode needs 1.21+ (v0.1.1, 2026-12-15)
+Departs from the spec v1.1 wording ("Database resilience": no prepared
+statements in transaction mode) on purpose; flagged for the owner's
+review. Code: `engine_db::pooler`. Guide: `docs/content/docs/databases.md`
+and `scale-out.md`; example `deploy/pgbouncer.ini`.
+- **Prepared statements stay on with `pooler = "transaction"`**, never
+  turned off (one code path). Off, sqlx sends the unnamed statement with a
+  Sync between Parse and Bind, which transaction pooling may split across
+  server connections, and re-parses every statement. So the requirement
+  is PgBouncer 1.21 or later with `max_prepared_statements` above 0.
+- **How it is checked:** a normal connection through PgBouncer can't
+  tell (`SHOW` goes to the server), so `engine_db::pooler::check` opens
+  one connection to the admin console (database `pgbouncer`, `url`'s host,
+  port and user; simple protocol, no `extra_float_digits`) and reads
+  `SHOW VERSION` and `max_prepared_statements` from `SHOW CONFIG`.
+  `engine doctor` prints "NOT MET" with the reasons, or a warning that it
+  can't tell (console unreachable, user not in `stats_users`), never a
+  failure. `engine serve` runs the same check once, in a spawned task off
+  the start path, and prints only "NOT MET" (most operators won't grant
+  console access, and a start-up warning each time would be noise).
+  `pool_mode` itself isn't checked: it may differ per database.
+- **The example sets `ignore_startup_parameters = extra_float_digits`:**
+  sqlx sends it at startup and PgBouncer refuses a parameter it doesn't
+  know. Docs say so rather than the engine dropping it (floats are read
+  in binary, but text casts in site SQL would change).
+- **`engine rebuild` takes the publish lock** (`leader::try_take`, through
+  `direct_url`) for as long as it runs, and refuses, naming the holder,
+  while another process holds it (the follow-up from "Published output
+  in generations"). It doesn't wait: a leading node holds it for its
+  life. Test: `scale_out::rebuild_refuses_while_another_holds_the_publish_lock`.
+
+
+### Backups: pg_basebackup and WAL archiving, driven by engine (v0.1.1, 2026-12-14)
+Spec v1.1, "Backup and restore". Guide: `docs/content/docs/backups.md`.
+Code: `crates/engine-cli/src/backup.rs`.
+- **PostgreSQL's own tools, no third-party backup tool.** pgBackRest and
+  WAL-G do more (parallel, delta, encryption) but are another program to
+  install, configure and keep the same version on every host, with their
+  own repository format. `pg_basebackup` ships with every server, and
+  `archive_command`/`restore_command` are the documented hooks. The engine
+  drives them: `engine backup run`, `wal-push` (archive), `wal-fetch`
+  (restore), `prune`, `restore`. Reversible: the target layout is plain
+  files and a JSON manifest, so another tool can take over.
+- **Plain format, files stored by SHA-256.** `pg_basebackup -Fp -X
+  stream` (not tar): each data file, media file and published file goes to
+  `objects/aa/<sha256>` once, so an unchanged table segment, photo or page
+  costs nothing in the next backup, and a folder target takes the base
+  backup's files by rename. The manifest (`backups/<id>.json`, size and
+  SHA-256 of every file, the start WAL segment, the time the backup became
+  consistent) is written last as the commit point; a restore checks every
+  file against it. A bucket upload above 32 MiB is a multipart upload,
+  one part in memory at a time (`Bucket::put_file`); downloads stream.
+- **Media and published output are as of the base backup**, not
+  point-in-time: they are files, not WAL. The output can be rebuilt from
+  the restored database; a media file uploaded after the base backup is in
+  the next one. Restoring them continuously would need a change log of the
+  media folder: not now.
+- **The scheduled backup is a leader kind** (`maintenance.backup`, with
+  the Site maintenance kinds of D039 in `WorkerOptions::leader_kinds`), so
+  one node of several runs it; it is refused, logged and not retried, past
+  the disk watermark of the output, the staging folder or a folder target.
+  `pg_basebackup` runs under `nice -n 10`; `max_rate` limits its reads.
+  A folder target takes a lock file so a backup and a prune never overlap;
+  on a bucket the leader lock does.
+- **Retention:** the newest backup, the newest of each of the last
+  `keep_daily` days and `keep_weekly` ISO weeks; then objects no kept
+  manifest lists and WAL older than the oldest kept start segment.
+  Timeline history files stay.
+- **Restore:** `recovery.signal`, `restore_command` running `engine backup
+  wal-fetch`, `recovery_target_time`, `recovery_target_timeline =
+  'latest'`, `recovery_target_action = 'promote'` and `archive_mode =
+  'off'` (a restored copy must not archive into the original's WAL until
+  the operator says so). The password of the database URL goes to
+  `pg_basebackup` in `PGPASSWORD`, never on its command line.
+- **No signing key in a backup:** only the data folder, the media folder
+  and the current output generation are read; the cell's key is in the
+  capsule store (D017) and the site key in the environment or its key
+  file. `scripts/check-restore.sh` asserts neither appears in any backup
+  file.
+- **The check** runs a PostgreSQL of its own from the host's server
+  binaries (archive_command must run the engine binary, which a
+  `postgres` image's older C library can't), and recovers the restored
+  folder in a fresh container with no network and only `/usr` (read-only)
+  and the work folder from the host.
+- **Not done:** control-room levers for backups, restoring into the cloud
+  (beyond the stop line, D007), copies in other regions, encryption of
+  backups at rest (spec v1.1 "Data protection"), media between base
+  backups, a cache of file hashes (each backup reads the media and output
+  once to hash them).
+
+## v0.1.1 edge (roadmap item 14)
+
+### Edge binary foundation (roadmap item 14, 2026-12-14)
+- **Decision:** a new crate `engine-edge` builds `hammerwright-edge`, a
+  separate process in front of the engine nodes, on hyper and tokio (the
+  HTTP stack the engine already parses with, so edge and engine read a
+  request the same way). It has no database client and does not link
+  engine-core: the edge must keep serving and limiting while the engine
+  or PostgreSQL is down, and a small binary with no feature crates starts
+  fast. It is plain HTTP for now; Caddy keeps TLS in front of it until the
+  edge takes over TLS and ACME later in v0.1.x.
+- **Pipeline:** `[[rule]]` tables become stages that run in a fixed order,
+  cheapest first: `limits` (connection cap, head size and count, URI
+  length, body size), `sanity` (listed methods, origin-form paths without
+  dot segments, NUL, backslash or broken percent-encoding), `ip` (deny,
+  then allow), `rate_ip`, `rate_key`, then the proxy. The config must list
+  them in that order (it is refused otherwise), so the file reads as the
+  pipeline runs. The first refusal stops the request: a request refused
+  by a cheap stage never spends a rate-limit token. The connection cap
+  is enforced at accept, before a byte is read; the parser gets the head
+  limits too (hyper's `max_buf_size`, `max_headers`, header read timeout
+  against slow heads).
+- **Fail open or closed:** each stage returns pass, refuse or *cannot
+  decide* (counter store full or unavailable, no client address, a path
+  that decodes to non-UTF-8, an unreadable `Content-Length`). Every rule
+  must declare `fail = "open"` or `"closed"`; the stage carries it in code
+  (`Stage::fail`) and the pipeline applies it to *cannot decide*. A rule
+  without it makes `--check-config` and start-up fail, naming the rule.
+  The example config closes the cheap checks and opens the rate limits,
+  so a full store never takes a site down (the engine's own limits still
+  apply behind the edge).
+- **Rate limits in memory, behind `CounterStore`:** token buckets in a
+  sharded, bounded map (`[listen] counters`, default 2^20). A bucket that
+  has refilled to its burst equals no bucket, so a full shard drops those,
+  at most once a second (a flood of new addresses can't make every request
+  scan); if it is still full the store says `Full` and the rule's fail mode
+  decides. Keys are a rule index plus a client network (IPv6 by
+  `ipv6_prefix`, /64) or a per-process SipHash of a header value, so the
+  edge never keeps API keys. Chunk 2's shared counters implement the same
+  trait; sharing per-key buckets between nodes will need a cluster-wide
+  hash key in place of the per-process one.
+- **Client and forwarding:** the edge names the client with the engine's
+  `Trust::client` rule, repeated in `engine_edge::net` (the edge doesn't
+  link engine-core; the two must stay the same). It sends the node exactly
+  one `X-Forwarded-For` entry, that client, after dropping the client's
+  own and any `Forwarded`; the engine trusts the edge with
+  `trusted_proxies = [edge]`, `proxy_hops = 1`, whatever stands in front
+  of the edge. Appending instead would make the engine's hop count depend
+  on whether Caddy is in front, and an untrusted client's forged entry
+  could then sit at the counted place.
+- **Proxy:** round robin over nodes that are healthy (last poll of
+  `health_path`, default `/_engine/ready`, answered 2xx; a node starts
+  healthy so a fresh edge serves at once) and not ejected (`eject_after`
+  failures in a row: refused connection, 502-504, or a timeout on a
+  request without a body, for `eject_ms`). What the client causes (a body
+  cut off at `max_body_bytes` while streaming, which answers 413; a slow
+  upload) never counts, or a client could eject healthy nodes. A bodiless GET, HEAD or OPTIONS that can't reach a node is
+  tried once on another; a request with a body never is (it may have been
+  consumed). The pooled hyper client keeps connections to the nodes.
+  WebSocket upgrades are not proxied yet.
+- **Checks:** unit tests per stage, for the order and for fail open and
+  closed (with a store that always fails); an integration test with two
+  fake nodes where one dies (every request still served, the dead one
+  ejected and marked unhealthy); `scripts/check-edge.sh` floods a local
+  edge (ci job `edge`).
+- **Rejected:** Pingora (a proxy framework with no file server or HTTP/3
+  server, both needed later); linking engine-core for `Trust` (pulls the
+  templating and config stack into the edge); sorting rules into order
+  silently (the file would not say what runs); a database or Valkey for
+  counters (planning R5: in memory, shared between edge nodes later).
+
+### Client unknown behind a proxy (security review, 2026-12-15)
+
+The client rule (`engine_core::control::Trust::client`, repeated as
+`engine_edge::net::Trust::client`) now reads:
+
+- From a peer that is not a trusted proxy (or with `hops = 0`): the peer.
+- From a trusted proxy: every `X-Forwarded-For` line, in order, is read as
+  raw bytes and split on `,`. Only the rightmost `hops` entries are looked
+  at; the client is the leftmost of them. Nothing to their left is decoded
+  or parsed, so no byte the client wrote there can change the answer.
+- If those entries are missing, too few, or not all addresses, the client
+  is **unknown**. The proxy's own address is never used for the client.
+  Before, any line that was not visible ASCII (even one the client added)
+  made the rule fall back to the proxy's address, so the client was
+  counted and filtered as the proxy.
+
+What "unknown" does:
+
+- Edge: `Head::client` is `None`. The IP rules and the per-network rate
+  limit answer "cannot decide" and apply their `fail` mode. The edge then
+  sends the engine no `X-Forwarded-For`, so the engine sees the client as
+  unknown too.
+- Engine gate (blocks, rate limit, "under attack" pass): the client is
+  checked as `UNKNOWN_CLIENT` (0.0.0.0), so every unknown client shares
+  one rate bucket and one pass and none is counted as the proxy. Blocks
+  match it only through a network that covers 0.0.0.0. Without connection
+  info (tests, in-process calls) the gate checks nothing, as before.
+- Defense layer: marks the request `ClientUnknown`, so the `Client`
+  extractor gives no address rather than the peer. Form and API rate
+  limits then use their shared `"unknown"` key; sessions, devices and the
+  audit log record no address; a probe or a wrong door bans nobody.
+- Control listener: an unknown client is refused. The extra check that
+  refused a client equal to the proxy is gone: it only guarded the old
+  fallback.
+
+Both copies run the same cases from `crates/engine-core/tests/forwarded_for.cases`.
+The edge reads the file with `include_str!` rather than taking engine-core
+as a dev-dependency: engine-core has no database client, but it would add
+its C builds (Brotli, libdeflate) and the templating stack to every edge
+test run.
+
+### Rate-limit counts shared between front doors (roadmap item 14, 2026-12-15)
+- **Decision:** `engine_edge::cluster::SharedStore` implements
+  `CounterStore` for several doors in one cell (D003), still without
+  PostgreSQL. Each door keeps its token buckets in its own `MemoryStore`,
+  which also notes every token it lets through, in the same shard map under
+  the same lock (so sharing adds no lock to a request). Every `interval_ms`
+  (default 100) the door sends the notes to each peer in UDP datagrams of at
+  most 1400 bytes; a peer spends the same tokens from its own buckets
+  (`MemoryStore::debit`). The count a door checks is therefore its own plus
+  the latest its peers reported: one global token bucket, seen up to one
+  interval late.
+- **Overshoot:** a steady client gets at most about
+  `limit × (1 + peers × interval / window)` through per window
+  (`window = burst / per_second`). A debit may take a bucket below zero
+  (floor: minus the burst), so what the doors let through over the limit
+  before the counts arrived is paid back. A burst sent at every door in
+  one interval can pass once per door; documented.
+- **Messages:** magic, a fingerprint of the rate rules (place, kind, rate,
+  burst, header), the sender's bind address, an epoch (the sender's start
+  time in ns), a sequence number, the send time (unix ms) and entries
+  (rule, subject, tokens), then HMAC-SHA256 with the key from `key_file`
+  (at least 32 bytes, refused unless mode 0600 or tighter, checked at start
+  and by `--check-config`). The receiver checks, in order: shape, tag
+  (constant-time), a listed sender (its own address is not listed, so a
+  reflected message is dropped), the same rules, freshness
+  (`max_age_ms`, default 5 s, both ways, so clocks must agree within it),
+  then a 64-message replay window per sender epoch. A later epoch is a
+  restarted peer; an earlier one is taken only after the current epoch has
+  been silent for `max_age_ms`, when any message kept from before is stale.
+  Every drop is counted by reason in the status.
+- **UDP, no resend:** a lost datagram is a count the peer misses (it errs
+  toward letting a request through, as the open rules already do). TCP
+  would add a connection per peer, head-of-line blocking and reconnect
+  logic for counts that are stale after one interval anyway. An interval
+  sends at most 65,536 entries (about 1,150 datagrams per peer); beyond it,
+  a flood of new subjects is counted locally only (`unsent_entries`).
+- **Peer loss:** a peer not heard for `peer_timeout_ms` (default 1 s; every
+  door sends at least one, possibly empty, datagram per interval) is lost.
+  The store knows each rate rule's `fail` mode: closed rules then take
+  `limit / doors` (rate and burst, burst at least 1), open rules keep the
+  whole limit and count what they still hear. A door starts with its peers
+  lost until it first hears them, so a closed rule is divided for the
+  first interval after start.
+- **Per-key hashes:** `rate_key` header values are hashed with SipHash-1-3
+  (`siphasher`), keyed from HMAC(key, label) when clustered and from
+  `/dev/urandom` otherwise. Every door then files a key under the same
+  bucket and the edge still never keeps the key itself.
+- **Status:** `[listen] status` (refused unless loopback) serves
+  `/_edge/status` on its own listener: a separate listener, because behind
+  Caddy every request on the main one comes from loopback. JSON only;
+  read-only; the edge still never writes to the database and serves no
+  admin pages.
+- **Checks:** unit tests for the replay window, the divided limit, and
+  tampered, re-signed stale, foreign-sender, own-reflected and other-rules
+  datagrams; an integration test with three doors on loopback (a client
+  spread over all three gets 44 to 46 of a global 45; a door killed
+  mid-run shows lost, closed divided, open whole, the two left still
+  sharing; the status endpoint over HTTP; the key file mode);
+  `scripts/check-edge.sh` runs two real doors.
+- **Rejected:** a consensus protocol or a leader (not needed for limits that
+  may be a little loose, and it would stall on partition); gossiping
+  absolute counts (deltas need no clock alignment between buckets); sharing
+  across cells (out of scope); PostgreSQL or Valkey (R5).
+
+### Edge in front of real engine nodes: readiness routes, liveness names (v0.1.1 acceptance, 2026-12-16)
+- **Decision:** the edge routes on `health_path` (`/_engine/ready`) only.
+  When a node fails that check, the edge also asks `alive_path`
+  (`/_engine/alive`, D049) and records the node as `alive, not ready` or
+  `down`. The state is logged when it changes and shown in `/_edge/status`
+  (`nodes`). The liveness answer never routes and never ejects.
+- **Why:** an operator (and the acceptance check) must tell a draining or
+  migrating node from a dead one. A ready node answers 2xx to readiness,
+  which already proves it is alive, so liveness is asked only on failure.
+  The healthy path keeps one probe per node per interval.
+- **Checks:** `tests/proxy.rs` puts a stand-in node that answers 503 on
+  readiness and 200 on liveness next to a ready node and a dead address,
+  and checks the three states and that only the ready node gets traffic.
+  `scripts/check-edge.sh` now also runs two real `engine serve` nodes
+  (cms preset, a database of its own) behind an edge. A node draining on
+  SIGTERM (`ENGINE_DRAIN_SECONDS`) shows `alive, not ready` while the site
+  keeps answering. With the other node killed, the edge answers 503 while
+  the draining node still serves pages directly. Once the drained node
+  exits, it shows `down`. ci's `edge` job gets a PostgreSQL service for it.
+- **Rejected:** probing both paths every interval (twice the probes for no
+  routing gain); routing on liveness when no node is ready (a draining or
+  schema-behind node would serve; 503 is the honest answer).
+
+## v0.1.1 acceptance (roadmap item 14)
+
+### One acceptance run for v0.1.1 (2026-12-16)
+- **Decision:** `scripts/check-acceptance-v011.sh` runs every item 14
+  check in one go. That covers the capsule (`control::` and `control`
+  tests, `check-control-room.sh`), site maintenance (`maintenance`,
+  `maintenance_storage`, engine-admin `maintenance::`, `storage::`) and
+  the PSI supervisor (`supervisor::`, `hostcmd::`, `check-slice.sh`). It
+  also covers scale-out (`scale_out`, `db_failover`, `check-nodes.sh`,
+  both kill halves, D050), backups (`backup::`, `check-restore.sh`), the
+  edge (engine-edge tests, `check-edge.sh` with real nodes) and
+  `check-features.sh`. It follows `check-acceptance-v010-prep.sh`: a test
+  binary or filter that runs nothing, or a skip, fails (D015). Unlike
+  that script, a failing step does not stop the run, and every failure is
+  listed at the end.
+- **In the host workflow:** the job `acceptance-v011` runs it with
+  `--in-host`. It `needs:` `control-room`, `slice`, `nodes` and `restore`,
+  and those scripts are printed as covered rather than run twice. The
+  feature combinations are ci.yml's `features` job. The edge check runs
+  in the job itself, since host.yml has no edge job.
+- **Image tags:** `check-control-room.sh` and `check-speed.sh` build
+  bench/loadgen under tags of their own (`wrought-bench-control-wrk`,
+  `wrought-bench-speed-wrk`), as `check-nodes.sh` already did, and every
+  time (cached). Before, they used `wrought-bench-loadgen` whenever an
+  image of that name existed. On a bench host that name can belong to the
+  proving ground's generator, which is a different image.
+- **Rejected:** a single host job that runs every heavy check in turn.
+  It would be slower than the parallel jobs and would repeat work that
+  they already do on the same commit.
+
+## v0.1.1 review gate (2026-12-16)
+
+### The room's own files never widen what root does for it (D022, D025)
+
+- **Context:** after `install` hands the state folder to
+  `hammerwright-control`, everything in it is the room's to write. Root
+  read three things from there: the site list (names into the sudoers
+  drop-in, paths whose group the room joins) and, through the documented
+  link, the door's `wg-quick` file, whose hook lines wg-quick runs as
+  root.
+- **Decision:** root treats the room's files as untrusted. Site names
+  are checked on every load and again before the drop-in is written;
+  the room joins a site folder's group only when it is the folder
+  owner's own primary group (never root's, never a group a service
+  owns a file in); `install` writes `/etc/wireguard/<iface>.conf`
+  itself, root's and 0600, with the interface alone, rebuilt from
+  checked values, and the room puts its peers into the kernel itself.
+- **Rejected:** linking `/etc/wireguard/<iface>.conf` to the state file
+  (the room's user could add a hook line); a fixed allow-list of group
+  names (`hammerwright-*`), which would break hand-made site users.
+
+### Backups stay private and outside what the site serves
+
+- **Decision:** a folder target's directories are 0700 and its files
+  0600, and a target or staging folder inside the output, the output's
+  generations or the media folder is refused when the backup opens.
+- **Rejected:** relying on `pg_basebackup`'s own file modes, which
+  leave the manifests and copied media at the umask.

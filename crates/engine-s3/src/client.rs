@@ -31,6 +31,12 @@ pub struct Object {
     pub last_modified: String,
 }
 
+/// Uploads above this go in parts of this size ([`Bucket::put_file`]).
+pub const PART_SIZE: usize = 32 << 20;
+
+/// The object metadata header that holds a page's SHA-256.
+pub const META_SHA256: &str = "x-amz-meta-sha256";
+
 /// Headers of an upload besides the body's.
 #[derive(Debug, Clone, Default)]
 pub struct PutOptions {
@@ -39,6 +45,10 @@ pub struct PutOptions {
     pub content_disposition: Option<String>,
     /// `br` or `gzip` for a pre-compressed copy (`page.html.br`).
     pub content_encoding: Option<String>,
+    /// SHA-256 (hex) of the page's bytes, kept as `x-amz-meta-sha256` on
+    /// the page and on its compressed copies: the manifest check compares
+    /// it with one HEAD per object (`S3Target::check`).
+    pub sha256: Option<String>,
 }
 
 /// One bucket. Cheap to clone.
@@ -239,6 +249,9 @@ impl Bucket {
         if let Some(e) = &opts.content_encoding {
             headers.push(("content-encoding".into(), e.clone()));
         }
+        if let Some(h) = &opts.sha256 {
+            headers.push((META_SHA256.into(), h.clone()));
+        }
         let resp = self
             .send(reqwest::Method::PUT, Some(key), &[], &headers, body)
             .await?;
@@ -279,6 +292,18 @@ impl Bucket {
         }
         Self::check(resp, &format!("checking {key}")).await?;
         Ok(true)
+    }
+
+    /// `key`'s headers (a HEAD request), or `None` if it is not there.
+    pub async fn head(&self, key: &str) -> Result<Option<reqwest::header::HeaderMap>> {
+        let resp = self
+            .send(reqwest::Method::HEAD, Some(key), &[], &[], b"")
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        let resp = Self::check(resp, &format!("checking {key}")).await?;
+        Ok(Some(resp.headers().clone()))
     }
 
     /// Read `key` (tests and checks).
@@ -329,6 +354,136 @@ impl Bucket {
             }
         }
         Ok(out)
+    }
+
+    /// Upload the file at `path` to `key` without holding it in memory:
+    /// one PUT up to [`PART_SIZE`], else a multipart upload of parts of
+    /// that size (one part in memory at a time; S3 allows 10,000 parts, so
+    /// up to about 320 GiB). `sha256` is kept as `x-amz-meta-sha256`.
+    pub async fn put_file(&self, key: &str, path: &std::path::Path, sha256: &str) -> Result<()> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).with_context(|| format!("{}", path.display()))?;
+        let len = file.metadata()?.len();
+        let opts = PutOptions {
+            content_type: "application/octet-stream".into(),
+            cache_control: "no-store".into(),
+            sha256: Some(sha256.to_string()),
+            ..PutOptions::default()
+        };
+        let mut buf = Vec::with_capacity(len.min(PART_SIZE as u64) as usize);
+        if len <= PART_SIZE as u64 {
+            file.read_to_end(&mut buf)?;
+            self.put(key, &buf, &opts).await?;
+            return Ok(());
+        }
+        let headers = vec![
+            ("content-type".to_string(), opts.content_type.clone()),
+            (META_SHA256.to_string(), sha256.to_string()),
+        ];
+        let q = vec![("uploads".to_string(), String::new())];
+        let resp = self
+            .send(reqwest::Method::POST, Some(key), &q, &headers, b"")
+            .await?;
+        let resp = Self::check(resp, &format!("starting the upload of {key}")).await?;
+        let id = xml::first(&resp.text().await?, "UploadId")
+            .with_context(|| format!("starting the upload of {key}: no UploadId"))?;
+        let result = self.put_parts(key, &id, &mut file, &mut buf).await;
+        if result.is_err() {
+            let q = vec![("uploadId".to_string(), id.clone())];
+            let _ = self
+                .send(reqwest::Method::DELETE, Some(key), &q, &[], b"")
+                .await;
+        }
+        result
+    }
+
+    async fn put_parts(
+        &self,
+        key: &str,
+        id: &str,
+        file: &mut std::fs::File,
+        buf: &mut Vec<u8>,
+    ) -> Result<()> {
+        use std::io::Read;
+        let mut done = String::from("<CompleteMultipartUpload>");
+        for n in 1u32.. {
+            buf.clear();
+            file.by_ref().take(PART_SIZE as u64).read_to_end(buf)?;
+            if buf.is_empty() {
+                break;
+            }
+            let md5 = Md5::digest(&buf[..]);
+            let headers = vec![(
+                "content-md5".to_string(),
+                base64::engine::general_purpose::STANDARD.encode(md5),
+            )];
+            let q = vec![
+                ("partNumber".to_string(), n.to_string()),
+                ("uploadId".to_string(), id.to_string()),
+            ];
+            let resp = self
+                .send(reqwest::Method::PUT, Some(key), &q, &headers, buf)
+                .await?;
+            let resp = Self::check(resp, &format!("uploading part {n} of {key}")).await?;
+            let etag = resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            done.push_str(&format!(
+                "<Part><PartNumber>{n}</PartNumber><ETag>{}</ETag></Part>",
+                xml::escape(&etag)
+            ));
+        }
+        done.push_str("</CompleteMultipartUpload>");
+        let q = vec![("uploadId".to_string(), id.to_string())];
+        let resp = self
+            .send(reqwest::Method::POST, Some(key), &q, &[], done.as_bytes())
+            .await?;
+        let resp = Self::check(resp, &format!("finishing the upload of {key}")).await?;
+        // The answer to a completion can be 200 with an error inside.
+        let text = resp.text().await?;
+        if let Some(code) = xml::first(&text, "Code") {
+            bail!("finishing the upload of {key}: {code}");
+        }
+        Ok(())
+    }
+
+    /// Download `key` into `path` (streamed, never whole in memory).
+    /// Returns the bytes written and their SHA-256 (hex), or `None` when
+    /// the object is not there.
+    pub async fn get_file(
+        &self,
+        key: &str,
+        path: &std::path::Path,
+    ) -> Result<Option<(u64, String)>> {
+        use sha2::Digest as _;
+        use std::io::Write;
+        let mut resp = self
+            .send(reqwest::Method::GET, Some(key), &[], &[], b"")
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        resp = Self::check(resp, &format!("reading {key}")).await?;
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(path).with_context(|| format!("{}", path.display()))?,
+        );
+        let mut hash = sha2::Sha256::new();
+        let mut n = 0u64;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .with_context(|| format!("reading {key}"))?
+        {
+            hash.update(&chunk);
+            out.write_all(&chunk)?;
+            n += chunk.len() as u64;
+        }
+        out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Some((n, sum)))
     }
 
     /// Create the bucket (tests, local MinIO). Succeeds if it exists.

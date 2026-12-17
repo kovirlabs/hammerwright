@@ -7,19 +7,26 @@
 # first visit) and a key page over its time limit on slow 3G with a slow
 # CPU. Limits and details: scripts/a11y/phone-check.mjs. Then the media
 # page's uploads on such a phone, with the connection cut on the way
-# (scripts/a11y/upload-e2e.mjs). Screenshots and report.json:
-# target/phone-work/shots/.
+# (scripts/a11y/upload-e2e.mjs). Then the control room's capsule (D010) on
+# its loopback door (D026, hence the fault-injection build): its sign-in,
+# a break-glass link's confirmation page, and as an operator its home, the
+# site's panel and the host scans, with the same limits; the room is in
+# English only, so right to left is its pages with dir="rtl" set.
+# Screenshots and report.json: target/phone-work/shots/ (the room's in
+# target/phone-work/room-shots/).
 # Uses check-a11y.sh's Playwright (HAMMERWRIGHT_A11Y_TOOLS; run
 # `HAMMERWRIGHT_A11Y_INSTALL_ONLY=1 scripts/check-a11y.sh` once to install
 # it). HAMMERWRIGHT_PHONE_MAX: pages crawled per account (60);
 # HAMMERWRIGHT_PHONE_SLOW_RUNS: slow loads per key page (3, the median counts);
-# HAMMERWRIGHT_PHONE_ONLY=uploads: only the uploads.
+# HAMMERWRIGHT_PHONE_ONLY=uploads or room: only the uploads, or only the
+# control room.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/phone-work
 PORT=${HAMMERWRIGHT_PHONE_PORT:-29320}
+CPORT=${HAMMERWRIGHT_PHONE_ROOM_PORT:-29321}
 export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 . scripts/lib.sh
 [ -f "$TOOLS/node_modules/playwright/package.json" ] || {
@@ -27,13 +34,16 @@ export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
   exit 2
 }
 require_free_port "$PORT"
-cargo build -q -p engine-cli --features app
+require_free_port "$CPORT"
+cargo build -q -p engine-cli --features app,fault-injection
 E=$ROOT/target/debug/engine
 cp scripts/a11y/phone-check.mjs scripts/a11y/upload-e2e.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 SERVER=""
+ROOM=""
 cleanup() {
+  stop_pid "$ROOM"
   stop_pid "$SERVER"
   drop_check_dbs
 }
@@ -89,17 +99,50 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
 done
 echo /account/login/ > "$WORK/public-paths.txt"
 # The confirmation page "Delete all but running" shows first (it changes nothing).
+# The Site maintenance page (D039) lists the dead mail jobs by kind; its
+# confirmation pages: a heavy action and "retry all dead jobs of a kind".
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
-  '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' > "$WORK/admin-paths.txt"
+  '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
+  /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
-if [ "${HAMMERWRIGHT_PHONE_ONLY:-}" != uploads ]; then
+ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
+if [ -z "$ONLY" ]; then
   node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
     --public-paths "$WORK/public-paths.txt" \
     --admin phone@example.org --admin-link "http://localhost:$PORT$SETUP" --admin-paths "$WORK/admin-paths.txt" \
     --editor phone-editor@example.org --editor-link "http://localhost:$PORT$ESETUP" --editor-paths "$WORK/editor-paths.txt" \
     --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}" --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"
 fi
-node "$TOOLS/upload-e2e.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
+[ -n "$ONLY" ] && [ "$ONLY" != uploads ] ||
+  node "$TOOLS/upload-e2e.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
   --editor phone-upload@example.org --editor-link "http://localhost:$PORT$USETUP"
+
+if [ -z "$ONLY" ] || [ "$ONLY" = room ]; then
+  # The capsule for this site: its own state folder, the site by name.
+  C="http://localhost:$CPORT"
+  state="$WORK/control-room"
+  "$E" control-room --state "$state" init --origin "$C" --endpoint localhost:51820 \
+    --interface lo --address 127.0.0.1/24 --port "$CPORT" >/dev/null
+  "$E" control-room --state "$state" site add cms "$site" >/dev/null
+  OSETUP=$("$E" control-room --state "$state" operator add phone | grep -o "$C/setup/[^[:space:]]*" | head -1)
+  [ -n "$OSETUP" ] || { echo "check-phone: no setup link for the operator" >&2; exit 1; }
+  LINK=$("$E" control-room --state "$state" break-glass 2>/dev/null | grep -o "$C/break-glass/[^[:space:]]*" | head -1)
+  [ -n "$LINK" ] || { echo "check-phone: no break-glass link" >&2; exit 1; }
+  "$E" control-room --state "$state" serve >"$WORK/control-room.log" 2>&1 &
+  ROOM=$!
+  i=0
+  until curl -fs -o /dev/null "http://127.0.0.1:$CPORT/health"; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || { tail -n 20 "$WORK/control-room.log"; exit 1; }
+    sleep 0.2
+  done
+  # The break-glass page only asks; it is used by its button (not here).
+  printf '/\n%s\n' "${LINK#"$C"}" > "$WORK/room-public-paths.txt"
+  printf '/\n/site/cms/\n/scans/\n' > "$WORK/room-operator-paths.txt"
+  node "$TOOLS/phone-check.mjs" --room --base "$C" --out "$WORK/room-shots" \
+    --public-paths "$WORK/room-public-paths.txt" \
+    --operator-link "$OSETUP" --operator-paths "$WORK/room-operator-paths.txt" \
+    --room-site cms --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"
+fi

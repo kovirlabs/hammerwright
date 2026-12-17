@@ -284,7 +284,37 @@ pub enum Ex<'a> {
         &'a sqlx::PgPool,
         &'a std::sync::Arc<crate::Health>,
         &'a crate::share::Shares,
+        Route<'a>,
     ),
+}
+
+/// Where a held [`Conn`] reads: a replica inside [`Db::pinned_read`] until
+/// a statement that may write ([`crate::health::replica_safe`]), then the
+/// primary for good (for the rest of the pinned work too).
+pub struct Route<'a> {
+    replica: &'a mut Option<Db>,
+    pinned: Option<u64>,
+}
+
+impl Route<'_> {
+    /// Before running `text` on the held slot: the pool to check a
+    /// connection out of when the slot is empty (`None`: the primary's).
+    fn before(&mut self, text: &str, slot: &mut Option<crate::share::Checked>) -> Option<Db> {
+        if self.replica.is_some() && !crate::health::replica_safe(text) {
+            self.leave(slot);
+        }
+        self.replica.clone()
+    }
+
+    /// From now on on the primary: the replica's connection goes back.
+    fn leave(&mut self, slot: &mut Option<crate::share::Checked>) {
+        if self.replica.take().is_some() {
+            drop(slot.take());
+            if let Some(id) = self.pinned {
+                crate::pin::to_primary(id);
+            }
+        }
+    }
 }
 
 impl Exec for &Db {
@@ -479,6 +509,8 @@ pub struct Conn {
     shares: std::sync::Arc<crate::share::Shares>,
     /// Taken from [`Db::pinned`]'s slot (this `Db`'s id), given back on drop.
     pinned: Option<u64>,
+    /// Inside [`Db::pinned_read`]: the replica it reads from ([`Route`]).
+    replica: Option<Db>,
 }
 
 impl Conn {
@@ -486,20 +518,25 @@ impl Conn {
         if !usable(&db.health).await {
             return Err(crate::health::unavailable());
         }
+        // Inside `Db::pinned_read` the held connection (or the next one
+        // checked out) is the replica's until a statement writes.
+        let replica = crate::pin::reader(db.id);
         let (c, pinned) = match crate::pin::take(db.id) {
-            Some(Some(c)) => (c, Some(db.id)),
-            Some(None) => (
-                pg_checkout(&db.pool, &db.health, &db.shares).await?,
-                Some(db.id),
-            ),
-            None => (pg_checkout(&db.pool, &db.health, &db.shares).await?, None),
+            Some(c) => (c, Some(db.id)),
+            None => (None, None),
+        };
+        let c = match (c, &replica) {
+            (Some(c), _) => Some(c),
+            (None, Some(rd)) => Some(pg_checkout(&rd.pool, &rd.health, &rd.shares).await?),
+            (None, None) => Some(pg_checkout(&db.pool, &db.health, &db.shares).await?),
         };
         Ok(Conn {
-            conn: Some(c),
+            conn: c,
             pool: db.pool.clone(),
             health: db.health.clone(),
             shares: db.shares.clone(),
             pinned,
+            replica,
         })
     }
 }
@@ -514,7 +551,16 @@ impl Drop for Conn {
 
 impl Exec for &mut Conn {
     fn ex(&mut self) -> Ex<'_> {
-        Ex::Held(&mut self.conn, &self.pool, &self.health, &self.shares)
+        Ex::Held(
+            &mut self.conn,
+            &self.pool,
+            &self.health,
+            &self.shares,
+            Route {
+                replica: &mut self.replica,
+                pinned: self.pinned,
+            },
+        )
     }
 }
 
@@ -575,6 +621,15 @@ macro_rules! dispatch {
                         break Err(crate::health::unavailable());
                     }
                     let $q = (sql_text(&text), pg_args(&args)?);
+                    // Inside `Db::pinned_read`: reads on the replica until
+                    // the first write (`crate::failover`).
+                    let reader = match crate::pin::reader(id) {
+                        Some(_) if !crate::health::replica_safe(&text) => {
+                            crate::pin::to_primary(id);
+                            None
+                        }
+                        r => r,
+                    };
                     let r = match crate::pin::take(id) {
                         // A connection of its own for this query (as sqlx
                         // would take), so a stopped server fails fast.
@@ -595,9 +650,12 @@ macro_rules! dispatch {
                         },
                         // Inside `Db::pinned`: the render's one connection.
                         Some(held) => {
-                            let c = match held {
-                                Some(c) => Ok(c),
-                                None => pg_checkout(p, health, shares).await,
+                            let c = match (held, &reader) {
+                                (Some(c), _) => Ok(c),
+                                (None, Some(rd)) => {
+                                    pg_checkout(&rd.pool, &rd.health, &rd.shares).await
+                                }
+                                (None, None) => pg_checkout(p, health, shares).await,
                             };
                             match c {
                                 Err(e) => Err(e),
@@ -619,6 +677,16 @@ macro_rules! dispatch {
                             }
                         }
                     };
+                    if reader.is_some() && r.is_err() {
+                        // The replica failed this read (gone, or cancelled
+                        // by its recovery): the rest on the primary, this
+                        // read again there.
+                        crate::pin::to_primary(id);
+                        tries += 1;
+                        if tries < 3 {
+                            continue;
+                        }
+                    }
                     let kind = match &r {
                         Err(e) => crate::health::disconnect(e),
                         Ok(_) => None,
@@ -652,21 +720,34 @@ macro_rules! dispatch {
             }
             // A held connection that broke is closed and replaced, and the
             // query run again when that is safe (as on the pool).
-            Ex::Held(slot, pool, health, shares) => {
+            Ex::Held(slot, pool, health, shares, mut route) => {
                 let mut tries = 0;
                 loop {
                     if !crate::sql::usable(health).await {
                         break Err(crate::health::unavailable());
                     }
                     let $q = (sql_text(&text), pg_args(&args)?);
+                    let reader = route.before(&text, slot);
                     if slot.is_none() {
-                        *slot = Some(pg_checkout(pool, health, shares).await?);
+                        *slot = Some(match &reader {
+                            Some(rd) => pg_checkout(&rd.pool, &rd.health, &rd.shares).await?,
+                            None => pg_checkout(pool, health, shares).await?,
+                        });
                     }
                     let c = slot.as_mut().expect("just filled");
                     let r = {
                         let $x = &mut ***c;
                         typed(async move { $body }).await
                     };
+                    if reader.is_some() && r.is_err() {
+                        // The replica failed this read: the rest on the
+                        // primary, this read again there.
+                        route.leave(slot);
+                        tries += 1;
+                        if tries < 3 {
+                            continue;
+                        }
+                    }
                     let kind = match &r {
                         Err(e) => crate::health::disconnect(e),
                         Ok(_) => None,
@@ -800,7 +881,8 @@ pub async fn raw(ex: impl Exec, sql: &str) -> Result<(), sqlx::Error> {
             .execute(&mut *c)
             .await
             .map(|_| ()),
-        Ex::Held(slot, pool, health, shares) => {
+        Ex::Held(slot, pool, health, shares, mut route) => {
+            route.leave(slot);
             if slot.is_none() {
                 *slot = Some(pg_checkout(pool, health, shares).await?);
             }

@@ -29,6 +29,8 @@ pub mod forms;
 mod formsadmin;
 #[cfg(feature = "jobs")]
 pub mod jobs;
+#[cfg(feature = "jobs")]
+pub mod maintenance;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "forms")]
@@ -38,6 +40,7 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+mod readings;
 #[cfg(feature = "roles")]
 mod rolechanges;
 mod security;
@@ -82,25 +85,20 @@ const HTMX_LICENSE: UiAsset = UiAsset {
     content_type: "text/plain; charset=utf-8",
 };
 
-/// The control room's style and script (`templates/admin/control/`): the
-/// module is loaded by its pages only.
-const CONTROL_CSS: UiAsset = UiAsset {
-    name: "control-1.css",
-    body: include_bytes!("../assets/control.css"),
-    content_type: "text/css; charset=utf-8",
-};
-const CONTROL_JS: UiAsset = UiAsset {
-    name: "control-1.mjs",
-    body: include_bytes!("../assets/control.mjs"),
-    content_type: "text/javascript; charset=utf-8",
-};
-
 /// Uploads that continue (`templates/admin/media.html`): the module is
 /// loaded by the media page only.
 const UPLOAD_JS: UiAsset = UiAsset {
     name: "upload-1.mjs",
     body: include_bytes!("../assets/upload.mjs"),
     content_type: "text/javascript; charset=utf-8",
+};
+
+/// The readings page's style (`templates/admin/readings.html`, D032):
+/// loaded by that page only.
+const READINGS_CSS: UiAsset = UiAsset {
+    name: "readings-1.css",
+    body: include_bytes!("../assets/readings.css"),
+    content_type: "text/css; charset=utf-8",
 };
 
 /// Items per admin list page.
@@ -111,7 +109,7 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE, CONTROL_CSS, CONTROL_JS, UPLOAD_JS];
+    let mut assets = vec![HTMX, HTMX_LICENSE, UPLOAD_JS, READINGS_CSS];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]
@@ -171,6 +169,12 @@ struct Inner {
     design: Option<design::Design>,
     /// The site's output folder (the redirect file is written there).
     output: Option<std::path::PathBuf>,
+    /// The site's own readings, in process (`/admin/readings/`, D032).
+    readings: Option<Arc<dyn engine_core::readings::Source>>,
+    /// The site purges its CDN by tag (`[cache.cdn] purge`): the Site
+    /// maintenance page offers it.
+    #[cfg(feature = "jobs")]
+    cdn_purge: bool,
 }
 
 /// The `workflow` feature's schema.
@@ -210,6 +214,9 @@ impl Admin {
                 payments: None,
                 design: None,
                 output: None,
+                readings: None,
+                #[cfg(feature = "jobs")]
+                cdn_purge: false,
             }),
         }
     }
@@ -221,8 +228,32 @@ impl Admin {
         self
     }
 
+    /// Show the site's own readings, read-only, at `/admin/readings/`
+    /// (D032). Levers stay in the control-room capsule.
+    pub fn with_readings(mut self, src: Arc<dyn engine_core::readings::Source>) -> Self {
+        self.inner_mut().readings = Some(src);
+        self
+    }
+
+    pub(crate) fn readings(&self) -> Option<&dyn engine_core::readings::Source> {
+        self.inner.readings.as_deref()
+    }
+
     pub(crate) fn output(&self) -> Option<&std::path::Path> {
         self.inner.output.as_deref()
+    }
+
+    /// The server runs the Site maintenance page's purge by tag (it has the
+    /// site's CDN purger, D039).
+    #[cfg(feature = "jobs")]
+    pub fn with_cdn_purge(mut self) -> Self {
+        self.inner_mut().cdn_purge = true;
+        self
+    }
+
+    #[cfg(feature = "jobs")]
+    pub(crate) fn cdn_purge(&self) -> bool {
+        self.inner.cdn_purge
     }
 
     fn inner_mut(&mut self) -> &mut Inner {
@@ -467,7 +498,8 @@ impl Admin {
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
                 audit => a.is_admin(),
-                control => a.is_super_admin(),
+                readings => self.readings().is_some() && readings::may_see(a),
+                maintenance => self.has_jobs() && a.is_admin(),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
@@ -808,10 +840,12 @@ pub fn router(admin: Admin) -> Router {
         Some(m) => media::routes(r, m.config().max_bytes()),
         None => r,
     };
-    let r = r.route("/admin/audit/", get(audit::list));
+    let r = r
+        .route("/admin/audit/", get(audit::list))
+        .route("/admin/readings/", get(readings::page));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
-        jobs::routes(r).route("/admin/webhooks/", get(webhooks::list))
+        maintenance::routes(jobs::routes(r)).route("/admin/webhooks/", get(webhooks::list))
     } else {
         r
     };

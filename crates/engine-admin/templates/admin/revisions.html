@@ -11,7 +11,7 @@
 <th scope="row"><a href="{{ r.href }}">Version {{ r.version }}</a>{% if r.current %} <small>{{ t("admin-current") }}</small>{% endif %}</th>
 <td data-label="{{ t('admin-change') }}">{{ r.op }}</td>
 <td data-label="{{ t('admin-by') }}">{{ r.author or "unknown" }}</td>
-<td data-label="{{ t('admin-when') }}"><time datetime="{{ r.created_at }}">{{ r.created_at | date }}</time></td>
+<td data-label="{{ t('admin-when') }}">{{ r.created_at | time }}</td>
 </tr>
 {% endfor %}
 </tbody>

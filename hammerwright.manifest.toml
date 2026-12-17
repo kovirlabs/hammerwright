@@ -21,13 +21,16 @@ license = "AGPL-3.0-or-later"
 exception = "LICENSE-EXCEPTION.md"
 stage = "alpha"
 
-# The edge binary (TLS, static serving, rate limits, the control-room levers;
-# it later replaces Caddy as the front door). Not built yet.
+# The edge binary (crates/engine-edge, `hammerwright-edge`): ordered checks
+# and rate limits in front of the engine nodes. TLS, static serving and the
+# control-room levers come later, when it replaces Caddy as the front door.
+# Not in the release archives yet.
 [components.edge]
 version = "0.0.9-alpha"
 license = "AGPL-3.0-or-later"
 exception = "LICENSE-EXCEPTION.md"
-stage = "planned"
+path = "crates/engine-edge"
+stage = "alpha"
 
 # The deployment stack (OpenTofu and Ansible templates), in its own
 # repository. Permissive, so the infrastructure files can be copied freely.

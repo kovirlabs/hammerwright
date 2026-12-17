@@ -56,11 +56,14 @@ AXE_PLAYWRIGHT_VERSION=4.14.1
 TOOLS=${HAMMERWRIGHT_A11Y_TOOLS:-$ROOT/target/a11y-tools}
 WORK=$ROOT/target/a11y-work
 PORT=${HAMMERWRIGHT_A11Y_PORT:-29310}
+CPORT=${HAMMERWRIGHT_A11Y_CONTROL_PORT:-29311}
 export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 . scripts/lib.sh
 
-echo "== building the engine (app preset)"
-cargo build -q -p engine-cli --features app
+# fault-injection: the control room's loopback door for its pages (D026)
+# exists only in debug builds with it; the sites' pages are the same.
+echo "== building the engine (app preset, fault-injection, debug)"
+cargo build -q -p engine-cli --features app,fault-injection
 E=$ROOT/target/debug/engine
 
 if [ ! -f "$TOOLS/node_modules/@axe-core/playwright/package.json" ] ||
@@ -82,13 +85,59 @@ fi
 rm -rf "$WORK"
 mkdir -p "$WORK"
 SERVER=""
+ROOM=""
 cleanup() {
+  stop_pid "$ROOM"
   stop_pid "$SERVER"
   drop_check_dbs
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 if echo "$SITES" | awk '{print $3}' | grep -q '^db'; then check_pg_ready; fi
+
+# The control room for one site (D010): the capsule, a host process of
+# its own with its own store, reached on its loopback door (fault-injection
+# debug builds only, D026) at localhost:$CPORT, passkeys bound to
+# localhost. Its pages signed out (sign-in, a setup link, a break-glass
+# link); then signed in as an operator who registered a passkey through
+# the setup link (Chromium's virtual authenticator), and again through a
+# break-glass link: home, the site's panel, a lever's preview (passkey
+# re-check or confirmation code), a refused apply, a restoring lever's
+# answer and the host scans' cards. The panel must be the panel
+# (compartment rows).
+control_room() {
+  state="$2/control-room"
+  C="http://localhost:$CPORT"
+  "$E" control-room --state "$state" init --origin "$C" --endpoint localhost:51820 \
+    --interface lo --address 127.0.0.1/24 --port "$CPORT" >/dev/null || return 1
+  "$E" control-room --state "$state" site add "$1" "$2" >/dev/null || return 1
+  OSETUP=$("$E" control-room --state "$state" operator add a11y | grep -o "$C/setup/[^[:space:]]*" | head -1)
+  [ -n "$OSETUP" ] || { echo "no setup link for the operator" >&2; return 1; }
+  "$E" control-room --state "$state" serve >"$2/control-room.log" 2>&1 &
+  ROOM=$!
+  wait_for "$C/health" || { cat "$2/control-room.log"; return 1; }
+  printf '/\n%s\n/break-glass/x\n' "${OSETUP#"$C"}" > "$2/room-out.txt"
+  node "$TOOLS/axe-check.mjs" --base "$C" --paths "$2/room-out.txt" \
+    --save "$2/admin-html/control-room/out" || return 1
+  printf '/\n/site/%s/\n/scans/\n' "$1" > "$2/room-paths.txt"
+  printf '%s\n' \
+    "/lever/ /site/$1/ site=$1&lever=mode&mode=files-only&go=preview 200" \
+    "/lever/ /site/$1/ site=$1&lever=block&net=192.0.2.0/24&go=preview 200" \
+    "/lever/ /site/$1/ site=$1&lever=mode&mode=files-only&go=apply 403" \
+    "/lever/ /site/$1/ site=$1&lever=mode&mode=normal&go=apply 200" \
+    "/scans/ /scans/ go=run 200" \
+    > "$2/room-posts.txt"
+  node "$TOOLS/axe-check.mjs" --base "$C" --paths "$2/room-paths.txt" --posts "$2/room-posts.txt" \
+    --control-setup "$OSETUP" --control-panel "/site/$1/" \
+    --save "$2/admin-html/control-room/operator" || return 1
+  LINK=$("$E" control-room --state "$state" break-glass 2>/dev/null | grep -o "$C/break-glass/[^[:space:]]*" | head -1)
+  [ -n "$LINK" ] || { echo "no break-glass link" >&2; return 1; }
+  node "$TOOLS/axe-check.mjs" --base "$C" --paths "$2/room-paths.txt" --posts "$2/room-posts.txt" \
+    --control-link "$LINK" --control-panel "/site/$1/" \
+    --save "$2/admin-html/control-room/break-glass" || return 1
+  grep -q "ALERT: .*break-glass link was used" "$2/control-room.log" ||
+    { echo "no alert for the break-glass sign-in" >&2; return 1; }
+}
 
 wait_for() {
   i=0
@@ -211,23 +260,22 @@ check_site() {
     printf '/admin/\n/admin/models/\n/account/passkeys/\n' > "$site/dev-paths.txt"
     if ls "$site"/forms/*.toml >/dev/null 2>&1; then printf '/admin/forms/\n/admin/forms/new/\n' >> "$site/dev-paths.txt"; fi
     printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/backup/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    # The site's own readings, read-only (D032): the administrator's, at
+    # every width the crawl uses (the phone run is one column).
+    echo /admin/readings/ >> "$site/admin-paths.txt"
     printf '/admin/\n/account/passkeys/\n' > "$site/editor-paths.txt"
     # The visual editor, with a block open (rich text, token choices).
     if grep -q 'type = "blocks"' "$site"/types/*.toml 2>/dev/null; then
       printf '/admin/editor/article/1/?block=1\n/admin/editor/article/1/?block=2\n' >> "$site/editor-paths.txt"
     fi
     if grep -q '^path = "/dashboard/"' "$site/site.toml"; then echo /dashboard/ >> "$site/admin-paths.txt"; fi
+    # The Site maintenance page (D039) and its confirmation pages: a heavy
+    # action, and retrying the dead jobs of a kind (none here: the page that
+    # says so).
+    printf '%s\n' /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' \
+      >> "$site/admin-paths.txt"
     # The moderation queue (g3), on every site with forms.
     if ls "$site"/forms/*.toml >/dev/null 2>&1; then echo /admin/moderation/ >> "$site/admin-paths.txt"; fi
-    # The control room: its sign-in pages signed out, then its panel
-    # through a break-glass link (the admin session does not open it).
-    printf '/admin/control/login/\n/admin/control/break-glass/?token=x\n' > "$site/control-paths.txt"
-    node "$TOOLS/axe-check.mjs" --base "http://127.0.0.1:$PORT" --paths "$site/control-paths.txt" \
-      --save "$site/admin-html" || fail "$name: axe (control room sign-in)"
-    echo /admin/control/ >> "$site/admin-paths.txt"
-    LINK=$("$E" admin break-glass --site "$site" 2>/dev/null | head -1)
-    # The link names the site's public address: the same path here.
-    LINK="http://localhost:$PORT/admin/control/${LINK#*/admin/control/}"
     # The contrib set's pages (DECISIONS.md, "Contrib set and SEO"): the
     # redirects manager, imports, a list filtered from its URL, editing in
     # place, an item's permissions; and the answers to posts (a bulk
@@ -283,7 +331,7 @@ check_site() {
     fi
     # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/admin-paths.txt" \
-      --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" --control-link "$LINK" \
+      --login a11y@example.org --passkey "$site/a11y.passkey" --setup-link "$SETUP" \
       --crawl /admin/ --max 80 --save "$site/admin-html" $POSTS || fail "$name: axe (admin)"
     # shellcheck disable=SC2086
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/editor-paths.txt" \
@@ -292,6 +340,9 @@ check_site() {
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/dev-paths.txt" \
       --login a11y-dev@example.org --passkey "$site/a11y-dev.passkey" --setup-link "$DSETUP" \
       --crawl /admin/ --max 40 --save "$site/admin-html" || fail "$name: axe (developer)"
+    control_room "$name" "$site" || fail "$name: axe (control room)"
+    stop_pid "$ROOM"
+    ROOM=""
     # The admin's pages are rendered per request: TagCheck their HTML too.
     "$E" check --dir "$site/admin-html" || fail "$name: TagCheck (admin)"
     # The admin in each of the engine's other languages (machine-drafted

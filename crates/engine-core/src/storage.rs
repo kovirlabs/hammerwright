@@ -74,6 +74,19 @@ impl Room {
     pub fn headroom(self) -> u64 {
         self.free.saturating_sub(self.floor)
     }
+
+    /// The watermark: a tenth above the floor. Below it the disk is about
+    /// to refuse writes, so optional heavy work (the Site maintenance
+    /// page's actions, D039) is refused, and a disk that reached the
+    /// floor counts as having room again only once it is back above it.
+    pub fn watermark(self) -> u64 {
+        self.floor.saturating_add(self.floor / 10)
+    }
+
+    /// Whether free space is under [`Self::watermark`].
+    pub fn past_watermark(self) -> bool {
+        self.free < self.watermark()
+    }
 }
 
 /// The floor the host file sets, read once. A wrong value is reported here
@@ -190,6 +203,18 @@ mod tests {
         assert!(!r(101).is_full());
         assert!(r(100).is_full() && r(0).is_full());
         assert_eq!((r(150).headroom(), r(50).headroom()), (50, 0));
+    }
+
+    #[test]
+    fn the_watermark_is_a_tenth_above_the_floor() {
+        let r = |free| Room {
+            free,
+            total: 1000,
+            floor: 100,
+        };
+        assert_eq!(r(0).watermark(), 110);
+        assert!(r(109).past_watermark() && !r(109).is_full());
+        assert!(!r(110).past_watermark());
     }
 
     #[test]

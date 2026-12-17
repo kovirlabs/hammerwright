@@ -41,6 +41,14 @@ pub enum JobsCmd {
 pub struct Parts {
     pub handlers: Handlers,
     pub config: JobsConfig,
+    /// The engine's recurring jobs ([`engine_schedules`]) and the site's
+    /// scheduled backup (`[backup] every`).
+    pub schedules: Vec<Schedule>,
+    /// The site's CDN purger (`[cache.cdn] purge`), if it has one, for
+    /// the Site maintenance page's purge by tag (a server with `admin` and
+    /// `publish`, D039).
+    #[cfg(all(feature = "admin", feature = "publish"))]
+    pub cdn: Option<engine_cdn::Purge>,
     #[cfg(feature = "mail")]
     pub mailer: engine_mail::Mailer,
 }
@@ -104,9 +112,11 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     if let Some(w) = engine_webhooks::Webhooks::from_config(&cfg.webhooks)? {
         engine_webhooks::register(&mut handlers, w, db.clone());
     }
-    // Purges by tag at the CDN after publishing (`[cache.cdn] purge`).
-    if let Some(purger) = engine_cdn::from_config(&cfg.cache.cdn)? {
-        engine_cdn::register(&mut handlers, purger);
+    // Purges by tag at the CDN after publishing (`[cache.cdn] purge`);
+    // the Site maintenance page's purge by tag shares it (D039).
+    let cdn = engine_cdn::from_config(&cfg.cache.cdn)?.map(engine_cdn::Purge::new);
+    if let Some(p) = &cdn {
+        engine_cdn::register(&mut handlers, p.clone());
     }
     // Applies payment provider events to orders (`payments` feature).
     #[cfg(feature = "payments")]
@@ -154,9 +164,15 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         #[cfg(feature = "mail")]
         Some(&mailer),
     );
+    crate::backup::register(&mut handlers, site, cfg)?;
+    let mut schedules = engine_schedules();
+    schedules.extend(crate::backup::schedules(site, cfg)?);
     Ok(Parts {
         handlers,
         config,
+        schedules,
+        #[cfg(all(feature = "admin", feature = "publish"))]
+        cdn,
         #[cfg(feature = "mail")]
         mailer,
     })
@@ -273,7 +289,7 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
                 crate::mail::set_signing(&p.mailer, &all);
             }
             let mut wo = engine_jobs::WorkerOptions::from_config(&p.config)?;
-            wo.schedules.extend(engine_schedules());
+            wo.schedules.extend(p.schedules.clone());
             // Each kind's compartment: its share of these workers and of
             // the pool, its breaker (DECISIONS.md, "Compartments: the core").
             let reg = crate::compartments::registry(&c.db, &site.site, c.rt.handle(), true);

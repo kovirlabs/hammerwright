@@ -426,7 +426,10 @@ process environment or database. The `engine control` commands answer
 Every site unit (the engine, migrations, the wake timer's service and a
 site's own PostgreSQL) runs in `hammerwright-sites.slice`. The slice has hard
 limits: all sites together get this machine minus a reserve, so the OS, SSH
-and the control room keep working when every site is at its limit. Install it
+and the control room keep working when every site is at its limit. The
+control room's capsule (`hammerwright-control-room.service`) is one of those:
+it runs in `system.slice`, inside the reserve, with a memory floor and the
+kernel never picking it for an out-of-memory kill. Install the slice
 once per host:
 
 ```sh
@@ -500,6 +503,49 @@ site less than 64 MiB is refused.
 - **Not covered:** several sites that run away at the same time can still fill
   the slice together, and so can one site's engine and its own PostgreSQL. The
   kernel then chooses among all sites.
+
+#### The supervisor: shares that stretch
+
+`hammerwright-supervisor.service` (`engine host supervise`) gives every
+running site the same nominal share (protected memory and CPU and IO
+weights) and lets a site burst past it. When a neighbour feels pressure
+(PSI), the site using the most of that resource is held back one step at a
+time, and let go step by step once the pressure has stayed low for 30
+seconds. As root, make its system user, then install the unit and its
+polkit rule:
+
+```sh
+engine host supervisor-user      # hammerwright-supervisor; safe to repeat
+cp deploy/systemd/hammerwright-supervisor.service /etc/systemd/system/
+cp deploy/polkit/50-hammerwright-supervisor.rules /etc/polkit-1/rules.d/
+systemctl daemon-reload && systemctl enable --now hammerwright-supervisor
+```
+
+The user `hammerwright-supervisor` has a system uid, no home, no login
+shell and no group but its own; it has no capabilities and no sudo, and the
+polkit rule lets it do one thing: set runtime properties of
+`hammerwright-site@<name>.service`. `engine doctor` warns if it is missing
+while the unit is installed, or if it has gained a shell or a group. The
+`[supervisor]` keys in the host file change the thresholds. It needs
+`polkitd` (Ubuntu LTS ships it). If systemd refuses a change, the journal
+says "not changed" and the supervisor waits, doubling up to a minute,
+before it tries again. A host without polkit runs without the supervisor;
+the ceiling and the slice's limits still hold.
+
+- **What the site does when held back:** the supervisor writes each site's
+  level (0 nominal, 1 to 3 held back) to
+  `/run/hammerwright-supervisor/sites/<site>/share.json`. The site's unit
+  sees only its own folder, at `/run/hammerwright-share`. The engine reads it
+  every 2 seconds: held back, visitors' requests wait for fewer places (the
+  pages' share halved per level, at least 2), at most 2 seconds, before a
+  `503` with `Retry-After`; background jobs wait. Sign-in, editing, the
+  health check and the control room keep their shares.
+- **A stale file counts as nominal:** if the supervisor stops, its sites go
+  back to normal after 30 seconds.
+- **Not covered:** several sites that burst at the same time are held back one
+  by one, every 10 seconds per resource; in a fast storm the kernel may act
+  first. Only `hammerwright-site@` units are steered, not a site's own
+  PostgreSQL.
 
 ### Set up a site
 

@@ -490,6 +490,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         // tried again.
         let _monitor = reg.spawn_monitor();
         let _supervisor = reg.spawn_supervisor();
+        // The host's supervisor holding this site back (D011): visitors
+        // queue, background jobs wait.
+        let _host = reg.spawn_host_watch(engine_core::supervisor::site_share_path());
         tokio::spawn(crate::storage::watch(
             site.clone(),
             #[cfg(feature = "auth")]
@@ -530,6 +533,30 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 }
             });
         }
+        // The publish leader lock (DECISIONS.md, "Several engine nodes on
+        // one database"): of the engine processes sharing this database,
+        // the one holding it publishes and runs the maintenance jobs.
+        #[cfg(feature = "publish")]
+        let leader = publisher.as_ref().map(|p| {
+            let mut stop = stop_tx.subscribe();
+            // Given up when draining begins (SIGTERM), not when the server
+            // stops: another node publishes while this one finishes its
+            // requests. A batch already running here ends; its writes are
+            // atomic renders of the same state the next leader catches up
+            // from (DECISIONS.md, "Published output in generations").
+            let l =
+                engine_db::leader::Leader::spawn(&db, engine_db::leader::PUBLISH_KEY, async move {
+                    tokio::select! {
+                        _ = stop.recv() => {}
+                        _ = engine_core::host::wait_drain() => {}
+                    }
+                });
+            p.set_leader(l.clone());
+            l
+        });
+        // Read by the job workers only when `jobs` and `admin` are on too.
+        #[cfg(feature = "publish")]
+        let _ = &leader;
         #[cfg(feature = "publish")]
         let listener = if let Some(p) = publisher {
             // The site crate's publish hooks (App::on_publish).
@@ -562,13 +589,23 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             let crate::jobs::Parts {
                 handlers,
                 config: jobs_cfg,
+                schedules,
                 ..
             } = parts;
             let mut stop = stop_tx.subscribe();
             let wo = engine_jobs::WorkerOptions::from_config(&jobs_cfg)?;
             let mut wo = wo;
-            wo.schedules.extend(crate::jobs::engine_schedules());
+            wo.schedules.extend(schedules);
             wo.compartments = Some(reg.clone());
+            #[cfg(all(feature = "admin", feature = "publish"))]
+            {
+                wo.leader = leader.clone();
+                wo.leader_kinds = engine_admin::maintenance::ACTIONS
+                    .iter()
+                    .map(|a| a.kind.to_string())
+                    .chain([crate::backup::KIND.to_string()])
+                    .collect();
+            }
             println!(
                 "Job workers: {} ({} kinds)",
                 wo.concurrency,
@@ -975,7 +1012,25 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
 
     // Jobs and mail.
     #[cfg(feature = "jobs")]
-    let jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    #[allow(unused_mut)]
+    let mut jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    // The Site maintenance page's actions (D039): they need this process's
+    // publisher, so only a server with one runs them.
+    #[cfg(all(feature = "jobs", feature = "admin", feature = "publish"))]
+    if let (Some(parts), Some(p)) = (&mut jobs_parts, &publisher) {
+        let cdn = parts
+            .cdn
+            .clone()
+            .map(|purge| (purge, cfg.cache.cdn.clone()));
+        crate::maintenance::register(
+            &mut parts.handlers,
+            engine_jobs::Jobs::new(db.clone()),
+            p.clone(),
+            cdn,
+            #[cfg(feature = "search")]
+            search.clone(),
+        );
+    }
     #[cfg(feature = "jobs")]
     if let Some(p) = &jobs_parts {
         reg.set_workers(p.config.workers);
@@ -1165,13 +1220,34 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         }
         #[cfg(feature = "admin")]
         if let Some((store, content)) = admin_parts {
+            // The site's half of the control room: the gate in front of
+            // every public request, the levers and readings behind the
+            // control socket, on the reserved pool. Operators reach it
+            // through the room's capsule (D010), never on this listener.
+            let c = crate::control::ControlRoom::new(crate::control::Parts {
+                site: site.clone(),
+                site_name: cfg.site.name.clone(),
+                public_url: public_url.clone(),
+                cfg: cfg.control.clone(),
+                reg: reg.clone(),
+                db: db.clone(),
+                secure_cookie: auth.config().cookie_secure,
+                behind_proxy: auth.config().behind_proxy,
+                auth_cfg: auth.config().clone(),
+                #[cfg(feature = "publish")]
+                publisher: publisher.clone(),
+                cdn: cfg.cache.cdn.clone(),
+                flags: flags.clone(),
+            })?;
             #[allow(unused_mut)]
             let mut admin = engine_admin::Admin::new(web, store, content.clone())
                 .with_output(output.clone())
                 .with_design(engine_admin::design::Design {
                     components: crate::components::catalogue(&site)?.to_json(),
                     tokens: crate::components::tokens(&site)?,
-                });
+                })
+                // The site's own readings, read-only (D032).
+                .with_readings(c.clone());
             #[cfg(feature = "forms")]
             if let Some(f) = &extras.forms {
                 admin = admin.with_forms(f.clone());
@@ -1183,6 +1259,12 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             #[cfg(feature = "jobs")]
             if jobs_parts.is_some() {
                 admin = admin.with_jobs(engine_jobs::Jobs::new(db.clone()));
+                // The purge by tag runs where the maintenance jobs do: a
+                // server with a publisher (D039).
+                #[cfg(feature = "publish")]
+                if jobs_parts.as_ref().is_some_and(|p| p.cdn.is_some()) && publisher.is_some() {
+                    admin = admin.with_cdn_purge();
+                }
             }
             #[cfg(feature = "payments")]
             if let Some(shop) = &extras.shop {
@@ -1209,29 +1291,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 Compartment::Editing,
             ));
             say!("Admin at http://{addr}/admin/");
-            // The control room: outside every compartment (the top
-            // priority), on the reserved pool, with the gate in front of
-            // every public request (DECISIONS.md, "The control room").
-            let c = crate::control::ControlRoom::new(crate::control::Parts {
-                site: site.clone(),
-                site_name: cfg.site.name.clone(),
-                public_url: public_url.clone(),
-                cfg: cfg.control.clone(),
-                reg: reg.clone(),
-                db: db.clone(),
-                secure_cookie: auth.config().cookie_secure,
-                behind_proxy: auth.config().behind_proxy,
-                auth_cfg: auth.config().clone(),
-                #[cfg(feature = "publish")]
-                publisher: publisher.clone(),
-                #[cfg(feature = "realtime")]
-                live: Some(live.clone()),
-                cdn: cfg.cache.cdn.clone(),
-                flags: flags.clone(),
-            })?;
-            app = app.merge(crate::control::panel::router(c.clone()));
             config.gate = Some(c.gate().clone());
-            say!("Control room at http://{addr}/admin/control/");
             control = Some(c);
         }
         #[cfg(feature = "api")]
@@ -1579,6 +1639,115 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             None => r,
         });
     }
+    // Liveness and readiness, for a load balancer in front of several
+    // engine processes (DECISIONS.md, "Several engine nodes on one
+    // database"). `/_engine/alive`: the process runs and answers (never a
+    // query). `/_engine/ready`: it can serve this site: the database is
+    // reachable (or asleep, which wakes on demand) or the published copy is
+    // there to answer from; the schema is at this binary's level (no
+    // pending migrations) and not ahead of it by a contract step it doesn't
+    // know; not draining. Plain text, no detail.
+    {
+        let ready_db = db.clone();
+        let index = output.join("index.html");
+        let migrations = std::sync::Arc::new(crate::db::migrations_for(&site)?);
+        let schema_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            rt.block_on(engine_db::migrate::pending(&db, &migrations))
+                .map(|p| p.is_empty())
+                .unwrap_or(false),
+        ));
+        let ahead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let last_look = std::sync::Arc::new(tokio::sync::Mutex::new(None::<std::time::Instant>));
+        let text = |code: axum::http::StatusCode, body: &'static str| {
+            (
+                code,
+                [
+                    (axum::http::header::CACHE_CONTROL, "no-store"),
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    ),
+                ],
+                body,
+            )
+        };
+        let r = axum::Router::new()
+            .route(
+                "/_engine/alive",
+                axum::routing::get(
+                    move || async move { text(axum::http::StatusCode::OK, "alive\n") },
+                ),
+            )
+            .route(
+                "/_engine/ready",
+                axum::routing::get(move || {
+                    let (db, index) = (ready_db.clone(), index.clone());
+                    let (migrations, schema_ok) = (migrations.clone(), schema_ok.clone());
+                    let (ahead, last_look) = (ahead.clone(), last_look.clone());
+                    async move {
+                        use axum::http::StatusCode;
+                        use std::sync::atomic::Ordering;
+                        let no = |why| text(StatusCode::SERVICE_UNAVAILABLE, why);
+                        if engine_core::host::draining() {
+                            return no("not ready: draining\n");
+                        }
+                        db.health().check_recent(HEALTH_PROBE_EVERY).await;
+                        let st = db.health().status();
+                        let reachable = st.up || st.asleep;
+                        if !reachable && !index.is_file() {
+                            return no("not ready: database unreachable\n");
+                        }
+                        // Schema behind this binary (pending migrations),
+                        // or ahead of it by a contract step it doesn't know
+                        // (engine_db::migrate::ahead): looked at again at
+                        // most every HEALTH_PROBE_EVERY; once current,
+                        // "behind" isn't asked again.
+                        if reachable {
+                            let mut at = last_look.lock().await;
+                            if at.is_none_or(|t| t.elapsed() >= HEALTH_PROBE_EVERY) {
+                                *at = Some(std::time::Instant::now());
+                                if !schema_ok.load(Ordering::Acquire)
+                                    && let Ok(p) = engine_db::sleep::quietly(
+                                        engine_db::migrate::pending(&db, &migrations),
+                                    )
+                                    .await
+                                {
+                                    schema_ok.store(p.is_empty(), Ordering::Release);
+                                }
+                                if let Ok(a) = engine_db::sleep::quietly(engine_db::migrate::ahead(
+                                    &db,
+                                    &migrations,
+                                ))
+                                .await
+                                {
+                                    if !a.is_empty() && !ahead.load(Ordering::Acquire) {
+                                        eprintln!(
+                                            "readiness: the database has contract migrations \
+                                             this binary doesn't know ({}); not ready until \
+                                             it is upgraded",
+                                            a.join(", ")
+                                        );
+                                    }
+                                    ahead.store(!a.is_empty(), Ordering::Release);
+                                }
+                            }
+                            if !schema_ok.load(Ordering::Acquire) {
+                                return no("not ready: migrations pending\n");
+                            }
+                            if ahead.load(Ordering::Acquire) {
+                                return no("not ready: database ahead of this binary\n");
+                            }
+                        }
+                        text(StatusCode::OK, "ready\n")
+                    }
+                }),
+            );
+        let r = cm::guard(r, &reg, Compartment::Health);
+        app_router = Some(match app_router {
+            Some(a) => a.merge(r),
+            None => r,
+        });
+    }
     // Live regions' event streams: public tags only (the content types'
     // and those the site crate declared public).
     #[cfg(feature = "realtime")]
@@ -1787,7 +1956,11 @@ pub(crate) fn spawn_reports(
             }
             // The fragment cache (and the ETags of request pages)
             // drops what the change touched.
-            let everything = r.reason == "rebuild" || r.reason == "templates changed";
+            // The Site maintenance page's "clear caches" (D039) drops them
+            // all too, but purges nothing at the CDN.
+            let everything = r.reason == "rebuild"
+                || r.reason == "templates changed"
+                || r.reason == engine_publish::CACHES_CLEARED;
             if let Some(c) = cur().fragments() {
                 if everything {
                     c.clear();
@@ -1814,7 +1987,10 @@ pub(crate) fn spawn_reports(
             {
                 let renderer = cur();
                 let cdn = &renderer.config().cache.cdn;
-                if cdn.enabled && cdn.purge != engine_core::cdn::PurgeKind::None {
+                if cdn.enabled
+                    && cdn.purge != engine_core::cdn::PurgeKind::None
+                    && r.reason != engine_publish::CACHES_CLEARED
+                {
                     let all = r.reason == "templates changed"
                         || (r.reason == "rebuild" && r.tags.is_empty());
                     let (db, cdn, changed) = (purge_db.clone(), cdn.clone(), changed.clone());
@@ -1860,9 +2036,16 @@ fn health_detail(peer: SocketAddr, headers: &axum::http::HeaderMap, token: Optio
             return true;
         }
     }
-    let proxied = ["x-forwarded-for", "forwarded", "x-real-ip"]
-        .iter()
-        .any(|h| headers.contains_key(*h));
+    // `x-forwarded-proto` too: the edge always sends it, and sends no
+    // `x-forwarded-for` when it could not name the client.
+    let proxied = [
+        "x-forwarded-for",
+        "forwarded",
+        "x-real-ip",
+        "x-forwarded-proto",
+    ]
+    .iter()
+    .any(|h| headers.contains_key(*h));
     peer.ip().is_loopback() && !proxied
 }
 
@@ -1964,6 +2147,10 @@ mod tests {
         let mut fwd = HeaderMap::new();
         fwd.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
         assert!(!health_detail(local, &fwd, None));
+        // Through the edge with the client unknown: no `x-forwarded-for`.
+        let mut edge = HeaderMap::new();
+        edge.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!health_detail(local, &edge, None));
         let tok = "health token, long enough";
         let mut auth = HeaderMap::new();
         auth.insert(

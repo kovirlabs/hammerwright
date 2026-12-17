@@ -19,7 +19,7 @@
 <td>{% if r.status == 410 %}<small>{{ t("admin-gone") }}</small>{% else %}{{ r.to }}{% endif %}</td>
 <td>{{ r.status }}</td>
 <td>{{ r.note }}{% if r.auto %} <small>{{ t("admin-added-when-the-slug-changed") }}</small>{% endif %}</td>
-<td><time datetime="{{ r.updated_at }}">{{ r.updated_at | date }}</time></td>
+<td>{{ r.updated_at | time }}</td>
 </tr>
 {% endfor %}
 </tbody>

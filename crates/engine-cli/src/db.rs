@@ -229,6 +229,20 @@ pub fn connect_when_reachable(
                 _ = starting.stopped() => return Ok(None),
             };
             if let Some(db) = got {
+                // Behind PgBouncer in transaction mode, name the 1.21+ and
+                // max_prepared_statements requirement when its admin
+                // console says it isn't met (one connection, off the start
+                // path). "Can't tell" stays quiet here; `engine doctor`
+                // says it.
+                if dbc.pooler == engine_db::config::Pooler::Transaction {
+                    let dbc = dbc.clone();
+                    tokio::spawn(async move {
+                        let v = engine_db::pooler::check(&dbc).await;
+                        if let engine_db::pooler::Verdict::Unmet { .. } = v {
+                            eprintln!("warning: {}", v.doctor_line());
+                        }
+                    });
+                }
                 // Awake: the recorded sleep is over.
                 if let Some(a) = &asleep {
                     let _ = std::fs::remove_file(a.state_file);
@@ -389,6 +403,17 @@ pub enum MigrateCmd {
         /// before it; undo those after it.
         #[arg(long)]
         to: Option<String>,
+    },
+    /// Check migration files against the expand/contract rule of rolling
+    /// deploys: the previous release's nodes keep running against the new
+    /// schema, so a migration may only add. Prints each statement that
+    /// drops, renames, retypes or newly requires something, and fails if
+    /// there is one. A later release's contract step is marked
+    /// `-- migrate:contract`. Needs no database.
+    Lint {
+        /// SQL migration files.
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
     },
     /// Print the SQL a PostgreSQL superuser runs once to give a site two
     /// logins: `<name>_owner`, which owns the schema and runs migrations
@@ -554,5 +579,26 @@ pub fn audit_cmd(cmd: AuditCmd) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// `engine migrate lint`.
+pub fn lint_cmd(files: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    let mut found = 0;
+    for f in files {
+        let text = std::fs::read_to_string(f)
+            .map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?;
+        for x in engine_db::migrate::lint(&text) {
+            println!("{}: {}: {}", f.display(), x.why, x.statement);
+            found += 1;
+        }
+    }
+    if found > 0 {
+        anyhow::bail!(
+            "{found} statement(s) an older binary could not run against: expand now and \
+             contract in a later release (`-- migrate:contract`); see docs/scale-out"
+        );
+    }
+    println!("{} file(s): additive only", files.len());
     Ok(())
 }

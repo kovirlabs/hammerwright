@@ -1,6 +1,6 @@
-//! `engine control` and `engine admin break-glass`: the control room's
-//! levers from a shell on the host. Both use the host credential and the
-//! control socket, never the database, so they work while it is down.
+//! `engine control`: the control room's levers from a shell on the host
+//! (break-glass). It uses the host credential and the control socket,
+//! never the database, so it works while the database is down.
 
 use std::path::{Path, PathBuf};
 
@@ -73,6 +73,10 @@ pub enum SoftkeyCmd {
     /// Register a new software passkey for `email`, kept in `file`
     /// (private key included; 0600).
     Enrol { email: String, file: PathBuf },
+    /// Answer the creation options JSON on standard input (the control
+    /// room's setup link, D026) with a new key kept in `file` for
+    /// `origin`; prints the credential JSON a browser would post.
+    Create { file: PathBuf, origin: String },
     /// Answer the options JSON on standard input with the key in `file`;
     /// prints the credential JSON a browser would post.
     Sign { file: PathBuf },
@@ -117,6 +121,17 @@ fn softkey_cmd(site: &Path, cmd: SoftkeyCmd) -> Result<()> {
             })?;
             write(&file, &key, &origin)
         }
+        SoftkeyCmd::Create { file, origin } => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let options: serde_json::Value =
+                serde_json::from_str(&input).context("options: not JSON")?;
+            let mut key = SoftKey::new();
+            let answer = key.create(&options, &origin);
+            write(&file, &key, &origin)?;
+            println!("{answer}");
+            Ok(())
+        }
         SoftkeyCmd::Sign { file } => {
             let saved: serde_json::Value = serde_json::from_slice(
                 &std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?,
@@ -138,9 +153,9 @@ fn softkey_cmd(site: &Path, cmd: SoftkeyCmd) -> Result<()> {
 /// `engine admin`.
 #[derive(Subcommand)]
 pub enum AdminCmd {
-    /// Print a one-time, short-lived sign-in link to the control room and
-    /// its confirmation code (works while the database is down; needs a
-    /// running engine serve). Each use is logged and alerted.
+    /// Retired with the in-site door (D010): the control-room capsule
+    /// prints break-glass links (`engine control-room break-glass`).
+    #[command(hide = true)]
     BreakGlass {
         #[command(flatten)]
         site: crate::SiteArg,
@@ -282,30 +297,10 @@ fn offline(site: &Path, cmd: &LeverCmd, lever: Option<Lever>, preview: bool) -> 
 /// `engine admin break-glass`.
 pub fn admin_cmd(cmd: AdminCmd) -> Result<()> {
     match cmd {
-        AdminCmd::BreakGlass { site, minutes } => {
-            let site = canonical(&site.site)?;
-            if !(1..=key::MAX_MINUTES).contains(&minutes) {
-                bail!("--minutes is 1 to {}", key::MAX_MINUTES);
-            }
-            let k = key::HostKey::load(&site)?;
-            let (token, code, nonce) = k.break_glass(minutes);
-            let Some(a) = socket::ask(&site, Op::Issued { nonce })? else {
-                bail!(
-                    "no engine serve is running for {}: a break-glass link signs in to a running \
-                     server (`engine control` works without one)",
-                    site.display()
-                );
-            };
-            if !a.ok {
-                bail!("{}", a.message);
-            }
-            let base = a.message.trim_end_matches('/');
-            eprintln!(
-                "This use is logged and alerted. The link works once, for {minutes} minute(s)."
-            );
-            println!("{base}/admin/control/break-glass/?token={token}");
-            println!("Confirmation code (asked before each dangerous lever): {code}");
-            Ok(())
-        }
+        AdminCmd::BreakGlass { .. } => bail!(
+            "`engine admin break-glass` is retired with the in-site control-room door (D010). \
+             On the host, `engine control-room break-glass` prints a one-time link to the \
+             control-room capsule; `engine control SITE ...` pulls a site's levers directly."
+        ),
     }
 }

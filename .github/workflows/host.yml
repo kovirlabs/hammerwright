@@ -225,6 +225,83 @@ jobs:
           cache-key: host-test-all
       - run: scripts/check-db-outage.sh
 
+  # Spec v1.1, "one engine node and then the primary database are killed;
+  # no published page fails, and editing resumes without manual steps"
+  # (both halves): two nodes behind deploy/Caddyfile.nodes on a primary and
+  # a streaming replica (containers of the check's own), under wrk load the
+  # leader killed with SIGKILL, an edit through the other node's admin
+  # published by it, a generation switch and a drain; then the primary
+  # killed and the replica promoted, /_engine/alive answering throughout,
+  # readiness back, the publish lock taken on the new primary and an edit
+  # published (scripts/check-nodes.sh; DECISIONS.md, "Published output in
+  # generations" and "Database resilience"). As root the nodes run in
+  # hammerwright-sites.slice under a site's D042 ceiling, and an OOM kill
+  # there fails the job.
+  nodes:
+    name: an engine node, then the primary database, killed under load
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: cargo build -q -p engine-cli --features app
+      - run: |
+          sudo env "PATH=$PATH" HAMMERWRIGHT_NODES_SLICE=1 \
+            "HAMMERWRIGHT_ENGINE=$PWD/target/debug/engine" scripts/check-nodes.sh
+      - name: The check's logs (nodes, databases, Caddy, load)
+        if: failure()
+        run: |
+          for f in target/check-nodes-logs/*; do
+            [ -f "$f" ] || continue
+            echo "== $f"; tail -n 60 "$f"
+          done
+
+  # Zero-downtime deploys: the migrations added since the merge-base with
+  # main only add (expand/contract), and the merge-base's binary passes its
+  # smoke test against the schema this commit migrated
+  # (scripts/check-rolling.sh; DECISIONS.md, "Published output in
+  # generations").
+  rolling:
+    name: rolling deploy (old binary on the new schema)
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: git fetch -q --no-tags origin main:refs/remotes/origin/main || true
+      - run: scripts/check-rolling.sh
+
+  # Backup and point-in-time restore (spec v1.1, "Backup and restore"):
+  # rows, media and published files; `engine backup run`; more rows; a time
+  # noted; more rows; `engine backup restore --to` that time, recovered in a
+  # fresh container through `engine backup wal-fetch`; exactly the expected
+  # rows, media and published files, and no signing key in the backup
+  # (scripts/check-restore.sh; DECISIONS.md, "Backups: pg_basebackup and
+  # WAL archiving, driven by engine"). Uses the runner's PostgreSQL server
+  # binaries (/usr/lib/postgresql/*/bin).
+  restore:
+    name: backup and point-in-time restore
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: |
+          if ! ls -d /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1; then
+            sudo apt-get install -y -q postgresql >/dev/null
+          fi
+      - run: scripts/check-restore.sh
+
   # A sleeping PostgreSQL: put to sleep when unused, woken on demand through
   # the shipped hook, no wake while idle, a failed wake handled; the wake
   # (asleep to the first page rendered per request) within budget
@@ -312,7 +389,9 @@ jobs:
         if: ${{ !cancelled() && steps.phone.outcome != 'skipped' }}
         with:
           name: phone-check
-          path: target/phone-work/shots/
+          path: |
+            target/phone-work/shots/
+            target/phone-work/room-shots/
           if-no-files-found: warn
           retention-days: 14
       - run: scripts/check-editor.sh
@@ -381,11 +460,16 @@ jobs:
   # hammerwright-sites.slice on a filesystem of their own, and a load that
   # takes every CPU, the memory a site's ceiling allows (D042), all the
   # tasks and the whole disk. The other site must keep answering within the
-  # bounds, only the noisy one may see the OOM killer, and the control room's state must be written. Root
-  # only, and only on a throwaway machine (scripts/check-slice.sh;
-  # DECISIONS.md, "The storage floor").
+  # bounds, only the noisy one may see the OOM killer, and the control room's state must be written.
+  # The capsule runs as its shipped unit, outside the slice, on the checks'
+  # loopback door (hence the fault-injection build, D026), and must answer
+  # within the same bounds, unrestarted and unkilled (D033). Root only, and
+  # only on a throwaway machine (scripts/check-slice.sh; DECISIONS.md, "The
+  # storage floor"). Last, the PSI supervisor (its shipped unit and polkit
+  # rule) must hold a busy site back while its neighbour has visitors, keep
+  # the neighbour and the capsule within the bounds, and let go after (D011).
   slice:
-    name: one site can't starve the others (slice and storage floor, root)
+    name: one site can't starve the others or the capsule (slice and storage floor, root)
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -394,7 +478,11 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: host-test-all
-      - run: cargo build -q -p engine-cli --features app
+      - run: cargo build -q -p engine-cli --features app,fault-injection
+      # The PSI supervisor changes sites through polkit (D011): the runner
+      # image may not have it. Its user is a static system user, which the
+      # script makes with `engine host supervisor-user` as a host would.
+      - run: command -v pkaction >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q polkitd; }
       # The runner's sudo ignores -E, so each variable the script reads is
       # passed through `env` (an empty one means the script's default).
       # Only GitHub's own machines are declared disposable. On a self-hosted
@@ -476,3 +564,21 @@ jobs:
           path: ~/.cache/hammerwright-release-tools
           key: release-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-tools.sh') }}
       - run: scripts/check-acceptance-v010-prep.sh --in-host
+
+  # v0.1.1 acceptance (roadmap item 14): the capsule, site maintenance, the
+  # PSI supervisor, several nodes, backups and the edge in one run
+  # (scripts/check-acceptance-v011.sh --in-host). The checks that already
+  # have a job here run there once; this job waits for them, so it is
+  # green only when they are. The feature combinations are ci.yml's.
+  acceptance-v011:
+    name: v0.1.1 acceptance (roadmap item 14)
+    needs: [control-room, slice, nodes, restore]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-acceptance-v011.sh --in-host

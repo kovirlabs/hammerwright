@@ -29,6 +29,15 @@
 //! tasks = 4096
 //! storage = "10G"                   # disk space site writes can't use
 //! site_memory_percent = 75          # one site's share of the sites' memory
+//!
+//! [supervisor]                      # `engine host supervise` (D011); each
+//! protect_percent = 50              # key wins over its default
+//! cpu_weight = 100
+//! io_weight = 100
+//! pressure_high = 10.0              # PSI "some avg10", percent
+//! pressure_low = 2.0
+//! quiet_seconds = 30
+//! interval_seconds = 2
 //! ```
 //!
 //! `ENGINE_IDLE_EXIT_SECONDS` in the environment wins over the file. A
@@ -77,13 +86,16 @@ pub const DEFAULT_WAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HostFile {
+pub(crate) struct HostFile {
     #[serde(default)]
     defaults: Level,
     #[serde(default)]
     auth: HostAuth,
     #[serde(default)]
     reserve: ReserveConfig,
+    /// The PSI supervisor's settings ([`crate::supervisor`]).
+    #[serde(default)]
+    pub(crate) supervisor: crate::supervisor::SupervisorConfig,
     #[serde(default)]
     sites: std::collections::BTreeMap<String, Level>,
 }
@@ -144,7 +156,7 @@ pub struct DbSleep {
     pub wake_timeout: Duration,
 }
 
-fn host_file() -> Result<Option<(PathBuf, String)>> {
+pub(crate) fn host_file() -> Result<Option<(PathBuf, String)>> {
     let path = std::env::var_os(HOST_CONFIG_ENV)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_PATH));
@@ -254,6 +266,8 @@ fn live_keeps_awake_from(text: &str, site: Option<&str>) -> Result<bool> {
 /// host together never get more than the host minus its reserve
 /// (DECISIONS.md, "The sites' slice and the host reserve", D033).
 pub const SITES_SLICE: &str = "hammerwright-sites.slice";
+/// Its parent: systemd nests slices by dashes.
+pub const SITES_PARENT: &str = "hammerwright.slice";
 
 /// The site units, as template names (`deploy/systemd`): all of them run in
 /// [`SITES_SLICE`], each under the memory ceiling of one site.
@@ -339,6 +353,11 @@ pub struct SlicePlan {
     /// `sites.memory`, so a runaway site is stopped at its own limit, where
     /// the kernel can only kill inside it (D042). A safety net, not a quota.
     pub site_memory: u64,
+    /// The memory the sites keep under the host's memory pressure
+    /// (`MemoryLow=` of the slice and of its parent), which the PSI
+    /// supervisor divides among the running sites as their `memory.low`.
+    /// A child's `memory.low` protects only within its parents' (D011).
+    pub protected: u64,
 }
 
 /// The reserve of a machine of this size, when `[reserve]` says nothing:
@@ -515,6 +534,9 @@ fn slice_plan_from(text: &str, host: Share) -> Result<SlicePlan> {
             sites.memory,
             set.site_memory_percent.unwrap_or(DEFAULT_SITE_PERCENT),
         )?,
+        protected: sites.memory / MIB * crate::supervisor::settings_text(text)?.protect_percent
+            / 100
+            * MIB,
     })
 }
 
@@ -542,11 +564,13 @@ impl SlicePlan {
              [Slice]\n\
              MemoryMax={}M\n\
              MemorySwapMax=0\n\
+             MemoryLow={}M\n\
              CPUQuota={}%\n\
              TasksMax={}\n",
             self.host,
             self.reserve,
             self.sites.memory / MIB,
+            self.protected / MIB,
             self.sites.cpu_percent,
             self.sites.tasks
         )
@@ -579,7 +603,24 @@ impl SlicePlan {
                 self.unit_drop_in(),
             )
         }));
+        files.push((
+            format!("{SITES_PARENT}.d/50-reserve.conf"),
+            self.parent_drop_in(),
+        ));
         files
+    }
+
+    /// The drop-in for [`SITES_PARENT`]: the same protection, since a
+    /// slice's `memory.low` counts only within its parent's.
+    pub fn parent_drop_in(&self) -> String {
+        format!(
+            "# Written by `engine host slice`; a change made here is lost at its next run.\n\
+             # Change [supervisor] protect_percent in the host file\n\
+             # (/etc/hammerwright/host.toml) instead.\n\
+             [Slice]\n\
+             MemoryLow={}M\n",
+            self.protected / MIB
+        )
     }
 }
 
@@ -592,6 +633,52 @@ pub fn idle_exited() -> bool {
 
 pub(crate) fn note_idle_exit() {
     IDLE_EXITED.store(true, Ordering::Release);
+}
+
+/// How long the server keeps answering after a shutdown signal, with its
+/// readiness check (`/_engine/ready`) failing, so a load balancer takes it
+/// out of the pool before it stops taking connections. Unset or 0: no
+/// drain (one engine process, nothing to leave). At most [`DRAIN_MAX`].
+pub const DRAIN_ENV: &str = "ENGINE_DRAIN_SECONDS";
+/// The longest drain (systemd's stop timeout is 90 s by default).
+pub const DRAIN_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+static DRAINING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the server is draining (a shutdown was asked for).
+pub fn draining() -> bool {
+    DRAINING.load(Ordering::Acquire)
+}
+
+static DRAIN_START: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub(crate) fn begin_drain() {
+    DRAINING.store(true, Ordering::Release);
+    DRAIN_START.notify_waiters();
+}
+
+/// Resolves when draining begins (at once if it has): what a node gives up
+/// first on SIGTERM, such as the publish leader lock, waits on this.
+pub async fn wait_drain() {
+    loop {
+        let n = DRAIN_START.notified();
+        tokio::pin!(n);
+        n.as_mut().enable();
+        if draining() {
+            return;
+        }
+        n.await;
+    }
+}
+
+/// The drain period from [`DRAIN_ENV`].
+pub fn drain_period() -> std::time::Duration {
+    std::env::var(DRAIN_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_secs)
+        .unwrap_or_default()
+        .min(DRAIN_MAX)
 }
 
 /// Resolves after `quiet` with no request (counted by the server) while
@@ -832,7 +919,24 @@ db_sleep_seconds = 120
                 p.drop_in()
             )
         );
-        let units: Vec<&str> = files[1..].iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(files.len(), 6);
+        assert_eq!(
+            files[5],
+            (
+                "hammerwright.slice.d/50-reserve.conf".to_string(),
+                p.parent_drop_in()
+            )
+        );
+        // Half the sites' memory is kept for them, in the slice and above it.
+        assert!(
+            p.drop_in()
+                .contains(&format!("\nMemoryLow={}M\n", p.sites.memory / MIB / 2))
+        );
+        assert!(
+            p.parent_drop_in()
+                .ends_with(&format!("\nMemoryLow={}M\n", p.protected / MIB))
+        );
+        let units: Vec<&str> = files[1..5].iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             units,
             [
@@ -842,7 +946,7 @@ db_sleep_seconds = 120
                 "hammerwright-pg@.service.d/50-ceiling.conf",
             ]
         );
-        for (_, text) in &files[1..] {
+        for (_, text) in &files[1..5] {
             let set: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
             assert_eq!(set, ["[Service]", "MemoryMax=5286M", "MemorySwapMax=0"]);
         }

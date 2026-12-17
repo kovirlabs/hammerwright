@@ -23,7 +23,7 @@
 <li>
 <p><strong>{{ e.action }}</strong> {% if e.href %}<a href="{{ e.href }}">{{ e.object_type }} #{{ e.object_id }}</a>{% else %}{{ e.object_type }} #{{ e.object_id }}{% endif %}{% if e.source == "model" %} <small>{{ t("admin-model") }}</small>{% endif %}
 by {{ e.actor or "unknown" }} <small>({{ e.actor_kind }})</small>,
-<time datetime="{{ e.at }}">{{ e.at | date }}</time>{% if e.note %}: {{ e.note }}{% endif %}</p>
+{{ e.at | time }}{% if e.note %}: {{ e.note }}{% endif %}</p>
 {% if e.changes %}
 <ul>
 {% for c in e.changes %}

@@ -33,7 +33,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::index::{PageEntry, TagIndex};
-use crate::target::PublishTarget;
+use crate::target::{FileCheck, PublishTarget};
 
 /// What one publish batch did.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -93,6 +93,67 @@ impl PublishReport {
 
 pub use engine_core::builder::sha256_hex;
 
+/// The reason of the event [`Publisher::clear_caches`] sends: the server
+/// drops its whole fragment cache and live regions fetch again; nothing
+/// is purged at the CDN.
+pub const CACHES_CLEARED: &str = "caches cleared";
+
+/// The error of publishing work asked of a process that does not hold the
+/// publish leader lock (another engine process on the database does).
+pub const NOT_LEADER: &str =
+    "this engine process does not hold the publish lock (another one publishes)";
+
+/// When a rendered page is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// Unless the target skips unchanged pages and the tag index holds
+    /// these bytes.
+    Normal,
+    /// Always (the manifest repair: the index may hold these bytes while
+    /// the file does not).
+    Always,
+    /// Only if the file at the target is not these bytes (the tag index
+    /// rebuild: renders everything, rewrites only what differs).
+    IfDiffers,
+}
+
+/// What the manifest check found ([`Publisher::verify`]).
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Verified {
+    /// Published files the tag index lists.
+    pub checked: usize,
+    pub missing: Vec<String>,
+    pub damaged: Vec<String>,
+    /// Files the target can't read back (a bucket).
+    pub unknown: usize,
+    /// The repair's batch (empty when nothing needed it, or without
+    /// `repair`).
+    pub report: PublishReport,
+}
+
+impl Verified {
+    /// One line for logs and the job's record.
+    pub fn summary(&self) -> String {
+        let mut s = format!(
+            "manifest check: {} file(s), {} missing, {} damaged",
+            self.checked,
+            self.missing.len(),
+            self.damaged.len()
+        );
+        if self.unknown > 0 {
+            s.push_str(&format!(", {} not readable on this target", self.unknown));
+        }
+        if !self.report.rendered.is_empty() || !self.report.errors.is_empty() {
+            s.push_str(&format!(
+                "; repaired {}, {} failed",
+                self.report.rendered.len(),
+                self.report.errors.len()
+            ));
+        }
+        s
+    }
+}
+
 /// Batches of more pages than this render from one content snapshot.
 const BULK_FROM: usize = 16;
 /// Deferred page writes are flushed in groups of this many.
@@ -105,7 +166,12 @@ pub struct Publisher {
     index: TagIndex,
     target: Box<dyn PublishTarget>,
     rt: tokio::runtime::Handle,
+    /// Serialises this process's own writes (the leader lock is re-entrant
+    /// per session, so it cannot).
     lock: Mutex<()>,
+    /// The publish leader lock (`engine serve`): only the process holding
+    /// it publishes; `None` (commands, tests) publishes unconditionally.
+    leader: RwLock<Option<engine_db::leader::Leader>>,
     events: broadcast::Sender<PublishReport>,
     /// Paused by an operator (the control room): changes wait in the
     /// change log, the cursor stays, and they are published on resume.
@@ -141,6 +207,7 @@ impl Publisher {
             target,
             rt,
             lock: Mutex::new(()),
+            leader: RwLock::new(None),
             events,
             paused: std::sync::atomic::AtomicBool::new(false),
             compartments: RwLock::new(None),
@@ -310,6 +377,15 @@ impl Publisher {
     pub fn reload(&self, renderer: Renderer) -> Result<PublishReport> {
         self.write_assets_of(&renderer)?;
         *self.renderer.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(renderer);
+        if !self.is_leader() {
+            // The leader re-renders; this process drops what it cached.
+            let r = PublishReport {
+                reason: "templates changed".into(),
+                ..Default::default()
+            };
+            let _ = self.events.send(r.clone());
+            return Ok(r);
+        }
         let mut r = self.rebuild_all()?;
         r.reason = "templates changed".into();
         Ok(r)
@@ -364,6 +440,40 @@ impl Publisher {
         self.lock.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The guard for publishing work: refused unless this process holds the
+    /// leader lock (when it has one). Checked after taking the local guard,
+    /// so a batch never starts after the lease was lost.
+    fn lead(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let g = self.guard();
+        if !self.is_leader() {
+            anyhow::bail!(NOT_LEADER);
+        }
+        Ok(g)
+    }
+
+    /// Publish only while `leader` leads (`engine serve` with several
+    /// engine processes on one database).
+    pub fn set_leader(&self, leader: engine_db::leader::Leader) {
+        *self.leader.write().unwrap_or_else(|p| p.into_inner()) = Some(leader);
+    }
+
+    /// Whether this process may publish now.
+    pub fn is_leader(&self) -> bool {
+        self.leader
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_none_or(|l| l.is_leader())
+    }
+
+    /// The leader lock, if this publisher has one.
+    pub fn leader(&self) -> Option<engine_db::leader::Leader> {
+        self.leader
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
     /// Tell subscribers: the log printer, and the `request` mode's
     /// fragment cache, which evicts by the changed tags even when no
     /// published page was affected.
@@ -378,7 +488,7 @@ impl Publisher {
     /// bytes equal the last published version (nothing was written).
     fn publish_route(&self, route: &Route) -> Result<bool> {
         let mut marks = Vec::new();
-        let (entry, written) = self.render_route_into(route, None, &mut marks)?;
+        let (entry, written) = self.render_route_into(route, None, &mut marks, Write::Normal)?;
         self.write_marks(marks)?;
         if let Some(e) = entry {
             self.block_on(self.index.record(&e))?;
@@ -416,6 +526,7 @@ impl Publisher {
         route: &Route,
         pending: Option<&mut Vec<(std::path::PathBuf, Vec<u8>)>>,
         marks: &mut Vec<(std::path::PathBuf, Vec<String>)>,
+        write: Write,
     ) -> Result<(Option<PageEntry>, bool)> {
         let renderer = self.renderer();
         let is_feed = renderer
@@ -438,15 +549,21 @@ impl Publisher {
         let body = html.as_bytes();
         let sha256 = sha256_hex(body);
         let publish = route.mode == RenderMode::Publish;
-        let unchanged = self.target.skip_unchanged()
-            && if publish {
-                // The tag index knows the hash of the last published bytes.
-                self.block_on(self.index.sha256_of(&route.path))?.as_deref()
-                    == Some(sha256.as_str())
-            } else {
-                // `build` routes are not indexed; ask the target.
-                self.target.is_current(&route.output, body)
-            };
+        let unchanged = match write {
+            Write::Always => false,
+            Write::IfDiffers => self.target.check(&route.output, &sha256) == FileCheck::Intact,
+            Write::Normal => {
+                self.target.skip_unchanged()
+                    && if publish {
+                        // The tag index knows the hash of the last published bytes.
+                        self.block_on(self.index.sha256_of(&route.path))?.as_deref()
+                            == Some(sha256.as_str())
+                    } else {
+                        // `build` routes are not indexed; ask the target.
+                        self.target.is_current(&route.output, body)
+                    }
+            }
+        };
         if !unchanged {
             match pending {
                 Some(p) => p.push((route.output.clone(), body.to_vec())),
@@ -488,6 +605,7 @@ impl Publisher {
         first: &BTreeSet<String>,
         advance: Option<i64>,
         report: &mut PublishReport,
+        write: Write,
     ) -> Result<()> {
         let mut entries = Vec::new();
         let mut pending = Vec::new();
@@ -524,7 +642,8 @@ impl Publisher {
                     // The first pages are written at once; the rest are
                     // written (and compressed) several at a time.
                     let defer = (i >= n_first).then_some(&mut pending);
-                    let rendered = caught(|| self.render_route_into(&route, defer, &mut marks));
+                    let rendered =
+                        caught(|| self.render_route_into(&route, defer, &mut marks, write));
                     if pending.len() >= FLUSH_EVERY {
                         match self.flush(&mut pending) {
                             Err(e) if engine_core::storage::is_full(&e) => full = Some(e),
@@ -603,7 +722,7 @@ impl Publisher {
         if self.paused() {
             return Ok(PublishReport::default());
         }
-        let _g = self.guard();
+        let _g = self.lead()?;
         let started = Instant::now();
         let cursor = self.block_on(self.index.cursor())?;
         let changes = self.block_on(self.index.pending(cursor, 10_000))?;
@@ -648,7 +767,7 @@ impl Publisher {
                 )),
             }
         }
-        self.publish_paths(paths, &own, Some(last), &mut report)?;
+        self.publish_paths(paths, &own, Some(last), &mut report, Write::Normal)?;
         report.elapsed_ms = started.elapsed().as_millis();
         self.emit(&report);
         Ok(report)
@@ -656,7 +775,7 @@ impl Publisher {
 
     /// Re-render the pages carrying any of `tags`.
     pub fn rebuild_tags(&self, tags: &[CacheTag]) -> Result<PublishReport> {
-        let _g = self.guard();
+        let _g = self.lead()?;
         let started = Instant::now();
         let tag_strings: Vec<String> = tags.iter().map(ToString::to_string).collect();
         let mut report = PublishReport {
@@ -670,6 +789,7 @@ impl Publisher {
             &BTreeSet::new(),
             None,
             &mut report,
+            Write::Normal,
         )?;
         report.elapsed_ms = started.elapsed().as_millis();
         self.emit(&report);
@@ -679,10 +799,57 @@ impl Publisher {
     /// Re-render every route in place (build and publish), refresh the tag
     /// index, and delete published files whose routes are gone.
     pub fn rebuild_all(&self) -> Result<PublishReport> {
-        let _g = self.guard();
+        self.rebuild_all_with("rebuild", Write::Normal)
+    }
+
+    /// Rebuild the tag index: render every route as [`Self::rebuild_all`]
+    /// does and record its tags and hash afresh, but write only the files
+    /// whose bytes differ at the target (reason `reindex`).
+    pub fn rebuild_index(&self) -> Result<PublishReport> {
+        self.rebuild_all_with("reindex", Write::IfDiffers)
+    }
+
+    /// The manifest check: every file the tag index lists, against the
+    /// hash it recorded. With `repair`, the missing and damaged ones are
+    /// rendered and written again (reason `repair`).
+    pub fn verify(&self, repair: bool) -> Result<Verified> {
+        let _g = self.lead()?;
+        let started = Instant::now();
+        let mut v = Verified::default();
+        for (path, output, sha256) in self.block_on(self.index.all_hashed())? {
+            v.checked += 1;
+            match self.target.check(Path::new(&output), &sha256) {
+                FileCheck::Intact => {}
+                FileCheck::Missing => v.missing.push(path),
+                FileCheck::Damaged => v.damaged.push(path),
+                FileCheck::Unknown => v.unknown += 1,
+            }
+        }
+        if repair && (!v.missing.is_empty() || !v.damaged.is_empty()) {
+            v.report.reason = "repair".into();
+            let paths: BTreeSet<String> = v.missing.iter().chain(&v.damaged).cloned().collect();
+            self.publish_paths(paths, &BTreeSet::new(), None, &mut v.report, Write::Always)?;
+            v.report.elapsed_ms = started.elapsed().as_millis();
+            self.emit(&v.report);
+        }
+        Ok(v)
+    }
+
+    /// Tell the server to drop its render caches (the fragment cache and
+    /// the request pages' ETags; live regions fetch again): an event with
+    /// reason [`CACHES_CLEARED`]. Published files are not touched.
+    pub fn clear_caches(&self) {
+        let _ = self.events.send(PublishReport {
+            reason: CACHES_CLEARED.into(),
+            ..Default::default()
+        });
+    }
+
+    fn rebuild_all_with(&self, reason: &str, write: Write) -> Result<PublishReport> {
+        let _g = self.lead()?;
         let started = Instant::now();
         let mut report = PublishReport {
-            reason: "rebuild".into(),
+            reason: reason.into(),
             ..Default::default()
         };
         let cursor = self.block_on(self.index.latest_change())?;
@@ -699,7 +866,8 @@ impl Publisher {
         let mut marks = Vec::new();
         for route in &routes {
             live.insert(route.path.clone());
-            let rendered = caught(|| self.render_route_into(route, Some(&mut pending), &mut marks));
+            let rendered =
+                caught(|| self.render_route_into(route, Some(&mut pending), &mut marks, write));
             if pending.len() >= FLUSH_EVERY {
                 self.flush(&mut pending)?;
             }

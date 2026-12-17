@@ -41,6 +41,8 @@ pub use {anyhow, axum, clap, engine_core, minijinja, serde_json, tokio};
 
 #[cfg(feature = "api")]
 mod api;
+#[cfg(feature = "db-postgres")]
+mod backup;
 mod check;
 #[cfg(feature = "content")]
 mod cms;
@@ -124,6 +126,8 @@ mod jobs;
 mod life;
 #[cfg(feature = "mail")]
 mod mail;
+#[cfg(all(feature = "jobs", feature = "admin", feature = "publish"))]
+mod maintenance;
 #[cfg(feature = "media")]
 mod media;
 mod new;
@@ -164,6 +168,7 @@ mod server;
     feature = "realtime"
 ))]
 mod storage;
+mod sysuser;
 /// The test client and factories (feature `testing`, for a site crate's
 /// `[dev-dependencies]`): the site's whole server driven in-process on a
 /// fresh database.
@@ -587,8 +592,20 @@ enum Cmd {
         #[command(subcommand)]
         lever: control::cli::LeverCmd,
     },
-    /// Operator access: `engine admin break-glass` prints a one-time
-    /// sign-in link to the control room.
+    /// The control room's host process (D010): `engine control-room
+    /// init`, `serve` (the systemd unit), `site add`, `operator add`,
+    /// `peer add` (a WireGuard config as a QR code), `break-glass`.
+    #[cfg(feature = "admin")]
+    ControlRoom {
+        /// The room's state folder (config, operators, keys, audit log).
+        #[arg(long, default_value = control::capsule::DEFAULT_STATE, global = true)]
+        state: PathBuf,
+        #[command(subcommand)]
+        cmd: control::capsule::RoomCmd,
+    },
+    /// Retired with the in-site control-room door (D010): see
+    /// `engine control-room break-glass` and `engine control`.
+    #[command(hide = true)]
     #[cfg(feature = "admin")]
     Admin {
         #[command(subcommand)]
@@ -605,6 +622,13 @@ enum Cmd {
     Mail {
         #[command(subcommand)]
         cmd: mail::MailCmd,
+    },
+    /// Backups with point-in-time recovery: run, prune, restore, and
+    /// PostgreSQL's WAL archive commands.
+    #[cfg(feature = "db-postgres")]
+    Backup {
+        #[command(subcommand)]
+        cmd: backup::BackupCmd,
     },
     /// The media library: add files, list them.
     #[cfg(feature = "media")]
@@ -908,6 +932,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             None => db::migrate_cmd(&site.site, status)?,
             Some(db::MigrateCmd::Rollback { site, to }) => db::rollback_cmd(&site.site, to)?,
             Some(db::MigrateCmd::Roles { name }) => db::roles_cmd(&name)?,
+            Some(db::MigrateCmd::Lint { files }) => db::lint_cmd(&files)?,
         },
         #[cfg(any(
             feature = "content",
@@ -987,11 +1012,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             lever,
         } => control::cli::control_cmd(&site, preview, lever)?,
         #[cfg(feature = "admin")]
+        Cmd::ControlRoom { state, cmd } => control::capsule::room_cmd(&state, cmd)?,
+        #[cfg(feature = "admin")]
         Cmd::Admin { cmd } => control::cli::admin_cmd(cmd)?,
         #[cfg(feature = "jobs")]
         Cmd::Jobs { cmd } => jobs::jobs_cmd(cmd)?,
         #[cfg(feature = "mail")]
         Cmd::Mail { cmd } => mail::mail_cmd(cmd)?,
+        #[cfg(feature = "db-postgres")]
+        Cmd::Backup { cmd } => backup::cmd(cmd)?,
         #[cfg(feature = "media")]
         Cmd::Media { cmd } => media::media_cmd(cmd)?,
         #[cfg(feature = "search")]

@@ -59,8 +59,10 @@ ProtectHome=yes
 ReadWritePaths=/srv/hammerwright/%i
 # The control room's key, lever state and waiting audit entries, outside the
 # sites' filesystem or quota: they can be written when the sites' is full.
+# 0750: the site's group, which holds the control room's user, reads the key
+# (D022); every other file in it is the owner's alone (0600).
 StateDirectory=hammerwright/sites/%i
-StateDirectoryMode=0700
+StateDirectoryMode=0750
 # The other sites' folders and every site's secrets are not even visible:
 # an empty /srv/hammerwright with this site's folder bound into it, and no
 # /etc/hammerwright/sites (the environment file is read by systemd before
@@ -68,6 +70,11 @@ StateDirectoryMode=0700
 TemporaryFileSystem=/srv/hammerwright:ro
 BindPaths=/srv/hammerwright/%i
 InaccessiblePaths=-/etc/hammerwright/sites
+# The host supervisor's share for this site only (D011), read-only: visitors
+# queue while it is held back. The other sites' shares and the supervisor's
+# state are not visible. Missing (no supervisor): the nominal share.
+BindReadOnlyPaths=-/run/hammerwright-supervisor/sites/%i:/run/hammerwright-share
+InaccessiblePaths=-/run/hammerwright-supervisor
 # Other users' processes are hidden.
 ProtectProc=invisible
 ProtectKernelTunables=yes

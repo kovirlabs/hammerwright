@@ -198,7 +198,7 @@ pub struct ServeConfig {
 }
 
 struct AppState {
-    root: PathBuf,
+    root: crate::generations::Root,
     etags: EtagCache,
     /// The redirects written into the output folder ([`crate::redirects`]).
     redirects: Arc<crate::redirects::Table>,
@@ -217,9 +217,10 @@ const t=await r.text();if(v!==null&&t!==v){location.reload();break}v=t}\
 catch(e){await new Promise(r=>setTimeout(r,1000))}}</script>";
 
 pub fn router(cfg: ServeConfig) -> std::io::Result<Router> {
-    let root = cfg.root.canonicalize()?;
+    // The output link, followed as builds switch generations.
+    let root = crate::generations::Root::new(&cfg.root)?;
     let gate = cfg.gate.clone();
-    let redirects = Arc::new(crate::redirects::Table::new(&root));
+    let redirects = Arc::new(crate::redirects::Table::new(root.link()));
     if let Some(g) = &gate {
         // Published files alone, for the files-only mode: no feature, no
         // render on a miss, no request page.
@@ -463,14 +464,13 @@ impl Starting {
         cdn_markers: bool,
     ) -> anyhow::Result<Starting> {
         let mut s = Starting::listen(addr, shutdown).await?;
-        let root = root.canonicalize()?;
         let files = router(ServeConfig {
-            root: root.clone(),
+            root: root.to_path_buf(),
             cdn_markers,
             ..Default::default()
         })?;
         let st = Arc::new(Early {
-            root,
+            root: crate::generations::Root::new(root)?,
             files,
             app,
             full: s.full.clone(),
@@ -584,9 +584,9 @@ impl Starting {
         // Stop at the shutdown signal, or after the idle period: either way
         // requests in flight finish first (graceful shutdown).
         let shutdown = async move {
-            match idle_exit {
+            let signalled = match idle_exit {
                 Some(d) => tokio::select! {
-                    _ = stop.wait_for(|s| *s) => {}
+                    _ = stop.wait_for(|s| *s) => true,
                     _ = crate::host::idle(d, busy) => {
                         crate::host::note_idle_exit();
                         println!(
@@ -594,10 +594,24 @@ impl Starting {
                              on the next request)",
                             d.as_secs()
                         );
+                        false
                     }
                 },
                 None => {
                     let _ = stop.wait_for(|s| *s).await;
+                    true
+                }
+            };
+            // Draining: readiness fails at once; requests are still
+            // answered for the drain period, so a load balancer takes this
+            // process out of its pool first (DECISIONS.md, "Several engine
+            // nodes on one database").
+            if signalled {
+                crate::host::begin_drain();
+                let d = crate::host::drain_period();
+                if !d.is_zero() {
+                    println!("Draining for {} s before stopping", d.as_secs());
+                    tokio::time::sleep(d).await;
                 }
             }
             if let Some(f) = &on_shutdown {
@@ -661,7 +675,7 @@ impl axum::serve::Listener for UntilReady {
 }
 
 struct Early {
-    root: PathBuf,
+    root: crate::generations::Root,
     files: Router,
     app: Option<Router>,
     full: Arc<std::sync::OnceLock<Router>>,
@@ -678,7 +692,7 @@ async fn early(State(st): State<Arc<Early>>, req: Request) -> Response {
     let get = req.method() == Method::GET || req.method() == Method::HEAD;
     let file = get && {
         let p = req.uri().path();
-        match resolve(&st.root, p) {
+        match resolve(&st.root.dir(), p) {
             Resolved::File(f) => !crate::precompress::is_sidecar(&f),
             Resolved::Redirect(_) => true,
             _ => false,
@@ -799,7 +813,7 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
         };
     }
 
-    let mut resolved = resolve(&st.root, &path);
+    let mut resolved = resolve(&st.root.dir(), &path);
     // A path with no file: the redirects first (memory only, no
     // database), then a page rendered on the miss.
     if resolved == Resolved::NotFound
@@ -820,7 +834,7 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
         && let Some(on_miss) = &st.on_miss
     {
         match on_miss(path.clone()).await {
-            Ok(true) => resolved = resolve(&st.root, &path),
+            Ok(true) => resolved = resolve(&st.root.dir(), &path),
             Ok(false) => {}
             Err(answer) => return answer,
         }
@@ -876,7 +890,7 @@ async fn redirect_response(
     query: Option<&str>,
 ) -> Response {
     if found.status == 410 {
-        let page = st.root.join("404.html");
+        let page = st.root.dir().join("404.html");
         return if page.is_file() {
             file_response(st, headers, &page, StatusCode::GONE).await
         } else {
@@ -903,7 +917,7 @@ async fn redirect_response(
 }
 
 async fn not_found(st: &AppState, headers: &HeaderMap) -> Response {
-    let page = st.root.join("404.html");
+    let page = st.root.dir().join("404.html");
     if page.is_file() {
         file_response(st, headers, &page, StatusCode::NOT_FOUND).await
     } else {
@@ -1007,7 +1021,7 @@ async fn file_response(
     // Content-hashed names are kept for a year; everything else (pages,
     // feeds, files linked by a hand-written path) is revalidated on every
     // use, so a refresh always shows an edit (crate::assets).
-    let rel = path.strip_prefix(&st.root).unwrap_or(path);
+    let rel = st.root.rel(path);
     let cache = if live {
         "no-store"
     } else {
@@ -1026,7 +1040,7 @@ async fn file_response(
     if st.cdn_markers
         && status == StatusCode::OK
         && cache == "no-cache"
-        && let Some(k) = crate::cdn::read_marker(&st.root, rel)
+        && let Some(k) = crate::cdn::read_marker(&st.root.dir(), rel)
     {
         k.apply(&mut h);
     }

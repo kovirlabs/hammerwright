@@ -55,6 +55,13 @@ pub fn run(site: &Path) -> Result<()> {
     if let Some(i) = &i18n {
         print!("{}", i18n_report(i));
     }
+    #[cfg(feature = "admin")]
+    print!(
+        "{}",
+        crate::control::capsule::privilege::doctor_report(std::path::Path::new(
+            crate::control::capsule::DEFAULT_STATE
+        ))
+    );
     Ok(())
 }
 
@@ -278,17 +285,33 @@ fn database(site: &Path) -> String {
                     .map_err(|_| anyhow::anyhow!("no answer within 5 s"))??;
                     let ms = started.elapsed().as_millis();
                     let rights = engine_db::roles::inspect(&db).await;
+                    let lead = engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await;
+                    let primary = db.target().current_host();
+                    let replicas = db.replicas().status();
                     db.close().await;
-                    anyhow::Ok((ms, rights))
+                    let pgbouncer = match cfg.pooler {
+                        engine_db::config::Pooler::Transaction => {
+                            Some(engine_db::pooler::check(&cfg).await)
+                        }
+                        engine_db::config::Pooler::Session => None,
+                    };
+                    anyhow::Ok((ms, rights, lead, primary, (replicas, pgbouncer)))
                 })
             });
             match r {
-                Ok((ms, rights)) => {
+                Ok((ms, rights, lead, primary, (replicas, pgbouncer))) => {
                     out.push_str(&format!(
                         "  {}  reachable (connected in {ms} ms)\n",
                         cfg.redacted_url(),
                     ));
+                    out.push_str(&resilience_report(
+                        &cfg,
+                        &primary,
+                        &replicas,
+                        pgbouncer.as_ref(),
+                    ));
                     out.push_str(&roles_report(&rights, owner_url_set(site)));
+                    out.push_str(&nodes_report(&lead));
                 }
                 Err(e) => out.push_str(&format!(
                     "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
@@ -352,6 +375,92 @@ fn owner_url_set(site: &Path) -> bool {
             .ok()
             .and_then(|(c, _)| c.database)
             .is_some_and(|d| d.contains_key("owner_url"))
+}
+
+/// Several engine processes on this database (DECISIONS.md, "Several
+/// engine nodes on one database"): which one publishes, and the checks a
+/// load balancer should use.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn nodes_report(lead: &anyhow::Result<(Option<String>, i64)>) -> String {
+    let mut out = String::new();
+    match lead {
+        Ok((who, engines)) => {
+            out.push_str(&format!("  engine processes connected: {engines}\n"));
+            match who {
+                Some(w) => out.push_str(&format!("  publish lock: held by {w}\n")),
+                None if *engines > 0 => out.push_str(
+                    "  publish lock: not held (nobody publishes; is a publishing build serving?)\n",
+                ),
+                None => out.push_str("  publish lock: not held\n"),
+            }
+        }
+        Err(e) => out.push_str(&format!("  publish lock: cannot tell: {e:#}\n")),
+    }
+    let drain = engine_core::host::drain_period();
+    out.push_str(&format!(
+        "  load balancer: liveness GET /_engine/alive, readiness GET /_engine/ready; \
+         drain on stop {} s ({})\n",
+        drain.as_secs(),
+        engine_core::host::DRAIN_ENV
+    ));
+    out
+}
+
+/// Failover, replicas and the pooler (DECISIONS.md, "Database
+/// resilience"): the primary in use when the URL lists several hosts,
+/// each replica's lag, `pooler` not matching the URLs, and whether the
+/// PgBouncer meets transaction mode's needs (`engine_db::pooler`).
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn resilience_report(
+    cfg: &engine_db::DbConfig,
+    primary: &str,
+    replicas: &[engine_db::failover::ReplicaStatus],
+    pgbouncer: Option<&engine_db::pooler::Verdict>,
+) -> String {
+    let mut out = String::new();
+    if cfg.candidates().is_ok_and(|(c, rw)| c.len() > 1 || rw) {
+        out.push_str(&format!("  primary: {primary} (followed on failover)\n"));
+    }
+    for r in replicas {
+        out.push_str(&match (r.usable, r.lag) {
+            (true, Some(l)) => format!(
+                "  replica {}: serves signed-out page reads (lag {:.1} s)\n",
+                r.name,
+                l.as_secs_f64()
+            ),
+            (false, Some(l)) => format!(
+                "  replica {}: LEFT OUT, {:.1} s behind (limit {:.1} s)\n",
+                r.name,
+                l.as_secs_f64(),
+                cfg.replica_max_lag.as_secs_f64()
+            ),
+            (_, None) => format!("  replica {}: LEFT OUT, doesn't answer\n", r.name),
+        });
+    }
+    if cfg.pooler == engine_db::config::Pooler::Transaction {
+        out.push_str("  pooler: transaction mode (LISTEN and the publish lock use direct_url)\n");
+    }
+    if let Some(v) = pgbouncer {
+        out.push_str(&format!("  {}\n", v.doctor_line()));
+    }
+    for w in cfg.pooler_warnings() {
+        out.push_str(&format!("  warning: {w}\n"));
+    }
+    out
 }
 
 /// The two logins (DECISIONS.md, "Two database logins"): what the request
@@ -543,6 +652,41 @@ fn report(
 mod tests {
     use super::*;
     use engine_core::resources::Resources;
+
+    #[cfg(any(
+        feature = "content",
+        feature = "auth",
+        feature = "forms",
+        feature = "jobs",
+        feature = "media",
+        feature = "realtime"
+    ))]
+    #[test]
+    fn doctor_names_the_pgbouncer_requirement() {
+        use engine_db::pooler::{Verdict, judge};
+        let mut cfg = engine_db::DbConfig::new("postgres://engine@pgbouncer:6432/site");
+        cfg.pooler = engine_db::config::Pooler::Transaction;
+        cfg.direct_url = Some("postgres://engine@db:5432/site".into());
+        let old = judge("PgBouncer 1.18.0", &[]);
+        let text = resilience_report(&cfg, "db", &[], Some(&old));
+        assert!(text.contains("pooler: transaction mode"), "{text}");
+        assert!(
+            text.contains("NOT MET: PgBouncer 1.18.0 is older than 1.21"),
+            "{text}"
+        );
+        assert!(text.contains("max_prepared_statements above 0"), "{text}");
+        let unknown = Verdict::Unknown("its admin console at pgbouncer:6432 doesn't answer".into());
+        let text = resilience_report(&cfg, "db", &[], Some(&unknown));
+        assert!(text.contains("  warning: can't tell"), "{text}");
+        assert!(!text.contains("NOT MET"), "{text}");
+        let ok = judge(
+            "PgBouncer 1.24.1",
+            &[("max_prepared_statements".into(), "200".into())],
+        );
+        let text = resilience_report(&cfg, "db", &[], Some(&ok));
+        assert!(!text.contains("warning"), "{text}");
+        assert!(text.contains("max_prepared_statements = 200"), "{text}");
+    }
 
     #[test]
     fn outbound_webhooks_hide_the_query_and_the_secret() {

@@ -1,10 +1,14 @@
 # Rust build output
 /target/
 
-# Site build output (any site: docs/, examples/*, scaffolded sites)
-public/
+# Site build output (any site: docs/, examples/*, scaffolded sites).
+# `public` is a link to its current generation (no trailing slash: a link
+# is not a folder to git); the generations live in `.public.gen/`.
+public
 .public.staging/
 .*.staging/
+.*.gen/
+.*.gen.link
 
 # Local tool state
 /.remember/

@@ -144,6 +144,49 @@ site unit's has the most memory one site may use. `--write` puts them in
 `/etc/systemd/system` (or FOLDER) instead. See
 [the sites' slice](/docs/deployment/#the-sites-slice-and-the-host-s-reserve) and
 [one site's memory ceiling](/docs/deployment/#one-site-s-memory-ceiling).
+The slice and `hammerwright.slice` also get `MemoryLow=`, the memory kept for
+the sites that the supervisor divides among them.
+
+## engine host supervise
+
+```sh
+engine host supervise
+```
+
+Run by `hammerwright-supervisor.service`, not by hand. Every running site gets
+the same nominal share (`memory.low`, `CPUWeight=`, `IOWeight=`). When a
+site's pressure (PSI) is high, the neighbour using the most of that resource
+is held back a step (`memory.high` or its weight); after a quiet period it is
+let go again, never below the nominal share and never above its ceiling. Each
+change is a journal line with its reason, set as runtime properties of
+`hammerwright-site@*.service` through one polkit rule
+(`deploy/polkit/50-hammerwright-supervisor.rules`). Settings: `[supervisor]`
+in the host file (`deploy/systemd/host.toml.example`). The control room's
+site panel shows each site's share and why.
+
+Environment variables, for tests and hosts without systemd (an empty value
+counts as unset):
+
+| Variable | Read by | Default |
+|---|---|---|
+| `ENGINE_SUPERVISOR_STATE` | the supervisor (writes) and the control room (reads): the state file with each site's share and reason | `/run/hammerwright-supervisor/state.json` |
+| `ENGINE_SUPERVISOR_SLICE` | the supervisor: the cgroup folder of the sites' slice it watches | the sites' slice under `/sys/fs/cgroup` |
+| `ENGINE_SUPERVISOR_SHARES` | the supervisor: the folder where it publishes each site's share file | `/run/hammerwright-supervisor/sites` |
+| `ENGINE_HOST_SHARE` | the site's engine: its own share file, read-only | `/run/hammerwright-share/share.json` |
+
+## engine host supervisor-user
+
+```sh
+engine host supervisor-user
+```
+
+For the host's admin, as root, once before installing
+`hammerwright-supervisor.service`: makes the system user
+`hammerwright-supervisor` that the unit runs as and the polkit rule names,
+with its own group, no home, no login shell and no other group. Safe to run
+again: an existing user is left as it is, with a warning if it has a login
+shell, a user uid or another group. See
+[the supervisor](/docs/deployment/#the-supervisor-shares-that-stretch).
 
 ## engine check
 
@@ -217,6 +260,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine types list` | show types, fields, blocks and vocabularies |
 | `engine migrate [--status]` | apply pending engine and site migrations, schema and data |
 | `engine migrate rollback [--to <name>]` | undo the last migration, or those after `<name>` ([rollback](/docs/model-lifecycle/#rollback)) |
+| `engine migrate lint <files>...` | check migration files against the expand/contract rule of rolling deploys; fails on drops, renames, type changes and new required columns not marked `-- migrate:contract` ([rolling deploys](/docs/scale-out/#rolling-deploys)); needs no database |
 | `engine migrate roles --name <site>` | print the SQL that gives a site an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
 | `engine audit prune` | remove entries older than `[audit] retention_days` |
@@ -236,7 +280,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine content revisions <type> [<id or slug>]` | list revisions |
 | `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version |
 | `engine content terms <vocabulary>` | list terms |
-| `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag |
+| `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag; takes the publish lock, and refuses while a serving node leads |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |
 | `engine user list` | list accounts, roles, two-factor state, last sign-in |
 | `engine user setup-link --email e` | print a single-use link (one hour) that adds a passkey and signs in |
@@ -249,6 +293,10 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |
+| `engine backup run [--no-prune]` | back up the database (base backup), media and published output to `[backup] target`, then prune ([backups](/docs/backups/)) |
+| `engine backup wal-push <path>` / `wal-fetch <name> <dest>` | PostgreSQL's `archive_command` / `restore_command` |
+| `engine backup list` / `prune [--dry-run]` | the backups kept / remove those past `keep_daily` and `keep_weekly` |
+| `engine backup restore --to <time\|latest> --into <dir> [--engine path]` | a data folder set for point-in-time recovery, the media and the published output, checked against the manifest |
 | `engine media add <file> [--alt text]` | add a file to the media library (checked and cleaned like an upload); prints its number |
 | `engine media list [--limit n]` | list the media library |
 | `engine search reindex` | rebuild the full-text index from the published content |
@@ -256,7 +304,17 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine api token create --email e --name n [--scope s]... [--days n]` | make an API token for an account (printed once) |
 | `engine api token list` / `revoke <number>` | list tokens (never their secrets) / revoke one |
 
-The database comes from `ENGINE_DATABASE_URL` or `[database] url`. There are
+The database comes from `ENGINE_DATABASE_URL` or `[database] url`, which
+may list several hosts (`postgres://u@db1,db2/site?target_session_attrs=read-write`:
+the engine follows a failover). Further `[database]` keys, each with an
+environment variable that wins: `replica_urls`
+(`ENGINE_DATABASE_REPLICA_URLS`, comma-separated: read replicas for
+signed-out pages), `replica_max_lag` (`ENGINE_DATABASE_REPLICA_MAX_LAG`,
+seconds, default 5), `pooler = "transaction"` (`ENGINE_DATABASE_POOLER`,
+for PgBouncer in transaction mode, which needs PgBouncer 1.21 or later
+with `max_prepared_statements` above 0; `engine doctor` checks) and `direct_url`
+(`ENGINE_DATABASE_DIRECT_URL`: the server itself, for `LISTEN` and the
+publish lock). See [Several engine nodes](/docs/scale-out/). There are
 no default accounts: create the first administrator with
 
 ```sh

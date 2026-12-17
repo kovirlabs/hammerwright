@@ -102,16 +102,39 @@ pub async fn enqueue(jobs: &Jobs, cfg: &CdnConfig, keys: &[String]) -> Result<Op
     Ok(Some(id))
 }
 
+/// The site's purger and when this process last sent it a request: every
+/// purge of the process (the publish job's and the Site maintenance
+/// page's, D039) goes through one, so the purger's interval holds across
+/// them. Cheap to clone.
+#[derive(Clone)]
+pub struct Purge {
+    purger: Arc<dyn CdnPurger>,
+    last: Arc<tokio::sync::Mutex<Option<Instant>>>,
+}
+
+impl Purge {
+    pub fn new(purger: Arc<dyn CdnPurger>) -> Self {
+        Purge {
+            purger,
+            last: Arc::default(),
+        }
+    }
+
+    /// [`purge_in_batches`] with this process's pacing.
+    pub async fn keys(&self, keys: Vec<String>, all: Option<&str>) -> Result<()> {
+        purge_in_batches(&*self.purger, &self.last, keys, all).await
+    }
+}
+
 /// Register the purge job's handler.
-pub fn register(handlers: &mut Handlers, purger: Arc<dyn CdnPurger>) {
-    let last: Arc<tokio::sync::Mutex<Option<Instant>>> = Arc::default();
+pub fn register(handlers: &mut Handlers, purge: Purge) {
     handlers.register(KIND, move |ctx| {
-        let (purger, last) = (purger.clone(), last.clone());
+        let purge = purge.clone();
         async move {
             let keys: Vec<String> = serde_json::from_value(ctx.payload["keys"].clone())
                 .context("a purge job's `keys`")?;
             let all = ctx.payload["all"].as_str().map(str::to_string);
-            purge_in_batches(&*purger, &last, keys, all.as_deref()).await
+            purge.keys(keys, all.as_deref()).await
         }
     });
 }

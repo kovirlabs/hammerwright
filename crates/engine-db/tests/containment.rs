@@ -26,6 +26,7 @@ async fn pool(url: &str) -> anyhow::Result<Db> {
     Db::connect(&DbConfig {
         url: url.to_string(),
         max_connections: 1,
+        ..DbConfig::new(url)
     })
     .await
 }
@@ -122,7 +123,7 @@ async fn a_sites_request_role_reads_nothing_of_another() {
         return;
     };
     let admin = pool(&admin_url).await.unwrap();
-    let tag = format!("wrought_test_contain_{}", std::process::id());
+    let tag = engine_db::testing::server_name("contain");
     let (a_name, b_name) = (format!("{tag}_a"), format!("{tag}_b"));
     for n in [&a_name, &b_name] {
         drop_site(&admin, n).await;

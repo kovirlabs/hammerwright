@@ -20,8 +20,8 @@
 {% if all %}<td data-label="{{ t('admin-account') }}">{{ ty.owner or "?" }}</td>{% endif %}
 <td data-label="{{ t('admin-starts-with') }}"><code>{{ ty.prefix }}…</code></td>
 <td data-label="{{ t('admin-scopes') }}">{{ ty.scopes }}</td>
-<td data-label="{{ t('admin-last-used') }}">{% if ty.last_used_at %}<time datetime="{{ ty.last_used_at }}">{{ ty.last_used_at }}</time>{% else %}never{% endif %}</td>
-<td data-label="{{ t('admin-expires') }}">{% if ty.expires_at %}<time datetime="{{ ty.expires_at }}">{{ ty.expires_at }}</time>{% else %}never{% endif %}</td>
+<td data-label="{{ t('admin-last-used') }}">{% if ty.last_used_at %}{{ ty.last_used_at | time }}{% else %}never{% endif %}</td>
+<td data-label="{{ t('admin-expires') }}">{% if ty.expires_at %}{{ ty.expires_at | time }}{% else %}never{% endif %}</td>
 <td data-label="{{ t('admin-state') }}">{% if ty.revoked_at %}revoked{% else %}
 <form method="post" action="/admin/api-tokens/{{ ty.id }}/revoke/"><input type="hidden" name="_csrf" value="{{ csrf }}"><button type="submit" class="outline">Revoke “{{ ty.name }}”</button></form>
 {% endif %}</td>

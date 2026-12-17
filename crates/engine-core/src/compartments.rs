@@ -559,6 +559,11 @@ pub struct Pressure {
     pub queue_ms: f64,
     /// How late the runtime ran the monitor's tick, in milliseconds.
     pub lag_ms: f64,
+    /// How far the host's supervisor holds this site back (0 to
+    /// [`crate::supervisor::MAX_LEVEL`]; [`Registry::set_host_level`]).
+    pub host: u8,
+    /// Visitors' requests waiting for a place now ([`Registry::queue`]).
+    pub waiting: usize,
 }
 
 /// The compartments of one server.
@@ -568,6 +573,10 @@ pub struct Registry {
     listeners: RwLock<Vec<Listener>>,
     shed: AtomicU8,
     shed_floor: AtomicU8,
+    /// The host supervisor's level for this site, and the visitors' queue
+    /// it opens ([`Registry::queue`]).
+    host: AtomicU8,
+    gate: Gate,
     /// The last readings (f64 bits).
     queue_ms: AtomicU64,
     lag_ms: AtomicU64,
@@ -609,6 +618,44 @@ const TICK: Duration = Duration::from_millis(100);
 const INTERVAL_TICKS: u32 = 5;
 /// A level is held this long without overload before it is lowered by one.
 const CALM_FOR: Duration = Duration::from_secs(2);
+/// Held back by the host, a visitor's request waits this long for a place
+/// before it is refused (`503`, `Retry-After`).
+pub const HOST_QUEUE_WAIT: Duration = Duration::from_secs(2);
+/// Held back by the host, at most this many times the places wait; more
+/// are refused at once (the queue's memory stays bounded).
+pub const HOST_QUEUE_DEPTH: usize = 4;
+/// How often a site looks at the share the host supervisor published (the
+/// supervisor looks every 2 s).
+pub const HOST_LOOK: Duration = Duration::from_secs(2);
+/// Held back by the host, visitors keep at least this many places.
+pub const HOST_MIN_PLACES: usize = 2;
+
+/// The visitors' queue while the host holds the site back.
+#[derive(Default)]
+struct Gate {
+    in_flight: AtomicUsize,
+    waiting: AtomicUsize,
+    freed: tokio::sync::Notify,
+}
+
+/// A visitor's place while the host holds the site back: given back when
+/// the request ends.
+pub struct Place<'a>(&'a Gate);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+        self.0.freed.notify_one();
+    }
+}
+
+struct Waiting<'a>(&'a Gate);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 impl Registry {
     /// A registry for a server whose database pool has `pool` connections,
@@ -622,6 +669,8 @@ impl Registry {
             listeners: RwLock::default(),
             shed: AtomicU8::new(0),
             shed_floor: AtomicU8::new(0),
+            host: AtomicU8::new(0),
+            gate: Gate::default(),
             queue_ms: AtomicU64::new(0),
             lag_ms: AtomicU64::new(0),
             queue: QueueGauge {
@@ -844,11 +893,77 @@ impl Registry {
         }
     }
 
-    /// The shedding level now.
+    /// The shedding level now. Held back by the host, background jobs
+    /// wait (level 1 at least).
     pub fn shed_level(&self) -> u8 {
+        let host = u8::from(self.host.load(Ordering::Relaxed) > 0);
         self.shed
             .load(Ordering::Relaxed)
             .max(self.shed_floor.load(Ordering::Relaxed))
+            .max(host)
+    }
+
+    /// The host supervisor's level for this site (0: its nominal share).
+    /// Above 0, visitors' requests queue for fewer places
+    /// ([`Registry::queue`]) and background jobs wait; sign-in, editing,
+    /// health and the control room keep their shares.
+    pub fn set_host_level(&self, level: u8) {
+        let level = level.min(crate::supervisor::MAX_LEVEL);
+        let before = self.host.swap(level, Ordering::Relaxed);
+        if before != level {
+            eprintln!("shedding: the host holds this site back at level {before} -> {level}");
+            // Fewer places, or none: let the waiting look again.
+            self.gate.freed.notify_waiters();
+        }
+    }
+
+    /// The places for visitors' requests at host level `level` (> 0): the
+    /// pages' share halved per level, never under [`HOST_MIN_PLACES`].
+    pub fn host_places(&self, level: u8) -> usize {
+        (self.work_share(Compartment::Pages) >> level).max(HOST_MIN_PLACES)
+    }
+
+    /// Wait for a place for work of `c` while the host holds this site
+    /// back: visitors' work (priority [`Priority::Pages`]) queues for
+    /// [`Registry::host_places`] places, at most [`HOST_QUEUE_WAIT`], and
+    /// at most [`HOST_QUEUE_DEPTH`] times the places wait; past either it
+    /// is refused as busy. Every other priority, and every request at
+    /// level 0, passes at once without a place.
+    pub async fn queue(&self, c: Compartment) -> Result<Option<Place<'_>>, Refused> {
+        if self.host.load(Ordering::Relaxed) == 0 || c.priority() != Priority::Pages {
+            return Ok(None);
+        }
+        let busy = Refused {
+            compartment: c,
+            why: Refusal::Busy,
+            retry_after: HOST_QUEUE_WAIT,
+        };
+        let deadline = tokio::time::Instant::now() + HOST_QUEUE_WAIT;
+        let mut waiting: Option<Waiting<'_>> = None;
+        loop {
+            let freed = self.gate.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            let level = self.host.load(Ordering::Relaxed);
+            if level == 0 {
+                return Ok(None);
+            }
+            let places = self.host_places(level);
+            if self.gate.in_flight.fetch_add(1, Ordering::AcqRel) < places {
+                return Ok(Some(Place(&self.gate)));
+            }
+            self.gate.in_flight.fetch_sub(1, Ordering::AcqRel);
+            if waiting.is_none() {
+                if self.gate.waiting.fetch_add(1, Ordering::AcqRel) >= places * HOST_QUEUE_DEPTH {
+                    self.gate.waiting.fetch_sub(1, Ordering::AcqRel);
+                    return Err(busy);
+                }
+                waiting = Some(Waiting(&self.gate));
+            }
+            if tokio::time::timeout_at(deadline, freed).await.is_err() {
+                return Err(busy);
+            }
+        }
     }
 
     /// Set a shedding level by hand (0 lets the monitor decide alone).
@@ -864,6 +979,8 @@ impl Registry {
             floor: self.shed_floor.load(Ordering::Relaxed),
             queue_ms: f64::from_bits(self.queue_ms.load(Ordering::Relaxed)),
             lag_ms: f64::from_bits(self.lag_ms.load(Ordering::Relaxed)),
+            host: self.host.load(Ordering::Relaxed),
+            waiting: self.gate.waiting.load(Ordering::Relaxed),
         }
     }
 
@@ -1261,6 +1378,30 @@ impl Registry {
                     );
                     reg.shed.store(level, Ordering::Relaxed);
                 }
+            }
+        })
+    }
+
+    /// Follow the host supervisor's share for this site
+    /// ([`crate::supervisor::SiteShare`], published at `path`): its level
+    /// every [`HOST_LOOK`]. No file, or a stale one, is the nominal share.
+    pub fn spawn_host_watch(
+        self: &Arc<Self>,
+        path: std::path::PathBuf,
+    ) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(HOST_LOOK);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(reg) = weak.upgrade() else { return };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let level =
+                    crate::supervisor::read_site_share(&path).map_or(0, |s| s.level_at(now));
+                reg.set_host_level(level);
             }
         })
     }
@@ -1840,6 +1981,12 @@ async fn guarded(AxState(g): AxState<Guard>, req: Request, next: Next) -> Respon
         return next.run(req).await;
     }
     let json = wants_json(g.c, &req);
+    // Held back by the host: visitors wait their turn first (not counted
+    // as the engine's own queue, so sign-in and editing are not shed).
+    let _place = match g.reg.queue(g.c).await {
+        Ok(p) => p,
+        Err(r) => return refused_response(&r, json),
+    };
     let ticket = match g.reg.admit(g.c) {
         Ok(t) => t,
         Err(r) => return refused_response(&r, json),
@@ -2244,6 +2391,117 @@ mod tests {
         assert!(r.admit(Compartment::Health).is_ok());
         r.set_shed_floor(0);
         assert!(r.admit(Compartment::Mail).is_ok());
+    }
+
+    #[tokio::test]
+    async fn held_back_by_the_host_visitors_queue_and_sign_in_and_editing_keep_their_share() {
+        let r = reg();
+        for c in Compartment::ALL {
+            r.enable(c);
+        }
+        // Nominal: nobody queues.
+        assert!(r.queue(Compartment::Pages).await.unwrap().is_none());
+        r.set_host_level(9);
+        assert_eq!(r.pressure().host, crate::supervisor::MAX_LEVEL);
+        // Background jobs wait; editing and sign-in are not shed.
+        assert_eq!(r.admit(Compartment::Mail).err().unwrap().why, Refusal::Shed);
+        assert!(r.admit(Compartment::Editing).is_ok());
+        for c in [
+            Compartment::SignIn,
+            Compartment::Editing,
+            Compartment::Health,
+        ] {
+            assert!(r.queue(c).await.unwrap().is_none(), "{c}");
+        }
+        let places = r.host_places(crate::supervisor::MAX_LEVEL);
+        assert!(places >= HOST_MIN_PLACES);
+        assert!(places <= r.host_places(1));
+        let mut held = Vec::new();
+        for _ in 0..places {
+            held.push(r.queue(Compartment::App).await.unwrap().unwrap());
+        }
+        // The next one waits, and gets the place given back.
+        let next = async { r.queue(Compartment::Pages).await.map(|p| p.is_some()) };
+        let give = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(r.pressure().waiting, 1);
+            held.pop();
+        };
+        let (got, ()) = tokio::join!(next, give);
+        assert!(got.unwrap());
+        assert_eq!(r.pressure().waiting, 0);
+        // Nothing given back: refused after the bounded wait.
+        let start = Instant::now();
+        held.push(r.queue(Compartment::Pages).await.unwrap().unwrap());
+        let refused = r.queue(Compartment::Pages).await.err().unwrap();
+        assert_eq!(refused.why, Refusal::Busy);
+        assert!(start.elapsed() >= HOST_QUEUE_WAIT);
+        // The host lets go: the waiting pass at once.
+        let next = async { r.queue(Compartment::Pages).await.map(|p| p.is_some()) };
+        let loosen = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            r.set_host_level(0);
+        };
+        let (got, ()) = tokio::join!(next, loosen);
+        assert!(!got.unwrap());
+        assert!(r.admit(Compartment::Mail).is_ok());
+        drop(held);
+        assert_eq!(r.gate.in_flight.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn the_visitors_queue_is_bounded() {
+        let r = reg();
+        r.enable(Compartment::Pages);
+        r.set_host_level(1);
+        let places = r.host_places(1);
+        let mut held = Vec::new();
+        for _ in 0..places {
+            held.push(r.queue(Compartment::Pages).await.unwrap().unwrap());
+        }
+        let depth = places * HOST_QUEUE_DEPTH;
+        let mut waiters = tokio::task::JoinSet::new();
+        for _ in 0..depth {
+            let r = r.clone();
+            waiters.spawn(async move { r.queue(Compartment::Pages).await.map(|p| p.is_some()) });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(r.pressure().waiting, depth);
+        // One over the depth is refused at once.
+        let start = Instant::now();
+        let over = r.queue(Compartment::Pages).await.err().unwrap();
+        assert_eq!(over.why, Refusal::Busy);
+        assert!(start.elapsed() < HOST_QUEUE_WAIT / 2);
+        // The others after the wait.
+        while let Some(got) = waiters.join_next().await {
+            assert!(got.unwrap().is_err_and(|e| e.why == Refusal::Busy));
+        }
+        drop(held);
+        assert_eq!(r.pressure().waiting, 0);
+    }
+
+    #[tokio::test]
+    async fn the_host_watch_follows_the_published_file_and_a_missing_one_is_nominal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("share.json");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let share = crate::supervisor::SiteShare {
+            at: now,
+            level: 2,
+            tightened: vec![crate::supervisor::Resource::Memory],
+            since: now,
+        };
+        std::fs::write(&path, serde_json::to_vec(&share).unwrap()).unwrap();
+        let r = reg();
+        let _w = r.spawn_host_watch(path.clone());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(r.pressure().host, 2);
+        std::fs::remove_file(&path).unwrap();
+        tokio::time::sleep(HOST_LOOK + Duration::from_millis(200)).await;
+        assert_eq!(r.pressure().host, 0);
     }
 
     #[test]
