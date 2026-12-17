@@ -205,6 +205,13 @@ Drafts of many items can be gathered in a release, previewed as the whole
 site and published together, now or at a set time: see
 [Content releases](/docs/content-releases/).
 
+Before anything is published through the workflow or a release, its page
+goes through the **quality checks**: broken internal links, images
+without alt text, skipped heading levels, a missing or long title or
+description, and a missing language. Broken links and missing alt text
+block publishing; the rest warn. See
+[Quality checks before publish](/docs/workflow/#quality-checks-before-publish).
+
 ### Taxonomy
 
 Terms are created when an item first uses them. **Taxonomy** renames terms

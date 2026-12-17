@@ -26,9 +26,11 @@ const BLANK_ROWS: usize = 2;
 
 mod sql {
     engine_db::statements! {
-        INSERT_DEF = "INSERT INTO engine_workflow_def (item_type, section, name) VALUES ($1, $2, $3)
+        INSERT_DEF = "INSERT INTO engine_workflow_def (item_type, section, name, quality)
+            VALUES ($1, $2, $3, $4)
             ON CONFLICT (item_type, section) DO NOTHING RETURNING id";
-        UPDATE_DEF = "UPDATE engine_workflow_def SET item_type = $2, section = $3, name = $4
+        UPDATE_DEF = "UPDATE engine_workflow_def SET item_type = $2, section = $3, name = $4,
+                quality = $5
             WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM engine_workflow_def o
                 WHERE o.item_type = $2 AND o.section = $3 AND o.id <> $1)
             RETURNING id";
@@ -134,6 +136,7 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
             context! {
                 id => d.id, ty => d.item_type, type_label => label(&d.item_type),
                 section => d.section, name => d.name, rows => rows(Some(d)),
+                quality => crate::quality::form_rows(&engine_content::quality::Rules::parse(&d.quality)),
                 unfit => d.steps.iter().any(|st| st.unfit),
             }
         })
@@ -146,7 +149,10 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
         StatusCode::OK,
         "admin/workflows.html",
         a.base(&s, &engine_core::i18n::t("admin-workflows", &[])),
-        context! { defs => list, types, roles, new_rows => rows(None) },
+        context! {
+            defs => list, types, roles, new_rows => rows(None),
+            new_quality => crate::quality::form_rows(&engine_content::quality::Rules::default()),
+        },
     )
 }
 
@@ -258,6 +264,18 @@ pub(crate) async fn save(
     if name.is_empty() || name.chars().count() > 200 {
         return a.flash_to(here, Flash::error("admin-wf-error-name"));
     }
+    // Each quality check's severity (a select per check; anything else
+    // keeps the default).
+    let mut rules = engine_content::quality::Rules::default();
+    for c in engine_content::quality::Check::ALL {
+        if let Some(v) = form
+            .get(&format!("q_{}", c.as_str()))
+            .and_then(engine_content::quality::Severity::parse)
+        {
+            rules.set(c, v);
+        }
+    }
+    let quality = rules.to_text();
     let roles = match step_roles(&a).await {
         Ok(r) => r,
         Err(e) => return a.error(&s, e),
@@ -275,6 +293,7 @@ pub(crate) async fn save(
                     .bind(ty)
                     .bind(section)
                     .bind(name)
+                    .bind(quality.as_str())
                     .fetch_optional(&mut tx)
                     .await?
             }
@@ -283,6 +302,7 @@ pub(crate) async fn save(
                     .bind(ty)
                     .bind(section)
                     .bind(name)
+                    .bind(quality.as_str())
                     .fetch_optional(&mut tx)
                     .await?
             }
@@ -316,6 +336,7 @@ pub(crate) async fn save(
         Ok(Some(def)) => {
             let changes = serde_json::json!({
                 "type": ty, "section": section, "name": name, "steps": steps.len(),
+                "quality": quality,
             });
             audit(
                 &a,

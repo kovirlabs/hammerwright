@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use axum::http::HeaderMap;
+use engine_content::quality::{Report, Rules};
 use engine_content::store::Item;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -36,4 +37,24 @@ pub trait Preview: Send + Sync {
         path: &'a str,
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>>;
+
+    /// Quality checks before publish (spec v1.2) of the pages of
+    /// `drafts[i]` for each `(i, rules)` in `check`: each rendered as the
+    /// public would see it (no session), its internal links resolved
+    /// against the site. With `key` (a release, named as for
+    /// [`render_site`](Self::render_site)) the site is the whole site with
+    /// every draft shown as published, so links between the drafts count;
+    /// without, the published site, where only the draft's own page is
+    /// added. `None` for an item whose type has no page.
+    fn quality<'a>(
+        &'a self,
+        key: Option<String>,
+        drafts: Vec<Item>,
+        check: Vec<(usize, Rules)>,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<Option<Report>>>>;
 }
+
+/// The renderer, set once the server has one: the job worker's due
+/// releases are checked through it. A process without one (`engine jobs
+/// work`) leaves due releases to a server's worker.
+pub type Slot = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn Preview>>>;

@@ -415,6 +415,191 @@ fn scenario(db: &str) {
     );
 }
 
+/// Quality checks before publish (spec v1.2): a release whose draft links
+/// to a page that does not exist is refused (marked failed, the link
+/// named, the results panel on the release page) and nothing is
+/// published; a link to another draft of the same release counts as
+/// resolved. Fixed and taken again, the release publishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn release_with_a_dead_internal_link_is_refused_then_published() {
+    let Some(t) = TestDb::create("release_quality").await else {
+        return;
+    };
+    let url = t.url.clone();
+    tokio::task::spawn_blocking(move || quality_scenario(&url))
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
+fn quality_scenario(db: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site"),
+        &site,
+    );
+    let s = site.to_str().unwrap();
+    engine(db, &["migrate", "--site", s], None);
+    engine(db, &["content", "seed", "--site", s], None);
+    engine(db, &["build", "--site", s], None);
+    for (email, role, pw) in [
+        ("admin@example.org", None, ADMIN_PW),
+        ("ed1@example.org", Some("editor"), ED_PW),
+    ] {
+        let mut args = vec![
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            email,
+            "--name",
+            email,
+            "--password-stdin",
+        ];
+        if let Some(r) = role {
+            args.extend(["--role", r]);
+        }
+        engine(db, &args, Some(&format!("{pw}\n")));
+    }
+    passwords_on(db, Path::new(s));
+    let article = |title: &str, body: &str| {
+        engine(
+            db,
+            &[
+                "content",
+                "create",
+                "--site",
+                s,
+                "article",
+                "--set",
+                &format!("title={title}"),
+                "--set",
+                &format!("body={body}"),
+            ],
+            None,
+        );
+    };
+    // The plan links to the other draft (same release) and to a page that
+    // does not exist.
+    article(
+        "Quality plan",
+        "See [the notes](/articles/quality-notes/) and [the gone page](/articles/no-such-page/).",
+    );
+    article("Quality notes", "Notes.");
+    let plan = db_i64(
+        db,
+        "SELECT id FROM content_article WHERE slug = 'quality-plan'",
+    );
+
+    let (_server, port) = serve(db, Path::new(s), &dir.path().join("serve.log"), &[]);
+    let mut ed = Browser::new(port);
+    wait_for("the sign-in page", || {
+        ed.get("/account/login/").status == 200
+    });
+    assert_eq!(ed.login("ed1@example.org", ED_PW).status, 303);
+    let csrf = hidden(&ed.get("/admin/releases/").body, "_csrf");
+    assert_eq!(
+        ed.post(
+            "/admin/releases/",
+            &[("_csrf", &csrf), ("name", "Quality day")]
+        )
+        .status,
+        303
+    );
+    let rid = db_i64(
+        db,
+        "SELECT id FROM engine_releases WHERE name = 'Quality day'",
+    );
+    let here = format!("/admin/releases/{rid}/");
+    let add = |ed: &mut Browser, slug: &str| {
+        let r = ed.post(
+            &here,
+            &[
+                ("_csrf", &csrf),
+                ("action", "add"),
+                ("type", "article"),
+                ("item", slug),
+            ],
+        );
+        assert_eq!(r.status, 303, "adding {slug}: {}", r.body);
+    };
+    add(&mut ed, "quality-plan");
+    add(&mut ed, "quality-notes");
+
+    // --- Refused: the dead link blocks, nothing is published ---------------
+    let mut admin = Browser::new(port);
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
+    let acsrf = hidden(&admin.get(&here).body, "_csrf");
+    let r = admin.post(&here, &[("_csrf", &acsrf), ("action", "publish")]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    let state = || {
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_releases WHERE id = {rid} AND state = 'published'"
+            ),
+        )
+    };
+    assert_eq!(state(), 0, "a blocking check refuses the release");
+    assert_eq!(
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_releases WHERE id = {rid} AND state = 'failed'
+                 AND last_error LIKE '%/articles/no-such-page/%'
+                 AND last_error NOT LIKE '%quality-notes%'"
+            )
+        ),
+        1,
+        "failed, naming the dead link only: the link to the other draft resolves"
+    );
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM content_article WHERE slug LIKE 'quality-%' AND status = 'published'"
+        ),
+        0
+    );
+    let page = admin.get(&format!("{here}?checks=1"));
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("Quality checks"), "the results panel");
+    assert!(page.body.contains("Broken internal link"));
+    assert!(page.body.contains("/articles/no-such-page/"));
+    assert!(
+        page.body.contains("Blocks:"),
+        "text labels, not colour alone"
+    );
+
+    // --- Fixed and taken again: published ----------------------------------
+    engine(
+        db,
+        &[
+            "content",
+            "set",
+            "--site",
+            s,
+            "article",
+            &plan.to_string(),
+            "--set",
+            "body=See [the notes](/articles/quality-notes/).",
+        ],
+        None,
+    );
+    add(&mut ed, "quality-plan");
+    let r = admin.post(&here, &[("_csrf", &acsrf), ("action", "publish")]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(state(), 1, "published once the link is fixed");
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM content_article WHERE slug LIKE 'quality-%' AND status = 'published'"
+        ),
+        2
+    );
+}
+
 /// Like `wait_for`, with room for a node's start and its first job poll.
 fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
     let start = Instant::now();

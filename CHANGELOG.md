@@ -9,6 +9,21 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Added
+- **Quality checks before publish** (spec v1.2; docs: "Review
+  workflows", "Quality checks before publish"). The workflow's last
+  approval and every release publish (now or scheduled) check the page as
+  the public would see it: broken internal links (a release is checked as
+  a whole site, so links between its drafts resolve), images without alt
+  text, skipped heading levels, title and description present and within
+  60 and 160 characters, and the page's language. External links are
+  listed, never fetched. Each check blocks or warns, set per type and
+  section on the workflow definition (default: links and alt text block,
+  the rest warn). Nobody waives a block; an editor who may publish
+  overrides warnings with a reason, kept in the audit log. A scheduled
+  release that fails a block is held (marked failed) and its owners are
+  emailed (`release_held`). Results panel on the item's edit page and the
+  release page (text labels, catalogue strings). Migration
+  `workflow/0005_quality` (one defaulted column).
 - **XLIFF 2.0 export and import for translation vendors** (spec v1.2
   translation workflow; docs: "Languages", "Working with a translation
   vendor"). From `/admin/translations/`: export a language's missing and

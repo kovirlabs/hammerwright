@@ -1,0 +1,8 @@
+{% extends "mail/base.html" %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-release-held-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-release-held-text", name=release_name) }}</p>
+<p>{{ reason }}</p>
+<p><a href="{{ release_url }}">{{ t("mail-release-held-open") }}</a></p>
+{% endblock %}

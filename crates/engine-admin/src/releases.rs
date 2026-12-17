@@ -43,6 +43,8 @@ use engine_core::i18n::fluent::Arg;
 use minijinja::{Value, context};
 
 use crate::Admin;
+use crate::preview::Preview;
+use crate::quality;
 
 /// The job kind that publishes scheduled releases.
 pub const DUE_KIND: &str = "engine.releases.due";
@@ -160,6 +162,12 @@ pub mod sql {
         PARSE_TIME = "SELECT ($1::timestamp AT TIME ZONE 'UTC')";
         EMBARGOED = "SELECT coalesce(embargo_until > now(), false) FROM engine_releases WHERE id = $1";
         STAMP = "SELECT coalesce(max(id), 0) FROM engine_changes";
+        // Who to tell when a due release is held: who made and who
+        // scheduled it.
+        OWNERS = "SELECT DISTINCT u FROM engine_releases r,
+                unnest(ARRAY[r.created_by, r.scheduled_by]) AS u
+            WHERE r.id = $1 AND u IS NOT NULL";
+        NAME = "SELECT name FROM engine_releases WHERE id = $1";
     }
 }
 
@@ -363,6 +371,7 @@ pub enum Published {
 /// is, and the release is marked failed with the reason.
 pub async fn publish(
     store: &Store,
+    checker: Option<&dyn Preview>,
     id: i64,
     actor: &Actor,
     scheduled: bool,
@@ -372,6 +381,37 @@ pub async fn publish(
     } else {
         vec!["draft".into(), "failed".into(), "scheduled".into()]
     };
+    // Quality checks (spec v1.2) of every member's page on the release's
+    // whole site, before anything is claimed: a block refuses it. Without
+    // a renderer a due release is left for a server's worker.
+    let Some(p) = checker else {
+        if scheduled {
+            return Ok(Published::NotDue);
+        }
+        return fail(
+            store.db(),
+            id,
+            &states,
+            actor,
+            tr("admin-q-err-unavailable-text"),
+        )
+        .await;
+    };
+    let (key, drafts) = site_drafts(store, id).await?;
+    let defs = crate::workflow::definitions(store.db()).await?;
+    let checked = quality::check(p, store.registry(), &defs, Some(key), drafts, None).await?;
+    if quality::blocks(&checked) {
+        let list: String = quality::summary(&checked, true)
+            .chars()
+            .take(1800)
+            .collect();
+        let why = engine_core::i18n::t("admin-q-release-blocked", &[("list", Arg::Str(list))]);
+        return fail(store.db(), id, &states, actor, why).await;
+    }
+    let warned: String = quality::summary(&checked, false)
+        .chars()
+        .take(1000)
+        .collect();
     let now = engine_db::Timestamp::now();
     let mut batch = match store.batch().await {
         Ok(b) => b,
@@ -440,7 +480,14 @@ pub async fn publish(
             id,
             LAction::Publish,
             actor,
-            format!("release published: {} item(s)", ms.len()),
+            if warned.is_empty() {
+                format!("release published: {} item(s)", ms.len())
+            } else {
+                format!(
+                    "release published: {} item(s); quality warnings: {warned}",
+                    ms.len()
+                )
+            },
         )
         .await;
         Ok(ms.len())
@@ -486,14 +533,23 @@ async fn fail(
 
 /// Publish every scheduled release whose time has come (job
 /// [`DUE_KIND`]). Returns how many were published.
-pub async fn publish_due(store: &Store) -> anyhow::Result<usize> {
+pub async fn publish_due(
+    store: &Store,
+    auth: Option<&engine_auth::Auth>,
+    checker: Option<&dyn Preview>,
+) -> anyhow::Result<usize> {
     let now = engine_db::Timestamp::now();
     let due: Vec<(i64, engine_db::Timestamp)> = sql::DUE.bind(now).fetch_all(store.db()).await?;
     let actor = Actor::job(DUE_KIND);
     let mut done = 0;
     for (id, at) in due {
         let late = now.unix() - at.unix();
-        match publish(store, id, &actor, true).await? {
+        if checker.is_none() {
+            eprintln!(
+                "releases: release #{id} is due; left for a server's worker (quality checks render its pages)"
+            );
+        }
+        match publish(store, checker, id, &actor, true).await? {
             Published::Done(n) => {
                 done += 1;
                 if late > LATE_SECONDS {
@@ -506,10 +562,87 @@ pub async fn publish_due(store: &Store) -> anyhow::Result<usize> {
                 }
             }
             Published::NotDue => {}
-            Published::Failed(_) => {}
+            // Held (marked failed, so not retried every minute): its
+            // owners are told why.
+            Published::Failed(why) => {
+                if let Some(auth) = auth {
+                    tell_owners(auth, id, &why).await;
+                }
+            }
         }
     }
     Ok(done)
+}
+
+/// The open release `item` is a member of, if any.
+pub(crate) async fn open_release_of(
+    db: &engine_db::Db,
+    ty: &str,
+    id: i64,
+) -> anyhow::Result<Option<i64>> {
+    Ok(sql::OPEN_RELEASE_OF
+        .bind(ty)
+        .bind(id)
+        .fetch_optional::<(i64, String)>(db)
+        .await?
+        .map(|(r, _)| r))
+}
+
+/// Tell a held release's owners why it was not published
+/// (`release_held`).
+async fn tell_owners(auth: &engine_auth::Auth, id: i64, why: &str) {
+    let r = async {
+        let owners: Vec<(i64,)> = sql::OWNERS.bind(id).fetch_all(auth.db()).await?;
+        let name: Option<String> = sql::NAME.bind(id).scalar_opt(auth.db()).await?;
+        let url = format!("{}/admin/releases/{id}/", auth.public_url());
+        for (uid,) in owners {
+            let Some(u) = auth.user(uid).await? else {
+                continue;
+            };
+            let msg = engine_auth::notify::Message {
+                to: u.email.clone(),
+                to_name: u.name.clone(),
+                template: "release_held".into(),
+                data: serde_json::json!({
+                    "release_name": name.clone().unwrap_or_default(),
+                    "reason": why, "release_url": url,
+                }),
+            };
+            if let Err(e) = auth.notifier().send(msg).await {
+                eprintln!("releases: notifying {}: {e:#}", u.email);
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = r {
+        eprintln!("releases: telling release #{id}'s owners it was held: {e:#}");
+    }
+}
+
+/// The members' drafts as stored now, and the key naming that state of
+/// the release and the site (the whole-site preview's, so a check and a
+/// preview of the same state share one snapshot).
+pub(crate) async fn site_drafts(store: &Store, id: i64) -> anyhow::Result<(String, Vec<Item>)> {
+    let ms = members(store.db(), id).await?;
+    let mut drafts = Vec::with_capacity(ms.len());
+    for m in &ms {
+        if store.registry().get(&m.item_type).is_some()
+            && let Some(i) = store.get(&m.item_type, &Key::Id(m.item_id), None).await?
+        {
+            drafts.push(i);
+        }
+    }
+    let stamp: i64 = sql::STAMP.q().scalar(store.db()).await?;
+    Ok((site_key(id, stamp, &drafts), drafts))
+}
+
+fn site_key(id: i64, stamp: i64, drafts: &[Item]) -> String {
+    let mut key = format!("{id}:{stamp}");
+    for d in drafts {
+        key.push_str(&format!(":{}/{}@{}", d.content_type, d.id, d.version));
+    }
+    key
 }
 
 /// What [`rollback`] did.
@@ -773,8 +906,12 @@ async fn unpublish_item(store: &Store, ty: &str, id: i64, actor: &Actor) -> anyh
 /// The due job ([`DUE_KIND`], every minute, once across nodes): publish
 /// scheduled releases whose time has come, then unpublish the releases
 /// and items whose `unpublish_at` has come.
-pub async fn run_due(store: &Store) -> anyhow::Result<()> {
-    publish_due(store).await?;
+pub async fn run_due(
+    store: &Store,
+    auth: Option<&engine_auth::Auth>,
+    checker: Option<&dyn Preview>,
+) -> anyhow::Result<()> {
+    publish_due(store, auth, checker).await?;
     let actor = Actor::job(DUE_KIND);
     let due: Vec<(i64,)> = sql::UNPUBLISH_DUE.q().fetch_all(store.db()).await?;
     for (id,) in due {
@@ -917,6 +1054,30 @@ pub(crate) async fn detail(
         .filter(|t| s.access.can(&t.name, Action::Edit))
         .map(|t| context! { name => t.name, label => t.label })
         .collect();
+    let query: Vec<(&str, &str)> = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .collect();
+    // The quality checks on the release's whole site, on request (a link,
+    // and after a failed publish): every member's page is rendered.
+    let quality = match (query.iter().any(|(k, _)| *k == "checks"), a.preview()) {
+        (true, Some(p)) => {
+            let r = async {
+                let (key, drafts) = site_drafts(a.store(), id).await?;
+                let defs = crate::workflow::definitions(db(&a)).await?;
+                quality::check(&**p, reg, &defs, Some(key), drafts, None).await
+            }
+            .await;
+            match r {
+                Ok(list) => Some(quality::panel(&list)),
+                Err(e) => return a.error(&s, e),
+            }
+        }
+        _ => None,
+    };
+    let notice = query.iter().find(|(k, _)| *k == "notice").map(|(_, n)| *n);
     let rel = card(&r);
     let title = r.name.clone();
     a.page(
@@ -932,7 +1093,9 @@ pub(crate) async fn detail(
             can_copy => builds(&a, &s) && matches!(r.state.as_str(), "rolled_back" | "unpublished"),
             can_unpublish_at => s.access.is_admin() && (open || r.state == "scheduled" || r.state == "published"),
             can_embargo => s.access.is_admin() && (open || r.state == "scheduled"),
-            notice => uri.query().and_then(|q| q.strip_prefix("notice=")).map(|n| tr(&format!("admin-rel-notice-{n}"))),
+            notice => notice.map(|n| tr(&format!("admin-rel-notice-{n}"))),
+            quality,
+            checks_url => format!("/admin/releases/{id}/?checks=1#q-title"),
         },
     )
 }
@@ -1104,7 +1267,8 @@ pub(crate) async fn act(
                 );
             }
             if action == "publish" {
-                return match publish(a.store(), id, &actor, false).await {
+                let checker = a.preview().map(|p| &**p);
+                return match publish(a.store(), checker, id, &actor, false).await {
                     Ok(Published::Done(_)) => see_other(&format!("{here}?notice=published")),
                     Ok(Published::NotDue) => say(
                         &a,
@@ -1113,7 +1277,9 @@ pub(crate) async fn act(
                         "admin-rel-not-open",
                         "admin-rel-not-open-text",
                     ),
-                    Ok(Published::Failed(_)) => see_other(&format!("{here}?notice=failed")),
+                    Ok(Published::Failed(_)) => {
+                        see_other(&format!("{here}?notice=failed&checks=1#q-title"))
+                    }
                     Err(e) => a.error(&s, e),
                 };
             }
@@ -1782,10 +1948,7 @@ pub(crate) async fn preview(
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
-    let mut key = format!("{id}:{stamp}");
-    for d in &drafts {
-        key.push_str(&format!(":{}/{}@{}", d.content_type, d.id, d.version));
-    }
+    let key = site_key(id, stamp, &drafts);
     let base = format!("/admin/releases/{id}/preview/");
     match p.render_site(key, drafts, &path, &headers).await {
         Ok(Some(html)) => {

@@ -59,6 +59,54 @@ and when it is due.
   notified, and the item shows as *assigned to me* for them. Anyone of the
   step's people, or an admin, can reassign it.
 
+## Quality checks before publish
+
+The last step's approval (**Approve and publish**) and every release
+publish first check the page as the public would see it: the draft
+rendered by the site's own templates, signed out. The checks read the
+page's `<main>` (the content; the theme's header and footer are the
+theme's to fix) and its `<title>`, description and `lang`:
+
+| Check | Fails when | Default |
+| --- | --- | --- |
+| Broken internal link | a link to a page of the site that is neither published nor a draft of the same release | blocks |
+| Image without alt text | an `<img>` with no or empty `alt` | blocks |
+| Heading level skipped | a heading more than one level below the one before (h2, then h4) | warns |
+| Title missing or too long | no `<title>`, or more than 60 characters | warns |
+| Description missing or too long | no description, or more than 160 characters | warns |
+| Language not set | `<html>` without `lang` | warns |
+
+External links are listed under the results, never fetched. Links to
+files, the admin and other schemes (`mailto:`) are not checked.
+
+Each workflow sets each check to **Blocks** or **Warns** for its type and
+section (the *Quality checks before publish* fields of its form); types
+without a workflow use the defaults.
+
+- **A block** refuses publishing, and nobody can waive it: fix the page
+  and approve again. Admins, super-admins and developers hold no content
+  rights and cannot waive anything either.
+- **A warning** needs a reason from the person approving the last step
+  (who must be allowed to publish the type). The reason and the warnings
+  are kept in the audit log.
+
+The results panel is on the item's edit page for the last step's
+reviewers, with each finding's label, its severity in words and what to
+do. A draft that belongs to an open release is checked against the
+release's whole site, so links to the release's other drafts count.
+
+A release is checked as a whole site when it is published, now or at
+its time. A block refuses it: the release is marked **Failed** with the
+findings, and nothing is published. A scheduled release that fails is
+held the same way and the people who made and scheduled it are told
+(`release_held`). Warnings do not stop a release (each member's warnings
+were accepted with a reason at its last approval); they are noted in the
+publish's audit entry. **Run the quality checks** on the release page
+shows the panel at any time.
+
+The pages are rendered by a server: a worker started with `engine jobs
+work` (no server) leaves due releases to a server's worker.
+
 ## The Review page
 
 `/admin/review/` shows cards, one column on a phone:

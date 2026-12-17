@@ -1,0 +1,25 @@
+{#- Quality checks before publish: the results panel (item review and release pages). `q` comes from engine_admin::quality::panel. -#}
+<section class="card hw-quality" aria-labelledby="q-title">
+<h2 id="q-title">{{ t("admin-q-title") }}</h2>
+{% if q.clean %}
+<p role="status">{{ t("admin-q-clean") }}</p>
+{% else %}
+<p role="status">{% if q.blocks %}<strong>{{ t("admin-q-blocked") }}</strong>{% else %}{{ t("admin-q-warned") }}{% endif %}</p>
+{% endif %}
+{% for p in q.pages %}
+{% if p.findings or p.external %}
+<h3><a href="{{ p.url }}">{{ p.title }}</a></h3>
+{% if p.findings %}
+<ul class="hw-quality-list">
+{% for f in p.findings %}<li><strong>{{ f.severity }}:</strong> {{ f.check }}{% if f.detail %} <code>{{ f.detail }}</code>{% endif %}<br><span class="hint">{{ f.hint }}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if p.external %}
+<details><summary>{{ t("admin-q-external", count=p.external | length) }}</summary>
+<ul>{% for u in p.external %}<li><code>{{ u }}</code></li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% endif %}
+{% endfor %}
+</section>

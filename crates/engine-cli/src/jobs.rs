@@ -51,6 +51,12 @@ pub struct Parts {
     pub cdn: Option<engine_cdn::Purge>,
     #[cfg(feature = "mail")]
     pub mailer: engine_mail::Mailer,
+    /// The renderer that checks due releases' pages before they publish
+    /// (quality checks, spec v1.2): set by a server once it has one. In
+    /// `engine jobs work` it stays empty and due releases wait for a
+    /// server's worker.
+    #[cfg(feature = "workflow")]
+    pub preview: engine_admin::preview::Slot,
 }
 
 /// The engine's own recurring jobs.
@@ -200,13 +206,27 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     // Scheduled releases (`workflow`): every member in one transaction;
     // then scheduled unpublish of releases and items.
     #[cfg(feature = "workflow")]
+    let preview = engine_admin::preview::Slot::default();
+    #[cfg(feature = "workflow")]
     {
         let reg = engine_content::Registry::load(site)?;
         let store = engine_content::store::Store::new(db.clone(), std::sync::Arc::new(reg));
+        // Held releases' owners are told (the log while no SMTP server
+        // is set up).
+        let auth = alerts_auth(
+            cfg,
+            db,
+            public_url,
+            #[cfg(feature = "mail")]
+            Some(&mailer).filter(|m| m.configured()),
+        )?;
+        let slot = preview.clone();
         handlers.register(engine_admin::releases::DUE_KIND, move |_ctx| {
             let store = store.clone();
+            let auth = auth.clone();
+            let checker = slot.get().cloned();
             async move {
-                engine_admin::releases::run_due(&store).await?;
+                engine_admin::releases::run_due(&store, Some(&auth), checker.as_deref()).await?;
                 Ok(())
             }
         });
@@ -229,6 +249,8 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         cdn,
         #[cfg(feature = "mail")]
         mailer,
+        #[cfg(feature = "workflow")]
+        preview,
     })
 }
 

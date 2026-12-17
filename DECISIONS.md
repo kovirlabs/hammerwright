@@ -9438,3 +9438,49 @@ The translation workflow's second half (`engine_content::xliff`,
   import (`source = translations`), and the items' own rows share its
   batch id.
 
+
+### Quality checks before publish: the rendered page, through the renderer (spec v1.2, 2026-12-17)
+- **Context:** v1.2 asks for broken-link, alt-text, accessibility and SEO
+  checks as gates in the workflow and on releases.
+- **Decision:** one module, `engine_content::quality`, checks one page's
+  HTML in a single pass (no tree, no new dependency): links, images and
+  headings inside `<main>` (the editor's content; the theme's chrome is
+  covered by `check-a11y`), title, description and `lang` from the whole
+  page. The page is the draft rendered by the site's own templates as an
+  anonymous visitor gets it, and each distinct internal path is resolved
+  by the renderer's own router (`resolve_path`), so "exists" means what
+  the site would serve, not a second routing rule. The renderer does it
+  through `Preview::quality` (the CLI owns the renderer, as for the
+  previews). An item alone is checked against the published site, no
+  snapshot read; a release, or an item in an open release, against the
+  release's whole-site overlay, keyed and kept as the preview's, so links
+  between its drafts resolve and a check after a preview reads nothing.
+- **Decision:** severities (block, warn) per check, stored on the workflow
+  definition as `check=severity` pairs that differ from the defaults
+  (`workflow/0005_quality`, a defaulted column; an unknown pair is
+  ignored, so a newer definition read by an older release keeps
+  defaults). Reversible default: broken internal links and missing alt
+  text block, the rest warn. Types without a definition use the
+  defaults. Setting a definition is the admins' as before; it is policy
+  for a type, not a waiver of an item's block, and it is audited.
+- **Decision:** gates. The workflow's last-step approval checks the item
+  (a block refuses it; warnings need the approver's reason, and the last
+  step already needs the right to publish; the reason and findings go to
+  the audit log). Release publish checks the whole site before claiming
+  the release: a block marks it failed with the findings (`last_error`),
+  and a due release so held is not retried every minute and its owners
+  (creator, scheduler) get `release_held`. Warnings do not stop a
+  release: admins publish releases and hold no content rights (D039,
+  D052), and each member's warnings were accepted with a reason at its
+  last approval; they are noted in the publish's audit row. Nobody
+  waives a block.
+- **Decision:** a job worker checks due releases through the server's
+  renderer, handed to it once built (`preview::Slot`). `engine jobs work`
+  has no renderer, so it leaves due releases (logged) for a server's
+  worker rather than publishing unchecked.
+- **Rejected:** checking the stored fields instead of the page (would
+  miss what templates add and need a second routing rule for links);
+  fetching external links (an outside call on every publish, slow and
+  flaky); warnings that hold scheduled releases (nobody who may override
+  is there at the time); a renderer built in `engine jobs work` for now
+  (a follow-up).

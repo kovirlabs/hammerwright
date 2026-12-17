@@ -148,11 +148,16 @@
 </form>
 {% endif %}
 {% if workflow.can_review %}
+{% if workflow.quality %}{% with q = workflow.quality %}{% include "admin/_quality.html" %}{% endwith %}{% endif %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ item.version }}">
 <p><label for="wf-decision-note">{{ t("admin-note-for-the-author-optional") }}</label>
 <textarea id="wf-decision-note" name="note" rows="2" maxlength="2000"></textarea></p>
+{% if workflow.quality and workflow.quality.warns and not workflow.quality.blocks %}
+<p><label for="wf-quality-reason">{{ t("admin-q-reason") }}</label>
+<textarea id="wf-quality-reason" name="quality_reason" rows="2" maxlength="2000"></textarea></p>
+{% endif %}
 <p><button type="submit" name="action" value="approve">{% if workflow.last %}{{ t("admin-approve-and-publish") }}{% else %}{{ t("admin-wf-approve-step") }}{% endif %}</button> <button type="submit" name="action" value="reject">{{ t("admin-send-back-for-changes") }}</button></p>
 </form>
 {% endif %}

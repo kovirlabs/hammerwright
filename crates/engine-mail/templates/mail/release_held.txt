@@ -1,0 +1,10 @@
+{% block subject %}{{ t("mail-release-held-subject", name=release_name) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-release-held-text", name=release_name) }}
+
+{{ reason }}
+
+{{ release_url }}
+{% endblock %}

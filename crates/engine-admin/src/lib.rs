@@ -40,6 +40,8 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+#[cfg(feature = "workflow")]
+pub mod quality;
 mod readings;
 #[cfg(feature = "workflow")]
 pub mod releases;
@@ -203,6 +205,10 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
         engine_db::Migration::new(
             "workflow/0004_rollback",
             include_str!("../migrations/postgres/workflow_0004_rollback.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0005_quality",
+            include_str!("../migrations/postgres/workflow_0005_quality.sql"),
         ),
     ]
 }

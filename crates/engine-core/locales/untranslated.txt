@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1315
+[ar] 1350
 account-profile
 add-passkey
 add-to-cart
@@ -331,6 +331,37 @@ admin-publish
 admin-publish-and-unpublish-it
 admin-published
 admin-publishing
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -993,6 +1024,10 @@ mail-receipt-text
 mail-receipt-title
 mail-receipt-what
 mail-received-at
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-reset-button
 mail-reset-ignore
 mail-reset-link-intro
@@ -1319,7 +1354,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1139
+[bn] 1174
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1636,6 +1671,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -2247,6 +2313,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys
@@ -2460,7 +2530,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1055
+[es] 1090
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2729,6 +2799,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -3304,6 +3405,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys
@@ -3517,7 +3622,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1055
+[fr] 1090
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3786,6 +3891,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -4361,6 +4497,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys
@@ -4574,7 +4714,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1139
+[hi] 1174
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4891,6 +5031,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -5502,6 +5673,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys
@@ -5715,7 +5890,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1055
+[pt] 1090
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5984,6 +6159,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -6559,6 +6765,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys
@@ -6772,7 +6982,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1139
+[sw] 1174
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7089,6 +7299,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -7700,6 +7941,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys
@@ -7913,7 +8158,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1055
+[zh-Hans] 1090
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8182,6 +8427,37 @@ admin-profile-passkeys-only
 admin-provider
 admin-provider-events
 admin-publish-and-unpublish-it
+admin-q-blocked
+admin-q-check
+admin-q-check-alt
+admin-q-check-alt-hint
+admin-q-check-description
+admin-q-check-description-hint
+admin-q-check-headings
+admin-q-check-headings-hint
+admin-q-check-language
+admin-q-check-language-hint
+admin-q-check-links
+admin-q-check-links-hint
+admin-q-check-title
+admin-q-check-title-hint
+admin-q-clean
+admin-q-default
+admin-q-err-blocked
+admin-q-err-blocked-text
+admin-q-err-reason
+admin-q-err-reason-text
+admin-q-err-unavailable
+admin-q-err-unavailable-text
+admin-q-external
+admin-q-legend
+admin-q-legend-help
+admin-q-reason
+admin-q-release-blocked
+admin-q-sev-block
+admin-q-sev-warn
+admin-q-title
+admin-q-warned
 admin-queued
 admin-queued-again-with-a-fresh-set-of
 admin-read-and-change
@@ -8757,6 +9033,10 @@ mail-passkey-added-subject
 mail-passkey-added-text
 mail-passkey-removed-subject
 mail-passkey-removed-text
+mail-release-held-open
+mail-release-held-subject
+mail-release-held-text
+mail-release-held-title
 mail-security-title
 new-recovery-codes
 no-passkeys

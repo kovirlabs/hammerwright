@@ -17,6 +17,8 @@
 </dl>
 {% if changed %}<p role="alert"><strong>{{ t("admin-rel-changed") }}</strong> {{ t("admin-rel-changed-text") }}</p>{% endif %}
 <p><a href="/admin/releases/{{ release.id }}/preview/">{{ t("admin-rel-preview-link", name=release.name) }}</a></p>
+<p><a href="{{ checks_url }}">{{ t("admin-q-check") }}</a></p>
+{% if quality %}{% with q = quality %}{% include "admin/_quality.html" %}{% endwith %}{% endif %}
 
 <section aria-labelledby="rel-items">
 <h2 id="rel-items">{{ t("admin-rel-items") }} ({{ count }})</h2>

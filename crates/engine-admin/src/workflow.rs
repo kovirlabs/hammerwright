@@ -101,7 +101,7 @@ pub mod sql {
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
             LEFT JOIN engine_users v ON v.id = w.assignee
             ORDER BY w.due_at NULLS LAST, w.submitted_at";
-        DEFS = "SELECT id, item_type, section, name FROM engine_workflow_def
+        DEFS = "SELECT id, item_type, section, name, quality FROM engine_workflow_def
             ORDER BY item_type, section, id";
         STEPS = "SELECT def_id, position, name, role, user_id, quorum, due_hours
             FROM engine_workflow_step ORDER BY def_id, position";
@@ -147,6 +147,9 @@ pub struct Def {
     pub item_type: String,
     pub section: String,
     pub name: String,
+    /// Each quality check's severity where not the default
+    /// (`engine_content::quality::Rules`).
+    pub quality: String,
     pub steps: Vec<Step>,
 }
 
@@ -164,7 +167,7 @@ mod roles_sql {
 
 /// Every definition with its steps (a handful of rows).
 pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
-    let defs: Vec<(i64, String, String, String)> = sql::DEFS.q().fetch_all(db).await?;
+    let defs: Vec<(i64, String, String, String, String)> = sql::DEFS.q().fetch_all(db).await?;
     #[allow(unused_mut)]
     let mut steps: Vec<Step> = sql::STEPS.q().fetch_all(db).await?;
     #[cfg(feature = "roles")]
@@ -176,11 +179,12 @@ pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
     }
     Ok(defs
         .into_iter()
-        .map(|(id, item_type, section, name)| Def {
+        .map(|(id, item_type, section, name, quality)| Def {
             id,
             item_type,
             section,
             name,
+            quality,
             steps: steps.iter().filter(|s| s.def_id == id).cloned().collect(),
         })
         .collect())
@@ -556,6 +560,15 @@ pub(crate) async fn item_state(
             Vec::new(),
         ),
     };
+    // The quality checks' results for whoever makes the publishing
+    // decision: the last step's reviewers (one render of the page).
+    let quality = if can_review && last {
+        crate::quality::for_item(a, &defs, item)
+            .await?
+            .map(|list| crate::quality::panel(&list))
+    } else {
+        None
+    };
     Ok(context! {
         state => if published { "published" } else if w.is_some() { "review" } else { "draft" },
         by => w.as_ref().and_then(|w| w.by.clone()),
@@ -575,6 +588,7 @@ pub(crate) async fn item_state(
         comments => comments(a, ty, item.id).await?,
         max_comment => MAX_COMMENT,
         preview_url => format!("/admin/content/{ty}/{}/preview/", item.id),
+        quality => quality,
         history => history,
     })
 }
@@ -825,6 +839,39 @@ pub(crate) async fn review(
             {
                 return r;
             }
+            // Quality checks before publish (spec v1.2): an approval at
+            // the last step checks the page. A block refuses it and nobody
+            // waives it; warnings need the approver's reason (the last step
+            // requires the right to publish), kept in the audit log.
+            let mut overridden: Option<(String, String)> = None;
+            if action == "approve" && last {
+                let list = match crate::quality::for_item(&a, &defs, &item).await {
+                    Ok(Some(l)) => l,
+                    Ok(None) => {
+                        return say(
+                            &a,
+                            &s,
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "admin-q-err-unavailable",
+                            "admin-q-err-unavailable-text",
+                        );
+                    }
+                    Err(e) => return a.error(&s, e),
+                };
+                if crate::quality::blocks(&list) {
+                    return see_other(&format!("{here}?notice=quality-blocked#q-title"));
+                }
+                if crate::quality::warns(&list) {
+                    let reason: String = clean(form.get("quality_reason"))
+                        .chars()
+                        .take(2000)
+                        .collect();
+                    if reason.is_empty() {
+                        return see_other(&format!("{here}?notice=quality-reason#q-title"));
+                    }
+                    overridden = Some((reason, crate::quality::summary(&list, false)));
+                }
+            }
             if action == "approve"
                 && let Some(at) = &stepped
             {
@@ -962,6 +1009,21 @@ pub(crate) async fn review(
                         );
                     }
                     Err(e) => return a.error(&s, e),
+                }
+                if let Some((reason, list)) = &overridden {
+                    let mut after = serde_json::Map::new();
+                    after.insert("quality_warnings".into(), list.clone().into());
+                    after.insert("reason".into(), reason.clone().into());
+                    audit_event(
+                        &a,
+                        &s,
+                        &headers,
+                        &ty,
+                        id,
+                        after,
+                        "quality warnings overridden",
+                    )
+                    .await;
                 }
             }
             if let Err(e) = sql::CLEAR.bind(ty.as_str()).bind(id).execute(db(&a)).await {
@@ -1163,12 +1225,25 @@ async fn audit_comment(
     comment: i64,
     parent: Option<i64>,
 ) {
-    use engine_content::lifecycle::{Action as LAction, Event};
     let mut after = serde_json::Map::new();
     after.insert("workflow_comment".into(), comment.into());
     if let Some(p) = parent {
         after.insert("in_reply_to".into(), p.into());
     }
+    audit_event(a, s, headers, ty, id, after, "comment").await;
+}
+
+/// A workflow event on an item in the audit log (`source = workflow`).
+async fn audit_event(
+    a: &Admin,
+    s: &Session,
+    headers: &HeaderMap,
+    ty: &str,
+    id: i64,
+    after: serde_json::Map<String, serde_json::Value>,
+    note: &str,
+) {
+    use engine_content::lifecycle::{Action as LAction, Event};
     let ev = Event {
         id: engine_content::lifecycle::random_hex(8),
         source: "workflow",
@@ -1178,7 +1253,7 @@ async fn audit_comment(
         actor: Admin::actor(s, headers),
         before: None,
         after: Some(after),
-        note: Some("comment".into()),
+        note: Some(note.into()),
         locale: None,
         group: None,
         sensitive: Vec::new(),
@@ -1191,7 +1266,7 @@ async fn audit_comment(
     }
     .await;
     if let Err(e) = r {
-        eprintln!("workflow: recording a comment in the audit log: {e:#}");
+        eprintln!("workflow: recording a {note} in the audit log: {e:#}");
     }
 }
 

@@ -1279,12 +1279,19 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             }
             #[cfg(any(feature = "workflow", feature = "visual-editor"))]
             {
-                admin = admin.with_preview(Arc::new(crate::preview::Preview {
-                    rm: rm.clone(),
-                    content,
-                    public_url: public_url.clone(),
-                    overlays: Default::default(),
-                }));
+                let preview: Arc<dyn engine_admin::preview::Preview> =
+                    Arc::new(crate::preview::Preview {
+                        rm: rm.clone(),
+                        content,
+                        public_url: public_url.clone(),
+                        overlays: Default::default(),
+                    });
+                // This server's job workers check due releases with it.
+                #[cfg(all(feature = "workflow", feature = "jobs"))]
+                if let Some(p) = &jobs_parts {
+                    let _ = p.preview.set(preview.clone());
+                }
+                admin = admin.with_preview(preview);
             }
             app = app.merge(cm::guard(
                 engine_admin::router(admin),

@@ -25,6 +25,19 @@
 {% endfor %}
 </fieldset>
 {% endmacro %}
+{% macro quality(prefix, rows) %}
+<fieldset>
+<legend>{{ t("admin-q-legend") }}</legend>
+<p>{{ t("admin-q-legend-help") }}</p>
+{% for q in rows %}
+<p><label for="{{ prefix }}-q-{{ q.name }}">{{ q.label }}</label>
+<select id="{{ prefix }}-q-{{ q.name }}" name="q_{{ q.name }}">
+<option value="block"{% if q.block %} selected{% endif %}>{{ t("admin-q-sev-block") }}{% if q.default_block %} {{ t("admin-q-default") }}{% endif %}</option>
+<option value="warn"{% if not q.block %} selected{% endif %}>{{ t("admin-q-sev-warn") }}{% if not q.default_block %} {{ t("admin-q-default") }}{% endif %}</option>
+</select></p>
+{% endfor %}
+</fieldset>
+{% endmacro %}
 {% block content %}
 <h1>{{ t("admin-workflows") }}</h1>
 <p>{{ t("admin-wf-intro") }}</p>
@@ -47,6 +60,7 @@
 <p><label for="wf-{{ d.id }}-section">{{ t("admin-wf-section") }}</label>
 <input id="wf-{{ d.id }}-section" name="section" value="{{ d.section }}" maxlength="200" aria-describedby="wf-section-help"></p>
 {{ steps("wf-" ~ d.id, d.rows) }}
+{{ quality("wf-" ~ d.id, d.quality) }}
 <p><button type="submit" name="action" value="save">{{ t("admin-wf-save", name=d.name) }}</button></p>
 </form>
 <form method="post" action="/admin/workflows/">
@@ -71,6 +85,7 @@
 <input id="wf-new-section" name="section" maxlength="200" aria-describedby="wf-section-help"></p>
 <p id="wf-section-help">{{ t("admin-wf-section-help") }}</p>
 {{ steps("wf-new", new_rows) }}
+{{ quality("wf-new", new_quality) }}
 <p><button type="submit" name="action" value="save">{{ t("admin-wf-create") }}</button></p>
 </form>
 </section>
