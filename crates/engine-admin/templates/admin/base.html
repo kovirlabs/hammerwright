@@ -23,6 +23,7 @@
 {% if nav.role_requests %}<li><a href="/admin/role-requests/">{{ t("admin-role-requests") }}</a></li>{% endif %}
 {% if nav.security %}<li><a href="/admin/security/">{{ t("admin-security") }}</a></li>{% endif %}
 {% if nav.review %}<li><a href="/admin/review/">{{ t("admin-review") }}</a></li>{% endif %}
+{% if nav.releases %}<li><a href="/admin/releases/">{{ t("admin-releases") }}</a></li>{% endif %}
 {% if nav.workflows %}<li><a href="/admin/workflows/">{{ t("admin-workflows") }}</a></li>{% endif %}
 {% if nav.forms %}<li><a href="/admin/forms/">{{ t("admin-forms") }}</a></li>{% endif %}
 {% if nav.moderation %}<li><a href="/admin/moderation/">{{ t("admin-moderation") }}</a></li>{% endif %}
@@ -65,6 +66,7 @@
   "totp-off": t("admin-notice-totp-off"),
   "submitted": t("admin-notice-submitted"),
   "approved": t("admin-notice-approved"),
+  "approved-for-release": t("admin-notice-approved-for-release"),
   "returned": t("admin-notice-returned"),
   "withdrawn": t("admin-notice-withdrawn"),
   "step-approved": t("admin-notice-step-approved"),

@@ -41,6 +41,8 @@ mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
 mod readings;
+#[cfg(feature = "workflow")]
+pub mod releases;
 #[cfg(feature = "roles")]
 mod rolechanges;
 mod security;
@@ -192,6 +194,10 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
         engine_db::Migration::new(
             "workflow/0002_steps",
             include_str!("../migrations/postgres/workflow_0002_steps.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0003_releases",
+            include_str!("../migrations/postgres/workflow_0003_releases.sql"),
         ),
     ]
 }
@@ -503,6 +509,8 @@ impl Admin {
                 moderation => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 workflows => cfg!(feature = "workflow") && a.is_admin(),
+                releases => cfg!(feature = "workflow")
+                    && (a.is_admin() || reg.types().any(|t| a.can(&t.name, Action::Edit))),
                 media => self.has_media() && a.can_manage_media(),
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
@@ -823,6 +831,19 @@ pub fn router(admin: Admin) -> Router {
         .route(
             "/admin/workflows/",
             get(workflowdefs::list).post(workflowdefs::save),
+        )
+        .route(
+            "/admin/releases/",
+            get(releases::list).post(releases::create),
+        )
+        .route(
+            "/admin/releases/{id}/",
+            get(releases::detail).post(releases::act),
+        )
+        .route("/admin/releases/{id}/preview/", get(releases::preview))
+        .route(
+            "/admin/releases/{id}/preview/{*path}",
+            get(releases::preview),
         );
     #[cfg(feature = "forms")]
     let r = r

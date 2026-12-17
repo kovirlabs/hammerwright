@@ -201,6 +201,10 @@ Admins can give a type (or one section of it) several review steps, each
 for a role or one person, with quorums, due dates, reassignment and
 comments: see [Review workflows](/docs/workflow/).
 
+Drafts of many items can be gathered in a release, previewed as the whole
+site and published together, now or at a set time: see
+[Content releases](/docs/content-releases/).
+
 ### Taxonomy
 
 Terms are created when an item first uses them. **Taxonomy** renames terms

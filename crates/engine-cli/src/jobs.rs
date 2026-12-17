@@ -71,6 +71,15 @@ pub fn engine_schedules() -> Vec<Schedule> {
         every: Duration::from_secs(900),
         payload: serde_json::json!({}),
     });
+    // Scheduled releases (`workflow`): every minute, once across nodes;
+    // the release's row is claimed by the publishing transaction too.
+    #[cfg(feature = "workflow")]
+    v.push(Schedule {
+        name: engine_admin::releases::DUE_KIND.into(),
+        kind: engine_admin::releases::DUE_KIND.into(),
+        every: Duration::from_secs(60),
+        payload: serde_json::json!({}),
+    });
     v
 }
 
@@ -184,6 +193,19 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
                 if soon + late > 0 {
                     eprintln!("workflow: {soon} review step(s) due soon, {late} overdue: notified");
                 }
+                Ok(())
+            }
+        });
+    }
+    // Scheduled releases (`workflow`): every member in one transaction.
+    #[cfg(feature = "workflow")]
+    {
+        let reg = engine_content::Registry::load(site)?;
+        let store = engine_content::store::Store::new(db.clone(), std::sync::Arc::new(reg));
+        handlers.register(engine_admin::releases::DUE_KIND, move |_ctx| {
+            let store = store.clone();
+            async move {
+                engine_admin::releases::publish_due(&store).await?;
                 Ok(())
             }
         });

@@ -759,6 +759,7 @@ pub(crate) async fn review(
             see_other(&format!("{here}?notice=submitted"))
         }
         Some(action @ ("approve" | "reject")) => {
+            let mut released = false;
             let Some(w) = w else {
                 return say(
                     &a,
@@ -879,17 +880,34 @@ pub(crate) async fn review(
                         "admin-wf-reload-and-retry",
                     );
                 };
-                match a
-                    .store()
-                    .update(
-                        &ty,
-                        id,
-                        version,
-                        &Changes::default().status(Status::Published),
-                        &Admin::actor(&s, &headers),
-                    )
-                    .await
-                {
+                // A member of an open release is cleared for it (its
+                // draft at this version), not published: the release
+                // publishes it with the others.
+                let for_release = if item.version == version {
+                    match crate::releases::approve_member(db(&a), &ty, id, version).await {
+                        Ok(r) => r.is_some(),
+                        Err(e) => return a.error(&s, e),
+                    }
+                } else {
+                    false
+                };
+                let published = if for_release {
+                    Ok(item.clone())
+                } else {
+                    a.store()
+                        .update(
+                            &ty,
+                            id,
+                            version,
+                            &Changes::default().status(Status::Published),
+                            &Admin::actor(&s, &headers),
+                        )
+                        .await
+                };
+                if for_release {
+                    released = true;
+                }
+                match published {
                     Ok(_) => {}
                     Err(SaveError::Conflict { .. }) => {
                         return say(
@@ -928,7 +946,9 @@ pub(crate) async fn review(
                 )
                 .await;
             }
-            let notice = if action == "approve" {
+            let notice = if released {
+                "approved-for-release"
+            } else if action == "approve" {
                 "approved"
             } else {
                 "returned"

@@ -122,6 +122,18 @@ struct Snapshot {
     values: Mutex<HashMap<(String, i64), Value>>,
 }
 
+thread_local! {
+    /// The whole-site preview's content while [`ContentSite::with_overlay`]
+    /// renders on this thread; never seen by other renders.
+    static OVERLAY: std::cell::RefCell<Option<Arc<Snapshot>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Every item as stored, with some drafts shown as published (a release's
+/// members), for a whole-site preview ([`ContentSite::overlay`]). Held in
+/// memory only; nothing of it is written or cached for the public.
+pub struct Overlay(Arc<Snapshot>);
+
 impl TypeSnap {
     fn new(t: &TypeDef, items: Vec<Item>) -> Self {
         let term_fields: Vec<&str> = t
@@ -432,6 +444,54 @@ impl ContentSite {
         Ok(())
     }
 
+    /// The site's content with `drafts` shown as published in place of
+    /// their stored rows (a release's preview). One read of every type, as
+    /// [`Self::preload`] does.
+    pub fn overlay(&self, drafts: &[Item]) -> Result<Overlay> {
+        let mut types = HashMap::new();
+        for t in self.registry().types() {
+            let mut items = self.block_on(self.store().list(
+                &t.name,
+                &ListQuery {
+                    status: None,
+                    ..Default::default()
+                },
+            ))?;
+            for d in drafts.iter().filter(|d| d.content_type == t.name) {
+                let mut shown = d.clone();
+                shown.status = Status::Published;
+                if shown.published_at.is_none() {
+                    shown.published_at = Some(shown.updated_at.clone());
+                }
+                match items.iter_mut().find(|i| i.id == d.id) {
+                    Some(i) => *i = shown,
+                    None => items.push(shown),
+                }
+            }
+            types.insert(t.name.clone(), TypeSnap::new(t, items));
+        }
+        Ok(Overlay(Arc::new(Snapshot {
+            types,
+            values: Mutex::new(HashMap::new()),
+        })))
+    }
+
+    /// Run `f` (a render, on this thread) answering the template functions
+    /// from `overlay` instead of the database. Queries memory cannot answer
+    /// (a search, another order) still read the published content.
+    pub fn with_overlay<T>(&self, overlay: &Overlay, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<Arc<Snapshot>>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                let prev = self.0.take();
+                OVERLAY.with(|o| *o.borrow_mut() = prev);
+            }
+        }
+        let prev = OVERLAY.with(|o| o.borrow_mut().replace(overlay.0.clone()));
+        let _reset = Reset(prev);
+        f()
+    }
+
     /// Turn the whole-site preload on or off (it is on unless
     /// `ENGINE_BUILD_NO_PRELOAD=1`).
     pub fn set_preload(&self, on: bool) {
@@ -450,6 +510,9 @@ impl ContentSite {
     }
 
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
+        if let Some(o) = OVERLAY.with(|o| o.borrow().clone()) {
+            return Some(o);
+        }
         self.inner
             .snapshot
             .read()

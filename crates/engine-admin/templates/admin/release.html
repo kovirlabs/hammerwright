@@ -1,0 +1,99 @@
+{% extends "admin/base.html" %}
+{#- Cards, one column at 360 px; every action is a text-labelled link or
+    button, nothing appears on hover only (D005). -#}
+{% block content %}
+<p><a href="/admin/releases/">{{ t("admin-rel-back-to-list") }}</a></p>
+<h1>{{ release.name }}</h1>
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+<dl class="card">
+<dt>{{ t("admin-rel-state") }}</dt><dd>{{ release.state_label }}</dd>
+{% if release.publish_at %}<dt>{{ t("admin-rel-publish-at") }}</dt><dd>{{ release.publish_at | time }}</dd>{% endif %}
+<dt>{{ t("admin-rel-created-by") }}</dt><dd>{{ release.by or t("admin-someone") }}, {{ release.created_at | time }}</dd>
+{% if release.error %}<dt>{{ t("admin-rel-error") }}</dt><dd>{{ release.error }}</dd>{% endif %}
+</dl>
+{% if changed %}<p role="alert"><strong>{{ t("admin-rel-changed") }}</strong> {{ t("admin-rel-changed-text") }}</p>{% endif %}
+<p><a href="/admin/releases/{{ release.id }}/preview/">{{ t("admin-rel-preview-link", name=release.name) }}</a></p>
+
+<section aria-labelledby="rel-items">
+<h2 id="rel-items">{{ t("admin-rel-items") }} ({{ count }})</h2>
+{% if items %}
+<div class="grid">
+{% for i in items %}
+<article class="card" aria-labelledby="rel-item-{{ i.id }}">
+<h3 id="rel-item-{{ i.id }}">{{ i.title }}</h3>
+<dl>
+<dt>{{ t("admin-type") }}</dt><dd>{{ i.type_label }}</dd>
+<dt>{{ t("admin-rel-standing") }}</dt><dd>{% if i.standing != "ready" %}<strong>{{ i.standing_label }}</strong>{% else %}{{ i.standing_label }}{% endif %}</dd>
+<dt>{{ t("admin-rel-draft-version") }}</dt><dd>{{ i.draft_version }}</dd>
+<dt>{{ t("admin-rel-live-version") }}</dt><dd>{{ i.live_version or t("admin-rel-never-published") }}</dd>
+</dl>
+<p><a href="/admin/content/{{ i.ty }}/{{ i.item_id }}/">{{ t("admin-rel-edit-item", title=i.title) }}</a></p>
+{% if i.can_change %}
+<form method="post" action="/admin/releases/{{ release.id }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="type" value="{{ i.ty }}">
+<input type="hidden" name="item" value="{{ i.item_id }}">
+<input type="hidden" name="member" value="{{ i.id }}">
+{% if i.standing == "changed" %}<button type="submit" name="action" value="retake">{{ t("admin-rel-retake", title=i.title) }}</button>{% endif %}
+<button type="submit" name="action" value="remove">{{ t("admin-rel-remove", title=i.title) }}</button>
+</form>
+{% endif %}
+</article>
+{% endfor %}
+</div>
+{% else %}
+<p>{{ t("admin-rel-no-items") }}</p>
+{% endif %}
+</section>
+
+{% if can_build and types %}
+<section aria-labelledby="rel-add">
+<h2 id="rel-add">{{ t("admin-rel-add") }}</h2>
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="rel-add-type">{{ t("admin-type") }}</label>
+<select id="rel-add-type" name="type">
+{% for ty in types %}<option value="{{ ty.name }}">{{ ty.label }}</option>
+{% endfor %}
+</select></p>
+<p><label for="rel-add-item">{{ t("admin-rel-item-key") }}</label>
+<input id="rel-add-item" name="item" required autocomplete="off" aria-describedby="rel-add-item-help">
+<span id="rel-add-item-help">{{ t("admin-rel-item-key-help") }}</span></p>
+<p><button type="submit" name="action" value="add">{{ t("admin-rel-add-button") }}</button></p>
+</form>
+</section>
+{% endif %}
+
+{% if can_publish %}
+<section aria-labelledby="rel-publish">
+<h2 id="rel-publish">{{ t("admin-rel-publishing") }}</h2>
+{% if not ready %}<p>{{ t("admin-rel-not-ready-text") }}</p>{% endif %}
+{% if release.state == "scheduled" %}
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit" name="action" value="unschedule">{{ t("admin-rel-unschedule") }}</button></p>
+</form>
+{% elif ready %}
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="rel-at">{{ t("admin-rel-publish-at-utc") }}</label>
+<input id="rel-at" name="publish_at" type="datetime-local" required></p>
+<p><button type="submit" name="action" value="schedule">{{ t("admin-rel-schedule") }}</button></p>
+</form>
+{% endif %}
+{% if ready %}
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit" name="action" value="publish">{{ t("admin-rel-publish-now", count=count) }}</button></p>
+</form>
+{% endif %}
+</section>
+{% endif %}
+
+{% if open %}
+<form method="post" action="/admin/releases/{{ release.id }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit" name="action" value="delete">{{ t("admin-rel-delete") }}</button></p>
+</form>
+{% endif %}
+{% endblock %}

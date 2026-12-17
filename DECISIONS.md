@@ -9208,3 +9208,60 @@ test run.
   paths); role ranks where a higher role meets a lower step (privileged
   roles have no content to review); a table of sent notices (two flags on
   the item's row do it without another table).
+
+### Content releases: drafts published in one transaction (spec v1.2, 2026-12-17)
+
+- **Context:** v1.2 asks for a set of changes across items, previewed as
+  a whole site and published together at a set time.
+- **Decision:** releases are part of the `workflow` feature (they need its
+  approvals), not a feature of their own. `workflow/0003_releases` adds
+  two tables (expand-only). A member records the draft version it
+  publishes, the published version it replaces (from the revisions; for
+  the rollback still to come) and the approved version. An item is in at
+  most one open release: a unique index on members `WHERE open`, cleared
+  when the release is published.
+- **Decision:** members are drafts. The content model keeps one row per
+  item (draft or published), so a published page has no separate draft to
+  stage; staging an edit to a live page needs a draft-over-live revision,
+  which is not built yet (asked of the owner).
+- **Decision:** "cleared its approval" means the member's draft is the one
+  approved. The workflow's last approval of an item in an open release
+  marks it approved for the release instead of publishing it. Items no
+  workflow covers are cleared when someone who may publish their type
+  adds them (the same right that would let them publish directly).
+  "Changed since approval" is computed (the item's version moved past the
+  member's), not stored, so no save path needs a hook.
+- **Decision:** publishing uses the content store's new `Batch`: the same
+  versioned save as `Store::update` (one code path; `update` now runs
+  `update_in` in its own transaction), several in one transaction, with
+  the after-hooks run once it commits. The release's row is claimed by an
+  `UPDATE … WHERE state = ANY(…)` in that transaction, so a second
+  publisher waits and then finds nothing to do: once across nodes even
+  without the schedule's row lock. Any member failing (a version conflict
+  when it was edited after approval) rolls everything back; the release is
+  then marked `failed` with the reason, and stays open.
+- **Decision:** one rebuild through the publish leader lock comes for
+  free: the members' change rows commit together, and the leader's
+  listener processes them as one batch. No extra trigger path.
+- **Decision:** scheduling is the built-in schedule `engine.releases.due`
+  every minute (precision one minute), not a job enqueued per release at
+  its time: rescheduling and unscheduling are then a column update, and a
+  time missed while every node was down is simply due at the next start
+  (logged when more than two minutes late).
+- **Decision:** the whole-site preview renders on request through the site
+  renderer with a thread-local overlay snapshot in `ContentSite` (every
+  item as stored, the members shown as published), the same in-memory
+  snapshot a full build uses. Other renders on other threads never see it;
+  the last two overlays are kept by key (release, member versions, newest
+  change id) so following links does not re-read the site. Links to pages
+  (`href` paths ending in `/`, on the origin or the public URL) are
+  rewritten into the preview; assets, the admin and accounts are not.
+  Queries the snapshot cannot answer (search) read published content.
+- **Decision:** admins and super-admins see release items' titles and the
+  preview, since they schedule and publish them; they still cannot edit
+  content (D039). Editors build releases and cannot publish them.
+- **Rejected:** copying drafts into release-owned rows (a second content
+  path); publishing members one by one (not all or nothing); a per-release
+  delayed job (rescheduling would need cancelling queued jobs); writing
+  preview pages to a separate output directory (it could leak to a CDN or
+  deploy and goes stale).

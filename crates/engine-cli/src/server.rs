@@ -1283,6 +1283,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                     rm: rm.clone(),
                     content,
                     public_url: public_url.clone(),
+                    overlays: Default::default(),
                 }));
             }
             app = app.merge(cm::guard(

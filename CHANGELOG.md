@@ -20,8 +20,23 @@ change are in [DECISIONS.md](DECISIONS.md).
   versioned save with the publish re-check. `/admin/workflows/` (admins)
   and a card-based `/admin/review/` (assigned to me, my team, overdue,
   sent by me). Migration `workflow/0002_steps` is expand-only.
+- **Content releases** (spec v1.2; docs: "Content releases"). A set of
+  drafts across items, built by editors at `/admin/releases/` (cards),
+  previewed as the whole site (drafts shown as published, links kept
+  inside the preview, admin origin only, behind the session, `no-store`,
+  `noindex`, never written) and published together by admins, now or at
+  a set time, after the publish re-check and audited. Every member is
+  written in one transaction (all or nothing; a failure marks the release
+  failed with the reason). Scheduled releases are published by
+  `engine.releases.due` (every minute, once across nodes); a time missed
+  while every node was down is published at the next start and logged.
+  An item is in one open release at a time; members must clear their
+  approval, and editing one marks the release "changed since approval".
+  Migration `workflow/0003_releases` is expand-only.
 
 ### Changed
+- The last approval of an item that is in an open release marks it
+  approved for the release instead of publishing it.
 - Items no workflow covers keep the one-step review unchanged. The review
   history on the edit page names each action in the site's language.
 

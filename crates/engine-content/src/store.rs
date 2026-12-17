@@ -311,6 +311,68 @@ pub struct Store {
     reg: Arc<Registry>,
 }
 
+/// Saves that are kept together ([`Store::batch`]): each is the same
+/// versioned save as [`Store::update`] (hooks, checks, revision, audit
+/// row, sinks), in one transaction. Nothing is kept unless
+/// [`Batch::commit`] is reached; the after-hooks run once it is.
+pub struct Batch<'s> {
+    store: &'s Store,
+    tx: Option<engine_db::Tx>,
+    events: Vec<engine_lifecycle::Event>,
+}
+
+impl Batch<'_> {
+    /// [`Store::update`], in the batch. After an error the batch is spent:
+    /// drop it (nothing is kept).
+    pub async fn update(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        expected_version: i32,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let v = st.validate(t, ch, false)?;
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        let target = imp::Target {
+            id,
+            expected: expected_version,
+            note: None,
+        };
+        let life = engine_lifecycle::of(&st.db);
+        let (tx, item, ev) = imp::update_in(tx, life, &st.reg, t, target, ch, v, actor).await?;
+        self.tx = Some(tx);
+        self.events.push(ev);
+        Ok(item)
+    }
+
+    /// The batch's transaction, for the caller's own statements.
+    pub fn tx(&mut self) -> anyhow::Result<&mut engine_db::Tx> {
+        self.tx
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("the batch failed earlier"))
+    }
+
+    /// Keep everything, then run the after-hooks of each save.
+    pub async fn commit(mut self) -> Result<(), SaveError> {
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        tx.commit().await?;
+        let life = engine_lifecycle::of(&self.store.db);
+        for ev in self.events.drain(..) {
+            life.run_after(&self.store.db, ev).await;
+        }
+        Ok(())
+    }
+}
+
 /// Validated field values of one save, with relations resolved later.
 struct Validated {
     values: Vec<(FieldDef, Value)>,
@@ -613,6 +675,18 @@ impl Store {
         )
         .await?;
         Ok(item)
+    }
+
+    /// Several saves in one transaction ([`Batch`]): all of them are kept,
+    /// or none.
+    pub async fn batch(&self) -> Result<Batch<'_>, SaveError> {
+        admit_data()?;
+        let tx = self.db.begin().await?;
+        Ok(Batch {
+            store: self,
+            tx: Some(tx),
+            events: Vec::new(),
+        })
     }
 
     /// Bring an item back to the values of its revision `version` (a new
@@ -1951,13 +2025,33 @@ mod imp {
         t: &TypeDef,
         target: Target,
         ch: &Changes,
-        mut v: Validated,
+        v: Validated,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
-        let Target { id, expected, note } = target;
         admit_data()?;
         let life = engine_lifecycle::of(db);
-        let mut tx = db.begin().await?;
+        let tx = db.begin().await?;
+        let (tx, item, ev) = update_in(tx, life, reg, t, target, ch, v, actor).await?;
+        tx.commit().await?;
+        life.run_after(db, ev).await;
+        Ok(item)
+    }
+
+    /// [`update`] in the caller's transaction, which it hands back with the
+    /// item and its event (for the after-hooks, once committed). On an
+    /// error the transaction is dropped: nothing of it is kept.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_in(
+        mut tx: Tx,
+        life: &engine_lifecycle::Lifecycle,
+        reg: &Registry,
+        t: &TypeDef,
+        target: Target,
+        ch: &Changes,
+        mut v: Validated,
+        actor: &Actor,
+    ) -> Result<(Tx, Item, engine_lifecycle::Event), SaveError> {
+        let Target { id, expected, note } = target;
         // The row as it is, locked: the version check, the action, the
         // audit log's "from".
         let Some(current) = fetch(&mut tx, t, &Key::Id(id), true).await? else {
@@ -2112,9 +2206,7 @@ mod imp {
             note,
         );
         record_event(&mut tx, life, &ev).await?;
-        tx.commit().await?;
-        life.run_after(db, ev).await;
-        Ok(item)
+        Ok((tx, item, ev))
     }
 
     pub async fn delete(

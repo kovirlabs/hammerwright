@@ -1,5 +1,6 @@
 //! Drafts rendered by the site's own templates, for the `workflow`
-//! feature's preview page and the visual editor's live preview.
+//! feature's preview page, a release's whole-site preview and the visual
+//! editor's live preview.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -21,5 +22,18 @@ pub trait Preview: Send + Sync {
         item: &'a Item,
         headers: &'a HeaderMap,
         block_markers: bool,
+    ) -> BoxFuture<'a, anyhow::Result<Option<String>>>;
+
+    /// The page at `path` of the whole site with `drafts` shown as
+    /// published in place of their stored rows (a release's preview), or
+    /// `None` when no page lives there. `key` names the state of the
+    /// drafts and of the site's content: a preview made for the same key
+    /// may be reused. Never cached for the public, never written to disk.
+    fn render_site<'a>(
+        &'a self,
+        key: String,
+        drafts: Vec<Item>,
+        path: &'a str,
+        headers: &'a HeaderMap,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>>;
 }

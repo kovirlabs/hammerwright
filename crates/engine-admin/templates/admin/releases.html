@@ -1,0 +1,37 @@
+{% extends "admin/base.html" %}
+{#- Cards, one column at 360 px; every action is a text-labelled link or
+    button, nothing appears on hover only (D005). -#}
+{% block content %}
+<h1>{{ t("admin-releases") }}</h1>
+<p>{{ t("admin-rel-intro") }}</p>
+{% if can_build %}
+<form method="post" action="/admin/releases/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="rel-new-name">{{ t("admin-rel-name") }}</label>
+<input id="rel-new-name" name="name" maxlength="200" required></p>
+<p><button type="submit">{{ t("admin-rel-create") }}</button></p>
+</form>
+{% endif %}
+<section aria-labelledby="rel-all">
+<h2 id="rel-all">{{ t("admin-rel-all") }} ({{ releases | length }})</h2>
+{% if releases %}
+<div class="grid">
+{% for r in releases %}
+<article class="card" aria-labelledby="rel-{{ r.id }}">
+<h3 id="rel-{{ r.id }}">{{ r.name }}</h3>
+<dl>
+<dt>{{ t("admin-rel-state") }}</dt><dd>{{ r.state_label }}</dd>
+{% if r.publish_at %}<dt>{{ t("admin-rel-publish-at") }}</dt><dd>{{ r.publish_at | time }}</dd>{% endif %}
+<dt>{{ t("admin-rel-items") }}</dt><dd>{{ r.members }}</dd>
+<dt>{{ t("admin-rel-created-by") }}</dt><dd>{{ r.by or t("admin-someone") }}, {{ r.created_at | time }}</dd>
+{% if r.error %}<dt>{{ t("admin-rel-error") }}</dt><dd>{{ r.error }}</dd>{% endif %}
+</dl>
+<p><a href="/admin/releases/{{ r.id }}/">{{ t("admin-rel-open", name=r.name) }}</a></p>
+</article>
+{% endfor %}
+</div>
+{% else %}
+<p>{{ t("admin-rel-none") }}</p>
+{% endif %}
+</section>
+{% endblock %}
