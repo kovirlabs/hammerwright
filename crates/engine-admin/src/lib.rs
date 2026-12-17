@@ -513,6 +513,10 @@ impl Admin {
                 moderation => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 workflows => cfg!(feature = "workflow") && a.is_admin(),
+                // Content roles only (D039): those who may view a whole
+                // translatable type, on a site with more than one language.
+                translations => reg.locales().is_multilingual()
+                    && reg.types().any(|t| t.translatable && a.can(&t.name, Action::View)),
                 releases => cfg!(feature = "workflow")
                     && (a.is_admin() || reg.types().any(|t| a.can(&t.name, Action::Edit))),
                 media => self.has_media() && a.can_manage_media(),
@@ -761,6 +765,7 @@ pub fn router(admin: Admin) -> Router {
             "/admin/content/{ty}/{id}/translations/",
             get(translations::compare),
         )
+        .route("/admin/translations/", get(translations::status))
         .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",
             get(content::revision),

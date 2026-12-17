@@ -772,6 +772,95 @@ impl ContentSite {
         })
     }
 
+    /// Whether a page in `want` shows `item` as its fallback: `item` is
+    /// published, its group has no published version in `want`, and its
+    /// language is the first of `want`'s fallback chain the group is
+    /// published in (`[i18n] fallback_pages`).
+    fn falls_back_to(&self, item: &Item, want: &str) -> bool {
+        let (Some(ls), Some(own)) = (self.multilingual(), item.locale.as_deref()) else {
+            return false;
+        };
+        if item.status != Status::Published || own == want {
+            return false;
+        }
+        let published = |l: &str| {
+            l == own
+                || item
+                    .translations
+                    .iter()
+                    .any(|x| x.locale == l && x.status == Status::Published)
+        };
+        ls.shown_for(want, published) == Some(own)
+    }
+
+    /// `item`'s content as the page in `want` that has no translation of
+    /// its own: at `want`'s address with the item's slug, its canonical
+    /// link the item's own page, no versions (so no `hreflang` names it)
+    /// and the fallback mark that keeps it out of the sitemap.
+    fn fallback_page(
+        &self,
+        t: &TypeDef,
+        item: &Item,
+        want: &Arc<str>,
+        value: Value,
+    ) -> Option<DynamicPage> {
+        let path = self.item_path_in(item, Some(want))?;
+        let own = self.item_path(item)?;
+        let mut page: BTreeMap<String, Value> = BTreeMap::new();
+        if let Ok(keys) = value.try_iter() {
+            for k in keys {
+                if let (Some(name), Ok(v)) = (k.as_str(), value.get_item(&k)) {
+                    page.insert(name.to_string(), v);
+                }
+            }
+        }
+        page.insert("canonical".into(), Value::from(own));
+        let mut tags = vec![
+            CacheTag::item(&t.name, item.id.to_string()),
+            CacheTag::fallback(),
+        ];
+        for tr in &item.translations {
+            tags.push(CacheTag::item(&t.name, tr.id.to_string()));
+        }
+        Some(DynamicPage {
+            path,
+            page: Value::from(page),
+            tags,
+            listing: None,
+            locale: Some(engine_core::i18n::PageLocale {
+                tag: want.clone(),
+                versions: Arc::from(Vec::new()),
+                content: item.locale.as_deref().map(Arc::from),
+            }),
+        })
+    }
+
+    /// The addresses a group's fallback pages can have: each version's
+    /// slug in every other language (`[i18n] fallback_pages`). Asked again
+    /// when the group changes, each is a fallback page or no page.
+    fn fallback_paths(&self, item: &Item) -> Vec<String> {
+        let Some(ls) = self.multilingual().filter(|l| l.fallback_pages()) else {
+            return Vec::new();
+        };
+        let mut members = vec![(item.locale.clone().unwrap_or_default(), item.slug.clone())];
+        members.extend(
+            item.translations
+                .iter()
+                .map(|x| (x.locale.clone(), x.slug.clone())),
+        );
+        let mut out = Vec::new();
+        for (own, slug) in &members {
+            let m = Item {
+                slug: slug.clone(),
+                ..item.clone()
+            };
+            for l in ls.list().iter().filter(|l| *l.tag != **own) {
+                out.extend(self.item_path_in(&m, Some(&l.tag)));
+            }
+        }
+        out
+    }
+
     /// The item route a draft would be shown on, and the page as that
     /// route's template would see it (for previews). `None` if its type has
     /// no item route. The path is where it would live once published.
@@ -908,6 +997,7 @@ impl ContentSite {
                 }
                 if t.translatable {
                     langs = vec![i.locale.as_deref().map(Arc::from)];
+                    paths.extend(self.fallback_paths(i));
                 }
             }
             for lr in self.inner.list_routes.values() {
@@ -1708,6 +1798,17 @@ impl SiteExtension for ContentSite {
                 },
             ))?;
             let mut out = Vec::new();
+            // A language's own slugs: its fallback pages never take one.
+            let fallback =
+                t.translatable && self.multilingual().is_some_and(|l| l.fallback_pages());
+            let taken: std::collections::HashSet<(&str, &str)> = if fallback {
+                items
+                    .iter()
+                    .filter_map(|i| Some((i.locale.as_deref()?, i.slug.as_str())))
+                    .collect()
+            } else {
+                Default::default()
+            };
             for i in &items {
                 // A translatable item has one page, in its language; any
                 // other item a page in each language.
@@ -1717,6 +1818,15 @@ impl SiteExtension for ContentSite {
                 };
                 for l in &own {
                     out.extend(self.item_page(&t, i, l, self.item_value(&t, i)));
+                }
+                // And, with fallback pages, a page in each language that
+                // shows it for want of its own translation.
+                if fallback {
+                    for l in langs.iter().flatten() {
+                        if !taken.contains(&(&**l, i.slug.as_str())) && self.falls_back_to(i, l) {
+                            out.extend(self.fallback_page(&t, i, l, self.item_value(&t, i)));
+                        }
+                    }
                 }
             }
             return Ok(out);
@@ -1769,6 +1879,13 @@ impl SiteExtension for ContentSite {
             let wrong_language = |i: &Item| {
                 t.translatable && locale.is_some() && i.locale.as_deref() != locale.as_deref()
             };
+            // No page of its own in the language: with fallback pages, the
+            // first language of its chain this slug is published in, if
+            // that item's group has nothing nearer (`falls_back_to`).
+            let chain: &[Arc<str>] = match (&in_locale, self.multilingual()) {
+                (Some((_, l)), Some(ls)) if ls.fallback_pages() => ls.fallback_chain(l),
+                _ => &[],
+            };
             // A whole-site render (a build, a large publish batch) answers
             // from the snapshot: no round trip per page.
             if let Some(snap) = self.snapshot()
@@ -1779,8 +1896,22 @@ impl SiteExtension for ContentSite {
                     None => ts.get(&key),
                 }
                 .filter(|i| i.status == Status::Published && !wrong_language(i));
-                return Ok(item.and_then(|i| {
-                    self.item_page(&t, i, &locale, self.cached_value(Some(&snap), &t, i))
+                if let Some(i) = item {
+                    return Ok(self.item_page(
+                        &t,
+                        i,
+                        &locale,
+                        self.cached_value(Some(&snap), &t, i),
+                    ));
+                }
+                let (Some((s, _)), Some(want)) = (&in_locale, &locale) else {
+                    return Ok(None);
+                };
+                let found = chain
+                    .iter()
+                    .find_map(|f| ts.get_in(s, f).filter(|i| i.status == Status::Published));
+                return Ok(found.filter(|i| self.falls_back_to(i, want)).and_then(|i| {
+                    self.fallback_page(&t, i, want, self.cached_value(Some(&snap), &t, i))
                 }));
             }
             let item = match &in_locale {
@@ -1794,9 +1925,27 @@ impl SiteExtension for ContentSite {
                     self.block_on(self.store().get(type_name, &key, Some(Status::Published)))?
                 }
             };
-            return Ok(item
-                .filter(|i| !wrong_language(i))
-                .and_then(|i| self.item_page(&t, &i, &locale, self.item_value(&t, &i))));
+            if let Some(i) = item {
+                return Ok(Some(i)
+                    .filter(|i| !wrong_language(i))
+                    .and_then(|i| self.item_page(&t, &i, &locale, self.item_value(&t, &i))));
+            }
+            let (Some((s, _)), Some(want)) = (&in_locale, &locale) else {
+                return Ok(None);
+            };
+            for f in chain {
+                let found =
+                    self.block_on(
+                        self.store()
+                            .get_in(type_name, s, f, Some(Status::Published)),
+                    )?;
+                if let Some(i) = found {
+                    return Ok(Some(i)
+                        .filter(|i| self.falls_back_to(i, want))
+                        .and_then(|i| self.fallback_page(&t, &i, want, self.item_value(&t, &i))));
+                }
+            }
+            return Ok(None);
         }
         if let Some(vocab) = &rc.taxonomy {
             let term = self.block_on(self.store().term(vocab, &key))?;

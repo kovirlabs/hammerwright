@@ -89,6 +89,68 @@ pub struct Translation {
     pub updated_at: String,
 }
 
+/// Whether a translation is behind its source: it was last marked up to
+/// date with an older version of the default language's item (`own`, its
+/// `source_version`), or never. The default language's item is never
+/// behind. [`TRANSLATION_STATE_SQL`] is the same rule in SQL.
+pub fn out_of_date(locale: &str, default: &str, own: Option<i32>, source: Option<i32>) -> bool {
+    locale != default && source.is_some_and(|s| own.is_none_or(|o| o < s))
+}
+
+/// A source item's state in one language (the translations page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationState {
+    /// No translation in the language.
+    Missing,
+    /// A translation not published yet.
+    Draft,
+    /// Published, but its source changed since it was marked up to date.
+    OutOfDate,
+    /// Published and up to date with its source.
+    UpToDate,
+}
+
+impl TranslationState {
+    pub const ALL: [TranslationState; 4] = [
+        TranslationState::Missing,
+        TranslationState::Draft,
+        TranslationState::OutOfDate,
+        TranslationState::UpToDate,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TranslationState::Missing => "missing",
+            TranslationState::Draft => "draft",
+            TranslationState::OutOfDate => "out_of_date",
+            TranslationState::UpToDate => "up_to_date",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+}
+
+/// [`TranslationState`] of translation `tr` of source `s` in SQL: a draft
+/// first, then [`out_of_date`]'s rule.
+pub const TRANSLATION_STATE_SQL: &str = "CASE WHEN tr.id IS NULL THEN 'missing' \
+     WHEN tr.status <> 'published' THEN 'draft' \
+     WHEN tr.source_version IS NULL OR tr.source_version < s.version THEN 'out_of_date' \
+     ELSE 'up_to_date' END";
+
+/// One source item and its state in one language (the translations page).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TranslationRow {
+    /// The default language's item.
+    pub id: i64,
+    pub slug: String,
+    pub title: Option<String>,
+    pub locale: String,
+    pub state: TranslationState,
+    /// The translation, when there is one.
+    pub translation: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Term {
     pub id: i64,
@@ -651,6 +713,104 @@ impl Store {
             .await?
             .into_iter()
             .next())
+    }
+
+    /// The translations page's counts for a translatable type: per
+    /// language of `locales` and [`TranslationState`], how many of the
+    /// default language's items are in it. One statement for every
+    /// language (the default language's items joined to each language's
+    /// translation by group).
+    pub async fn translation_counts(
+        &self,
+        type_name: &str,
+        locales: &[String],
+    ) -> anyhow::Result<Vec<(String, TranslationState, i64)>> {
+        let t = self.reg.require(type_name)?;
+        if !t.translatable || locales.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT l.tag AS locale, {TRANSLATION_STATE_SQL} AS state, count(*) AS n \
+             FROM {table} s CROSS JOIN unnest($2::text[]) AS l(tag) \
+             LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
+               AND tr.locale = l.tag \
+             WHERE s.locale = $1 GROUP BY 1, 2",
+            table = t.table()
+        );
+        let rows = engine_db::query(sql)
+            .bind(self.reg.default_locale())
+            .bind(locales.to_vec())
+            .rows(&self.db)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let state: String = r.get("state")?;
+            out.push((
+                r.get("locale")?,
+                TranslationState::parse(&state).unwrap_or(TranslationState::Missing),
+                r.get("n")?,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// The translations page's list for a translatable type: the default
+    /// language's items with their state in each of `locales`, only
+    /// `state` when given, newest change first, `limit` rows from
+    /// `offset`. One statement.
+    pub async fn translation_rows(
+        &self,
+        type_name: &str,
+        locales: &[String],
+        state: Option<TranslationState>,
+        limit: i64,
+        offset: i64,
+    ) -> anyhow::Result<Vec<TranslationRow>> {
+        let t = self.reg.require(type_name)?;
+        if !t.translatable || locales.is_empty() {
+            return Ok(Vec::new());
+        }
+        let title = t
+            .title_field
+            .as_ref()
+            .filter(|f| {
+                t.columns()
+                    .any(|c| c.name == **f && c.kind != FieldKind::Blocks)
+            })
+            .map_or_else(|| "NULL::text".to_string(), |f| format!("s.\"{f}\"::text"));
+        let sql = format!(
+            "SELECT * FROM (SELECT s.id, s.slug, {title} AS title, l.tag AS locale, \
+               {TRANSLATION_STATE_SQL} AS state, tr.id AS translation, \
+               s.updated_at AS changed, l.n AS ln \
+             FROM {table} s CROSS JOIN unnest($2::text[]) WITH ORDINALITY AS l(tag, n) \
+             LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
+               AND tr.locale = l.tag \
+             WHERE s.locale = $1) x \
+             WHERE $3::text IS NULL OR x.state = $3 \
+             ORDER BY x.changed DESC, x.id DESC, x.ln LIMIT $4 OFFSET $5",
+            table = t.table()
+        );
+        let rows = engine_db::query(sql)
+            .bind(self.reg.default_locale())
+            .bind(locales.to_vec())
+            .bind(state.map(|s| s.as_str()))
+            .bind(limit)
+            .bind(offset)
+            .rows(&self.db)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let st: String = r.get("state")?;
+            out.push(TranslationRow {
+                id: r.get("id")?,
+                slug: r.get("slug")?,
+                title: r.get("title")?,
+                locale: r.get("locale")?,
+                state: TranslationState::parse(&st).unwrap_or(TranslationState::Missing),
+                translation: r.get("translation")?,
+            });
+        }
+        Ok(out)
     }
 
     /// One item by slug in a language (translatable types: slugs are

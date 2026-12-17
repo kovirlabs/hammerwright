@@ -1,0 +1,70 @@
+{% extends "admin/base.html" %}
+{#- The translation workflow's status (DECISIONS.md, "Translation status
+    and language fallbacks"): a card per site language with each
+    translatable type's counts, then the filtered list. Cards, one column
+    at 360 px; every count and row is a text-labelled link, nothing appears
+    on hover only (D005). -#}
+{% block content %}
+<h1>{{ t("admin-translations") }}</h1>
+<p>{{ t("admin-tr-intro", source=default_name) }}</p>
+<section aria-labelledby="tr-langs">
+<h2 id="tr-langs">{{ t("admin-tr-by-language") }}</h2>
+<div class="grid">
+{% for c in cards %}
+<article class="card" aria-labelledby="tr-l-{{ c.tag }}">
+<h3 id="tr-l-{{ c.tag }}"><span lang="{{ c.tag }}" dir="{{ c.dir }}">{{ c.name }}</span> <small>({{ c.tag }})</small></h3>
+{% for ty in c.types %}
+<h4>{{ ty.label }}</h4>
+<dl>
+{% for st in ty.states %}
+<dt>{{ t(st.label) }}</dt><dd><a href="{{ st.url }}" aria-label="{{ t(st.label) }}, {{ ty.label }}, {{ c.name }}: {{ st.n }}">{{ st.n }}</a></dd>
+{% endfor %}
+</dl>
+{% endfor %}
+</article>
+{% endfor %}
+</div>
+</section>
+<section aria-labelledby="tr-list">
+<h2 id="tr-list">{{ t("admin-tr-list") }}</h2>
+<form method="get" action="/admin/translations/" class="card">
+<p><label for="tr-f-lang">{{ t("admin-tr-language") }}</label>
+<select id="tr-f-lang" name="lang">
+<option value="">{{ t("admin-tr-all-languages") }}</option>
+{% for l in filter.langs %}<option value="{{ l.tag }}"{% if l.tag == filter.lang %} selected{% endif %}>{{ l.name }}</option>{% endfor %}
+</select></p>
+<p><label for="tr-f-type">{{ t("admin-tr-type") }}</label>
+<select id="tr-f-type" name="type">
+{% for ty in filter.types %}<option value="{{ ty.name }}"{% if ty.name == filter.ty %} selected{% endif %}>{{ ty.label }}</option>{% endfor %}
+</select></p>
+<p><label for="tr-f-state">{{ t("admin-tr-state") }}</label>
+<select id="tr-f-state" name="state">
+<option value="">{{ t("admin-tr-all-states") }}</option>
+{% for st in filter.states %}<option value="{{ st.state }}"{% if st.state == filter.state %} selected{% endif %}>{{ t(st.label) }}</option>{% endfor %}
+</select></p>
+<p><button type="submit">{{ t("admin-tr-filter") }}</button></p>
+</form>
+{% if list %}
+<div class="grid">
+{% for r in list %}
+<article class="card tr-{{ r.state }}">
+<h3><a href="{{ r.url }}">{{ r.title }}</a></h3>
+<dl>
+<dt>{{ t("admin-tr-language") }}</dt><dd>{{ r.lang_name }} ({{ r.lang }})</dd>
+<dt>{{ t("admin-tr-state") }}</dt><dd>{{ t(r.state_label) }}</dd>
+</dl>
+<p><a href="{{ r.url }}">{{ t("admin-tr-open", title=r.title) }}</a>{% if r.edit_url %} · <a href="{{ r.edit_url }}">{{ t("admin-tr-edit-translation") }}</a>{% endif %}</p>
+</article>
+{% endfor %}
+</div>
+{% if prev_url or next_url %}
+<nav aria-label="{{ t("admin-tr-pages") }}"><p>
+{% if prev_url %}<a href="{{ prev_url }}">{{ t("admin-tr-newer") }}</a>{% endif %}
+{% if next_url %}<a href="{{ next_url }}">{{ t("admin-tr-older") }}</a>{% endif %}
+</p></nav>
+{% endif %}
+{% else %}
+<p>{{ t("admin-tr-none") }}</p>
+{% endif %}
+</section>
+{% endblock %}

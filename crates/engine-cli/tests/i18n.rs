@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use engine_cli::testing::TestApp;
-use engine_content::store::{Actor, ActorKind, Changes, Status};
+use engine_content::store::{Actor, ActorKind, Changes, Status, TranslationState};
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -43,14 +43,22 @@ fn copy(from: &Path, to: &Path) {
 
 /// The cms example in three languages, articles translatable.
 fn site() -> PathBuf {
+    site_with("i18n", "")
+}
+
+/// The test site, in its own folder `name`, with `i18n` added to its
+/// `[i18n]` table.
+fn site_with(name: &str, i18n: &str) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
-    let dir = std::env::temp_dir().join(format!("hammerwright-i18n-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hammerwright-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy(&from, &dir);
     let mut toml = std::fs::read_to_string(dir.join("site.toml")).unwrap();
     toml = toml.replacen(
         "\n[database]\n",
-        "\n[i18n]\nlocales = [\"en\", \"pl\", \"ar\"]\ntime_zone = \"Europe/Warsaw\"\n\n[database]\n",
+        &format!(
+            "\n[i18n]\nlocales = [\"en\", \"pl\", \"ar\"]\ntime_zone = \"Europe/Warsaw\"\n{i18n}\n[database]\n"
+        ),
         1,
     );
     // Polish articles live at /pl/artykuly/{slug}/.
@@ -405,6 +413,167 @@ async fn translated_content_urls_admin_and_search() {
 
 /// The first `<time datetime="…">…</time>` of a page: the attribute and
 /// the text shown (unescaped enough for dates: `&amp;` is all they hold).
+/// Language fallbacks (`[i18n] fallback_pages`) and the translation
+/// status page: a missing Polish translation shows the English item at the
+/// Polish address (its content marked English, canonical to the English
+/// page, no `hreflang`, not in the sitemap) until the Polish one is
+/// published; the counts follow each step; the page is content work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fallback_pages_and_translation_status() {
+    let dir = site_with(
+        "i18n-fallback",
+        "fallback_pages = true\nfallback = { ar = [\"pl\"] }\n",
+    );
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let actor = Actor::new(ActorKind::Cli, Some("fallback test".into()));
+    let langs = ["pl".to_string(), "ar".to_string()];
+    let count = async |locale: &str, st: TranslationState| -> i64 {
+        store
+            .translation_counts("article", &langs)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(l, x, _)| l == locale && *x == st)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+
+    let en = app
+        .factory("article")
+        .set("title", "Quenching oil")
+        .set("body", "Warm the oil first.")
+        .slug("quenching-oil")
+        .create()
+        .await;
+    let en_id = en["id"].as_i64().unwrap();
+    assert_eq!(count("pl", TranslationState::Missing).await, 1);
+    assert_eq!(count("ar", TranslationState::Missing).await, 1);
+
+    let report = app.publish().await.expect("publishes");
+    assert!(report.errors.is_empty(), "{report:?}");
+    // Polish falls back to English (the default), Arabic to Polish, then
+    // English.
+    for (rel, lang, dir) in [
+        ("pl/artykuly/quenching-oil/index.html", "pl", "ltr"),
+        ("ar/articles/quenching-oil/index.html", "ar", "rtl"),
+    ] {
+        let page = read(&app, rel);
+        assert!(page.contains("Quenching oil"), "{rel}: {page}");
+        assert!(
+            page.contains(&format!("<html lang=\"{lang}\" dir=\"{dir}\"")),
+            "{rel}"
+        );
+        assert!(
+            page.contains("<main id=\"main\" lang=\"en\" dir=\"ltr\">"),
+            "{rel}"
+        );
+        assert!(
+            page.contains(
+                "<link rel=\"canonical\" href=\"https://cms.example.org/articles/quenching-oil/\">"
+            ),
+            "{rel}"
+        );
+        assert!(
+            !page.contains("hreflang"),
+            "{rel}: a fallback names no versions"
+        );
+    }
+    let en_page = read(&app, "articles/quenching-oil/index.html");
+    assert!(
+        !en_page.contains("hreflang"),
+        "the source names no fallback"
+    );
+    for f in ["sitemap-pl.xml", "sitemap-ar.xml"] {
+        assert!(
+            !read(&app, f).contains("quenching-oil"),
+            "{f} lists no fallback"
+        );
+    }
+    assert!(read(&app, "sitemap-en.xml").contains("/articles/quenching-oil/"));
+
+    // A Polish draft: still the fallback; then published under its own
+    // slug, the Polish fallback goes and Arabic now falls back to Polish.
+    let pl = store
+        .create_translation("article", en_id, "pl", &actor)
+        .await
+        .unwrap();
+    assert_eq!(count("pl", TranslationState::Draft).await, 1);
+    let pl = store
+        .update(
+            "article",
+            pl.id,
+            pl.version,
+            &Changes {
+                fields: vec![("title".into(), "Olej do hartowania".into())],
+                slug: Some("olej".into()),
+                status: Some(Status::Published),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count("pl", TranslationState::UpToDate).await, 1);
+    let report = app.publish().await.expect("publishes");
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(
+        read(&app, "pl/artykuly/quenching-oil/index.html").is_empty(),
+        "fallback removed"
+    );
+    assert!(read(&app, "pl/artykuly/olej/index.html").contains("Olej do hartowania"));
+    let ar = read(&app, "ar/articles/olej/index.html");
+    assert!(
+        ar.contains("Olej do hartowania") && ar.contains("<main id=\"main\" lang=\"pl\""),
+        "{ar}"
+    );
+    assert!(read(&app, "ar/articles/quenching-oil/index.html").is_empty());
+
+    // The source changes: the Polish translation is out of date.
+    let cur = store
+        .get("article", &engine_content::Key::Id(en_id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .update(
+            "article",
+            en_id,
+            cur.version,
+            &Changes {
+                fields: vec![("body".into(), "Warm the oil to 50 °C first.".into())],
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count("pl", TranslationState::OutOfDate).await, 1);
+    let rows = store
+        .translation_rows("article", &langs, Some(TranslationState::OutOfDate), 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].id, rows[0].translation), (en_id, Some(pl.id)));
+
+    // The page: an editor's (content work), not an admin's (D039).
+    let editor = app.client();
+    editor.login_as(&["editor"]).await;
+    editor
+        .get("/admin/translations/?lang=pl&type=article&state=out_of_date")
+        .await
+        .assert_status(200)
+        .assert_contains(&format!("/admin/content/article/{en_id}/translations/"))
+        .assert_contains("href=\"/admin/translations/\"");
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    admin.get("/admin/translations/").await.assert_status(403);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn first_time(html: &str) -> Option<(String, String)> {
     let rest = &html[html.find("<time datetime=\"")? + 16..];
     let (at, rest) = rest.split_once('"')?;

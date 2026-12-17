@@ -198,6 +198,48 @@ translatable = true
   every language). Other types are the same in every language.
 - The API takes `locale` and `group` when creating an item.
 
+## Translation status and fallbacks
+
+**Translations** in the admin (`/admin/translations/`) shows, for each of
+the site's languages other than the default, how many of the default
+language's items of each translatable type are **missing** (no
+translation), **draft** (a translation not published yet), **out of
+date** (published, but its source changed since it was marked up to date)
+or **up to date**. Choose a count, or filter by language, type and state,
+to list the items, each linking to its translations side by side. It is
+content work: editors and roles with rights on a translatable type see it;
+admin, super-admin and developer accounts, which hold no content rights,
+do not. A type is listed to those who may view all of it (not only items
+granted one by one).
+
+When an item has no published translation in a language, its page there
+is `404` by default. To show another language's content instead, set
+`fallback_pages` and, if a language should not go straight to the default
+language, its chain:
+
+```toml
+[i18n]
+locales = ["en", "de", "de-CH", "pl"]
+fallback_pages = true          # default false: a missing translation is 404
+[i18n.fallback]
+de-CH = ["de"]                 # de-CH → de → en
+```
+
+A language not listed falls back to the default language; every chain
+ends there. A chain names only the site's languages, never the language
+itself, and may not loop (`pl = "cs"` with `cs = "pl"` is refused, and
+the site is served in its default language alone with a warning, as any
+broken `[i18n]` is). `engine doctor` prints each language's chain.
+
+A fallback page lives at the requested language's address with the
+fallback item's slug (`/de-CH/articles/quenching-oil/`), in that
+language's layout, with the content marked in its own language
+(`<main lang="en">`). Its canonical link is the item's own page, it names
+no `hreflang` versions (and no page names it), and it is left out of the
+sitemap. It is published like any page and removed once the language has
+a published translation of its own; templates can tell one by `fallback`
+(and `content_lang`).
+
 ## Addresses
 
 - **Plain routes** (`[[routes]]` with a template) exist in every

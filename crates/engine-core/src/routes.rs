@@ -91,6 +91,7 @@ pub fn page_locale(
     crate::i18n::PageLocale {
         tag: tag.clone(),
         versions: versions.into(),
+        content: None,
     }
 }
 

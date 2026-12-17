@@ -13,14 +13,22 @@
 //!   then edits; saving with "up to date" ticked records the source's
 //!   version.
 //!
+//! * `/admin/translations/` (the translation workflow, spec v1.2): per
+//!   site language, how many of the default language's items of each
+//!   translatable type are missing, drafts, out of date or up to date, and
+//!   a list filtered by language, type and state linking to each item's
+//!   translations. Two statements per type, whatever the number of items.
+//!   Content roles only (D039): a type is listed to those who may view
+//!   all of it.
+//!
 //! Every translation is saved, validated, hooked, audited and sent to
 //! webhooks as its own item, and object grants apply to each.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::{Action, FieldAccess, Session};
-use engine_content::store::{Item, Key, Status};
+use engine_content::store::{Item, Key, Status, TranslationState, out_of_date};
 use engine_content::types::{FieldKind, TypeDef};
 use engine_core::web::FormData;
 use minijinja::{Value, context};
@@ -48,12 +56,6 @@ fn source_version(item: &Item, default: &str) -> Option<i32> {
         .iter()
         .find(|t| t.locale == default)
         .map(|t| t.version)
-}
-
-/// Whether a translation is behind its source: it was last marked up to
-/// date with an older version of the default language's item (or never).
-fn out_of_date(locale: &str, default: &str, own: Option<i32>, source: Option<i32>) -> bool {
-    locale != default && source.is_some_and(|s| own.is_none_or(|o| o < s))
 }
 
 fn entries(a: &Admin, item: &Item) -> Vec<Entry> {
@@ -294,6 +296,192 @@ pub(crate) async fn compare(
             ty => context! { name => t.name, label => t.label },
             item => context! { id => item.id, title => title, url => edit_url(&t.name, item.id) },
             columns, rows,
+        },
+    )
+}
+
+/// One type's counts: (language, state, items).
+type Counts = Vec<(String, TranslationState, i64)>;
+
+/// Rows of the list per page.
+const PER_PAGE: i64 = 50;
+
+fn state_label(st: TranslationState) -> &'static str {
+    match st {
+        TranslationState::Missing => "admin-tr-state-missing",
+        TranslationState::Draft => "admin-tr-state-draft",
+        TranslationState::OutOfDate => "admin-tr-state-out-of-date",
+        TranslationState::UpToDate => "admin-tr-state-up-to-date",
+    }
+}
+
+/// `GET /admin/translations/?lang=&type=&state=&page=`: the translation
+/// status of the site (see the module).
+pub(crate) async fn status(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<Vec<(String, String)>>,
+) -> Response {
+    let s = match a.require(&headers, &uri).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let arg = |k: &str| {
+        q.iter()
+            .find(|(n, v)| n == k && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+    };
+    let reg = a.store().registry();
+    let locales = reg.locales();
+    let types: Vec<TypeDef> = reg
+        .types()
+        .filter(|t| t.translatable && s.access.can(&t.name, Action::View))
+        .cloned()
+        .collect();
+    if !locales.is_multilingual() || types.is_empty() {
+        return a.forbidden(&s, &engine_core::i18n::t("admin-tr-forbidden", &[]));
+    }
+    let default = locales.default().tag.to_string();
+    let langs: Vec<(String, String)> = locales
+        .list()
+        .iter()
+        .filter(|l| *l.tag != *default)
+        .map(|l| (l.tag.to_string(), l.name.clone()))
+        .collect();
+    let tags: Vec<String> = langs.iter().map(|(t, _)| t.clone()).collect();
+
+    // The counts: one statement per type, every language at once.
+    let mut counts: Vec<(String, Counts)> = Vec::new();
+    for t in &types {
+        match a.store().translation_counts(&t.name, &tags).await {
+            Ok(c) => counts.push((t.name.clone(), c)),
+            Err(e) => return a.error(&s, e),
+        }
+    }
+    let filter_url = |lang: &str, ty: &str, st: Option<TranslationState>| {
+        let mut u = format!("/admin/translations/?lang={lang}&type={ty}");
+        if let Some(st) = st {
+            u.push_str("&state=");
+            u.push_str(st.as_str());
+        }
+        u.push_str("#tr-list");
+        u
+    };
+    let cards: Vec<Value> = langs
+        .iter()
+        .map(|(tag, name)| {
+            let rows: Vec<Value> = types
+                .iter()
+                .zip(&counts)
+                .map(|(t, (_, c))| {
+                    let states: Vec<Value> = TranslationState::ALL
+                        .iter()
+                        .map(|st| {
+                            let n: i64 = c
+                                .iter()
+                                .filter(|(l, x, _)| l == tag && x == st)
+                                .map(|(_, _, n)| n)
+                                .sum();
+                            context! {
+                                state => st.as_str(),
+                                label => state_label(*st),
+                                n,
+                                url => filter_url(tag, &t.name, Some(*st)),
+                            }
+                        })
+                        .collect();
+                    context! { name => t.name, label => t.label, states }
+                })
+                .collect();
+            context! {
+                tag, name,
+                dir => if engine_core::i18n::data::is_rtl(tag) { "rtl" } else { "ltr" },
+                types => rows,
+            }
+        })
+        .collect();
+
+    // The list: one type, one language or all, one state or all.
+    let ty = arg("type")
+        .and_then(|n| types.iter().find(|t| t.name == n))
+        .unwrap_or(&types[0]);
+    let lang = arg("lang").filter(|l| tags.iter().any(|t| t == l));
+    let state = arg("state").and_then(TranslationState::parse);
+    let page: i64 = arg("page")
+        .and_then(|p| p.parse().ok())
+        .filter(|p| (1..=10_000).contains(p))
+        .unwrap_or(1);
+    let wanted: Vec<String> = match lang {
+        Some(l) => vec![l.to_string()],
+        None => tags.clone(),
+    };
+    let mut rows = match a
+        .store()
+        .translation_rows(
+            &ty.name,
+            &wanted,
+            state,
+            PER_PAGE + 1,
+            (page - 1) * PER_PAGE,
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return a.error(&s, e),
+    };
+    let more = rows.len() as i64 > PER_PAGE;
+    rows.truncate(PER_PAGE as usize);
+    let name_of = |tag: &str| {
+        langs
+            .iter()
+            .find(|(t, _)| t == tag)
+            .map_or_else(|| tag.to_string(), |(_, n)| n.clone())
+    };
+    let list: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            context! {
+                title => r.title.clone().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| r.slug.clone()),
+                lang => r.locale,
+                lang_name => name_of(&r.locale),
+                state => r.state.as_str(),
+                state_label => state_label(r.state),
+                url => format!("/admin/content/{}/{}/translations/", ty.name, r.id),
+                edit_url => r.translation.map(|id| edit_url(&ty.name, id)),
+            }
+        })
+        .collect();
+    let page_url = |n: i64| {
+        let mut u = format!("/admin/translations/?type={}", ty.name);
+        if let Some(l) = lang {
+            u.push_str(&format!("&lang={l}"));
+        }
+        if let Some(st) = state {
+            u.push_str(&format!("&state={}", st.as_str()));
+        }
+        u.push_str(&format!("&page={n}#tr-list"));
+        u
+    };
+    a.page(
+        StatusCode::OK,
+        "admin/translation_status.html",
+        a.base(&s, &engine_core::i18n::t("admin-translations", &[])),
+        context! {
+            default_name => locales.default().name.clone(),
+            cards,
+            filter => context! {
+                lang => lang,
+                ty => ty.name,
+                state => state.map(|x| x.as_str()),
+                langs => langs.iter().map(|(t, n)| context! { tag => t, name => n }).collect::<Vec<_>>(),
+                types => types.iter().map(|t| context! { name => t.name, label => t.label }).collect::<Vec<_>>(),
+                states => TranslationState::ALL.iter().map(|x| context! { state => x.as_str(), label => state_label(*x) }).collect::<Vec<_>>(),
+            },
+            list,
+            page,
+            prev_url => (page > 1).then(|| page_url(page - 1)),
+            next_url => more.then(|| page_url(page + 1)),
         },
     )
 }

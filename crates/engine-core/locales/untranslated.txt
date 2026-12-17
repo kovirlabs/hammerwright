@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1278
+[ar] 1277
 account-profile
 add-passkey
 add-to-cart
@@ -576,7 +576,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -1282,7 +1281,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1102
+[bn] 1101
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1835,7 +1834,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -2386,7 +2384,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1018
+[es] 1017
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2882,7 +2880,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -3406,7 +3403,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1018
+[fr] 1017
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3902,7 +3899,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -4426,7 +4422,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1102
+[hi] 1101
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4979,7 +4975,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -5530,7 +5525,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1018
+[pt] 1017
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6026,7 +6021,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -6550,7 +6544,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1102
+[sw] 1101
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7103,7 +7097,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of
@@ -7654,7 +7647,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1018
+[zh-Hans] 1017
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8150,7 +8143,6 @@ admin-translation-not-created
 admin-translation-out-of-date
 admin-translation-source
 admin-translation-this
-admin-translations
 admin-translations-back
 admin-translations-caption
 admin-translations-of

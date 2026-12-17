@@ -9355,3 +9355,45 @@ test run.
   admin's mistake instead of showing it, and a later role change can make
   an account unfit again, so the load-time flag is needed anyway); a
   database CHECK (a step cannot see the account's role).
+
+### Translation status and language fallbacks (spec v1.2, 2026-12-17)
+The translation workflow's first half, on top of v0.9's translation
+groups (`engine-admin/src/translations.rs`, `engine_core::i18n::Locales`,
+`engine-content/src/render.rs`).
+- **One out-of-date rule, in Rust and in SQL.** `out_of_date` moved to
+  `engine_content::store` (the edit panel and side-by-side page use it);
+  the status page's counts use `TRANSLATION_STATE_SQL`, the same rule as a
+  `CASE`, with a draft counted as draft before it is out of date. The
+  default language's items are the sources; each is joined to its group's
+  translation in every language in one statement per type (`unnest` of
+  the languages, `GROUP BY` language and state), and the list is a second,
+  filtered and paged one. No query per item or per language.
+- **Content roles only (D039).** A type is on the page for an account
+  that may view the whole type; types seen only through object grants
+  are left out rather than filtered row by row (a later step can add the
+  grant filter `ListQuery::granted` uses).
+- **Fallback chains are followed through the languages they name**, depth
+  first, the default language appended; a language met again on the way
+  is a cycle. Unknown languages, the default language given a fallback,
+  and a language naming itself are refused with the rest of `[i18n]`
+  (the site is then served in its default language alone, as for any bad
+  `[i18n]`). Unlisted languages fall back to the default language
+  (reversible default).
+- **Fallback pages are off by default** (`fallback_pages = false`: a
+  missing translation stays `404`). On, a page in language L with slug s
+  is the first chain language's published item with slug s, if L has no
+  slug s of its own and the item's group has no published version nearer
+  in L's chain (`Locales::shown_for`). The page keeps L's layout and
+  `lang`, puts the content's language on `<main>`, sets `canonical` to the
+  item's own page and has no versions, so no `hreflang` is printed on it
+  or names it. It carries the `s:_fallback` tag, which both sitemaps
+  (the build's and the publisher's, `SITEMAP_PAGES`) skip.
+- **Fallback pages are real pages.** A build writes them from the
+  published list (a set of each language's slugs, no extra query), a
+  request route resolves them (one `get_in` per chain language on a
+  miss, only when on), and a change to a group asks again every address
+  its versions' slugs could have in the other languages
+  (`fallback_paths`): each is a fallback page or no page, so a new
+  translation removes the fallback it replaces. With fallbacks off none
+  of this runs, so single-fallback-off sites read nothing more.
+

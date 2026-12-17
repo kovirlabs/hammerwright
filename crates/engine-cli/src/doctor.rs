@@ -83,6 +83,21 @@ pub(crate) fn i18n_report(i: &engine_core::i18n::I18n) -> String {
             " (one language: no prefixes, no hreflang)"
         }
     ));
+    // Where each language looks for an item it has no translation of.
+    if l.is_multilingual() {
+        out.push_str(&format!(
+            "  fallbacks ({}):\n",
+            if l.fallback_pages() {
+                "a missing translation shows the fallback's content, fallback_pages = true"
+            } else {
+                "a missing translation is 404, fallback_pages = false"
+            }
+        ));
+        for x in l.list().iter().filter(|x| !x.tag.eq(&l.default().tag)) {
+            let chain: Vec<&str> = l.fallback_chain(&x.tag).iter().map(AsRef::as_ref).collect();
+            out.push_str(&format!("    {} → {}\n", x.tag, chain.join(" → ")));
+        }
+    }
     // Every language the site has, and the engine's own languages its
     // pages may be shown in.
     let mut tags: Vec<String> = l.list().iter().map(|x| x.tag.to_string()).collect();

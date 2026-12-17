@@ -9,6 +9,17 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Added
+- **Translation status and language fallbacks** (spec v1.2 translation
+  workflow; docs: "Languages"). `/admin/translations/` counts, per site
+  language and translatable type, the items missing, draft, out of date
+  and up to date, with a list filtered by language, type and state (two
+  statements per type; cards at 360 px; content roles only). `[i18n]
+  fallback` sets each language's ordered fallback chain (default: the
+  default language) and `fallback_pages = true` shows the fallback's
+  content at the missing translation's address (default: `404` as
+  before), marked with its own `lang`, canonical to the source, without
+  `hreflang` and out of the sitemap. Unknown languages and cycles are
+  refused; `engine doctor` prints the chains.
 - **Configurable approvals** (spec v1.2; docs: "Review workflows").
   Workflows per content type and optional section (`path:` prefix or
   `term:`), with ordered steps, each for a role or one named person, a

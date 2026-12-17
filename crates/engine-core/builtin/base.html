@@ -29,7 +29,7 @@
 <a href="#main">{{ t("skip-to-content") }}</a>
 {% block header %}{{ component("header") }}{% endblock %}
 {% block body %}
-<main id="main">
+<main id="main"{% if content_lang %} lang="{{ content_lang }}" dir="{{ content_dir }}"{% endif %}>
 {#- A flash message (pages rendered per request, after a form action): a
     polite live region, read out without moving focus. -#}
 {% if flash %}<div class="flash flash-{{ flash.kind }}" role="status"><p>{{ flash.text }}</p></div>{% endif %}

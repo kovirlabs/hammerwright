@@ -69,6 +69,12 @@ impl TagIndex {
         Ok(sql::ALL_PAGES.q().fetch_all(&self.db).await?)
     }
 
+    /// Every indexed path the sitemap lists: all but fallback pages.
+    pub async fn sitemap_paths(&self) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> = sql::SITEMAP_PAGES.q().fetch_all(&self.db).await?;
+        Ok(rows.into_iter().map(|(p,)| p).collect())
+    }
+
     /// Every indexed path with its output file and the SHA-256 (hex) of
     /// the bytes last published there (the manifest check).
     pub async fn all_hashed(&self) -> Result<Vec<(String, String, String)>> {
