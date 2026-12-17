@@ -9397,3 +9397,44 @@ groups (`engine-admin/src/translations.rs`, `engine_core::i18n::Locales`,
   translation removes the fallback it replaces. With fallbacks off none
   of this runs, so single-fallback-off sites read nothing more.
 
+### XLIFF for translation vendors (spec v1.2, 2026-12-17)
+The translation workflow's second half (`engine_content::xliff`,
+`engine-admin/src/translation_files.rs`).
+- **Ids, not extension attributes.** A `<file>` per item with id
+  `<type>.<id>.v<source version>`, a `<unit>` per text or Markdown field
+  with the field as its id. Every translation tool keeps ids; custom
+  attributes are dropped by some. An existing translation is sent as the
+  target. Blocks fields are not exported yet.
+- **A pull parser with nothing expanded.** `quick-xml` (no DTD support at
+  all): a `<!DOCTYPE>` or processing instruction refuses the file, only
+  XML's five entities and character references are resolved, nesting,
+  bytes and units are bounded (the machine's CSV import limits), inline
+  codes the export never writes refuse it. Zips are read by a small
+  reader of our own (stored or deflated, no zip64, bounded inflation and
+  CRC-checked) rather than a zip crate, as export writes them.
+- **Checked whole, then all or nothing.** The preview checks every unit
+  against the site (unknown types, items, fields, rights refuse the
+  file) and keeps the checked file in `engine_translation_imports` for
+  that account, for a day, so a phone applies it without a second
+  upload. The apply takes the row and saves everything in one content
+  store `Batch`: `imp::create` became `create_in` (as `update` did) so
+  `Batch::create` and `Batch::create_translation` share the one save
+  path, and `Store::create_translation` is now that batch of one.
+- **Stale units are flagged, not applied.** A unit whose recorded version
+  is not the source's current version is left out unless the user ticks
+  to include it; an item is marked up to date only when every unit of it
+  in the file is translated and current.
+- **"As a draft" means as the editor saves.** A missing translation is
+  made as a draft. An existing published translation gets the new text
+  in place and stays published, as an editor's save does: the content
+  model has one row per item and no draft over a live page (see "Content
+  releases"). Staging imports over live translations waits on that.
+- **Markdown is not cleaned at import.** It is stored as the editor
+  stores it, through the same validation, and every Markdown field is
+  rendered through the same `ammonia` sanitiser (`sanitize`), so there is
+  one cleaning path, at render.
+- **Content roles only (D039, D052).** Role rights on the type and fields;
+  object grants are not consulted (as the status page). One audit row per
+  import (`source = translations`), and the items' own rows share its
+  batch id.
+

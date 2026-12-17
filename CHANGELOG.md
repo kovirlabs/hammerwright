@@ -9,6 +9,18 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Added
+- **XLIFF 2.0 export and import for translation vendors** (spec v1.2
+  translation workflow; docs: "Languages", "Working with a translation
+  vendor"). From `/admin/translations/`: export a language's missing and
+  out-of-date items, every item, or a content release's items, as one
+  `.xlf` file or a zip per type; import a file (or a zip) with a preview
+  first, then save it all or nothing in one transaction. Units whose
+  source changed since the export are flagged and left out unless asked
+  for; items are marked up to date only when every unit matches the
+  current source. Files are read without DTDs or entity expansion,
+  bounded in size and units, and unknown items, types or fields refuse
+  the file. Content roles only; one audit entry per import. Migration
+  `content/0006_translation_imports` (a new table).
 - **Translation status and language fallbacks** (spec v1.2 translation
   workflow; docs: "Languages"). `/admin/translations/` counts, per site
   language and translatable type, the items missing, draft, out of date

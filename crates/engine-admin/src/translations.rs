@@ -463,6 +463,8 @@ pub(crate) async fn status(
         u.push_str(&format!("&page={n}#tr-list"));
         u
     };
+    let releases = crate::translation_files::releases(&a).await;
+    let can_import = crate::translation_files::may_import(&a, &s);
     a.page(
         StatusCode::OK,
         "admin/translation_status.html",
@@ -480,6 +482,8 @@ pub(crate) async fn status(
             },
             list,
             page,
+            releases,
+            can_import,
             prev_url => (page > 1).then(|| page_url(page - 1)),
             next_url => more.then(|| page_url(page + 1)),
         },

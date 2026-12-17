@@ -59,6 +59,8 @@ engine-realtime = { path = "crates/engine-realtime", version = "0.0.9-alpha", de
 engine-cdn = { path = "crates/engine-cdn", version = "0.0.9-alpha", default-features = false }
 engine-webhooks = { path = "crates/engine-webhooks", version = "0.0.9-alpha", default-features = false }
 ammonia = "4"
+# XLIFF import (translation vendors): a pull parser, no DTD support.
+quick-xml = { version = "0.38", default-features = false }
 sha2 = "0.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "derive", "json"] }
 anyhow = "1"

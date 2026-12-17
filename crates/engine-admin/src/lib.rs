@@ -46,6 +46,7 @@ pub mod releases;
 #[cfg(feature = "roles")]
 mod rolechanges;
 mod security;
+mod translation_files;
 mod translations;
 #[cfg(feature = "jobs")]
 mod webhooks;
@@ -766,6 +767,22 @@ pub fn router(admin: Admin) -> Router {
             get(translations::compare),
         )
         .route("/admin/translations/", get(translations::status))
+        .route(
+            "/admin/translations/export/",
+            get(translation_files::export),
+        )
+        .route(
+            "/admin/translations/import/",
+            get(translation_files::import_form)
+                .post(translation_files::import_preview)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    engine_content::xliff::Limits::for_machine().max_bytes + 64 * 1024,
+                )),
+        )
+        .route(
+            "/admin/translations/import/apply/",
+            post(translation_files::import_apply),
+        )
         .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",
             get(content::revision),

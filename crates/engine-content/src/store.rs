@@ -151,6 +151,21 @@ pub struct TranslationRow {
     pub translation: Option<i64>,
 }
 
+/// A default-language item and its translation in one language
+/// ([`Store::translation_pairs`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranslationPair {
+    pub id: i64,
+    pub version: i32,
+    /// The source's row (column name to value).
+    pub source: Json,
+    /// The translation's id and version.
+    pub translation: Option<(i64, i32)>,
+    /// The translation's row.
+    pub target: Option<Json>,
+    pub state: TranslationState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Term {
     pub id: i64,
@@ -413,6 +428,60 @@ impl Batch<'_> {
         Ok(item)
     }
 
+    /// [`Store::create`], in the batch. After an error the batch is spent.
+    pub async fn create(
+        &mut self,
+        type_name: &str,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let v = st.validate(t, ch, true)?;
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        let life = engine_lifecycle::of(&st.db);
+        let (tx, item, ev) = imp::create_in(tx, life, &st.reg, t, ch, v, actor).await?;
+        self.tx = Some(tx);
+        self.events.push(ev);
+        Ok(item)
+    }
+
+    /// [`Store::create_translation`], in the batch, with `fields` in place
+    /// of the source's values for those fields; not marked up to date
+    /// unless `up_to_date`.
+    pub async fn create_translation(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        locale: &str,
+        fields: Vec<(String, Json)>,
+        up_to_date: bool,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let Some(source) = self.get(type_name, id).await? else {
+            return Err(SaveError::NotFound {
+                content_type: type_name.to_string(),
+                key: format!("#{id}"),
+            });
+        };
+        let mut ch = translation_changes(t, &source, locale, &st.reg.default_locale());
+        for (name, v) in fields {
+            match ch.fields.iter_mut().find(|(n, _)| *n == name) {
+                Some(slot) => slot.1 = v,
+                None => ch.fields.push((name, v)),
+            }
+        }
+        if !up_to_date {
+            ch.source_version = None;
+        }
+        self.create(type_name, &ch, actor).await
+    }
+
     /// Item `id` as stored now, its row locked until the batch ends.
     pub async fn get(&mut self, type_name: &str, id: i64) -> Result<Option<Item>, SaveError> {
         let t = self.store.reg.require(type_name)?;
@@ -476,6 +545,27 @@ impl Batch<'_> {
             life.run_after(&self.store.db, ev).await;
         }
         Ok(())
+    }
+}
+
+/// The save input of a new translation of `source` into `locale`: a draft
+/// in the same group, with the source's field values and slug, up to date
+/// with the default language's item when there is one, else with the item
+/// it was made from.
+fn translation_changes(t: &TypeDef, source: &Item, locale: &str, default: &str) -> Changes {
+    Changes {
+        fields: source.input_fields(t),
+        slug: Some(source.slug.clone()),
+        status: Some(Status::Draft),
+        locale: Some(locale.to_string()),
+        group: source.group,
+        source_version: Some(
+            source
+                .translations
+                .iter()
+                .find(|x| x.locale == default)
+                .map_or(source.version, |x| x.version),
+        ),
     }
 }
 
@@ -813,6 +903,66 @@ impl Store {
         Ok(out)
     }
 
+    /// The translation workflow's export and import (`xliff`): the default
+    /// language's items of a translatable type with their translation in
+    /// `locale`, each row as JSON (`to_jsonb`, so every field), in id order,
+    /// at most `limit`. `states` keeps only those states (all when empty);
+    /// `groups_of`, when given, only the groups of those items (any
+    /// language's). One statement.
+    pub async fn translation_pairs(
+        &self,
+        type_name: &str,
+        locale: &str,
+        states: &[TranslationState],
+        groups_of: Option<&[i64]>,
+        limit: i64,
+    ) -> anyhow::Result<Vec<TranslationPair>> {
+        let t = self.reg.require(type_name)?;
+        if !t.translatable || groups_of.is_some_and(|g| g.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT * FROM (SELECT s.id, s.version, to_jsonb(s) AS src, tr.id AS tr_id, \
+               tr.version AS tr_version, to_jsonb(tr) AS trg, {TRANSLATION_STATE_SQL} AS state \
+             FROM {table} s LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
+               AND tr.locale = $2 \
+             WHERE s.locale = $1 AND (NOT $4 OR s.translation_group IN \
+               (SELECT g.translation_group FROM {table} g WHERE g.id = ANY($5)))) x \
+             WHERE cardinality($3::text[]) = 0 OR x.state = ANY($3) \
+             ORDER BY x.id LIMIT $6",
+            table = t.table()
+        );
+        let rows = engine_db::query(sql)
+            .bind(self.reg.default_locale())
+            .bind(locale)
+            .bind(
+                states
+                    .iter()
+                    .map(|s| s.as_str().to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(groups_of.is_some())
+            .bind(groups_of.unwrap_or_default().to_vec())
+            .bind(limit)
+            .rows(&self.db)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let st: String = r.get("state")?;
+            let tr_id: Option<i64> = r.get("tr_id")?;
+            let tr_version: Option<i32> = r.get("tr_version")?;
+            out.push(TranslationPair {
+                id: r.get("id")?,
+                version: r.get("version")?,
+                source: r.get("src")?,
+                translation: tr_id.zip(tr_version),
+                target: r.get::<Option<Json>>("trg")?.filter(|j| !j.is_null()),
+                state: TranslationState::parse(&st).unwrap_or(TranslationState::Missing),
+            });
+        }
+        Ok(out)
+    }
+
     /// One item by slug in a language (translatable types: slugs are
     /// unique per language), any language for other types.
     pub async fn get_in(
@@ -841,32 +991,12 @@ impl Store {
         locale: &str,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
-        let t = self.reg.require(type_name)?;
-        let Some(source) = self.get(type_name, &Key::Id(id), None).await? else {
-            return Err(SaveError::NotFound {
-                content_type: type_name.to_string(),
-                key: format!("#{id}"),
-            });
-        };
-        let mut ch = Changes {
-            fields: source.input_fields(t),
-            slug: Some(source.slug.clone()),
-            status: Some(Status::Draft),
-            locale: Some(locale.to_string()),
-            group: source.group,
-            source_version: None,
-        };
-        // Up to date with the default language's item when there is one,
-        // else with the item it was made from.
-        let default = self.reg.default_locale();
-        ch.source_version = Some(
-            source
-                .translations
-                .iter()
-                .find(|x| x.locale == default)
-                .map_or(source.version, |x| x.version),
-        );
-        self.create(type_name, &ch, actor).await
+        let mut b = self.batch().await?;
+        let item = b
+            .create_translation(type_name, id, locale, Vec::new(), true, actor)
+            .await?;
+        b.commit().await?;
+        Ok(item)
     }
 
     /// Create an item (version 1) and its first revision, as `actor` (the
@@ -2035,12 +2165,30 @@ mod imp {
         reg: &Registry,
         t: &TypeDef,
         ch: &Changes,
-        mut v: Validated,
+        v: Validated,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
         admit_data()?;
         let life = engine_lifecycle::of(db);
-        let mut tx = db.begin().await?;
+        let tx = db.begin().await?;
+        let (tx, item, ev) = create_in(tx, life, reg, t, ch, v, actor).await?;
+        tx.commit().await?;
+        life.run_after(db, ev).await;
+        Ok(item)
+    }
+
+    /// [`create`] in the caller's transaction, which it hands back with the
+    /// item and its event (for the after-hooks, once committed). On an
+    /// error the transaction is dropped: nothing of it is kept.
+    pub async fn create_in(
+        mut tx: Tx,
+        life: &engine_lifecycle::Lifecycle,
+        reg: &Registry,
+        t: &TypeDef,
+        ch: &Changes,
+        mut v: Validated,
+        actor: &Actor,
+    ) -> Result<(Tx, Item, engine_lifecycle::Event), SaveError> {
         // Only cloned when a hook may change it.
         let mut owned;
         let ch = if life.has_before(&t.name, Action::Create) {
@@ -2251,9 +2399,7 @@ mod imp {
             None,
         );
         record_event(&mut tx, life, &ev).await?;
-        tx.commit().await?;
-        life.run_after(db, ev).await;
-        Ok(item)
+        Ok((tx, item, ev))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -25,6 +25,37 @@
 {% endfor %}
 </div>
 </section>
+<section aria-labelledby="tr-files">
+<h2 id="tr-files">{{ t("admin-xl-vendors") }}</h2>
+<p>{{ t("admin-xl-vendors-intro") }}</p>
+<form method="get" action="/admin/translations/export/" class="card">
+<h3>{{ t("admin-xl-export") }}</h3>
+<p><label for="xl-lang">{{ t("admin-xl-target") }}</label>
+<select id="xl-lang" name="lang" required>
+{% for l in filter.langs %}<option value="{{ l.tag }}"{% if l.tag == filter.lang %} selected{% endif %}>{{ l.name }}</option>{% endfor %}
+</select></p>
+<fieldset><legend>{{ t("admin-xl-which") }}</legend>
+<p><input type="radio" id="xl-s-needs" name="select" value="needs" checked> <label for="xl-s-needs">{{ t("admin-xl-needs") }}</label></p>
+<p><input type="radio" id="xl-s-all" name="select" value="all"> <label for="xl-s-all">{{ t("admin-xl-all") }}</label></p>
+{% if releases %}<p><input type="radio" id="xl-s-rel" name="select" value="release"> <label for="xl-s-rel">{{ t("admin-xl-release") }}</label></p>
+<p><label for="xl-release">{{ t("admin-xl-release-name") }}</label>
+<select id="xl-release" name="release">
+{% for r in releases %}<option value="{{ r.id }}">{{ r.name }}</option>{% endfor %}
+</select></p>{% endif %}
+</fieldset>
+<p><label for="xl-type">{{ t("admin-tr-type") }}</label>
+<select id="xl-type" name="type">
+<option value="">{{ t("admin-xl-all-types") }}</option>
+{% for ty in filter.types %}<option value="{{ ty.name }}">{{ ty.label }}</option>{% endfor %}
+</select></p>
+<fieldset><legend>{{ t("admin-xl-format") }}</legend>
+<p><input type="radio" id="xl-f-xlf" name="format" value="xlf" checked> <label for="xl-f-xlf">{{ t("admin-xl-one-file") }}</label></p>
+<p><input type="radio" id="xl-f-zip" name="format" value="zip"> <label for="xl-f-zip">{{ t("admin-xl-zip") }}</label></p>
+</fieldset>
+<p><button type="submit">{{ t("admin-xl-download") }}</button></p>
+</form>
+{% if can_import %}<p><a href="/admin/translations/import/">{{ t("admin-xl-import-link") }}</a></p>{% endif %}
+</section>
 <section aria-labelledby="tr-list">
 <h2 id="tr-list">{{ t("admin-tr-list") }}</h2>
 <form method="get" action="/admin/translations/" class="card">

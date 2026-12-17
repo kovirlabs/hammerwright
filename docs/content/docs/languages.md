@@ -240,6 +240,52 @@ sitemap. It is published like any page and removed once the language has
 a published translation of its own; templates can tell one by `fallback`
 (and `content_lang`).
 
+## Working with a translation vendor
+
+Translation agencies and their tools read XLIFF 2.0. In
+`/admin/translations/`, under "Working with a translation vendor":
+
+1. **Export.** Choose the language to translate into and which items:
+   the missing and out-of-date translations, every item, or the items of
+   a content release; one content type or all. Download one `.xlf` file,
+   or a zip with one file per content type. Each text and Markdown field
+   of an item is one unit; the file records the item, the field and the
+   version of the source it was made from. A translation that exists is
+   sent as the unit's target, so the vendor revises it rather than
+   starting again.
+2. **Send** the file to the vendor and ask for XLIFF 2.0 back, with the
+   file's ids kept (every translation tool keeps them). Markdown fields
+   carry a note asking to keep their marks.
+3. **Import.** "Import a translated file" takes the `.xlf` file, or a zip
+   of them. It is checked whole first, and a preview lists every item it
+   will change, field by field, before anything is saved.
+4. **Apply.** The import is saved all together or not at all. A missing
+   translation is made as a draft; an existing one gets the new text and
+   keeps its status, as a save in the editor does. Drafts are then
+   reviewed and published through the content type's workflow as usual.
+
+**When the source changed since the export,** the preview says so for
+each such unit ("source changed since export"). Those units are left out
+unless you tick "Also import the text translated from an older source".
+An item is marked up to date only when every unit of it in the file was
+translated from the source's current version; otherwise it stays out of
+date and shows in the next export.
+
+**What is refused.** The file is untrusted. It is read without a DTD,
+without external entities and without expanding entities; a file with a
+`<!DOCTYPE>` is refused. Files are limited in size and number of units
+(the same limits as CSV imports, sized to the machine). A unit naming an item, a type or a field this site does not
+have refuses the whole file, as does XLIFF 1.2 or inline codes the export
+never writes. Imported Markdown is saved as the editor saves it and made
+safe by the same sanitiser when it is shown.
+
+**Who may.** Exporting needs the right to view the type, importing the
+right to edit it (and to create items, for missing translations) and to
+change each field. These are content rights: the admin roles (`admin`,
+`super_admin`, `developer`) hold none. Each import is one entry in the
+audit log, and every item it changed is recorded under the import's
+batch.
+
 ## Addresses
 
 - **Plain routes** (`[[routes]]` with a template) exist in every

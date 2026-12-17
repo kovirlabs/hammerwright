@@ -28,6 +28,7 @@ pub mod store;
 pub mod types;
 pub mod value;
 pub mod values;
+pub mod xliff;
 
 use engine_db::Migration;
 
@@ -66,6 +67,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "content/0005_holds",
             include_str!("../migrations/postgres/0005_holds.sql"),
+        ),
+        Migration::new(
+            "content/0006_translation_imports",
+            include_str!("../migrations/postgres/0006_translation_imports.sql"),
         ),
     ]);
     all

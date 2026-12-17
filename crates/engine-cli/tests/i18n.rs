@@ -581,3 +581,171 @@ fn first_time(html: &str) -> Option<(String, String)> {
     let (shown, _) = rest.split_once("</time>")?;
     Some((at.to_string(), shown.replace("&amp;", "&")))
 }
+
+/// A multipart upload of one file, with the form's `_csrf`.
+fn upload(csrf: &str, name: &str, file: &[u8]) -> (Vec<u8>, String) {
+    let b = "hwxliffboundary7";
+    let mut body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+         --{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(file);
+    body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+    (body, format!("multipart/form-data; boundary={b}"))
+}
+
+#[tokio::test]
+async fn xliff_export_and_import() {
+    use engine_content::xliff;
+    let dir = site_with("i18n-xliff", "");
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let actor = Actor::new(ActorKind::Cli, Some("xliff test".into()));
+    let mut ids = Vec::new();
+    for (title, slug) in [("Quenching oil", "quenching-oil"), ("Tongs", "tongs")] {
+        let it = app
+            .factory("article")
+            .set("title", title)
+            .set("body", "Warm it *first*.")
+            .slug(slug)
+            .create()
+            .await;
+        ids.push(it["id"].as_i64().unwrap());
+    }
+    let editor = app.client();
+    editor.login_as(&["editor"]).await;
+    let r = editor
+        .get("/admin/translations/export/?lang=pl&select=needs&type=article&format=xlf")
+        .await;
+    r.assert_status(200)
+        .assert_header("content-type", "application/xliff+xml");
+    let limits = xliff::Limits {
+        max_bytes: 1 << 20,
+        max_units: 1000,
+    };
+    let doc = xliff::parse(r.body(), &limits).expect("the export parses");
+    assert_eq!((doc.src_lang.as_str(), doc.trg_lang.as_str()), ("en", "pl"));
+    assert_eq!(doc.units.len(), 4, "{doc:?}");
+    // The zip holds the same file.
+    let z = editor
+        .get("/admin/translations/export/?lang=pl&select=needs&format=zip")
+        .await;
+    z.assert_status(200);
+    let files = xliff::unzip(z.body(), &limits).unwrap();
+    assert_eq!(files[0].0, "article-pl.xlf");
+
+    // The vendor translates; meanwhile the second item's source changes.
+    let translated: Vec<xliff::ExportItem> = ids
+        .iter()
+        .map(|id| xliff::ExportItem {
+            item_type: "article".into(),
+            id: *id,
+            version: 1,
+            label: String::new(),
+            units: doc
+                .units
+                .iter()
+                .filter(|u| u.item == *id)
+                .map(|u| xliff::ExportUnit {
+                    field: u.field.clone(),
+                    markdown: u.field == "body",
+                    source: u.source.clone(),
+                    target: Some(format!("PL {}", u.source)),
+                })
+                .collect(),
+        })
+        .collect();
+    let file = xliff::write("en", "pl", &translated);
+    store
+        .update(
+            "article",
+            ids[1],
+            1,
+            &Changes {
+                fields: vec![("body".into(), "Hold them firmly.".into())],
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+
+    // Preview, then apply.
+    let form = editor.get("/admin/translations/import/").await;
+    form.assert_status(200);
+    let csrf = form.form_with("_csrf").get("_csrf").unwrap().to_string();
+    let (body, ct) = upload(&csrf, "back.xlf", file.as_bytes());
+    let preview = editor
+        .post("/admin/translations/import/")
+        .body(body, &ct)
+        .send()
+        .await;
+    preview
+        .assert_status(200)
+        .assert_contains("PL Quenching oil")
+        .assert_contains("source changed since export");
+    let token = preview.form_with("token").get("token").unwrap().to_string();
+    editor
+        .post("/admin/translations/import/apply/")
+        .form(&[("_csrf", &csrf), ("token", &token)])
+        .no_redirects()
+        .send()
+        .await
+        .assert_status(303);
+    let pairs = store
+        .translation_pairs("article", "pl", &[], None, 10)
+        .await
+        .unwrap();
+    let a = pairs.iter().find(|p| p.id == ids[0]).unwrap();
+    let tr = a.target.as_ref().expect("the translation was made");
+    assert_eq!(tr["title"], "PL Quenching oil");
+    assert_eq!(tr["status"], "draft");
+    assert_eq!(tr["source_version"], 1, "marked up to date");
+    let b = pairs.iter().find(|p| p.id == ids[1]).unwrap();
+    assert!(b.target.is_none(), "stale units are not applied");
+    // Once only.
+    editor
+        .post("/admin/translations/import/apply/")
+        .form(&[("_csrf", &csrf), ("token", &token)])
+        .send()
+        .await
+        .assert_status(422)
+        .assert_contains("expired");
+
+    // Untrusted files are refused whole.
+    let refused = async |name: &str, bytes: &[u8], why: &str| {
+        let (body, ct) = upload(&csrf, name, bytes);
+        editor
+            .post("/admin/translations/import/")
+            .body(body, &ct)
+            .send()
+            .await
+            .assert_status(422)
+            .assert_contains(why);
+    };
+    let unknown = file.replace(&format!("article.{}.v1", ids[0]), "article.999999.v1");
+    refused("x.xlf", unknown.as_bytes(), "export again").await;
+    let field = file.replace("<unit id=\"title\">", "<unit id=\"secret\">");
+    refused("x.xlf", field.as_bytes(), "not a translatable field").await;
+    let dtd = format!("<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]>{file}");
+    refused("x.xlf", dtd.as_bytes(), "DOCTYPE").await;
+    refused("x.zip", b"PK\x03\x04garbage", "zip").await;
+
+    // Content roles only (D039).
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    admin
+        .get("/admin/translations/export/?lang=pl")
+        .await
+        .assert_status(403);
+    admin
+        .get("/admin/translations/import/")
+        .await
+        .assert_status(403);
+    let _ = std::fs::remove_dir_all(&dir);
+}
