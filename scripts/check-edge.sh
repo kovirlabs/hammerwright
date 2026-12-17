@@ -337,16 +337,41 @@ else:
     check(False, "the two doors never served and heard each other")
 s = status()
 check(s["doors"] == 2 and [r["mode"] for r in s["rules"]] == ["shared", "shared"], f"status: {s}")
-# One client alternating between the doors, 200 requests.
+# One client alternating between the doors, 200 requests, paced at one
+# per `interval_ms` (20 ms): a steady client, not one that sends its whole
+# burst at both doors within one sync round (that passes once per door by
+# design; DECISIONS.md, "Rate-limit counts shared between front doors").
+#
+# The bound. A door admits while burst + per_second * t - (its own takes)
+# - (the takes its peer has reported) >= 1, and a debit may take the level
+# below zero, so nothing reported is forgotten. Hence, at the last admit,
+#   ok <= burst + per_second * elapsed + (peer's takes not yet reported).
+# While the peer is up (heard within peer_timeout_ms; every door sends at
+# least one datagram per interval), its unreported takes are those of at
+# most peer_timeout_ms + interval_ms = 320 ms. The pace (a sleep of
+# `interval_ms` after each request, so never faster on catch-up) gives one
+# door a request at most every 2 * 20 ms: at most 320 / 40 + 1 = 9 in that
+# window. Two unshared doors would each admit one limit (2 x 40 here,
+# about 4 s), well over the bound (about 40 + 9), which the check asserts.
+INTERVAL_MS, PEER_TIMEOUT_MS, BURST, PER_SECOND, N = 20, 300, 20, 5, 200
 t0 = time.monotonic()
-codes = [get(a if i % 2 == 0 else b, "203.0.113.50") for i in range(200)]
+codes = []
+for i in range(N):
+    codes.append(get(a if i % 2 == 0 else b, "203.0.113.50"))
+    time.sleep(INTERVAL_MS / 1000)
 elapsed = time.monotonic() - t0
 ok = codes.count(200)
-limit = 20 + 5 * elapsed
-# Alone, each door would let about `limit` through: twice as many.
-check(ok <= limit * 1.25 + 2, f"{ok} passed over two doors; one limit is {limit:.0f}")
+limit = int(BURST + PER_SECOND * elapsed)
+unreported = (PEER_TIMEOUT_MS + INTERVAL_MS) // (2 * INTERVAL_MS) + 1
+bound = limit + unreported
+unshared = 2 * min(N // 2, limit)
+s = status()
+check(s["lost_peers"] == 0, f"a peer was lost during the run, the bound does not hold: {s}")
+check(unshared > bound + 10, f"the check cannot tell shared from unshared: {unshared} vs {bound}")
+check(ok <= bound, f"{ok} passed over two doors; one limit is {limit} (+{unreported} unreported), "
+      f"two unshared doors would pass {unshared}")
 check(ok >= 20, f"only {ok} passed")
-print(f"check-edge: two doors let {ok} of 200 through (one limit: {limit:.0f} in {elapsed:.2f}s)")
+print(f"check-edge: two doors let {ok} of {N} through (one limit: {limit} in {elapsed:.2f}s; bound {bound}, unshared {unshared})")
 PY
 
 stop_pid "$B_PID"

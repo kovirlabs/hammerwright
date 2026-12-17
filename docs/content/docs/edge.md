@@ -194,6 +194,15 @@ doors and a 100 ms interval, that is 4% over. A client that sends its
 whole burst at every door within the same interval can, once, get up to a
 burst per door through; the doors then pay it back.
 
+On a busy host a door's send can run late, so counts can arrive later than
+one interval. While a peer still counts as up, though, its counts are at
+most `peer_timeout_ms + interval_ms` late (every door sends at least once
+per interval). So over any stretch of `elapsed` seconds the doors together
+let through at most `burst + per_second × elapsed`, plus whatever one peer
+let through in the last `peer_timeout_ms + interval_ms`. The edge check
+(`scripts/check-edge.sh`) holds two doors to that bound with a client that
+sends one request every `interval_ms`.
+
 **The key.** All doors read the same key file: at least 32 bytes, mode
 0600 (the edge refuses to start, and `--check-config` fails, if the group
 or others can read it).
