@@ -9311,3 +9311,24 @@ test run.
   one would lose the other); dropping held webhook events (an integration
   would miss them for good).
 
+
+### Edge check: two doors held to a derived bound at a steady pace (v0.1.2 ci fix, 2026-12-17)
+- **Context:** `scripts/check-edge.sh` flaked on the host runner in the
+  two-door check (28 and 30 passed against `limit × 1.25 + 2`, about 27).
+  The client sent 200 requests in about 0.1 s, so each door saw about ten
+  requests per 20 ms sync round: the "burst at every door within one
+  interval passes once per door" case the shared-counts decision already
+  allows. The engine was right (debits go below zero, nothing reported is
+  lost); the constant ignored sync lag.
+- **Decision:** the client sends one request every `interval_ms` (a sleep
+  after each request, so it never speeds up to catch up) and the check
+  asserts `ok <= burst + per_second × elapsed + u`, where `u` is what one
+  door can admit in `peer_timeout_ms + interval_ms` (the latest a peer
+  still counted as up can report) at that pace: 9. It also asserts no peer
+  was lost during the run (else the bound does not apply) and that two
+  unshared doors (`2 × limit`) would exceed the bound by more than 10.
+  Measured: shared 46 to 52 within one limit (excess -1 to 0, 64 runs idle
+  and loaded); unshared 86 against a bound of 52.
+- **Rejected:** widening the constant (no derivation holds at flood pace,
+  where the bound reaches two bursts, about what unshared doors allow);
+  retries.
