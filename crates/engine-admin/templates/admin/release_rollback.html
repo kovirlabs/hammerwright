@@ -1,0 +1,21 @@
+{% extends "admin/base.html" %}
+{#- The members edited since the release published them; rolling back
+    takes them back too, after this confirmation. One column at 360 px,
+    text-labelled controls (D005). -#}
+{% block content %}
+<p><a href="/admin/releases/{{ release.id }}/">{{ t("admin-rel-back-to-release", name=release.name) }}</a></p>
+<h1>{{ t("admin-rel-rollback-confirm") }}</h1>
+<p role="alert">{{ t("admin-rel-rollback-edited", count=items | length) }}</p>
+<ul class="grid">
+{% for i in items %}
+<li class="card">{% if i.gone %}{{ i.title }}: {{ t("admin-rel-rollback-gone") }}{% else %}<a href="/admin/content/{{ i.ty }}/{{ i.item_id }}/revisions/">{{ i.title }}</a> ({{ t("admin-rel-rollback-now-version", version=i.version) }}){% endif %}</li>
+{% endfor %}
+</ul>
+<p>{{ t("admin-rel-rollback-kept") }}</p>
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="confirm" value="yes">
+<p><button type="submit" name="action" value="rollback">{{ t("admin-rel-rollback-anyway", name=release.name) }}</button></p>
+</form>
+<p><a href="/admin/releases/{{ release.id }}/">{{ t("admin-rel-rollback-cancel") }}</a></p>
+{% endblock %}

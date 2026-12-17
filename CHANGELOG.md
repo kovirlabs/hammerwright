@@ -33,6 +33,22 @@ change are in [DECISIONS.md](DECISIONS.md).
   An item is in one open release at a time; members must clear their
   approval, and editing one marks the release "changed since approval".
   Migration `workflow/0003_releases` is expand-only.
+- **Release rollback, scheduled unpublish and embargoes** (spec v1.2;
+  docs: "Content releases"). An admin rolls a published release back in
+  one action (one transaction, one rebuild, after the publish re-check,
+  audited): replaced versions are live again, items new in it go back to
+  draft; items edited since are listed for confirmation first. A
+  rolled-back release can be copied into a new draft release, not
+  republished. Releases and single items can be unpublished at a set
+  time by `engine.releases.due`. An embargo on an item or a release is
+  enforced by the content store on every publishing save, so nothing of
+  it reaches pages, feeds, the sitemap, search or webhooks early (webhook
+  events wait in the delivery log until it ends). Migrations
+  `content/0005_holds` and `workflow/0004_rollback` are expand-only.
+- `scripts/check-campaign.sh` (ci): a twenty-page campaign in two
+  languages through a two-step, two-role workflow, previewed whole,
+  published at a set time and rolled back, checking the published output
+  at each stage; plus embargo leaks and scheduled unpublish.
 
 ### Changed
 - The last approval of an item that is in an open release marks it

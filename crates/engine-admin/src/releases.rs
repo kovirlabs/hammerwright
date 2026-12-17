@@ -38,7 +38,7 @@ use axum::response::{IntoResponse, Response};
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{Action, Session};
 use engine_content::lifecycle::{Action as LAction, Event};
-use engine_content::store::{Actor, Changes, Item, Key, SaveError, Status, Store};
+use engine_content::store::{Actor, Changes, Item, Key, SaveError, Status, Store, holds};
 use engine_core::i18n::fluent::Arg;
 use minijinja::{Value, context};
 
@@ -58,18 +58,21 @@ pub mod sql {
     engine_db::statements! {
         LIST = "SELECT r.id, r.name, r.state, r.publish_at, r.created_at,
                 coalesce(nullif(u.name, ''), u.email) AS by, r.last_error,
+                r.unpublish_at, r.embargo_until, r.ended_at, r.copied_from,
                 (SELECT count(*) FROM engine_release_items m WHERE m.release_id = r.id) AS members
             FROM engine_releases r LEFT JOIN engine_users u ON u.id = r.created_by
             ORDER BY (r.state IN ('draft', 'scheduled', 'failed')) DESC,
                 coalesce(r.publish_at, r.created_at) DESC, r.id DESC
             LIMIT 200";
         GET = "SELECT r.id, r.name, r.state, r.publish_at, r.created_at,
-                coalesce(nullif(u.name, ''), u.email) AS by, r.last_error, 0::bigint AS members
+                coalesce(nullif(u.name, ''), u.email) AS by, r.last_error,
+                r.unpublish_at, r.embargo_until, r.ended_at, r.copied_from, 0::bigint AS members
             FROM engine_releases r LEFT JOIN engine_users u ON u.id = r.created_by
             WHERE r.id = $1";
         CREATE = "INSERT INTO engine_releases (name, created_by) VALUES ($1, $2) RETURNING id";
         DELETE = "DELETE FROM engine_releases WHERE id = $1 AND state IN ('draft', 'failed')";
-        MEMBERS = "SELECT id, item_type, item_id, draft_version, live_version, approved_version
+        MEMBERS = "SELECT id, item_type, item_id, draft_version, live_version, approved_version,
+                published_version
             FROM engine_release_items WHERE release_id = $1 ORDER BY id";
         LIVE_VERSION = "SELECT max(version) FROM engine_revisions
             WHERE content_type = $1 AND item_id = $2 AND data->>'status' = 'published'";
@@ -106,13 +109,56 @@ pub mod sql {
         // commits, so a second publisher waits and then finds no row.
         CLAIM = "UPDATE engine_releases SET state = 'published', published_at = $2, last_error = ''
             WHERE id = $1 AND state = ANY($3) AND ($4 OR publish_at <= $2)
+            AND (embargo_until IS NULL OR embargo_until <= now())
             RETURNING id";
+        PUBLISHED_VERSION = "UPDATE engine_release_items SET published_version = $2 WHERE id = $1";
+        // An embargoed release holds each member (content/0005_holds), so
+        // no other path publishes one early either.
+        HOLD_MEMBERS = "INSERT INTO engine_publish_holds (item_type, item_id, source, until)
+            SELECT item_type, item_id, $2, $3 FROM engine_release_items WHERE release_id = $1
+            ON CONFLICT (item_type, item_id, source) DO UPDATE SET until = EXCLUDED.until";
+        HOLD_MEMBER = "INSERT INTO engine_publish_holds (item_type, item_id, source, until)
+            SELECT $2, $3, $4, r.embargo_until FROM engine_releases r
+            WHERE r.id = $1 AND r.embargo_until > now()
+            ON CONFLICT (item_type, item_id, source) DO UPDATE SET until = EXCLUDED.until";
+        SET_EMBARGO = "UPDATE engine_releases SET embargo_until = $2
+            WHERE id = $1 AND state IN ('draft', 'failed', 'scheduled')
+            AND ($2 IS NULL OR state <> 'scheduled' OR publish_at >= $2)";
+        SET_UNPUBLISH = "UPDATE engine_releases SET unpublish_at = $2
+            WHERE id = $1 AND state IN ('draft', 'failed', 'scheduled', 'published')
+            AND ($2 IS NULL OR $2 > coalesce(published_at, publish_at, '-infinity'))";
+        ROLLBACK_CLAIM = "UPDATE engine_releases
+            SET state = 'rolled_back', ended_at = now(), unpublish_at = NULL
+            WHERE id = $1 AND state = 'published' RETURNING id";
+        UNPUBLISH_DUE = "SELECT id FROM engine_releases
+            WHERE state = 'published' AND unpublish_at <= now() ORDER BY unpublish_at, id LIMIT 50";
+        UNPUBLISH_CLAIM = "UPDATE engine_releases
+            SET state = 'unpublished', ended_at = now(), unpublish_at = NULL, last_error = ''
+            WHERE id = $1 AND state = 'published' AND unpublish_at <= now() RETURNING id";
+        UNPUBLISH_FAIL = "UPDATE engine_releases SET unpublish_at = NULL, last_error = left($2, 2000)
+            WHERE id = $1 AND state = 'published'";
+        COPY = "INSERT INTO engine_releases (name, created_by, copied_from)
+            VALUES (left($1, 200), $2, $3) RETURNING id";
+        // Scheduled unpublish of single items: the row is claimed (deleted)
+        // in the unpublishing transaction, so once across nodes.
+        ITEM_UNPUBLISH_DUE = "SELECT item_type, item_id FROM engine_item_unpublish
+            WHERE unpublish_at <= now() ORDER BY unpublish_at LIMIT 100";
+        ITEM_UNPUBLISH_CLAIM = "DELETE FROM engine_item_unpublish
+            WHERE item_type = $1 AND item_id = $2 AND unpublish_at <= now() RETURNING unpublish_at";
+        ITEM_UNPUBLISH_SET = "INSERT INTO engine_item_unpublish (item_type, item_id, unpublish_at, set_by)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (item_type, item_id) DO UPDATE
+                SET unpublish_at = EXCLUDED.unpublish_at, set_by = EXCLUDED.set_by";
+        ITEM_UNPUBLISH_CLEAR = "DELETE FROM engine_item_unpublish WHERE item_type = $1 AND item_id = $2";
+        ITEM_UNPUBLISH_OF = "SELECT unpublish_at FROM engine_item_unpublish
+            WHERE item_type = $1 AND item_id = $2";
         CLOSE = "UPDATE engine_release_items SET open = false WHERE release_id = $1";
         FAIL = "UPDATE engine_releases SET state = 'failed', last_error = left($2, 2000)
             WHERE id = $1 AND state = ANY($3)";
         DUE = "SELECT id, publish_at FROM engine_releases
             WHERE state = 'scheduled' AND publish_at <= $1 ORDER BY publish_at, id LIMIT 50";
         PARSE_TIME = "SELECT ($1::timestamp AT TIME ZONE 'UTC')";
+        EMBARGOED = "SELECT coalesce(embargo_until > now(), false) FROM engine_releases WHERE id = $1";
         STAMP = "SELECT coalesce(max(id), 0) FROM engine_changes";
     }
 }
@@ -126,6 +172,10 @@ struct Rel {
     created_at: engine_db::Timestamp,
     by: Option<String>,
     last_error: String,
+    unpublish_at: Option<engine_db::Timestamp>,
+    embargo_until: Option<engine_db::Timestamp>,
+    ended_at: Option<engine_db::Timestamp>,
+    copied_from: Option<i64>,
     members: i64,
 }
 
@@ -137,6 +187,7 @@ struct Member {
     draft_version: i32,
     live_version: Option<i32>,
     approved_version: Option<i32>,
+    published_version: Option<i32>,
 }
 
 fn db(a: &Admin) -> &engine_db::Db {
@@ -352,7 +403,7 @@ pub async fn publish(
                     &[("item", Arg::Str(format!("{} #{}", m.item_type, m.item_id)))],
                 ));
             }
-            batch
+            let done = batch
                 .update(
                     &m.item_type,
                     m.item_id,
@@ -368,11 +419,20 @@ pub async fn publish(
                     ),
                     e => format!("{} #{}: {e}", m.item_type, m.item_id),
                 })?;
+            sql::PUBLISHED_VERSION
+                .bind(m.id)
+                .bind(done.version)
+                .execute(batch.tx().map_err(|e| e.to_string())?)
+                .await
+                .map_err(|e| e.to_string())?;
         }
         let tx = batch.tx().map_err(|e| e.to_string())?;
         sql::CLOSE
             .bind(id)
             .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        holds::clear_source(tx, &holds::release(id))
             .await
             .map_err(|e| e.to_string())?;
         audit(
@@ -452,6 +512,285 @@ pub async fn publish_due(store: &Store) -> anyhow::Result<usize> {
     Ok(done)
 }
 
+/// What [`rollback`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RolledBack {
+    /// Every member was brought back (how many items were written).
+    Done(usize),
+    /// The release is not published (never, or already rolled back or
+    /// unpublished): nothing was done.
+    NotPublished,
+    /// These members were edited (or deleted) since the release published
+    /// them; nothing was done. Rolling back with `confirmed` takes them
+    /// back too (their later versions stay in their history).
+    Edited(Vec<(String, i64)>),
+    /// Failed: nothing was rolled back (the reason).
+    Failed(String),
+}
+
+/// Roll published release `id` back in one transaction: each member gets
+/// its previous live revision back, published (`live_version`); members
+/// new in the release go back to draft. The members' changes reach the
+/// publish leader together (one rebuild). Members edited since the
+/// publish are refused unless `confirmed`. The release becomes
+/// `rolled_back` (it cannot be published again; it can be copied).
+pub async fn rollback(
+    store: &Store,
+    id: i64,
+    actor: &Actor,
+    confirmed: bool,
+) -> anyhow::Result<RolledBack> {
+    let mut batch = store.batch().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let claimed: Option<i64> = sql::ROLLBACK_CLAIM.bind(id).scalar_opt(batch.tx()?).await?;
+    if claimed.is_none() {
+        return Ok(RolledBack::NotPublished);
+    }
+    let result: Result<Result<usize, Vec<(String, i64)>>, String> = async {
+        let ms: Vec<Member> = sql::MEMBERS
+            .bind(id)
+            .fetch_all(batch.tx().map_err(|e| e.to_string())?)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Every member's row, locked, before anything is written.
+        let mut now = Vec::with_capacity(ms.len());
+        let mut edited = Vec::new();
+        for m in &ms {
+            let item = if store.registry().get(&m.item_type).is_some() {
+                batch
+                    .get(&m.item_type, m.item_id)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                None
+            };
+            let published = m.published_version.unwrap_or(m.draft_version + 1);
+            if item.as_ref().is_none_or(|i| i.version != published) {
+                edited.push((m.item_type.clone(), m.item_id));
+            }
+            now.push(item);
+        }
+        if !edited.is_empty() && !confirmed {
+            return Ok(Err(edited));
+        }
+        let mut n = 0;
+        for (m, item) in ms.iter().zip(now) {
+            // Deleted since: nothing to bring back.
+            let Some(item) = item else { continue };
+            let saved = match m.live_version {
+                Some(v) => {
+                    batch
+                        .restore(
+                            &m.item_type,
+                            m.item_id,
+                            v,
+                            item.version,
+                            Status::Published,
+                            format!("release #{id} rolled back: version {v} live again"),
+                            actor,
+                        )
+                        .await
+                }
+                None if item.status == Status::Draft => continue,
+                None => {
+                    batch
+                        .update(
+                            &m.item_type,
+                            m.item_id,
+                            item.version,
+                            &Changes::default().status(Status::Draft),
+                            actor,
+                        )
+                        .await
+                }
+            };
+            saved.map_err(|e| format!("{} #{}: {e}", m.item_type, m.item_id))?;
+            n += 1;
+        }
+        let note = if edited.is_empty() {
+            format!("release rolled back: {n} item(s)")
+        } else {
+            format!(
+                "release rolled back: {n} item(s), {} edited since publishing (confirmed)",
+                edited.len()
+            )
+        };
+        audit(
+            batch.tx().map_err(|e| e.to_string())?,
+            id,
+            LAction::Update,
+            actor,
+            note,
+        )
+        .await;
+        Ok(Ok(n))
+    }
+    .await;
+    match result {
+        Ok(Ok(n)) => match batch.commit().await {
+            Ok(()) => Ok(RolledBack::Done(n)),
+            Err(e) => Ok(RolledBack::Failed(e.to_string())),
+        },
+        Ok(Err(edited)) => Ok(RolledBack::Edited(edited)),
+        Err(why) => {
+            eprintln!("releases: release #{id} not rolled back: {why}");
+            Ok(RolledBack::Failed(why))
+        }
+    }
+}
+
+/// Take published release `id` down at its `unpublish_at` (the due job):
+/// every member still published becomes a draft, in one transaction. The
+/// release becomes `unpublished`. `Ok(None)` when it is not due (another
+/// node did it, or the time was moved). A failure keeps everything
+/// published and clears the time, with the reason.
+pub async fn unpublish(store: &Store, id: i64, actor: &Actor) -> anyhow::Result<Option<usize>> {
+    let mut batch = store.batch().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let claimed: Option<i64> = sql::UNPUBLISH_CLAIM
+        .bind(id)
+        .scalar_opt(batch.tx()?)
+        .await?;
+    if claimed.is_none() {
+        return Ok(None);
+    }
+    let result: Result<usize, String> = async {
+        let ms: Vec<Member> = sql::MEMBERS
+            .bind(id)
+            .fetch_all(batch.tx().map_err(|e| e.to_string())?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut n = 0;
+        for m in &ms {
+            if store.registry().get(&m.item_type).is_none() {
+                continue;
+            }
+            let item = batch
+                .get(&m.item_type, m.item_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let Some(item) = item.filter(|i| i.status == Status::Published) else {
+                continue;
+            };
+            batch
+                .update(
+                    &m.item_type,
+                    m.item_id,
+                    item.version,
+                    &Changes::default().status(Status::Draft),
+                    actor,
+                )
+                .await
+                .map_err(|e| format!("{} #{}: {e}", m.item_type, m.item_id))?;
+            n += 1;
+        }
+        audit(
+            batch.tx().map_err(|e| e.to_string())?,
+            id,
+            LAction::Unpublish,
+            actor,
+            format!("release unpublished: {n} item(s)"),
+        )
+        .await;
+        Ok(n)
+    }
+    .await;
+    let why = match result {
+        Ok(n) => match batch.commit().await {
+            Ok(()) => return Ok(Some(n)),
+            Err(e) => e.to_string(),
+        },
+        Err(why) => {
+            drop(batch);
+            why
+        }
+    };
+    eprintln!("releases: release #{id} not unpublished: {why}");
+    sql::UNPUBLISH_FAIL
+        .bind(id)
+        .bind(why.as_str())
+        .execute(store.db())
+        .await?;
+    audit_alone(
+        store.db(),
+        id,
+        LAction::Update,
+        actor,
+        format!("release unpublish failed: {why}"),
+    )
+    .await;
+    Ok(None)
+}
+
+/// Make one item a draft at its scheduled `unpublish_at` (the due job).
+/// The schedule's row is claimed in the same transaction, so once across
+/// nodes. `true` when it was published and now is not.
+async fn unpublish_item(store: &Store, ty: &str, id: i64, actor: &Actor) -> anyhow::Result<bool> {
+    let mut batch = store.batch().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let claimed: Option<engine_db::Timestamp> = sql::ITEM_UNPUBLISH_CLAIM
+        .bind(ty)
+        .bind(id)
+        .scalar_opt(batch.tx()?)
+        .await?;
+    if claimed.is_none() {
+        return Ok(false);
+    }
+    let item = if store.registry().get(ty).is_some() {
+        batch
+            .get(ty, id)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+    } else {
+        None
+    };
+    let mut done = false;
+    if let Some(item) = item.filter(|i| i.status == Status::Published) {
+        if let Err(e) = batch
+            .update(
+                ty,
+                id,
+                item.version,
+                &Changes::default().status(Status::Draft),
+                actor,
+            )
+            .await
+        {
+            // The schedule is dropped all the same, so it is not retried
+            // every minute; the log says why.
+            eprintln!("releases: {ty} #{id} not unpublished at its time: {e}");
+            drop(batch);
+            sql::ITEM_UNPUBLISH_CLEAR
+                .bind(ty)
+                .bind(id)
+                .execute(store.db())
+                .await?;
+            return Ok(false);
+        }
+        done = true;
+    }
+    batch.commit().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(done)
+}
+
+/// The due job ([`DUE_KIND`], every minute, once across nodes): publish
+/// scheduled releases whose time has come, then unpublish the releases
+/// and items whose `unpublish_at` has come.
+pub async fn run_due(store: &Store) -> anyhow::Result<()> {
+    publish_due(store).await?;
+    let actor = Actor::job(DUE_KIND);
+    let due: Vec<(i64,)> = sql::UNPUBLISH_DUE.q().fetch_all(store.db()).await?;
+    for (id,) in due {
+        if let Some(n) = unpublish(store, id, &actor).await? {
+            eprintln!("releases: release #{id} unpublished: {n} item(s)");
+        }
+    }
+    let items: Vec<(String, i64)> = sql::ITEM_UNPUBLISH_DUE.q().fetch_all(store.db()).await?;
+    for (ty, id) in items {
+        if unpublish_item(store, &ty, id, &actor).await? {
+            eprintln!("releases: {ty} #{id} unpublished at its time");
+        }
+    }
+    Ok(())
+}
+
 fn state_label(state: &str) -> String {
     tr(&format!("admin-rel-state-{state}"))
 }
@@ -462,6 +801,10 @@ fn card(r: &Rel) -> Value {
         publish_at => r.publish_at.as_ref().map(|t| t.iso()),
         created_at => r.created_at.iso(), by => r.by, members => r.members,
         error => r.last_error,
+        unpublish_at => r.unpublish_at.as_ref().map(|t| t.iso()),
+        embargo_until => r.embargo_until.as_ref().map(|t| t.iso()),
+        ended_at => r.ended_at.as_ref().map(|t| t.iso()),
+        copied_from => r.copied_from,
     }
 }
 
@@ -585,6 +928,10 @@ pub(crate) async fn detail(
             count => rows.len(),
             can_build => open && builds(&a, &s),
             can_publish => s.access.is_admin() && (open || r.state == "scheduled"),
+            can_rollback => s.access.is_admin() && r.state == "published",
+            can_copy => builds(&a, &s) && matches!(r.state.as_str(), "rolled_back" | "unpublished"),
+            can_unpublish_at => s.access.is_admin() && (open || r.state == "scheduled" || r.state == "published"),
+            can_embargo => s.access.is_admin() && (open || r.state == "scheduled"),
             notice => uri.query().and_then(|q| q.strip_prefix("notice=")).map(|n| tr(&format!("admin-rel-notice-{n}"))),
         },
     )
@@ -648,7 +995,20 @@ pub(crate) async fn act(
                 return a.forbidden(&s, &tr("admin-rel-forbidden-build"));
             }
             match sql::REMOVE.bind(mid).bind(id).execute(db(&a)).await {
-                Ok(1) => see_other(&format!("{here}?notice=removed")),
+                Ok(1) => {
+                    let lifted: anyhow::Result<()> = async {
+                        let mut tx = db(&a).begin().await?;
+                        holds::set(&mut tx, &m.item_type, m.item_id, &holds::release(id), None)
+                            .await?;
+                        tx.commit().await?;
+                        Ok(())
+                    }
+                    .await;
+                    match lifted {
+                        Ok(()) => see_other(&format!("{here}?notice=removed")),
+                        Err(e) => a.error(&s, e),
+                    }
+                }
                 Ok(_) => say(
                     &a,
                     &s,
@@ -663,7 +1023,15 @@ pub(crate) async fn act(
             if !(s.access.is_admin() || (builds(&a, &s) && r.members == 0)) {
                 return a.forbidden(&s, &tr("admin-rel-forbidden-build"));
             }
-            match sql::DELETE.bind(id).execute(db(&a)).await {
+            let deleted: anyhow::Result<u64> = async {
+                let mut tx = db(&a).begin().await?;
+                let n = sql::DELETE.bind(id).execute(&mut tx).await?;
+                holds::clear_source(&mut tx, &holds::release(id)).await?;
+                tx.commit().await?;
+                Ok(n)
+            }
+            .await;
+            match deleted {
                 Ok(1) => see_other("/admin/releases/"),
                 Ok(_) => say(
                     &a,
@@ -722,6 +1090,19 @@ pub(crate) async fn act(
                     "admin-rel-not-ready-text",
                 );
             }
+            let embargoed: bool = match sql::EMBARGOED.bind(id).scalar(db(&a)).await {
+                Ok(v) => v,
+                Err(e) => return a.error(&s, e),
+            };
+            if action == "publish" && embargoed {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-rel-embargoed",
+                    "admin-rel-embargoed-text",
+                );
+            }
             if action == "publish" {
                 return match publish(a.store(), id, &actor, false).await {
                     Ok(Published::Done(_)) => see_other(&format!("{here}?notice=published")),
@@ -758,6 +1139,18 @@ pub(crate) async fn act(
                     );
                 }
             };
+            if r.embargo_until
+                .as_ref()
+                .is_some_and(|e| when.unix() < e.unix())
+            {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-rel-embargoed",
+                    "admin-rel-before-embargo-text",
+                );
+            }
             match sql::SCHEDULE
                 .bind(id)
                 .bind(when)
@@ -782,6 +1175,100 @@ pub(crate) async fn act(
                     StatusCode::CONFLICT,
                     "admin-rel-not-open",
                     "admin-rel-not-open-text",
+                ),
+                Err(e) => a.error(&s, e),
+            }
+        }
+        "rollback" => {
+            if !s.access.is_admin() {
+                return a.forbidden(&s, &tr("admin-rel-forbidden-publish"));
+            }
+            if let Some(resp) = a.publish_recheck(&s, &here).await {
+                return resp;
+            }
+            let actor = Admin::actor(&s, &headers);
+            let confirmed = form.get("confirm") == Some("yes");
+            match rollback(a.store(), id, &actor, confirmed).await {
+                Ok(RolledBack::Done(_)) => see_other(&format!("{here}?notice=rolled-back")),
+                Ok(RolledBack::NotPublished) => say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-rel-not-published",
+                    "admin-rel-not-published-text",
+                ),
+                Ok(RolledBack::Edited(list)) => confirm_rollback(&a, &s, &r, list).await,
+                Ok(RolledBack::Failed(why)) => a.message(
+                    &s,
+                    StatusCode::CONFLICT,
+                    &tr("admin-rel-rollback-failed"),
+                    &why,
+                ),
+                Err(e) => a.error(&s, e),
+            }
+        }
+        "copy" => {
+            if !builds(&a, &s) {
+                return a.forbidden(&s, &tr("admin-rel-forbidden-build"));
+            }
+            if !matches!(r.state.as_str(), "rolled_back" | "unpublished") {
+                return say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-rel-not-ended",
+                    "admin-rel-not-ended-text",
+                );
+            }
+            copy(&a, &s, &r).await
+        }
+        "embargo" | "unpublish_at" => {
+            if !s.access.is_admin() {
+                return a.forbidden(&s, &tr("admin-rel-forbidden-publish"));
+            }
+            if let Some(resp) = a.publish_recheck(&s, &here).await {
+                return resp;
+            }
+            let when = match form_time(&a, &s, form.get(action.as_str())).await {
+                Ok(w) => w,
+                Err(resp) => return *resp,
+            };
+            let actor = Admin::actor(&s, &headers);
+            let done = if action == "embargo" {
+                set_embargo(&a, id, when).await
+            } else {
+                sql::SET_UNPUBLISH
+                    .bind(id)
+                    .bind(when)
+                    .execute(db(&a))
+                    .await
+                    .map_err(anyhow::Error::from)
+            };
+            match done {
+                Ok(1) => {
+                    let what = if action == "embargo" {
+                        "embargo"
+                    } else {
+                        "unpublish time"
+                    };
+                    let note = match &when {
+                        Some(t) => format!("release {what} set to {}", t.iso()),
+                        None => format!("release {what} lifted"),
+                    };
+                    audit_alone(db(&a), id, LAction::Update, &actor, note).await;
+                    let n = if action == "embargo" {
+                        "embargo"
+                    } else {
+                        "unpublish-at"
+                    };
+                    see_other(&format!("{here}?notice={n}"))
+                }
+                Ok(_) => say(
+                    &a,
+                    &s,
+                    StatusCode::CONFLICT,
+                    "admin-rel-time-conflict",
+                    "admin-rel-time-conflict-text",
                 ),
                 Err(e) => a.error(&s, e),
             }
@@ -886,6 +1373,17 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
         .bind(s.user.id)
         .scalar_opt::<i64>(db(a))
         .await;
+    if let Ok(Some(_)) = r2
+        && let Err(e) = sql::HOLD_MEMBER
+            .bind(r.id)
+            .bind(ty.as_str())
+            .bind(item.id)
+            .bind(holds::release(r.id))
+            .execute(db(a))
+            .await
+    {
+        return a.error(s, e);
+    }
     match r2 {
         Ok(Some(_)) => see_other(&format!("{here}?notice=added")),
         Ok(None) => say(
@@ -903,6 +1401,334 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
             "admin-rel-item-elsewhere-text",
         ),
         Err(e) => a.error(s, e),
+    }
+}
+
+/// A form's UTC time (`datetime-local`); empty is `None` (lift it).
+async fn form_time(
+    a: &Admin,
+    s: &Session,
+    v: Option<&str>,
+) -> Result<Option<engine_db::Timestamp>, Box<Response>> {
+    let v = v.map(str::trim).unwrap_or_default();
+    if v.is_empty() {
+        return Ok(None);
+    }
+    let bad = || {
+        Box::new(say(
+            a,
+            s,
+            StatusCode::BAD_REQUEST,
+            "admin-rel-time-bad",
+            "admin-rel-time-bad-text",
+        ))
+    };
+    if !datetime_ok(v) {
+        return Err(bad());
+    }
+    match sql::PARSE_TIME.bind(v).scalar(db(a)).await {
+        Ok(t) => Ok(Some(t)),
+        Err(_) => Err(bad()),
+    }
+}
+
+/// Set (or lift) release `id`'s embargo and hold its members until then,
+/// in one transaction. `Ok(0)` when it cannot be set (published, or
+/// scheduled before that time).
+async fn set_embargo(
+    a: &Admin,
+    id: i64,
+    when: Option<engine_db::Timestamp>,
+) -> anyhow::Result<u64> {
+    let mut tx = db(a).begin().await?;
+    let n = sql::SET_EMBARGO
+        .bind(id)
+        .bind(when)
+        .execute(&mut tx)
+        .await?;
+    if n == 1 {
+        let source = holds::release(id);
+        holds::clear_source(&mut tx, &source).await?;
+        if let Some(when) = when {
+            sql::HOLD_MEMBERS
+                .bind(id)
+                .bind(source.as_str())
+                .bind(when)
+                .execute(&mut tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(n)
+}
+
+/// The page that lists the members edited since the release published
+/// them, to confirm rolling them back too.
+async fn confirm_rollback(a: &Admin, s: &Session, r: &Rel, list: Vec<(String, i64)>) -> Response {
+    let reg = a.store().registry();
+    let mut items = Vec::with_capacity(list.len());
+    for (ty, item_id) in list {
+        let t = reg.get(&ty);
+        let item = match t {
+            Some(_) => a
+                .store()
+                .get(&ty, &Key::Id(item_id), None)
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let title = match (t, &item) {
+            (Some(t), Some(i)) => crate::content::title_of(t, i),
+            _ => format!("{ty} #{item_id}"),
+        };
+        items.push(context! {
+            ty, item_id, title, gone => item.is_none(),
+            version => item.as_ref().map(|i| i.version),
+        });
+    }
+    let title = tr("admin-rel-rollback-confirm");
+    a.page(
+        StatusCode::CONFLICT,
+        "admin/release_rollback.html",
+        a.base(s, &title),
+        context! { release => card(r), items },
+    )
+}
+
+/// Copy an ended (rolled-back or unpublished) release into a new draft
+/// release: the same items, each at its current draft, cleared as adding
+/// it would clear it. Items published meanwhile are left out (a release
+/// stages drafts).
+async fn copy(a: &Admin, s: &Session, r: &Rel) -> Response {
+    let ms = match members(db(a), r.id).await {
+        Ok(m) => m,
+        Err(e) => return a.error(s, e),
+    };
+    let defs = match crate::workflow::definitions(db(a)).await {
+        Ok(d) => d,
+        Err(e) => return a.error(s, e),
+    };
+    let name = engine_core::i18n::t("admin-rel-copy-name", &[("name", Arg::Str(r.name.clone()))]);
+    let result: anyhow::Result<i64> = async {
+        let mut tx = db(a).begin().await?;
+        let new: i64 = sql::COPY
+            .bind(name.as_str())
+            .bind(s.user.id)
+            .bind(r.id)
+            .scalar(&mut tx)
+            .await?;
+        for m in &ms {
+            let Some(t) = a.store().registry().get(&m.item_type) else {
+                continue;
+            };
+            if !s.access.can(&m.item_type, Action::Edit) {
+                continue;
+            }
+            let Some(item) = a
+                .store()
+                .get(&m.item_type, &Key::Id(m.item_id), None)
+                .await?
+            else {
+                continue;
+            };
+            if item.status == Status::Published {
+                continue;
+            }
+            let covered = crate::workflow::definition_for(&defs, t, &item).is_some();
+            let approved =
+                (!covered && s.access.can(&m.item_type, Action::Publish)).then_some(item.version);
+            let live: Option<i32> = sql::LIVE_VERSION
+                .bind(m.item_type.as_str())
+                .bind(item.id)
+                .scalar_opt::<Option<i32>>(&mut tx)
+                .await?
+                .flatten();
+            sql::ADD
+                .bind(new)
+                .bind(m.item_type.as_str())
+                .bind(item.id)
+                .bind(item.version)
+                .bind(live)
+                .bind(approved)
+                .bind(s.user.id)
+                .scalar_opt::<i64>(&mut tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(new)
+    }
+    .await;
+    match result {
+        Ok(new) => see_other(&format!("/admin/releases/{new}/?notice=copied")),
+        Err(e) => match e.downcast_ref::<sqlx::Error>() {
+            Some(sqlx::Error::Database(d)) if d.code().as_deref() == Some("23505") => say(
+                a,
+                s,
+                StatusCode::CONFLICT,
+                "admin-rel-item-elsewhere",
+                "admin-rel-item-elsewhere-text",
+            ),
+            _ => a.error(s, e),
+        },
+    }
+}
+
+/// `GET /admin/schedule/<type>/<id>/`: an item's embargo and scheduled
+/// unpublish (who may publish its type).
+pub(crate) async fn item_schedule(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((ty, id)): Path<(String, i64)>,
+) -> Response {
+    let s = match a.require(&headers, &uri).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let Some(t) = a.store().registry().get(&ty).cloned() else {
+        return a.not_found(&s);
+    };
+    if !s.access.can(&ty, Action::Publish) {
+        return a.forbidden(&s, &tr("admin-sched-forbidden"));
+    }
+    let item = match a.store().get(&ty, &Key::Id(id), None).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return a.not_found(&s),
+        Err(e) => return a.error(&s, e),
+    };
+    let embargo = match holds::of(db(&a), &ty, id, holds::ITEM).await {
+        Ok(v) => v,
+        Err(e) => return a.error(&s, e),
+    };
+    let unpublish: Option<engine_db::Timestamp> = match sql::ITEM_UNPUBLISH_OF
+        .bind(ty.as_str())
+        .bind(id)
+        .scalar_opt(db(&a))
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return a.error(&s, e),
+    };
+    let title = crate::content::title_of(&t, &item);
+    a.page(
+        StatusCode::OK,
+        "admin/item_schedule.html",
+        a.base(&s, &tr("admin-sched")),
+        context! {
+            ty, id, title, published => item.status == Status::Published,
+            embargo_until => embargo.as_ref().map(|t| t.iso()),
+            unpublish_at => unpublish.as_ref().map(|t| t.iso()),
+            notice => uri.query().and_then(|q| q.strip_prefix("notice=")).map(|n| tr(&format!("admin-sched-notice-{n}"))),
+        },
+    )
+}
+
+/// `POST /admin/schedule/<type>/<id>/`: set or lift the item's embargo and
+/// its unpublish time (after the publish re-check, D020; audited).
+pub(crate) async fn item_schedule_set(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((ty, id)): Path<(String, i64)>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let here = format!("/admin/schedule/{ty}/{id}/");
+    if a.store().registry().get(&ty).is_none() {
+        return a.not_found(&s);
+    }
+    if !s.access.can(&ty, Action::Publish) {
+        return a.forbidden(&s, &tr("admin-sched-forbidden"));
+    }
+    if let Some(resp) = a.publish_recheck(&s, &here).await {
+        return resp;
+    }
+    let item = match a.store().get(&ty, &Key::Id(id), None).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return a.not_found(&s),
+        Err(e) => return a.error(&s, e),
+    };
+    let embargo = match form_time(&a, &s, form.get("embargo_until")).await {
+        Ok(w) => w,
+        Err(resp) => return *resp,
+    };
+    let unpublish = match form_time(&a, &s, form.get("unpublish_at")).await {
+        Ok(w) => w,
+        Err(resp) => return *resp,
+    };
+    if embargo.is_some() && item.status == Status::Published {
+        return say(
+            &a,
+            &s,
+            StatusCode::CONFLICT,
+            "admin-sched-live",
+            "admin-sched-live-text",
+        );
+    }
+    if let (Some(e), Some(u)) = (&embargo, &unpublish)
+        && u.unix() <= e.unix()
+    {
+        return say(
+            &a,
+            &s,
+            StatusCode::BAD_REQUEST,
+            "admin-rel-time-conflict",
+            "admin-rel-time-conflict-text",
+        );
+    }
+    let actor = Admin::actor(&s, &headers);
+    let result: anyhow::Result<()> = async {
+        let mut tx = db(&a).begin().await?;
+        holds::set(&mut tx, &ty, id, holds::ITEM, embargo).await?;
+        match unpublish {
+            Some(u) => {
+                sql::ITEM_UNPUBLISH_SET
+                    .bind(ty.as_str())
+                    .bind(id)
+                    .bind(u)
+                    .bind(s.user.id)
+                    .execute(&mut tx)
+                    .await?
+            }
+            None => {
+                sql::ITEM_UNPUBLISH_CLEAR
+                    .bind(ty.as_str())
+                    .bind(id)
+                    .execute(&mut tx)
+                    .await?
+            }
+        };
+        let note = format!(
+            "embargo {}; unpublish {}",
+            embargo.as_ref().map_or("none".into(), |t| t.iso()),
+            unpublish.as_ref().map_or("none".into(), |t| t.iso()),
+        );
+        let ev = Event {
+            id: engine_content::lifecycle::random_hex(8),
+            source: "schedule",
+            object_type: ty.clone(),
+            object_id: id.to_string(),
+            action: LAction::Update,
+            actor: actor.clone(),
+            before: None,
+            after: None,
+            note: Some(note),
+            locale: None,
+            group: None,
+            sensitive: Vec::new(),
+        };
+        engine_content::lifecycle::audit::write(&mut tx, &ev).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => see_other(&format!("{here}?notice=saved")),
+        Err(e) => a.error(&s, e),
     }
 }
 

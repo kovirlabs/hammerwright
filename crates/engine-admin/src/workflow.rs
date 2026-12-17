@@ -918,6 +918,16 @@ pub(crate) async fn review(
                             "admin-wf-changed-meanwhile-text",
                         );
                     }
+                    // Refused by the store (an embargo): the review stays
+                    // open, to be approved again once it has ended.
+                    Err(SaveError::Invalid(e)) => {
+                        return a.message(
+                            &s,
+                            StatusCode::CONFLICT,
+                            &engine_core::i18n::t("admin-rel-embargoed", &[]),
+                            &e.to_string(),
+                        );
+                    }
                     Err(e) => return a.error(&s, e),
                 }
             }

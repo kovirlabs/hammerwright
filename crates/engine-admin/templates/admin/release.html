@@ -9,6 +9,10 @@
 <dt>{{ t("admin-rel-state") }}</dt><dd>{{ release.state_label }}</dd>
 {% if release.publish_at %}<dt>{{ t("admin-rel-publish-at") }}</dt><dd>{{ release.publish_at | time }}</dd>{% endif %}
 <dt>{{ t("admin-rel-created-by") }}</dt><dd>{{ release.by or t("admin-someone") }}, {{ release.created_at | time }}</dd>
+{% if release.embargo_until %}<dt>{{ t("admin-rel-embargo-until") }}</dt><dd>{{ release.embargo_until | time }}</dd>{% endif %}
+{% if release.unpublish_at %}<dt>{{ t("admin-rel-unpublish-at") }}</dt><dd>{{ release.unpublish_at | time }}</dd>{% endif %}
+{% if release.ended_at %}<dt>{{ t("admin-rel-ended-at") }}</dt><dd>{{ release.ended_at | time }}</dd>{% endif %}
+{% if release.copied_from %}<dt>{{ t("admin-rel-copied-from") }}</dt><dd><a href="/admin/releases/{{ release.copied_from }}/">{{ t("admin-rel-copied-from-link", id=release.copied_from) }}</a></dd>{% endif %}
 {% if release.error %}<dt>{{ t("admin-rel-error") }}</dt><dd>{{ release.error }}</dd>{% endif %}
 </dl>
 {% if changed %}<p role="alert"><strong>{{ t("admin-rel-changed") }}</strong> {{ t("admin-rel-changed-text") }}</p>{% endif %}
@@ -27,7 +31,8 @@
 <dt>{{ t("admin-rel-draft-version") }}</dt><dd>{{ i.draft_version }}</dd>
 <dt>{{ t("admin-rel-live-version") }}</dt><dd>{{ i.live_version or t("admin-rel-never-published") }}</dd>
 </dl>
-<p><a href="/admin/content/{{ i.ty }}/{{ i.item_id }}/">{{ t("admin-rel-edit-item", title=i.title) }}</a></p>
+<p><a href="/admin/content/{{ i.ty }}/{{ i.item_id }}/">{{ t("admin-rel-edit-item", title=i.title) }}</a>
+· <a href="/admin/schedule/{{ i.ty }}/{{ i.item_id }}/">{{ t("admin-rel-schedule-item", title=i.title) }}</a></p>
 {% if i.can_change %}
 <form method="post" action="/admin/releases/{{ release.id }}/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -88,6 +93,49 @@
 </form>
 {% endif %}
 </section>
+{% endif %}
+
+{% if can_embargo or can_unpublish_at %}
+<section aria-labelledby="rel-times">
+<h2 id="rel-times">{{ t("admin-rel-times") }}</h2>
+{% if can_embargo %}
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="rel-embargo">{{ t("admin-rel-embargo-utc") }}</label>
+<input id="rel-embargo" name="embargo" type="datetime-local" aria-describedby="rel-embargo-help" value="{{ (release.embargo_until or "")[:16] }}">
+<span id="rel-embargo-help">{{ t("admin-rel-embargo-help") }}</span></p>
+<p><button type="submit" name="action" value="embargo">{{ t("admin-rel-embargo-save") }}</button></p>
+</form>
+{% endif %}
+{% if can_unpublish_at %}
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="rel-unpublish">{{ t("admin-rel-unpublish-utc") }}</label>
+<input id="rel-unpublish" name="unpublish_at" type="datetime-local" aria-describedby="rel-unpublish-help" value="{{ (release.unpublish_at or "")[:16] }}">
+<span id="rel-unpublish-help">{{ t("admin-rel-unpublish-help") }}</span></p>
+<p><button type="submit" name="action" value="unpublish_at">{{ t("admin-rel-unpublish-save") }}</button></p>
+</form>
+{% endif %}
+</section>
+{% endif %}
+
+{% if can_rollback %}
+<section aria-labelledby="rel-rollback">
+<h2 id="rel-rollback">{{ t("admin-rel-rollback") }}</h2>
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>{{ t("admin-rel-rollback-help") }}</p>
+<p><button type="submit" name="action" value="rollback">{{ t("admin-rel-rollback-button", count=count) }}</button></p>
+</form>
+</section>
+{% endif %}
+
+{% if can_copy %}
+<form method="post" action="/admin/releases/{{ release.id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>{{ t("admin-rel-copy-help") }}</p>
+<p><button type="submit" name="action" value="copy">{{ t("admin-rel-copy") }}</button></p>
+</form>
 {% endif %}
 
 {% if open %}

@@ -2,6 +2,23 @@
 //! `engine_db::sql`). Times are bound by the caller (`$n` = now).
 
 engine_db::statements! {
+    // Embargoes (content/0005_holds): the latest hold on an item that has
+    // not ended (by the transaction's clock), read by every save that
+    // publishes it; ended holds are removed when it is published.
+    HELD_UNTIL = "SELECT max(until) FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND until > now()";
+    HOLDS_ENDED = "DELETE FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND until <= now()";
+    HOLD_SET = "INSERT INTO engine_publish_holds (item_type, item_id, source, until)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (item_type, item_id, source) DO UPDATE SET until = EXCLUDED.until";
+    HOLD_CLEAR = "DELETE FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND source = $3";
+    HOLDS_OF_SOURCE_CLEAR = "DELETE FROM engine_publish_holds WHERE source = $1";
+    REVISION_DATA = "SELECT op, data FROM engine_revisions
+        WHERE content_type = $1 AND item_id = $2 AND version = $3";
+    HOLD_OF = "SELECT until FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND source = $3";
     ITEM_TERMS = "SELECT it.item_id, t.id, t.vocabulary, t.slug, t.name
                    FROM engine_item_terms it JOIN engine_terms t ON t.id = it.term_id
                    WHERE it.content_type = $1 AND it.item_id = ANY($2)

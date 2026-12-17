@@ -160,6 +160,10 @@ jobs:
       - run: scripts/check-queries.sh
         env:
           HAMMERWRIGHT_PG_URL: postgres://wrought:wrought@127.0.0.1:5432/wrought
+      # The editorial campaign (releases, rollback, embargo; never skipped).
+      - run: scripts/check-campaign.sh
+        env:
+          HAMMERWRIGHT_PG_URL: postgres://wrought:wrought@127.0.0.1:5432/wrought
 
   features:
     name: feature combinations

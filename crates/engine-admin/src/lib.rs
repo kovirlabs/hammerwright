@@ -199,6 +199,10 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
             "workflow/0003_releases",
             include_str!("../migrations/postgres/workflow_0003_releases.sql"),
         ),
+        engine_db::Migration::new(
+            "workflow/0004_rollback",
+            include_str!("../migrations/postgres/workflow_0004_rollback.sql"),
+        ),
     ]
 }
 
@@ -839,6 +843,10 @@ pub fn router(admin: Admin) -> Router {
         .route(
             "/admin/releases/{id}/",
             get(releases::detail).post(releases::act),
+        )
+        .route(
+            "/admin/schedule/{ty}/{id}/",
+            get(releases::item_schedule).post(releases::item_schedule_set),
         )
         .route("/admin/releases/{id}/preview/", get(releases::preview))
         .route(

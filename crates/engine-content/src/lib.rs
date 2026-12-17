@@ -63,6 +63,10 @@ pub fn migrations() -> Vec<Migration> {
             "content/0004_records",
             include_str!("../migrations/postgres/0004_records.sql"),
         ),
+        Migration::new(
+            "content/0005_holds",
+            include_str!("../migrations/postgres/0005_holds.sql"),
+        ),
     ]);
     all
 }

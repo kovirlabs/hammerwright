@@ -1,6 +1,10 @@
 //! The delivery log's statements.
 
 engine_db::statements! {
+    // Seconds until an embargo on a content item ends (content/0005_holds);
+    // null when it is not held.
+    HELD_FOR = "SELECT ceil(extract(epoch FROM max(until) - now()))::bigint
+        FROM engine_publish_holds WHERE item_type = $1 AND item_id = $2 AND until > now()";
     INSERT_DELIVERY = "INSERT INTO engine_webhook_deliveries (endpoint, event, event_id, body)
         VALUES ($1, $2, $3, $4) RETURNING id";
     DELIVERY = "SELECT endpoint, event, body, status FROM engine_webhook_deliveries WHERE id = $1";

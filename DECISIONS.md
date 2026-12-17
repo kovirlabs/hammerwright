@@ -9265,3 +9265,49 @@ test run.
   delayed job (rescheduling would need cancelling queued jobs); writing
   preview pages to a separate output directory (it could leak to a CDN or
   deploy and goes stale).
+
+### Release rollback, scheduled unpublish and embargoes (spec v1.2, 2026-12-17)
+
+- **Context:** v1.2 asks for releases rolled back together, scheduled
+  unpublish and embargo, the embargo enforced below the UI.
+- **Decision:** rollback is one `Batch` transaction (the same versioned
+  save as every other path), claimed by `UPDATE … WHERE state =
+  'published'`, so one rebuild and once only. A member with a recorded
+  `live_version` gets that revision's fields back, published (the new
+  `Batch::restore`, the same code as `Store::restore`); one without goes
+  back to draft. "Edited since publishing" compares the item's version
+  with the version the publish wrote (`published_version`, recorded from
+  now on; draft version plus one for older releases). Edited members are
+  listed and need an explicit confirmation. `rolled_back` is final: the
+  publish claim never accepts it; "copy" makes a new draft release.
+- **Decision:** embargoes are rows in a core content table,
+  `engine_publish_holds` (item, source, until), checked by
+  `update_in` whenever a save turns a draft into published. That is the
+  one place every publish path passes (admin, API, CLI, workflow,
+  releases, apps), so no lifecycle hook is needed (a hook can be missing
+  when no lifecycle is attached). An embargoed release holds each member
+  (`source = release:<id>`), kept in step by add, remove, delete and the
+  embargo action in their transactions; the release's own publish claim
+  also refuses before `embargo_until`. The check is one primary-key read,
+  only on publishing saves.
+- **Decision:** feeds, the sitemap and search follow published content,
+  so refusing the publish covers them. Webhook events of a held item are
+  still written in the save's transaction but their delivery job is
+  delayed until the hold ends (the queue's delay), so nothing leaves
+  early and nothing is lost. Lifting an embargo early does not hurry the
+  events already held.
+- **Decision:** scheduled unpublish (release `unpublish_at`, and
+  `engine_item_unpublish` per item) runs in `engine.releases.due` after
+  publishing, each claimed in its own transaction. A failed release
+  unpublish clears the time and records why rather than retrying every
+  minute. The state check gains `unpublished` (widening it is
+  expand-only: older binaries never write it).
+- **Decision:** per-item embargo and unpublish are set by whoever may
+  publish the type (the right an embargo restricts); release embargo and
+  unpublish by admins, like scheduling (D039); all after the publish
+  re-check (D020) and audited.
+- **Rejected:** a lifecycle before-hook for embargoes (optional, so not a
+  guarantee); copying release embargoes into each item's own row (lifting
+  one would lose the other); dropping held webhook events (an integration
+  would miss them for good).
+

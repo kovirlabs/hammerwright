@@ -351,6 +351,50 @@ impl Batch<'_> {
         Ok(item)
     }
 
+    /// Item `id` as stored now, its row locked until the batch ends.
+    pub async fn get(&mut self, type_name: &str, id: i64) -> Result<Option<Item>, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let tx = self.tx()?;
+        Ok(imp::fetch(tx, t, &Key::Id(id), true).await?)
+    }
+
+    /// [`Store::restore`] in the batch, every field, with `status`: item
+    /// `id` at `expected_version` gets the values of its revision
+    /// `version` (a new version; nothing is lost), recorded with `note`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn restore(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        expected_version: i32,
+        status: Status,
+        note: String,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let tx = self.tx()?;
+        let rev = imp::revision_in(tx, type_name, id, version).await?;
+        let mut ch = revision_changes(t, id, version, rev, |_| true)?;
+        ch.status = Some(status);
+        let v = st.validate(t, &ch, false)?;
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        let target = imp::Target {
+            id,
+            expected: expected_version,
+            note: Some(note),
+        };
+        let life = engine_lifecycle::of(&st.db);
+        let (tx, item, ev) = imp::update_in(tx, life, &st.reg, t, target, &ch, v, actor).await?;
+        self.tx = Some(tx);
+        self.events.push(ev);
+        Ok(item)
+    }
+
     /// The batch's transaction, for the caller's own statements.
     pub fn tx(&mut self) -> anyhow::Result<&mut engine_db::Tx> {
         self.tx
@@ -371,6 +415,38 @@ impl Batch<'_> {
         }
         Ok(())
     }
+}
+
+/// The save input that brings item `id` back to its revision `version`
+/// (`(op, data)`; `None` when there is none): its fields for which `keep`
+/// says yes. Slug and status are left as they are.
+fn revision_changes(
+    t: &TypeDef,
+    id: i64,
+    version: i32,
+    rev: Option<(String, Json)>,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Changes, SaveError> {
+    let Some((op, data)) = rev else {
+        return Err(SaveError::NotFound {
+            content_type: t.name.clone(),
+            key: format!("#{id} version {version}"),
+        });
+    };
+    if op == "delete" {
+        return Err(SaveError::Other(anyhow::anyhow!(
+            "version {version} records the deletion; restore an earlier one"
+        )));
+    }
+    let old: Item = serde_json::from_value(data)
+        .map_err(|e| anyhow::anyhow!("revision data does not match the item format: {e}"))?;
+    let mut ch = Changes::default();
+    for (name, v) in old.input_fields(t) {
+        if keep(&name) {
+            ch.fields.push((name, v));
+        }
+    }
+    Ok(ch)
 }
 
 /// Validated field values of one save, with relations resolved later.
@@ -704,25 +780,11 @@ impl Store {
         actor: &Actor,
     ) -> Result<Item, SaveError> {
         let t = self.reg.require(type_name)?;
-        let Some(rev) = self.revision(type_name, id, version).await? else {
-            return Err(SaveError::NotFound {
-                content_type: type_name.to_string(),
-                key: format!("#{id} version {version}"),
-            });
-        };
-        if rev.op == "delete" {
-            return Err(SaveError::Other(anyhow::anyhow!(
-                "version {version} records the deletion; restore an earlier one"
-            )));
-        }
-        let old: Item = serde_json::from_value(rev.data)
-            .map_err(|e| anyhow::anyhow!("revision data does not match the item format: {e}"))?;
-        let mut ch = Changes::default();
-        for (name, v) in old.input_fields(t) {
-            if keep(&name) {
-                ch.fields.push((name, v));
-            }
-        }
+        let rev = self
+            .revision(type_name, id, version)
+            .await?
+            .map(|r| (r.op, r.data));
+        let ch = revision_changes(t, id, version, rev, keep)?;
         let v = self.validate(t, &ch, false)?;
         imp::update(
             &self.db,
@@ -1569,6 +1631,22 @@ mod imp {
         Ok(())
     }
 
+    /// A revision's `(op, data)`, read in `tx`.
+    pub async fn revision_in(
+        tx: &mut Tx,
+        type_name: &str,
+        id: i64,
+        version: i32,
+    ) -> Result<Option<(String, Json)>> {
+        let row: Option<(String, sqlx::types::Json<Json>)> = sql::REVISION_DATA
+            .bind(type_name)
+            .bind(id)
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?;
+        Ok(row.map(|(op, d)| (op, d.0)))
+    }
+
     /// Which item an update is for, and the audit note.
     pub struct Target {
         pub id: i64,
@@ -2037,6 +2115,35 @@ mod imp {
         Ok(item)
     }
 
+    /// Refuses publishing an item held by an embargo (content/0005_holds)
+    /// whose time has not come, by the transaction's clock; removes the
+    /// ended holds of one that may be published. Every save that
+    /// publishes passes here, whatever asked for it.
+    pub(super) async fn embargo_check(tx: &mut Tx, t: &TypeDef, id: i64) -> Result<(), SaveError> {
+        let until: Option<Timestamp> = sql::HELD_UNTIL
+            .bind(t.name.as_str())
+            .bind(id)
+            .scalar(&mut *tx)
+            .await?;
+        if let Some(until) = until {
+            let mut e = ValidationErrors::default();
+            e.push(
+                "status",
+                format!(
+                    "embargoed until {}: it cannot be published before then",
+                    until.iso()
+                ),
+            );
+            return Err(e.into());
+        }
+        sql::HOLDS_ENDED
+            .bind(t.name.as_str())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        Ok(())
+    }
+
     /// [`update`] in the caller's transaction, which it hands back with the
     /// item and its event (for the after-hooks, once committed). On an
     /// error the transaction is dropped: nothing of it is kept.
@@ -2095,6 +2202,9 @@ mod imp {
             ch
         };
         let act = action(ch.status);
+        if act == Action::Publish {
+            embargo_check(&mut tx, t, id).await?;
+        }
         let record = prospective(Some(&before), ch, &v);
         record_checks(&mut tx, life, t, act, Some(id), Some(&before), &record, &v).await?;
         let cols = column_values(&mut tx, reg, &v).await?;
@@ -2384,5 +2494,76 @@ mod imp {
     pub async fn terms(db: &engine_db::Db, vocabulary: &str) -> Result<Vec<Term>> {
         let rows: Vec<TermOnly> = sql::TERMS.bind(vocabulary).fetch_all(db).await?;
         Ok(rows.into_iter().map(Into::into).collect())
+    }
+}
+
+/// Embargo holds (content/0005_holds): an item is never published before
+/// a hold on it ends; the store checks this on every save that publishes.
+/// `source` is `item` for the item's own embargo, `release:<id>` for a
+/// release's.
+pub mod holds {
+    use crate::sql;
+    use engine_db::{Timestamp, Tx};
+
+    /// The source name of an item's own embargo.
+    pub const ITEM: &str = "item";
+
+    /// The source name of release `id`'s embargo.
+    pub fn release(id: i64) -> String {
+        format!("release:{id}")
+    }
+
+    /// Set (or, with `None`, lift) `source`'s hold on an item.
+    pub async fn set(
+        tx: &mut Tx,
+        item_type: &str,
+        item_id: i64,
+        source: &str,
+        until: Option<Timestamp>,
+    ) -> anyhow::Result<()> {
+        match until {
+            Some(u) => {
+                sql::HOLD_SET
+                    .bind(item_type)
+                    .bind(item_id)
+                    .bind(source)
+                    .bind(u)
+                    .execute(&mut *tx)
+                    .await?
+            }
+            None => {
+                sql::HOLD_CLEAR
+                    .bind(item_type)
+                    .bind(item_id)
+                    .bind(source)
+                    .execute(&mut *tx)
+                    .await?
+            }
+        };
+        Ok(())
+    }
+
+    /// Lift every hold `source` set.
+    pub async fn clear_source(tx: &mut Tx, source: &str) -> anyhow::Result<()> {
+        sql::HOLDS_OF_SOURCE_CLEAR
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+        Ok(())
+    }
+
+    /// When `source`'s hold on an item ends, if it has one.
+    pub async fn of(
+        db: &engine_db::Db,
+        item_type: &str,
+        item_id: i64,
+        source: &str,
+    ) -> anyhow::Result<Option<Timestamp>> {
+        Ok(sql::HOLD_OF
+            .bind(item_type)
+            .bind(item_id)
+            .bind(source)
+            .scalar_opt(db)
+            .await?)
     }
 }

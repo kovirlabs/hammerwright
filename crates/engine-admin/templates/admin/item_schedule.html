@@ -1,0 +1,26 @@
+{% extends "admin/base.html" %}
+{#- An item's embargo and scheduled unpublish. One column at 360 px,
+    text-labelled controls (D005). -#}
+{% block content %}
+<p><a href="/admin/content/{{ ty }}/{{ id }}/">{{ t("admin-rel-edit-item", title=title) }}</a></p>
+<h1>{{ t("admin-sched-title", title=title) }}</h1>
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+<dl class="card">
+<dt>{{ t("admin-rel-embargo-until") }}</dt><dd>{% if embargo_until %}{{ embargo_until | time }}{% else %}{{ t("admin-sched-none") }}{% endif %}</dd>
+<dt>{{ t("admin-rel-unpublish-at") }}</dt><dd>{% if unpublish_at %}{{ unpublish_at | time }}{% else %}{{ t("admin-sched-none") }}{% endif %}</dd>
+</dl>
+<form method="post" action="/admin/schedule/{{ ty }}/{{ id }}/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if not published %}
+<p><label for="sched-embargo">{{ t("admin-rel-embargo-utc") }}</label>
+<input id="sched-embargo" name="embargo_until" type="datetime-local" aria-describedby="sched-embargo-help" value="{{ (embargo_until or "")[:16] }}">
+<span id="sched-embargo-help">{{ t("admin-sched-embargo-help") }}</span></p>
+{% else %}
+<p>{{ t("admin-sched-live-text") }}</p>
+{% endif %}
+<p><label for="sched-unpublish">{{ t("admin-rel-unpublish-utc") }}</label>
+<input id="sched-unpublish" name="unpublish_at" type="datetime-local" aria-describedby="sched-unpublish-help" value="{{ (unpublish_at or "")[:16] }}">
+<span id="sched-unpublish-help">{{ t("admin-sched-unpublish-help") }}</span></p>
+<p><button type="submit">{{ t("admin-sched-save") }}</button></p>
+</form>
+{% endblock %}

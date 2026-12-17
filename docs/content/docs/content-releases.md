@@ -78,6 +78,63 @@ and the log says the time was missed:
 releases: release #4 missed its time 2026-12-24T09:00:00Z (no node was running); published 12 item(s) 600 s late
 ```
 
+## Rolling back
+
+An admin can **Roll back** a published release in one action, after the
+publish re-check. Every item goes back to how it was before the release,
+in one database transaction and one rebuild: an item that replaced a
+published version gets that version back, published (a new version; the
+release's version stays in its history), and an item new in the release
+goes back to draft, so its page, its feed entry and its sitemap entry
+leave the site.
+
+If someone edited an item after the release published it, the rollback
+first shows a page listing those items. Rolling back anyway replaces
+those edits too (they stay in each item's history). Items deleted since
+are left as they are. The rollback is recorded in the audit log.
+
+A rolled-back release cannot be published again as it is. **Copy into a
+new release** makes a new draft release with the same items, each at its
+current draft, to review and publish again (items published since are
+left out: a release stages drafts).
+
+## Scheduled unpublish
+
+- **A release:** an admin sets **Unpublish at** (UTC). At that time every
+  item of the release that is still published goes back to draft, in one
+  transaction, and the release shows **Unpublished**. It can be copied
+  like a rolled-back one.
+- **One item:** anyone who may publish its type opens **Embargo and
+  unpublish** on its edit page (`/admin/schedule/<type>/<id>/`) and sets
+  **Unpublish at**.
+
+Both run through the same job as scheduled publishing,
+`engine.releases.due` (every minute, once across nodes: the row is claimed
+in the unpublishing transaction). A failure keeps everything published,
+clears the time and says why.
+
+## Embargoes
+
+An **embargo** holds an item, or every item of a release, until a time.
+Before then it is never published, by anyone or any route, even if its
+review approves it early:
+
+- the content store refuses every save that would publish it (the admin,
+  the API, the CLI, a workflow's last approval, a release), so it never
+  reaches the pages, feeds, the sitemap or search;
+- its webhook events are written to the delivery log but sent only once
+  the embargo ends;
+- previews of drafts exist only in the admin, behind the session.
+
+Set an item's embargo on its **Embargo and unpublish** page (who may
+publish its type; not for an item that is already published), and a
+release's under **Embargo and unpublish** on the release (admins). A
+release cannot be scheduled, or published now, before its embargo ends;
+a scheduled release whose time came during its embargo is published once
+the embargo ends. Lifting an embargo early is allowed to the same people,
+after the publish re-check, and audited; webhook events held by it are
+still sent at the time it had.
+
 ## What is stored
 
 `engine_releases` (name, state, time, who made and scheduled it, the last
@@ -85,5 +142,9 @@ error) and `engine_release_items` (type, id, the draft version it
 publishes, the published version it replaces, the approved version) in the
 site's own database, from the expand-only migration
 `workflow/0003_releases`. They are this cell's editorial state, not site
-data shared between sites (D040). The `rolled_back` state is reserved for
-rolling a published release back.
+data shared between sites (D040). `workflow/0004_rollback` adds the
+version each item was published at, the unpublish and embargo times,
+`engine_item_unpublish` (one item's unpublish time) and the
+`unpublished` state. Embargoes are holds in `engine_publish_holds`
+(`content/0005_holds`), which the content store reads whenever a save
+would publish an item. All are expand-only.

@@ -250,6 +250,21 @@ pub fn sink(hooks: Arc<Webhooks>) -> SinkFn {
                 return Ok(());
             }
             let text = serde_json::to_string(&body(ev))?;
+            // An embargoed item's events are written now and sent when the
+            // embargo ends (spec v1.2): nothing of it leaves before then.
+            let mut delay = Duration::ZERO;
+            if ev.source == "content"
+                && let Ok(item_id) = ev.object_id.parse::<i64>()
+            {
+                let held: Option<i64> = sql::HELD_FOR
+                    .bind(ev.object_type.as_str())
+                    .bind(item_id)
+                    .scalar(&mut *tx)
+                    .await?;
+                if let Some(secs) = held {
+                    delay = Duration::from_secs(secs.max(1) as u64);
+                }
+            }
             for e in wanted {
                 let id: i64 = sql::INSERT_DELIVERY
                     .bind(e.name.as_str())
@@ -263,7 +278,7 @@ pub fn sink(hooks: Arc<Webhooks>) -> SinkFn {
                     KIND,
                     json!({ "delivery": id }),
                     &Enqueue {
-                        delay: Duration::ZERO,
+                        delay,
                         max_attempts: e.max_attempts,
                     },
                 )

@@ -197,7 +197,8 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
             }
         });
     }
-    // Scheduled releases (`workflow`): every member in one transaction.
+    // Scheduled releases (`workflow`): every member in one transaction;
+    // then scheduled unpublish of releases and items.
     #[cfg(feature = "workflow")]
     {
         let reg = engine_content::Registry::load(site)?;
@@ -205,7 +206,7 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         handlers.register(engine_admin::releases::DUE_KIND, move |_ctx| {
             let store = store.clone();
             async move {
-                engine_admin::releases::publish_due(&store).await?;
+                engine_admin::releases::run_due(&store).await?;
                 Ok(())
             }
         });
