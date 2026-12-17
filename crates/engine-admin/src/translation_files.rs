@@ -621,7 +621,17 @@ pub(crate) async fn import_preview(
 }
 
 /// The upload's `file` (at most `limit` bytes) and its `_csrf`.
-async fn read_file(mut mp: Multipart, limit: usize) -> (Result<Vec<u8>, String>, String) {
+async fn read_file(mp: Multipart, limit: usize) -> (Result<Vec<u8>, String>, String) {
+    read_upload(mp, limit, "admin-xl-choose").await
+}
+
+/// A multipart upload's `file` (at most `limit` bytes) and its `_csrf`;
+/// `empty` is the catalogue key said when no file was sent.
+pub(crate) async fn read_upload(
+    mut mp: Multipart,
+    limit: usize,
+    empty: &str,
+) -> (Result<Vec<u8>, String>, String) {
     let mut csrf = String::new();
     let mut file = Vec::new();
     loop {
@@ -657,10 +667,7 @@ async fn read_file(mut mp: Multipart, limit: usize) -> (Result<Vec<u8>, String>,
         }
     }
     if file.is_empty() {
-        return (
-            Err("choose an XLIFF file (.xlf) or a zip of them".into()),
-            csrf,
-        );
+        return (Err(engine_core::i18n::t(empty, &[])), csrf);
     }
     (Ok(file), csrf)
 }

@@ -833,6 +833,7 @@ version = "0.0.9-alpha"
 dependencies = [
  "anyhow",
  "axum",
+ "crc32fast",
  "engine-api",
  "engine-auth",
  "engine-content",
@@ -843,14 +844,17 @@ dependencies = [
  "engine-media",
  "engine-payments",
  "engine-webhooks",
+ "flate2",
  "include_dir",
  "minijinja",
  "percent-encoding",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]

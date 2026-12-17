@@ -214,7 +214,7 @@ pub enum ContentCmd {
 }
 
 impl Conn {
-    fn app(&self) -> Result<ContentApp> {
+    pub(crate) fn app(&self) -> Result<ContentApp> {
         let migrations = migrations_for(&self.site)?;
         self.rt.block_on(ContentApp::open(
             &self.site,

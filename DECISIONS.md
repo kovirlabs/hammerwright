@@ -9484,3 +9484,54 @@ The translation workflow's second half (`engine_content::xliff`,
   flaky); warnings that hold scheduled releases (nobody who may override
   is there at the time); a renderer built in `engine jobs work` for now
   (a follow-up).
+
+### Environment bundles: configuration and content between a site's copies (spec v1.2, 2026-12-17)
+
+- **Context:** v1.2 asks for content and configuration moved between
+  development, staging and production in a controlled way, without one
+  copy reading another's database (D012) and without secrets leaving a
+  site (D001).
+- **Decision:** one versioned bundle format (`hammerwright-bundle`,
+  version 1): a zip with `manifest.json` naming the source's applied
+  migrations and a SHA-256 per entry. Three parts with D039's split:
+  build (types, components, templates, forms and `static/css` files, the
+  `[ui]` tables of `site.toml`, forms made in the admin; developer, admin,
+  super-admin), configuration (flags, hand-made redirects, workflow
+  definitions; admin, super-admin) and content (chosen items or a
+  release's, with translations; create and edit rights on each type). The
+  same code serves `engine env export|import` and `/admin/environments/`
+  (`engine_admin::environments`); no second path.
+- **Decision:** never carried, refused on import: names such as secrets,
+  users, sessions, audit, submissions, key and certificate files,
+  secret-like keys in configuration JSON, and values for fields the
+  target's type marks `sensitive` (those are also left out of exports).
+  A workflow step naming one account is carried as "one account"; the
+  target keeps its own account at that step.
+- **Decision:** an import refuses a target missing any of the source's
+  migrations, then applies the whole diff in one content-store Batch.
+  Site files are staged next to their place and renamed in after the
+  commit (files are not transactional; a failed commit removes them).
+  Media files are added through the library before the transaction; one
+  left behind by a failed import is swept as an orphan. Content lands as
+  drafts (a release bundle as a new draft release), never published, so
+  the quality gates and workflow apply. An item edited on the target after
+  the bundle's copy wins unless `--overwrite`; a published target item is
+  never changed (the engine has no draft over a published item, and
+  making it a draft would take it offline): it is listed as conflicting.
+  Workflow definitions only on the target are kept, not removed (items
+  may be in review under them).
+- **Decision:** relations travel by slug; media by hash. The library
+  re-encodes what it takes, so its own hash differs between sites: an
+  imported file records the source's hash as its `upload_id`
+  (`bundle:<sha256>`), which is its identity in later diffs and imports.
+- **Decision:** the zip reader and writer are ours (deflate through
+  `flate2`, checksums through `crc32fast`, both already in the tree): a
+  bundle is a handful of in-memory entries, and the reader refuses
+  encryption, zip64, unsafe paths, repeated paths, and entries that
+  inflate past their stated size, within limits sized from the machine's
+  CSV import limit. Checked bundles wait for the admin's apply in
+  `engine_bundle_imports` (`content/0007_bundle_imports`, expand-only, a
+  day, the uploading account only, once).
+- **Reversible:** the format is versioned; a later version can add parts
+  (terms, media without items) and the reader refuses versions it does
+  not know.

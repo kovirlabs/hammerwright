@@ -88,6 +88,8 @@ mod devtools;
 mod doctor;
 #[cfg(feature = "auth")]
 mod door;
+#[cfg(feature = "admin")]
+mod env;
 /// Seeds and fixtures: data a site declares, loaded into its database
 /// (`engine db seed`, `engine db fixtures load`, [`fixtures::FixtureDb`]
 /// in tests).
@@ -630,6 +632,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: backup::BackupCmd,
     },
+    /// Environment bundles: move configuration and content between a
+    /// site's development, staging and production copies.
+    #[cfg(feature = "admin")]
+    Env {
+        #[command(subcommand)]
+        cmd: env::EnvCmd,
+    },
     /// The media library: add files, list them.
     #[cfg(feature = "media")]
     Media {
@@ -1021,6 +1030,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Mail { cmd } => mail::mail_cmd(cmd)?,
         #[cfg(feature = "db-postgres")]
         Cmd::Backup { cmd } => backup::cmd(cmd)?,
+        #[cfg(feature = "admin")]
+        Cmd::Env { cmd } => env::cmd(cmd)?,
         #[cfg(feature = "media")]
         Cmd::Media { cmd } => media::media_cmd(cmd)?,
         #[cfg(feature = "search")]

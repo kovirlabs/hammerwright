@@ -1242,6 +1242,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             #[allow(unused_mut)]
             let mut admin = engine_admin::Admin::new(web, store, content.clone())
                 .with_output(output.clone())
+                .with_site_dir(site.clone())
                 .with_design(engine_admin::design::Design {
                     components: crate::components::catalogue(&site)?.to_json(),
                     tokens: crate::components::tokens(&site)?,

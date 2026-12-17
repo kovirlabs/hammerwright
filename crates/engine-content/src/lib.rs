@@ -73,6 +73,10 @@ pub fn migrations() -> Vec<Migration> {
             "content/0006_translation_imports",
             include_str!("../migrations/postgres/0006_translation_imports.sql"),
         ),
+        Migration::new(
+            "content/0007_bundle_imports",
+            include_str!("../migrations/postgres/0007_bundle_imports.sql"),
+        ),
     ]);
     all
 }

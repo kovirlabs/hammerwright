@@ -9,6 +9,22 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Added
+- **Environments** (spec v1.2; docs: "Environments", "Command line").
+  `engine env export [--config [all|build|operate]] [--content
+  <type|type:slugs|release:id>]` writes a versioned bundle (zip with a
+  manifest naming the source's migrations and a SHA-256 per entry) of the
+  site's build files and design tokens, forms made in the admin, flags,
+  hand-made redirects, workflow definitions, and chosen items or a
+  release's with their translations, relations by slug and media by hash.
+  Credentials, secrets, sessions, users, the audit log, submissions and
+  `sensitive` fields are never exported and are refused on import.
+  `engine env import <bundle> --dry-run|--apply [--overwrite]` prints the
+  diff (added, changed, removed, conflicting) and applies it in one
+  transaction after checking migrations; content lands as drafts or a new
+  draft release, never published; the target's newer edit wins unless
+  `--overwrite`. Admin page `/admin/environments/` (upload, diff, apply;
+  passkey re-check, D039 roles per part, audited). Migration
+  `content/0007_bundle_imports`.
 - **Quality checks before publish** (spec v1.2; docs: "Review
   workflows", "Quality checks before publish"). The workflow's last
   approval and every release publish (now or scheduled) check the page as

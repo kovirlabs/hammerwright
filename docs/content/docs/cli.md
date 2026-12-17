@@ -293,6 +293,8 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |
+| `engine env export [--config [all\|build\|operate]] [--content <type\|type:slugs\|release:id>]... [--out f]` | write an [environment bundle](/docs/environments/) of this site's configuration and/or content (never secrets, users, sessions, the audit log or submissions) |
+| `engine env import <bundle> --dry-run\|--apply [--overwrite]` | check a bundle against this site and print the diff (added, changed, removed, conflicting), or apply it in one transaction; content lands as drafts ([environments](/docs/environments/)) |
 | `engine backup run [--no-prune]` | back up the database (base backup), media and published output to `[backup] target`, then prune ([backups](/docs/backups/)) |
 | `engine backup wal-push <path>` / `wal-fetch <name> <dest>` | PostgreSQL's `archive_command` / `restore_command` |
 | `engine backup list` / `prune [--dry-run]` | the backups kept / remove those past `keep_daily` and `keep_weekly` |

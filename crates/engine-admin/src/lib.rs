@@ -19,11 +19,14 @@
 mod apitokens;
 mod audit;
 mod blocksapi;
+mod bundle_zip;
 mod content;
 mod contrib;
 pub mod design;
 #[cfg(feature = "visual-editor")]
 mod editor;
+pub mod environments;
+mod environments_web;
 pub mod forms;
 #[cfg(feature = "forms")]
 mod formsadmin;
@@ -176,6 +179,8 @@ struct Inner {
     design: Option<design::Design>,
     /// The site's output folder (the redirect file is written there).
     output: Option<std::path::PathBuf>,
+    /// The site's folder (environment bundles write its build files).
+    site_dir: Option<std::path::PathBuf>,
     /// The site's own readings, in process (`/admin/readings/`, D032).
     readings: Option<Arc<dyn engine_core::readings::Source>>,
     /// The site purges its CDN by tag (`[cache.cdn] purge`): the Site
@@ -239,6 +244,7 @@ impl Admin {
                 payments: None,
                 design: None,
                 output: None,
+                site_dir: None,
                 readings: None,
                 #[cfg(feature = "jobs")]
                 cdn_purge: false,
@@ -251,6 +257,17 @@ impl Admin {
     pub fn with_output(mut self, dir: std::path::PathBuf) -> Self {
         self.inner_mut().output = Some(dir);
         self
+    }
+
+    /// The site's folder: environment bundles (`/admin/environments/`)
+    /// read and write its build files there.
+    pub fn with_site_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.inner_mut().site_dir = Some(dir);
+        self
+    }
+
+    pub(crate) fn site_dir(&self) -> Option<&std::path::Path> {
+        self.inner.site_dir.as_deref()
     }
 
     /// Show the site's own readings, read-only, at `/admin/readings/`
@@ -532,6 +549,7 @@ impl Admin {
                 audit => a.is_admin(),
                 readings => self.readings().is_some() && readings::may_see(a),
                 maintenance => self.has_jobs() && a.is_admin(),
+                environments => environments_web::may_use(self, a),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
@@ -789,6 +807,15 @@ pub fn router(admin: Admin) -> Router {
             "/admin/translations/import/apply/",
             post(translation_files::import_apply),
         )
+        .route(
+            "/admin/environments/",
+            get(environments_web::form)
+                .post(environments_web::preview)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    environments::Limits::for_machine().max_bytes + 64 * 1024,
+                )),
+        )
+        .route("/admin/environments/apply/", post(environments_web::apply))
         .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",
             get(content::revision),
