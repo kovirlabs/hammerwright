@@ -32,6 +32,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Between probes while the database is down (first, then at most).
 const RETRY_FIRST: Duration = Duration::from_millis(250);
 const RETRY_MAX: Duration = Duration::from_secs(2);
+/// While down, a demand asks the server itself at most this often
+/// ([`Health::ask_again`]).
+const DEMAND_EVERY: Duration = Duration::from_millis(250);
 
 /// How a query's error relates to its connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +228,8 @@ pub struct Health {
     up_tx: tokio::sync::watch::Sender<bool>,
     /// Serialises probes; holds when the last one finished (ms).
     probe: tokio::sync::Mutex<u64>,
+    /// When a demand last asked while down ([`Health::ask_again`]; ms).
+    asked_at: AtomicU64,
     /// How to reach the server (`None` in unit tests: never probes).
     target: Option<std::sync::Arc<crate::failover::Target>>,
     // A sleeping database (`crate::sleep`); all idle unless it is on.
@@ -259,6 +264,7 @@ impl Health {
             last_error: Mutex::new(None),
             up_tx: tokio::sync::watch::channel(true).0,
             probe: tokio::sync::Mutex::new(0),
+            asked_at: AtomicU64::new(0),
             target,
             waker: std::sync::OnceLock::new(),
             counting: AtomicBool::new(false),
@@ -559,6 +565,46 @@ impl Health {
         ok
     }
 
+    /// While marked down: a demand (a request; never background work, see
+    /// `crate::sql::usable`) asks the server itself instead of waiting for
+    /// the watcher's next probe, which may be [`RETRY_MAX`] away. After a
+    /// failover the node is ready (it serves the published copy) and the
+    /// new primary answers before the watcher looks again; without this an
+    /// editor's page answered 503 in that gap. One caller per
+    /// [`DEMAND_EVERY`] asks (waiting at most that long for a probe already
+    /// running, whose answer then stands); every other caller fails at
+    /// once, as before, so an outage still costs no waiting.
+    pub(crate) async fn ask_again(self: &std::sync::Arc<Self>) -> bool {
+        // Nothing to ask (unit tests): stays down, as before.
+        if self.target.is_none() {
+            return false;
+        }
+        let every = DEMAND_EVERY.as_millis() as u64;
+        let now = self.now_ms();
+        let prev = self.asked_at.load(Ordering::Relaxed);
+        if (prev != 0 && now.saturating_sub(prev) < every)
+            || self
+                .asked_at
+                .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
+        {
+            return !self.is_down();
+        }
+        let Ok(mut last) = tokio::time::timeout(DEMAND_EVERY, self.probe.lock()).await else {
+            return !self.is_down();
+        };
+        if !self.is_down() {
+            return true;
+        }
+        let ok = self.probe_once().await;
+        *last = self.now_ms();
+        drop(last);
+        if !ok {
+            self.watch_recovery();
+        }
+        ok
+    }
+
     /// Record a break and return its time, for [`Health::recover`].
     pub fn mark(&self) -> u64 {
         let t = self.now_ms();
@@ -719,6 +765,45 @@ mod tests {
         let eof = sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into());
         assert_eq!(disconnect(&eof), Some(Disconnect::Ambiguous));
         assert_eq!(disconnect(&sqlx::Error::RowNotFound), None);
+    }
+
+    /// After a failover the node is ready (published copy) and the new
+    /// primary answers, but the health flag still says down until the
+    /// watcher's next probe (up to RETRY_MAX away). A request's query
+    /// must find it back then (check-nodes.sh: an edit through a node right
+    /// after the primary was killed); background work must not ask.
+    #[tokio::test]
+    async fn a_demand_finds_the_database_back_while_marked_down() {
+        let Some(t) = crate::testing::TestDb::create("health_demand").await else {
+            return;
+        };
+        let h = t.db.health().clone();
+        // Down as a failed probe leaves it, with no watcher running (as in
+        // the gap between two of its probes).
+        h.set_down("test: primary killed");
+        assert!(h.is_down());
+        let quiet = crate::sleep::quietly(crate::testing::query_i64(&t.db, "SELECT 1::int8")).await;
+        assert!(
+            quiet.as_ref().is_err_and(is_unavailable_any),
+            "background work fails at once while down: {quiet:?}"
+        );
+        assert!(h.is_down(), "background work never probes");
+        let n = crate::testing::query_i64(&t.db, "SELECT 41::int8 + 1")
+            .await
+            .expect("a demand while marked down finds the database back");
+        assert_eq!(n, 42);
+        assert!(!h.is_down());
+        // Asked at most once per DEMAND_EVERY: a second demand right after
+        // another one's failed probe fails at once instead of probing.
+        h.set_down("test: down again");
+        let probes = h.probes.load(Ordering::Relaxed);
+        h.asked_at.store(h.now_ms(), Ordering::Relaxed);
+        assert!(!h.ask_again().await);
+        assert_eq!(h.probes.load(Ordering::Relaxed), probes);
+        tokio::time::sleep(DEMAND_EVERY).await;
+        assert!(h.ask_again().await);
+        assert_eq!(h.probes.load(Ordering::Relaxed), probes + 1);
+        t.cleanup().await;
     }
 
     #[test]

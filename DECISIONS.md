@@ -8803,6 +8803,18 @@ poolers"). Code: `engine_db::failover`.
   path is the same. One script, not a second one beside it: the database
   half needs the nodes' state the first half leaves (a restarted leader, a
   drained follower), and one wrk run must span both kills.
+- **A demand asks again while down** (2026-12-17, the drill red on
+  v0.1.2-editorial): after the kill a node is marked down and only the
+  background watcher probed (every 0.25–2 s), while `/_engine/ready` stays
+  200 on the published copy. An editor's page that arrived after the lock
+  was retaken but before that node's next probe got 503 ("reading session:
+  the database is unavailable"), a race the check lost on host CI and in
+  one of two local runs. Now `sql::usable` lets a demand (never `quietly`
+  background work) ask itself (`Health::ask_again`): one caller per 250 ms
+  probes, waiting at most 250 ms for a probe already running; every other
+  caller still fails at once, so an outage costs no queueing. The up path
+  is unchanged (one atomic load). Test:
+  `health::tests::a_demand_finds_the_database_back_while_marked_down`.
 - **Not done:** replica reads for the JSON API's anonymous GETs and the
   search page; read-your-writes across requests (a cookie with the last
   write's LSN). Doctor asks PgBouncer's admin console for its version and
