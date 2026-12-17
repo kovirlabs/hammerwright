@@ -132,6 +132,11 @@ pub struct Step {
     pub user_id: Option<i64>,
     pub quorum: i32,
     pub due_hours: i32,
+    /// The named user holds no content role (an admin, super-admin or
+    /// developer account, D052): the step has no people of its own and
+    /// waits for a new user, like one whose user was deleted.
+    #[sqlx(skip)]
+    pub unfit: bool,
 }
 
 /// A workflow definition: a content type, an optional section and its
@@ -145,10 +150,30 @@ pub struct Def {
     pub steps: Vec<Step>,
 }
 
+#[cfg(feature = "roles")]
+mod roles_sql {
+    engine_db::statements! {
+        // Users named by a step who hold no content role (D052): none, or
+        // only admin, super-admin or developer.
+        UNFIT_USERS = "SELECT DISTINCT s.user_id FROM engine_workflow_step s
+            WHERE s.user_id IS NOT NULL AND NOT EXISTS (SELECT 1
+                FROM engine_user_roles ur JOIN engine_roles r ON r.name = ur.role
+                WHERE ur.user_id = s.user_id AND NOT r.is_admin AND r.privilege IS NULL)";
+    }
+}
+
 /// Every definition with its steps (a handful of rows).
 pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
     let defs: Vec<(i64, String, String, String)> = sql::DEFS.q().fetch_all(db).await?;
-    let steps: Vec<Step> = sql::STEPS.q().fetch_all(db).await?;
+    #[allow(unused_mut)]
+    let mut steps: Vec<Step> = sql::STEPS.q().fetch_all(db).await?;
+    #[cfg(feature = "roles")]
+    if steps.iter().any(|s| s.user_id.is_some()) {
+        let unfit: Vec<(i64,)> = roles_sql::UNFIT_USERS.q().fetch_all(db).await?;
+        for st in &mut steps {
+            st.unfit = st.user_id.is_some_and(|u| unfit.iter().any(|(x,)| *x == u));
+        }
+    }
     Ok(defs
         .into_iter()
         .map(|(id, item_type, section, name)| Def {
@@ -164,10 +189,11 @@ pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
 impl Step {
     /// Whether `user` (with `acc`) is one of the step's people: the named
     /// user, or a holder of the role (by name). A step whose named user was
-    /// deleted has no people of its own (see [`may_act`]).
+    /// deleted, or holds no content role, has no people of its own (see
+    /// [`may_act`]).
     pub fn admits(&self, user: i64, acc: &Access) -> bool {
         match (&self.role, self.user_id) {
-            (_, Some(u)) => u == user,
+            (_, Some(u)) => !self.unfit && u == user,
             (Some(r), None) => acc.roles.iter().any(|x| x == r),
             (None, None) => false,
         }
@@ -290,10 +316,10 @@ fn when(ts: &engine_db::Timestamp) -> String {
 
 /// Whether `acc` may act on step `st` of a `ty` item: one of its people,
 /// with view rights, and publish rights at the last step.
-/// A step left with no people (its named user was deleted) falls to
-/// those who may publish the type.
+/// A step left with no people (its named user was deleted, or holds no
+/// content role, D052) falls to those who may publish the type.
 fn may_act(acc: &Access, user: i64, ty: &str, st: &Step, last: bool) -> bool {
-    let orphan = st.role.is_none() && st.user_id.is_none();
+    let orphan = (st.role.is_none() && st.user_id.is_none()) || st.unfit;
     (st.admits(user, acc) || (orphan && acc.can(ty, Action::Publish)))
         && acc.can(ty, Action::View)
         && (!last || acc.can(ty, Action::Publish))
@@ -493,7 +519,7 @@ pub(crate) async fn item_state(
             let acts = may_act(&s.access, me, ty, at.step, at.last) && !submitter;
             let can_reassign = acts || (s.access.is_admin() && s.access.can(ty, Action::View));
             let mut candidates = Vec::new();
-            if can_reassign && at.step.user_id.is_none() {
+            if can_reassign && (at.step.user_id.is_none() || at.step.unfit) {
                 for u in step_people(
                     a.auth(),
                     ty,
@@ -585,20 +611,27 @@ pub(crate) async fn preview(
     };
     match p.render(&item, &headers, false).await {
         Ok(Some(html)) => {
+            let esc = crate::releases::html_escape;
+            let version = engine_core::i18n::fluent::Arg::Num(f64::from(item.version));
+            let text = if item.status == Status::Published {
+                engine_core::i18n::t("admin-preview-published-text", &[("version", version)])
+            } else {
+                engine_core::i18n::t(
+                    "admin-preview-draft-text",
+                    &[
+                        ("version", version),
+                        (
+                            "status",
+                            engine_core::i18n::fluent::Arg::Str(item.status.as_str().into()),
+                        ),
+                    ],
+                )
+            };
             let banner = format!(
-                "<p role=\"status\"><strong>Preview</strong> of {} version {} ({}). Not visible on the site{}. <a href=\"/admin/content/{ty}/{id}/\">Back to the editor</a></p>",
-                if item.status == Status::Published {
-                    "the published"
-                } else {
-                    "a draft,"
-                },
-                item.version,
-                item.status.as_str(),
-                if item.status == Status::Published {
-                    " as shown here until saved"
-                } else {
-                    ""
-                },
+                "<p role=\"status\"><strong>{}</strong> {} <a href=\"/admin/content/{ty}/{id}/\">{}</a></p>",
+                esc(&tr("admin-preview-banner")),
+                esc(&text),
+                esc(&tr("admin-preview-back")),
             );
             let html = match html.find("<body") {
                 Some(i) => match html[i..].find('>') {
@@ -631,8 +664,8 @@ pub(crate) async fn preview(
         Ok(None) => a.message(
             &s,
             StatusCode::NOT_FOUND,
-            "No preview",
-            "This type has no page of its own on the site, so there is nothing to preview.",
+            &tr("admin-preview-none"),
+            &tr("admin-preview-none-text"),
         ),
         Err(e) => a.error(&s, e),
     }
@@ -1191,7 +1224,9 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
                 let acts = !mine && may_act(&s.access, me, &t.name, at.step, at.last);
                 let to_me = acts
                     && (r.w.assignee == Some(me)
-                        || (r.w.assignee.is_none() && at.step.user_id == Some(me)));
+                        || (r.w.assignee.is_none()
+                            && !at.step.unfit
+                            && at.step.user_id == Some(me)));
                 (to_me, acts && !to_me)
             }
             None => (false, !mine && s.access.can(&t.name, Action::Publish)),
@@ -1302,4 +1337,43 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
         }
     }
     Ok((soon.len(), late.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_auth::{Grants, Privilege};
+
+    fn step(user_id: i64, unfit: bool) -> Step {
+        Step {
+            def_id: 1,
+            position: 1,
+            name: "Sign-off".into(),
+            role: None,
+            user_id: Some(user_id),
+            quorum: 1,
+            due_hours: 24,
+            unfit,
+        }
+    }
+
+    /// D052: a step naming an account without a content role does not
+    /// stall; it falls to those who may publish, never to the admin.
+    #[test]
+    fn a_step_naming_an_admin_falls_to_publishers() {
+        let g: Grants = serde_json::from_str(
+            r#"{"types": {"*": {"view": true, "edit": true, "publish": true}}}"#,
+        )
+        .unwrap();
+        let none = Grants::default();
+        let editor = Access::from_roles([("editor", Privilege::None, &g)]);
+        let admin = Access::from_roles([("admin", Privilege::Admin, &none)]);
+        let named = step(7, false);
+        assert!(may_act(&editor, 7, "article", &named, true));
+        assert!(!may_act(&editor, 8, "article", &named, true));
+        let stuck = step(7, true);
+        assert!(!stuck.admits(7, &admin));
+        assert!(!may_act(&admin, 7, "article", &stuck, true));
+        assert!(may_act(&editor, 8, "article", &stuck, true));
+    }
 }

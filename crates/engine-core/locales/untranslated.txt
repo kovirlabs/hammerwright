@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1269
+[ar] 1278
 account-profile
 add-passkey
 add-to-cart
@@ -314,7 +314,13 @@ admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
 admin-preview
+admin-preview-back
+admin-preview-banner
 admin-preview-draft
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-previous-page
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
@@ -637,6 +643,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -1273,7 +1282,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1093
+[bn] 1102
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1578,6 +1587,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -1907,6 +1922,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -2368,7 +2386,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1009
+[es] 1018
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2625,6 +2643,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -2918,6 +2942,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -3379,7 +3406,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1009
+[fr] 1018
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3636,6 +3663,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -3929,6 +3962,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -4390,7 +4426,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1093
+[hi] 1102
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4695,6 +4731,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -5024,6 +5066,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -5485,7 +5530,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1009
+[pt] 1018
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5742,6 +5787,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -6035,6 +6086,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -6496,7 +6550,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1093
+[sw] 1102
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6801,6 +6855,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -7130,6 +7190,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
@@ -7591,7 +7654,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1009
+[zh-Hans] 1018
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7848,6 +7911,12 @@ admin-passwords-never-privileged
 admin-passwords-passkey-hint
 admin-passwords-phrase
 admin-pdfs
+admin-preview-back
+admin-preview-banner
+admin-preview-draft-text
+admin-preview-none
+admin-preview-none-text
+admin-preview-published-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -8141,6 +8210,9 @@ admin-wf-forbidden-step
 admin-wf-form-incomplete
 admin-wf-intro
 admin-wf-name
+admin-wf-needs-user
+admin-wf-needs-user-intro
+admin-wf-needs-user-text
 admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps

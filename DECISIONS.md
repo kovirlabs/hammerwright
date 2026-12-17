@@ -9332,3 +9332,26 @@ test run.
 - **Rejected:** widening the constant (no derivation holds at flood pace,
   where the bound reaches two bursts, about what unshared doors allow);
   retries.
+
+### A step's one user holds a content role; a step naming one that does not falls to publishers (D052, v0.1.2, 2026-12-17)
+- **Context:** owner answer to Q51 (D052): workflow steps never name
+  admin, super-admin or developer, which hold no content rights (D039).
+  Roles were already filtered; a step naming one user by email was not,
+  so an admin's account could be saved. `may_act` never lets that account
+  act (it cannot view content) and the reassign list was empty for a
+  one-user step, so items stalled there.
+- **Decision:** saving a definition refuses a step whose user holds none of
+  the roles offered for steps (privilege none and not `is_admin`), with
+  `admin-wf-error-user`; the form is the only writer of steps, so every
+  saved or changed step passes the check. Builds without `roles` accept
+  any active account (every account has every right there). Steps saved
+  before the rule are flagged when definitions load (`Step::unfit`, one
+  query that runs only when some step names a user, `roles` builds only):
+  such a step has no people of its own, like one whose user was deleted,
+  so it falls to those who may publish the type, its reassign list is
+  theirs, and `/admin/workflows/` lists it as needing a new user. Admins
+  keep the reassign right as built, without content rights.
+- **Rejected:** a migration that clears such users (it would hide the
+  admin's mistake instead of showing it, and a later role change can make
+  an account unfit again, so the load-time flag is needed anyway); a
+  database CHECK (a step cannot see the account's role).

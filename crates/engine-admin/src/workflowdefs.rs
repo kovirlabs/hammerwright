@@ -62,6 +62,13 @@ async fn step_roles(a: &Admin) -> anyhow::Result<Vec<(String, String)>> {
     }
 }
 
+/// Whether `u` holds one of the content roles in `roles` (D052): an
+/// admin, super-admin or developer account, or one with no role, cannot
+/// be a step's one user. Without `roles` every account has every right.
+fn has_content_role(u: &engine_auth::User, roles: &[(String, String)]) -> bool {
+    cfg!(not(feature = "roles")) || u.roles.iter().any(|r| roles.iter().any(|(n, _)| n == r))
+}
+
 async fn admin_only(a: &Admin, headers: &HeaderMap, uri: &Uri) -> Result<Session, crate::Refusal> {
     let s = a.require(headers, uri).await?;
     if !s.access.is_admin() {
@@ -115,6 +122,7 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
                     n => i + 1, name => st.name, role => st.role, quorum => st.quorum,
                     due_hours => st.due_hours,
                     user => st.user_id.and_then(|u| emails.iter().find(|(id, _)| *id == u)).map(|(_, e)| e.clone()),
+                    unfit => st.unfit,
                 },
                 None => context! { n => i + 1, quorum => 1, due_hours => 72 },
             })
@@ -126,6 +134,7 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
             context! {
                 id => d.id, ty => d.item_type, type_label => label(&d.item_type),
                 section => d.section, name => d.name, rows => rows(Some(d)),
+                unfit => d.steps.iter().any(|st| st.unfit),
             }
         })
         .collect();
@@ -175,7 +184,7 @@ async fn steps_of(
             None
         } else {
             match a.auth().user_by_email(email).await {
-                Ok(Some(u)) if u.active => Some(u.id),
+                Ok(Some(u)) if u.active && has_content_role(&u, roles) => Some(u.id),
                 Ok(_) => return Err("admin-wf-error-user"),
                 Err(_) => return Err("admin-wf-error-user"),
             }

@@ -967,6 +967,69 @@ fn workflow_scenario(db: &str) {
     );
     assert_eq!(def(&mut admin, "legal").status, 303);
     assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 2);
+    // D052: a step's one user must hold a content role. An admin account
+    // is refused with the user error; an editor's is accepted.
+    let one = |b: &mut Browser, email: &str| {
+        b.post(
+            "/admin/workflows/",
+            &[
+                ("_csrf", &acsrf),
+                ("action", "save"),
+                ("type", "article"),
+                ("section", "path:/one-user"),
+                ("name", "One reviewer"),
+                ("step_name_1", "Sign-off"),
+                ("step_role_1", ""),
+                ("step_user_1", email),
+                ("step_quorum_1", "1"),
+                ("step_due_1", "24"),
+            ],
+        )
+    };
+    let r = one(&mut admin, "admin@example.org");
+    let refused = admin.get(r.location());
+    assert!(
+        refused
+            .body
+            .contains("No active account with a content role"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 2);
+    assert_eq!(one(&mut admin, "ed1@example.org").status, 303);
+    assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 3);
+    // A step saved before the rule that names an admin shows as needing a
+    // new user (the rule's flag, not the form's).
+    db_exec(
+        db,
+        "UPDATE engine_workflow_step SET user_id =
+            (SELECT id FROM engine_users WHERE email = 'admin@example.org')
+         WHERE user_id IS NOT NULL",
+    );
+    let page = admin.get("/admin/workflows/");
+    assert!(
+        page.body.contains("Needs a new user") && page.body.contains("aria-invalid=\"true\""),
+        "{}",
+        page.body
+    );
+    let one_id = db_i64(
+        db,
+        "SELECT id FROM engine_workflow_def WHERE section = 'path:/one-user'",
+    );
+    assert_eq!(
+        admin
+            .post(
+                "/admin/workflows/",
+                &[
+                    ("_csrf", &acsrf),
+                    ("action", "delete"),
+                    ("id", &one_id.to_string())
+                ],
+            )
+            .status,
+        303
+    );
+    assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 2);
     let mut w1 = Browser::new(port);
     assert_eq!(w1.login("w1@example.org", ED_PW).status, 303);
     assert_eq!(

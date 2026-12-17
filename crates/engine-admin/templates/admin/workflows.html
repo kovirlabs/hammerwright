@@ -15,7 +15,8 @@
 {% endfor %}
 </select></p>
 <p><label for="{{ prefix }}-user-{{ r.n }}">{{ t("admin-wf-step-user") }}</label>
-<input id="{{ prefix }}-user-{{ r.n }}" name="step_user_{{ r.n }}" type="email" value="{{ r.user or '' }}" autocomplete="off"></p>
+<input id="{{ prefix }}-user-{{ r.n }}" name="step_user_{{ r.n }}" type="email" value="{{ r.user or '' }}" autocomplete="off"{% if r.unfit %} aria-invalid="true" aria-describedby="{{ prefix }}-user-{{ r.n }}-unfit"{% endif %}></p>
+{% if r.unfit %}<p id="{{ prefix }}-user-{{ r.n }}-unfit" class="wf-needs-user"><strong>{{ t("admin-wf-needs-user") }}</strong> {{ t("admin-wf-needs-user-text") }}</p>{% endif %}
 <p><label for="{{ prefix }}-quorum-{{ r.n }}">{{ t("admin-wf-step-quorum") }}</label>
 <input id="{{ prefix }}-quorum-{{ r.n }}" name="step_quorum_{{ r.n }}" type="number" min="1" max="20" value="{{ r.quorum }}" inputmode="numeric"></p>
 <p><label for="{{ prefix }}-due-{{ r.n }}">{{ t("admin-wf-step-due") }}</label>
@@ -27,6 +28,12 @@
 {% block content %}
 <h1>{{ t("admin-workflows") }}</h1>
 <p>{{ t("admin-wf-intro") }}</p>
+{% set stuck = defs | selectattr("unfit") | list %}
+{% if stuck %}<section class="card" aria-labelledby="wf-needs-user">
+<h2 id="wf-needs-user">{{ t("admin-wf-needs-user") }}</h2>
+<p>{{ t("admin-wf-needs-user-intro") }}</p>
+<ul>{% for d in stuck %}<li><a href="#wf-{{ d.id }}">{{ d.name }}</a></li>{% endfor %}</ul>
+</section>{% endif %}
 {% for d in defs %}
 <section class="card" aria-labelledby="wf-{{ d.id }}">
 <h2 id="wf-{{ d.id }}">{{ d.name }}</h2>

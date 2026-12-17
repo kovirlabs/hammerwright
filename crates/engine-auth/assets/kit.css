@@ -150,5 +150,8 @@ main td img { max-inline-size: 100%; block-size: auto; }
 /* ---- Pager ---------------------------------------------------------- */
 nav.kit-pager ul { justify-content: space-between; }
 
+/* ---- Review comments keep the writer's line breaks ------------------ */
+.wf-comment-body { white-space: pre-line; }
+
 /* Old browsers without :has() or container queries still get every
    rule above that they know; nothing here hides content from them. */

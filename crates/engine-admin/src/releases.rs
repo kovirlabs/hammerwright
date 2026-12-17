@@ -1841,7 +1841,8 @@ pub(crate) async fn preview(
     }
 }
 
-fn html_escape(s: &str) -> String {
+/// Text for HTML put together by hand (the preview banners).
+pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

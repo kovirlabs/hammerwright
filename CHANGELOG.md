@@ -51,6 +51,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   at each stage; plus embargo leaks and scheduled unpublish.
 
 ### Changed
+- A workflow step that names one user must name an account with a content
+  role (D052): an admin, super-admin or developer account, or one with no
+  role, is refused with the user error when the definition is saved. A
+  step saved earlier with such an account shows on `/admin/workflows/` as
+  needing a new user, and items waiting at it fall to anyone who may
+  publish the type (who can approve or reassign them) instead of stalling.
+- Review comments keep their line breaks (`white-space: pre-line`). The
+  content preview's banner and its "No preview" page come from the message
+  catalogue.
 - The last approval of an item that is in an open release marks it
   approved for the release instead of publishing it.
 - Items no workflow covers keep the one-step review unchanged. The review
