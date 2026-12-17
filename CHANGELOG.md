@@ -87,6 +87,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   approved for the release instead of publishing it.
 - Items no workflow covers keep the one-step review unchanged. The review
   history on the edit page names each action in the site's language.
+- The XLIFF reader uses quick-xml 0.41 (was 0.38), which fixes
+  RUSTSEC-2026-0194 and RUSTSEC-2026-0195. The migration
+  `content/0006_translation_imports` gained its down step, so
+  `engine migrate rollback` can undo the content records again.
 
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 

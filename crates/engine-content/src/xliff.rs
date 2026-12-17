@@ -253,7 +253,7 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Doc, String> {
                             && a.key.prefix().is_none()
                         {
                             let v = a
-                                .unescape_value()
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 .map_err(|x| format!("a bad attribute value in <{name}>: {x}"))?;
                             return Ok(Some(v.into_owned()));
                         }

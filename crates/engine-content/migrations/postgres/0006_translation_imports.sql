@@ -13,3 +13,6 @@ CREATE TABLE engine_translation_imports (
     body bytea NOT NULL
 );
 CREATE INDEX engine_translation_imports_created ON engine_translation_imports (created_at);
+
+-- migrate:down
+DROP TABLE engine_translation_imports;
