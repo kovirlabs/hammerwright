@@ -263,7 +263,8 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine migrate lint <files>...` | check migration files against the expand/contract rule of rolling deploys; fails on drops, renames, type changes and new required columns not marked `-- migrate:contract` ([rolling deploys](/docs/scale-out/#rolling-deploys)); needs no database |
 | `engine migrate roles --name <site>` | print the SQL that gives a site an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
-| `engine audit prune` | remove entries older than `[audit] retention_days` |
+| `engine audit export [--format json\|cef] [--output file] [--after id \| --cursor-file file] [--wait 10]` | the log for a [log collector](/docs/model-lifecycle/#exporting-to-a-siem), oldest first, as JSON Lines or CEF, with the filters of `list` and `--actor-kind`, `--request-id`, `--batch`, `--since`, `--until` |
+| `engine audit prune` | remove entries older than `[audit] retention_days`; with `[audit.export]`, those not yet sent are held for `hold_days` more |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |

@@ -234,7 +234,8 @@ impl Compartment {
     pub fn for_job(kind: &str) -> Compartment {
         if kind.starts_with("mail.") {
             Compartment::Mail
-        } else if kind == "engine.webhook" {
+        } else if kind == "engine.webhook" || kind == "engine.audit-export" {
+            // Both wait for someone else's server.
             Compartment::Webhooks
         } else if kind.starts_with("payments.") {
             Compartment::Payments

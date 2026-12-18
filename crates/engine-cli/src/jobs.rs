@@ -97,11 +97,14 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
             // The audit log's retention (`[audit] retention_days`), and
             // webhook deliveries a month (the delivery log).
             let a = engine_lifecycle::audit::prune(&db, &audit).await?;
-            if a > 0 {
+            if a.removed > 0 {
                 eprintln!(
-                    "audit: removed {a} entries older than {} days",
-                    audit.retention_days
+                    "audit: removed {} entries older than {} days",
+                    a.removed, audit.retention_days
                 );
+            }
+            if let Some(w) = a.warning() {
+                engine_core::log::error(&w);
             }
             engine_webhooks::prune(&db, 30).await?;
             Ok(())
@@ -166,6 +169,14 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     );
     crate::backup::register(&mut handlers, site, cfg)?;
     let mut schedules = engine_schedules();
+    // The audit log's push to a collector (`[audit.export]`).
+    schedules.extend(crate::audit_export::register(
+        &mut handlers,
+        site,
+        cfg,
+        db,
+        public_url,
+    )?);
     schedules.extend(crate::backup::schedules(site, cfg)?);
     Ok(Parts {
         handlers,

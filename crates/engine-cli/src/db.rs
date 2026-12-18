@@ -491,8 +491,11 @@ pub enum AuditCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Write entries for a log collector, oldest first: JSON Lines or CEF.
+    Export(crate::audit_export::ExportArgs),
     /// Remove entries older than `[audit] retention_days` (default 365;
-    /// 0 keeps everything).
+    /// 0 keeps everything). With `[audit.export]`, entries not yet sent are
+    /// held for hold_days more.
     Prune {
         #[command(flatten)]
         site: crate::SiteArg,
@@ -562,6 +565,7 @@ pub fn audit_cmd(cmd: AuditCmd) -> Result<()> {
                 println!("({} of {total} entries)", rows.len());
             }
         }
+        AuditCmd::Export(args) => crate::audit_export::export_cmd(args)?,
         AuditCmd::Prune { site } => {
             let (cfg, _) = builder::load_config(&site.site)?;
             let audit = crate::life::audit_config(&cfg)?;
@@ -573,9 +577,12 @@ pub fn audit_cmd(cmd: AuditCmd) -> Result<()> {
                 println!("[audit] retention_days = 0: entries are kept forever.");
             } else {
                 println!(
-                    "Removed {n} entries older than {} days.",
-                    audit.retention_days
+                    "Removed {} entries older than {} days.",
+                    n.removed, audit.retention_days
                 );
+                if let Some(w) = n.warning() {
+                    engine_core::log::error(&w);
+                }
             }
         }
     }

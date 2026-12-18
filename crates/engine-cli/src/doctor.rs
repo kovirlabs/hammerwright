@@ -45,6 +45,7 @@ pub fn run(site: &Path) -> Result<()> {
     }
     if loaded.is_some() {
         print!("{}", database(site));
+        print!("{}", audit_export(site));
         print!("{}", compartments(site));
     }
     // The sending domain's SPF, DKIM and DMARC records.
@@ -146,7 +147,7 @@ pub(crate) fn i18n_report(i: &engine_core::i18n::I18n) -> String {
 
 /// A webhook URL for printing: scheme, host and path only. Some webhooks
 /// carry their secret in the query string, so it is never shown.
-fn redact_url(url: &str) -> String {
+pub(crate) fn redact_url(url: &str) -> String {
     let (base, hidden) = match url.find(['?', '#']) {
         Some(i) => (&url[..i], true),
         None => (url, false),
@@ -579,6 +580,31 @@ fn live_report(limit: usize) -> String {
     feature = "realtime"
 )))]
 fn database(_site: &Path) -> String {
+    String::new()
+}
+
+/// `[audit.export]`: where the audit log goes, its lag and last error.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn audit_export(site: &Path) -> String {
+    crate::audit_export::doctor_report(site)
+}
+
+#[cfg(not(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+)))]
+fn audit_export(_site: &Path) -> String {
     String::new()
 }
 

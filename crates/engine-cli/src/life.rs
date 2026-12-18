@@ -45,5 +45,5 @@ pub(crate) fn attach(site: &Path, cfg: &SiteConfig, db: &Db) -> Result<()> {
 
 /// `[audit]`, checked.
 pub(crate) fn audit_config(cfg: &SiteConfig) -> Result<engine_lifecycle::audit::AuditConfig> {
-    engine_lifecycle::audit::AuditConfig::from_site(cfg.audit.as_ref())
+    crate::audit_export::config(cfg)
 }

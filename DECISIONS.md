@@ -9156,3 +9156,55 @@ test run.
   generations or the media folder is refused when the backup opens.
 - **Rejected:** relying on `pg_basebackup`'s own file modes, which
   leave the manifests and copied media at the umask.
+
+## v0.1.3 audit log export (2026-12-18)
+
+### The read horizon comes from the table's locks
+
+- **Context:** an entry's id is handed out before its transaction
+  commits, so a reader that asks for `id > last` loses an entry that
+  commits after a later one.
+- **Decision:** read the last id handed out, then which transactions hold
+  `ROW EXCLUSIVE` on `engine_audit` (`pg_locks`). An insert takes that
+  lock before its id and keeps it until its commit is visible, so once
+  those transactions have ended, every id up to the one read is visible
+  or will never come. If one stays open past a short wait, the export
+  goes up to the first missing id after the cursor and no further
+  (`engine_lifecycle::export::settle`).
+- **Why:** it costs a save nothing, needs no column on the log, and waits
+  only for transactions that wrote to this table.
+- **Rejected:** a transaction-id column read below
+  `pg_snapshot_xmin` (held back by a long write in any database of the
+  server, and the numbers mean nothing after a restore into another
+  server); locking the table against writers; an advisory lock per save
+  (a statement more for each); a fixed delay (a guess).
+
+### A failed push is not a failed job
+
+- **Decision:** the push keeps its cursor, lease and backoff in one row
+  (`engine_audit_export`), and its job succeeds when a delivery fails. The
+  schedule's next tick after the backoff tries again. A lease makes one
+  sender at a time across nodes, which keeps the order. A run stops after
+  20 seconds and queues a new job for the rest.
+- **Why:** as a failing job, each tick would add another to the queue,
+  they would die after their attempts, and their failures would trip the
+  breaker of the webhooks compartment the push shares (both wait for
+  someone else's server).
+- **Rejected:** a delivery row per batch, as the webhooks have (the log is
+  already the queue).
+
+### Unsent entries are held, then lost loudly
+
+- **Decision:** retention removes what the collector confirmed; the rest
+  is held `hold_days` (30) longer, then removed with an error in the log
+  and an `export_gap` entry in the same transaction. A limit in days, not
+  in size, because it is what a retention promise is written in.
+- **Rejected:** holding without a limit (a dead collector fills the disk);
+  counting the command's cursor as delivered (it lives outside the
+  database).
+
+### `uid` is the id and the time
+
+- **Decision:** a collector drops duplicates by `<id>-<microseconds>`
+  with the site. The number alone is used again after a restore from a
+  backup, and a collector would then drop new entries as old ones.

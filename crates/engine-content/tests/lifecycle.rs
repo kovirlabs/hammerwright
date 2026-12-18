@@ -375,8 +375,14 @@ async fn rules_checks_hooks_audit_and_restore() {
             .await
             .is_err()
     );
-    let cfg = lifecycle::audit::AuditConfig { retention_days: 1 };
-    assert_eq!(lifecycle::audit::prune(&t.db, &cfg).await.unwrap(), 0);
+    let cfg = lifecycle::audit::AuditConfig {
+        retention_days: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        lifecycle::audit::prune(&t.db, &cfg).await.unwrap().removed,
+        0
+    );
 
     // After hooks ran after each commit; sinks saw each event (in its
     // transaction), refused saves reached neither.

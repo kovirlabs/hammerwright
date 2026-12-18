@@ -373,19 +373,56 @@ async fn send(
             ));
         }
     };
+    post_signed(
+        &hooks.client,
+        &Signed {
+            url: &e.url,
+            section: "[[webhooks]]",
+            timeout: e.timeout,
+            secret: &secret,
+            content_type: "application/json",
+            event: &d.event,
+            delivery: &id.to_string(),
+        },
+        d.body.clone(),
+    )
+    .await
+}
+
+/// One signed request ([`post_signed`]).
+pub struct Signed<'a> {
+    pub url: &'a reqwest::Url,
+    /// The section of site.toml that named the URL, for errors.
+    pub section: &'a str,
+    pub timeout: Duration,
+    pub secret: &'a str,
+    pub content_type: &'a str,
+    /// The [`EVENT_HEADER`] and [`DELIVERY_HEADER`].
+    pub event: &'a str,
+    pub delivery: &'a str,
+}
+
+/// POST `body`, signed with a fresh timestamp: the status code of a 2xx,
+/// or (status, why) of a failure (a redirect is one). `client` is
+/// `engine_cdn::outbound_client`'s, which follows no redirects. Shared by
+/// the webhooks and the audit log's export.
+pub async fn post_signed(
+    client: &reqwest::Client,
+    r: &Signed<'_>,
+    body: String,
+) -> Result<u16, (Option<u16>, String)> {
     // Checked again right before sending: where the signature goes.
-    engine_cdn::check_outbound_url(&e.url, "[[webhooks]]").map_err(|x| (None, x.to_string()))?;
+    engine_cdn::check_outbound_url(r.url, r.section).map_err(|x| (None, x.to_string()))?;
     let now = engine_db::sleep::unix_now();
-    let sig = signature::header(&secret, now, d.body.as_bytes());
-    let resp = hooks
-        .client
-        .post(e.url.clone())
-        .timeout(e.timeout)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
+    let sig = signature::header(r.secret, now, body.as_bytes());
+    let resp = client
+        .post(r.url.clone())
+        .timeout(r.timeout)
+        .header(reqwest::header::CONTENT_TYPE, r.content_type)
         .header(SIGNATURE_HEADER, sig)
-        .header(EVENT_HEADER, d.event.as_str())
-        .header(DELIVERY_HEADER, id.to_string())
-        .body(d.body.clone())
+        .header(EVENT_HEADER, r.event)
+        .header(DELIVERY_HEADER, r.delivery)
+        .body(body)
         .send()
         .await
         .map_err(|x| {
@@ -398,7 +435,36 @@ async fn send(
     if status.is_success() {
         Ok(status.as_u16())
     } else {
-        Err((Some(status.as_u16()), format!("answered {status}")))
+        let redirect = if status.is_redirection() {
+            " (redirects are not followed)"
+        } else {
+            ""
+        };
+        Err((
+            Some(status.as_u16()),
+            format!("answered {status}{redirect}"),
+        ))
+    }
+}
+
+/// A checked URL and the client for it: an endpoint outside `[[webhooks]]`
+/// ([`post_signed`]).
+pub struct Outbound {
+    pub url: reqwest::Url,
+    pub client: reqwest::Client,
+    pub timeout: Duration,
+}
+
+impl Outbound {
+    /// HTTPS only (plain HTTP to this machine), no redirects.
+    pub fn new(url: &str, section: &str, timeout: Duration) -> Result<Outbound> {
+        let url = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("{section} url: {e}"))?;
+        engine_cdn::check_outbound_url(&url, section)?;
+        Ok(Outbound {
+            url,
+            client: engine_cdn::outbound_client(timeout)?,
+            timeout,
+        })
     }
 }
 

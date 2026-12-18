@@ -200,7 +200,10 @@ Background jobs (`jobs`) and email (`mail`), PostgreSQL only; see
 ## [audit] and [[webhooks]]
 
 `[audit] retention_days` (default 365, 0 keeps everything) is how long the
-audit log keeps its entries. Each `[[webhooks]]` table is an endpoint that
+audit log keeps its entries. `[audit.export]` pushes them to a log collector
+(`url`, `secret_env` or `secret_credential`, `format`, `every`, `batch`,
+`timeout_seconds`, `hold_days`); see
+[Exporting to a SIEM](/docs/model-lifecycle/#exporting-to-a-siem). Each `[[webhooks]]` table is an endpoint that
 receives signed content and model events (`name`, `url`, `events`,
 `secret_env`, `timeout_seconds`, `max_attempts`; the secret itself only in
 the environment). See [Model lifecycle](/docs/model-lifecycle/).

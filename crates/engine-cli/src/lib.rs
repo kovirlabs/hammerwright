@@ -41,6 +41,15 @@ pub use {anyhow, axum, clap, engine_core, minijinja, serde_json, tokio};
 
 #[cfg(feature = "api")]
 mod api;
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+mod audit_export;
 #[cfg(feature = "db-postgres")]
 mod backup;
 mod check;

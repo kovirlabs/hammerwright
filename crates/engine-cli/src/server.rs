@@ -1516,6 +1516,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             .ok()
             .filter(|t| t.len() >= 16);
         let health_reg = reg.clone();
+        let audit_export = crate::audit_export::Health::new(current().config());
         #[cfg(feature = "admin")]
         let health_control = control.clone();
         let r = axum::Router::new().route(
@@ -1531,6 +1532,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                     let live = live.clone();
                     let token = token.clone();
                     let reg = health_reg.clone();
+                    let audit_export = audit_export.clone();
                     #[cfg(feature = "admin")]
                     let control = health_control.clone();
                     async move {
@@ -1550,6 +1552,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                         // that is off is the site still working without
                         // that feature, not a reason to take it out of a
                         // load balancer. Each one's state is listed.
+                        let export = match &audit_export {
+                            Some(h) if detail && st.up && !st.asleep => h.get(&db).await,
+                            _ => None,
+                        };
                         if params.contains(&"format=text") {
                             let code = if ok {
                                 axum::http::StatusCode::OK
@@ -1565,7 +1571,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                                         "text/plain; charset=utf-8",
                                     ),
                                 ],
-                                crate::compartments::health_text(&reg, ok, detail),
+                                crate::compartments::health_text(&reg, ok, detail)
+                                    + &export
+                                        .map(|s| format!("{}\n", crate::audit_export::summary(&s)))
+                                        .unwrap_or_default(),
                             );
                         }
                         // Anyone else (a load balancer, a visitor) gets the
@@ -1591,6 +1600,9 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                                 "probes": st.probes,
                                 "last_error": st.last_error,
                             });
+                            if let Some(s) = &export {
+                                body["audit_export"] = serde_json::json!(s);
+                            }
                             let sl = db.health().sleep_status();
                             if sl.on {
                                 body["database"]["sleep"] = serde_json::json!({

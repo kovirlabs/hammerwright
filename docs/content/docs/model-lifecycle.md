@@ -342,3 +342,104 @@ retention prune.
 
   The hourly cleanup job (with `jobs`) removes older entries; without the
   job queue, run `engine audit prune` from a timer.
+
+### Exporting to a SIEM
+
+The log can leave the site in two ways: a command you run, or a push to a
+log collector over HTTPS. Both write the same two formats, oldest entry
+first, and both skip nothing: an entry whose change is still being saved
+holds back the ones after it until it is committed or rolled back.
+
+**The command** writes to stdout, or appends to a file:
+
+```sh
+engine audit export --cursor-file /var/lib/site/audit.cursor >> audit.jsonl
+engine audit export --format cef --since 2026-12-01 --type article
+```
+
+It takes the filters `--type`, `--id`, `--actor`, `--actor-kind`,
+`--action`, `--request-id`, `--batch`, `--since` and `--until`. The cursor is
+the id the export got to: it is printed on stderr, `--after <id>` starts
+after one, and `--cursor-file` reads it at the start and replaces it once
+everything is written. Keep one cursor file per set of filters, since the
+cursor also passes the entries a filter left out. `--wait` (10 seconds) is how
+long it waits for changes being saved; if one is still open then, the export
+ends before it and says so.
+
+**The push** needs the `jobs` feature:
+
+```toml
+[audit.export]
+url = "https://siem.example/ingest"
+secret_env = "SIEM_SECRET"     # or secret_credential = "siem.secret"
+format = "json"                # or "cef"
+every = "1m"                   # how often to look for new entries
+batch = 500                    # most entries in one request (or about 1 MiB)
+timeout_seconds = 10
+hold_days = 30
+```
+
+- **Secret:** it signs each request and never goes in `site.toml`. Name an
+  environment variable, or a credential stored with `engine credentials`.
+- **Address:** `https://` only, except to this machine. Redirects are not
+  followed; one counts as a failure.
+- **Request:** a `POST` with one entry per line, `Hammerwright-Signature`
+  (checked like a [webhook's](#outbound-webhooks)), `Hammerwright-Event:
+  audit.export` and `Hammerwright-Delivery: <first id>-<last id>`.
+- **Delivery is at least once and in order.** The cursor moves only after a
+  `2xx`. If an answer gets lost, the same entries come again, so drop
+  duplicates by `uid` (`externalId` in CEF) together with `site`.
+- **Failures** are tried again after 30 seconds, then twice as long each
+  time, up to an hour. The wait is the export's own: other jobs go on, and a
+  failed delivery is not a dead job.
+- **First use:** it starts with the oldest entry the log still has.
+- **A database that sleeps when idle** is woken by each look for new
+  entries. Choose a longer `every` there.
+
+`engine doctor` and the [health detail](/docs/operations/) show how many
+entries wait, how old the oldest is, and the last error.
+
+**Retention waits for the push.** An entry past `retention_days` that the
+collector has not confirmed is kept for `hold_days` more (0 to 3650). After
+that it is removed anyway, so a dead collector can't fill the disk. The prune
+then logs an error, and the gap is recorded in the log as an `export_gap`
+entry (`from_id`, `to_id`, `entries`), which the collector also gets. Only
+the push holds entries: if you rely on the command, run it more often than
+`retention_days`.
+
+#### JSON Lines
+
+One object per line. `schema` names the shape: new fields may be added to
+`hammerwright.audit.v1`, but a field is only removed or changed under a new
+version. Every field is always there, `null` when it has no value.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `hammerwright.audit.v1` |
+| `uid` | the entry's stable id, for dropping duplicates |
+| `site` | the site's public address, without `https://` |
+| `id` | the entry's number, rising; numbers can be missing |
+| `at` | when, in UTC with microseconds |
+| `actor` | `kind` (`admin`, `api`, `cli`...) and `name` |
+| `request_id` | the request's id |
+| `action` | `create`, `update`, `delete`, `publish`... |
+| `source` | `content`, `model`, `control`, `engine`... |
+| `object` | `type`, `id`, and for translated items `locale` and `group` |
+| `changes` | the fields that changed, mostly `{"field": {"from": .., "to": ..}}` |
+| `note` | a remark, such as `restored version 3` |
+| `batch` | shared by the entries of one bulk action or import |
+
+#### CEF
+
+`CEF:0|Hammerwright|Hammerwright|<version>|<source>.<action>|<action>
+<type>|<severity>|` and these extensions: `rt` (the time), `externalId` (the
+`uid`), `dvchost` (the site), `cat` (the source), `act`, `suser` (the actor),
+`msg` (the note), and `cs1` to `cs6` with their labels: `actorKind`,
+`objectType`, `objectId`, `requestId`, `batch` and `changes`. Severity is 3,
+5 for a delete or an unpublish, 6 for an operator's lever and 8 for an
+`export_gap`. `changes` is cut at 3,900 characters, and a translated item's
+language is left out; use JSON Lines when you need everything.
+
+In both formats secrets are `[redacted]`, also inside structured values, and
+line breaks, control characters and CEF's separators are escaped, so text a
+visitor or editor typed can't start an entry or a field of its own.

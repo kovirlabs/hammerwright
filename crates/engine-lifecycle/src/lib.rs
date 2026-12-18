@@ -25,6 +25,7 @@
 
 pub mod audit;
 pub mod credentials;
+pub mod export;
 pub mod flags;
 pub mod model;
 pub mod rules;
@@ -59,6 +60,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "lifecycle/0004_ops",
             include_str!("../migrations/0004_ops.sql"),
+        ),
+        Migration::new(
+            "lifecycle/0005_audit_export",
+            include_str!("../migrations/0005_audit_export.sql"),
         ),
     ]
 }

@@ -227,8 +227,23 @@ pub async fn record_engine(
     changes: Map<String, Json>,
     note: Option<&str>,
 ) -> anyhow::Result<()> {
-    let actor = crate::Actor::system(what);
     let mut tx = db.begin().await?;
+    write_engine(&mut tx, what, action, object_type, object_id, changes, note).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`record_engine`] in the caller's transaction.
+pub(crate) async fn write_engine(
+    tx: &mut Tx,
+    what: &str,
+    action: &str,
+    object_type: &str,
+    object_id: &str,
+    changes: Map<String, Json>,
+    note: Option<&str>,
+) -> anyhow::Result<()> {
+    let actor = crate::Actor::system(what);
     sql::INSERT_AUDIT
         .bind(actor.kind.as_str())
         .bind(actor.name.as_deref())
@@ -242,9 +257,8 @@ pub async fn record_engine(
         .bind(None::<String>)
         .bind(None::<String>)
         .bind(None::<String>)
-        .execute(&mut tx)
+        .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -326,6 +340,31 @@ impl Filter {
             Some(d) => anyhow::bail!("`{d}` is not a date (YYYY-MM-DD)"),
         }
     }
+
+    /// `q` with this filter as its first nine arguments.
+    pub(crate) fn bind(
+        &self,
+        q: &'static engine_db::Sql,
+    ) -> anyhow::Result<engine_db::Query<'static>> {
+        let like = Self::clean(&self.actor).map(|a| {
+            format!(
+                "%{}%",
+                a.to_lowercase()
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        });
+        Ok(q.bind(Self::clean(&self.actor_kind))
+            .bind(like)
+            .bind(Self::clean(&self.action))
+            .bind(Self::clean(&self.object_type))
+            .bind(Self::clean(&self.object_id))
+            .bind(Self::clean(&self.request_id))
+            .bind(Self::day(&self.since)?)
+            .bind(Self::day(&self.until)?)
+            .bind(Self::clean(&self.batch)))
+    }
 }
 
 fn is_day(s: &str) -> bool {
@@ -346,28 +385,9 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> anyhow::Result<(Vec<Entry>, i64)> {
-    let like = Filter::clean(&f.actor).map(|a| {
-        format!(
-            "%{}%",
-            a.to_lowercase()
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        )
-    });
-    let args = |q: &'static engine_db::Sql| -> anyhow::Result<engine_db::Query<'static>> {
-        Ok(q.bind(Filter::clean(&f.actor_kind))
-            .bind(like.clone())
-            .bind(Filter::clean(&f.action))
-            .bind(Filter::clean(&f.object_type))
-            .bind(Filter::clean(&f.object_id))
-            .bind(Filter::clean(&f.request_id))
-            .bind(Filter::day(&f.since)?)
-            .bind(Filter::day(&f.until)?)
-            .bind(Filter::clean(&f.batch)))
-    };
-    let total: i64 = args(&sql::COUNT_AUDIT)?.scalar(db).await?;
-    let rows: Vec<EntryRow> = args(&sql::LIST_AUDIT)?
+    let total: i64 = f.bind(&sql::COUNT_AUDIT)?.scalar(db).await?;
+    let rows: Vec<EntryRow> = f
+        .bind(&sql::LIST_AUDIT)?
         .bind(limit.clamp(1, 500))
         .bind(offset.max(0))
         .fetch_all(db)
@@ -401,6 +421,9 @@ pub struct AuditConfig {
     /// job (with `jobs`) or `engine audit prune`; 0 keeps them forever.
     #[serde(default = "default_retention")]
     pub retention_days: u32,
+    /// `[audit.export]`: the push to a collector ([`crate::export`]).
+    #[serde(default)]
+    pub export: Option<crate::export::ExportConfig>,
 }
 
 fn default_retention() -> u32 {
@@ -411,6 +434,7 @@ impl Default for AuditConfig {
     fn default() -> Self {
         AuditConfig {
             retention_days: default_retention(),
+            export: None,
         }
     }
 }
@@ -419,30 +443,46 @@ impl AuditConfig {
     pub fn from_site(t: Option<&toml::Table>) -> anyhow::Result<AuditConfig> {
         match t {
             None => Ok(AuditConfig::default()),
-            Some(t) => Ok(t
-                .clone()
-                .try_into()
-                .map_err(|e| anyhow::anyhow!("[audit] {e}"))?),
+            Some(t) => {
+                let c: AuditConfig = t
+                    .clone()
+                    .try_into()
+                    .map_err(|e| anyhow::anyhow!("[audit] {e}"))?;
+                if let Some(e) = &c.export {
+                    e.check()?;
+                }
+                Ok(c)
+            }
         }
     }
 }
 
-/// Remove entries older than the retention (none when it is 0). Returns
-/// how many.
-pub async fn prune(db: &Db, cfg: &AuditConfig) -> anyhow::Result<u64> {
+/// Let this transaction delete from the log (the trigger's one exception).
+pub(crate) async fn allow_prune(tx: &mut Tx) -> anyhow::Result<()> {
+    engine_db::query("SET LOCAL engine.audit_prune = 'on'")
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// Remove entries older than the retention (none when it is 0). With
+/// `[audit.export]`, those not yet sent are held first
+/// ([`crate::export`]).
+pub async fn prune(db: &Db, cfg: &AuditConfig) -> anyhow::Result<crate::export::Pruned> {
     if cfg.retention_days == 0 {
-        return Ok(0);
+        return Ok(Default::default());
+    }
+    if let Some(e) = &cfg.export {
+        return crate::export::prune(db, cfg, e).await;
     }
     let mut tx = db.begin().await?;
-    engine_db::query("SET LOCAL engine.audit_prune = 'on'")
-        .execute(&mut tx)
-        .await?;
-    let n = sql::PRUNE_AUDIT
+    allow_prune(&mut tx).await?;
+    let removed = sql::PRUNE_AUDIT
         .bind(cfg.retention_days as i64)
         .execute(&mut tx)
         .await?;
     tx.commit().await?;
-    Ok(n)
+    Ok(crate::export::Pruned { removed, gap: None })
 }
 
 #[cfg(test)]
