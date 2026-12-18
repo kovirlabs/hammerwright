@@ -9156,3 +9156,42 @@ test run.
   generations or the media folder is refused when the backup opens.
 - **Rejected:** relying on `pg_basebackup`'s own file modes, which
   leave the manifests and copied media at the umask.
+
+## v0.1.2 backlog checks (2026-12-18)
+
+### A "primary reachable" signal in the health detail, not in readiness
+
+- **Context:** `/_engine/ready` stays 200 on the published copy while the
+  database is down (D049), so a failover drill can't wait on it to learn
+  that a node has found the new primary.
+- **Decision:** `failover::Target` remembers what connecting last found:
+  reached when a connection passes its `pg_is_in_recovery()` check, lost
+  when no host does, a query's connection breaks or the publish lock's
+  session fails. `/_engine/health`'s detail shows it as
+  `database.primary_reachable` with `database.primary_losses`, under the
+  detail's access rule. Reading it is two atomic loads; no check was added
+  to any path. The counter is there because a failover can finish before
+  the node notices the loss: the flag alone would read `true` on both
+  sides of it.
+- **`null` without `target_session_attrs=read-write`:** such a node never
+  checks that its server takes writes, so it doesn't claim to know. When
+  only `direct_url` asks for it (a pooler in front), that target answers.
+- **Rejected:** changing readiness; a public endpoint; a write or a
+  recovery check on each health request.
+
+### Engine migrations without a down step fail a test
+
+- **Decision:** `crates/engine-db/tests/migration_downs.rs` reads every
+  `crates/*/migrations/**/*.sql` with the runner's parser and fails on one
+  whose down step is missing or only comments. It runs with the workspace
+  tests (ci job `test-postgres`) and needs no database. The migrations
+  already released without one are a closed list in the test, which also
+  fails when a listed file gains a down step or goes away.
+
+### The edge's flood bound is a unit test
+
+- **Decision:** a burst at two doors inside one sync round passes once per
+  door and no more; after the doors exchange counts, neither lets anything
+  in until the overshoot is paid back, and the total then equals one
+  door's. The test passes its own instants and hands the datagrams over
+  directly: no sleeps, no sockets.

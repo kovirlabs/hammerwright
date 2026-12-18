@@ -236,6 +236,17 @@ impl Db {
         })
     }
 
+    /// Whether this process has reached a writable primary since it last
+    /// failed to: what the shared pool's target knows, or `direct_url`'s
+    /// when only that one asks for a writable server (a pooler in front).
+    pub fn primary(&self) -> failover::Primary {
+        if self.target.read_write() {
+            self.target.primary()
+        } else {
+            self.direct.primary()
+        }
+    }
+
     /// The primary's hosts and which is current ([`failover`]).
     pub fn target(&self) -> &Arc<failover::Target> {
         &self.target

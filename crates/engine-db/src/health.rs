@@ -548,7 +548,13 @@ impl Health {
     pub async fn recover(self: &std::sync::Arc<Self>, seen: u64) -> bool {
         let mut last = self.probe.lock().await;
         if *last >= seen {
-            return !self.is_down();
+            let up = !self.is_down();
+            // That probe finished after this caller's break, whose
+            // [`Health::mark`] may have been noted after its answer was.
+            if up && let Some(t) = &self.target {
+                t.note_reached();
+            }
+            return up;
         }
         let ok = self.probe_once().await;
         *last = self.now_ms();
@@ -561,6 +567,9 @@ impl Health {
 
     /// Record a break and return its time, for [`Health::recover`].
     pub fn mark(&self) -> u64 {
+        if let Some(t) = &self.target {
+            t.note_lost();
+        }
         let t = self.now_ms();
         self.broken_at.store(t, Ordering::Relaxed);
         t

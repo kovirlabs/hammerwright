@@ -6,6 +6,19 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.2 backlog checks
+
+### Added
+- **The health detail says whether a node has reached the primary** (docs:
+  "Several engine nodes", "Operations"). `database.primary_reachable` is
+  `false` from the moment the node loses the primary until it reaches a
+  server that takes writes, and `database.primary_losses` counts the
+  losses, so a failover drill has something to wait on. `/_engine/ready` is
+  unchanged: still `200` on the published copy.
+- **Engine migrations need a down step**: a test fails, naming the file,
+  when one has no `-- migrate:down` part. Migrations released without one
+  are listed in the test.
+
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 
 The control room as its own host process (the capsule, D010), reached

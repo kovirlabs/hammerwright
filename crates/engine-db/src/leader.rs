@@ -151,7 +151,14 @@ async fn contend(db: Db, key: i64, tx: &watch::Sender<bool>) {
                     }
                     tokio::time::sleep(RETRY).await;
                 }
-                _ => break false,
+                _ => {
+                    // The session broke: an idle node notices here first
+                    // (a sleeping database is no failure).
+                    if !db.health().is_asleep() {
+                        db.direct().note_lost();
+                    }
+                    break false;
+                }
             }
             if db.health().is_asleep() {
                 break false;
@@ -171,6 +178,7 @@ async fn contend(db: Db, key: i64, tx: &watch::Sender<bool>) {
             }
             tx.send_replace(false);
             if !db.health().is_asleep() {
+                db.direct().note_lost();
                 eprintln!("publish lock: lost the database session; no longer publishing");
             }
         }

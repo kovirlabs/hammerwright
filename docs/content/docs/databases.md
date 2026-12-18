@@ -143,7 +143,7 @@ The engine keeps serving when PostgreSQL restarts, sleeps or goes away:
 caller on the same machine that did not come through a proxy, or one that
 sends `Authorization: Bearer $ENGINE_HEALTH_TOKEN` (set it in the engine's
 environment, 16 characters or more), also gets
-`"database":{"up","down_for_s","outages","probes","last_error"}` and
+`"database":{"up","primary_reachable","primary_losses","down_for_s","outages","probes","last_error"}` and
 `"form_spool":{"posts","bytes","limit_bytes","quarantined"}`. It reports the
 last known state without a query; `/_engine/health?check` connects first,
 at most once every 10 seconds whoever asks. `engine doctor` also connects and says whether the

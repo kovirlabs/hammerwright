@@ -197,6 +197,18 @@ fn list(port: u16, n: &mut u32) -> String {
     r.body
 }
 
+/// The health detail's `database.primary_reachable` and `primary_losses`
+/// (this test calls from loopback). It is there while the status is 503.
+fn primary(port: u16) -> (bool, u64) {
+    let r = Browser::new(port).get("/_engine/health");
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    let d = &v["database"];
+    (
+        d["primary_reachable"].as_bool().expect(&r.body),
+        d["primary_losses"].as_u64().expect(&r.body),
+    )
+}
+
 fn published(site: &Path, text: &str) -> bool {
     std::fs::read_to_string(site.join("public/articles/index.html")).is_ok_and(|p| p.contains(text))
 }
@@ -298,13 +310,33 @@ fn replica_reads_lag_guard_and_failover() {
     // Failover: the primary goes away, the replica is promoted. The same
     // process keeps serving, takes the publish lock on the new primary and
     // publishes.
+    let (reachable, losses) = primary(pa);
+    assert!(reachable, "{}", srv.log());
     docker(&["kill", &pair.primary]).unwrap();
+    // Before the promotion no host takes writes. The publish lock's session
+    // notices within a heartbeat and its check (2 s + 3 s) with no request
+    // asking for the database; the rest is room for a busy machine.
+    wait(
+        "the primary to be seen as lost",
+        Duration::from_secs(30),
+        || !primary(pa).0,
+    );
+    // Readiness is another question: the published copy still answers.
+    let r = Browser::new(pa).get("/_engine/ready");
+    assert_eq!((r.status, r.body.as_str()), (200, "ready\n"));
+    assert!(!primary(pa).0, "a standby is not a primary");
     psql(&pair.replica, "SELECT pg_promote()").unwrap();
     wait(
         "the replica to take writes",
         Duration::from_secs(30),
         || psql(&pair.replica, "SELECT pg_is_in_recovery()").is_ok_and(|o| o == "f"),
     );
+    wait(
+        "the new primary to be reached",
+        Duration::from_secs(30),
+        || primary(pa).0,
+    );
+    assert!(primary(pa).1 > losses, "the outage is counted");
     wait("pages after the failover", Duration::from_secs(30), || {
         Browser::new(pa)
             .get(&format!("/latest/?failover={}", {

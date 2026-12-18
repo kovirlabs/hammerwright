@@ -1584,8 +1584,14 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                                     body[k] = v.clone();
                                 }
                             }
+                            // What connecting last found, for a failover
+                            // drill: readiness stays 200 on the published
+                            // copy while the primary is gone.
+                            let primary = db.primary();
                             body["database"] = serde_json::json!({
                                 "up": st.up,
+                                "primary_reachable": primary.reachable,
+                                "primary_losses": primary.losses,
                                 "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
                                 "outages": st.outages,
                                 "probes": st.probes,

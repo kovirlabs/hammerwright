@@ -116,6 +116,25 @@ release migrated.
 Both answer plain text with `Cache-Control: no-store` and no detail.
 `/_engine/health` keeps its JSON detail for people and monitoring.
 
+**Has this node found the primary?** Readiness doesn't say: a node with a
+published copy stays ready while the database is down, so visitors keep
+their pages. The [health detail](/docs/operations/#health-check) does, in
+its `database` section:
+
+- `primary_reachable`: whether this node has reached a server that takes
+  writes since it last lost one. `false` while the primary is down or only
+  a standby answers. `null` when no URL has
+  `target_session_attrs=read-write` (or `primary`), because the node then
+  doesn't check. Behind a pooler, `direct_url` with that setting is enough.
+- `primary_losses`: how many times the node has lost the primary since it
+  started.
+
+It is what the node's own connections last found; asking never runs a
+query. A node notices a loss when a query or the publish lock's session
+fails, within about five seconds even when idle. A quick failover can be
+over before you look, so note `primary_losses` first, and wait until it
+has gone up and `primary_reachable` is `true`.
+
 **Draining.** With `ENGINE_DRAIN_SECONDS` set (at most 60), a node that
 gets `SIGTERM` fails its readiness check at once but goes on answering for
 that many seconds, so the balancer takes it out of the pool before it
@@ -258,8 +277,9 @@ logs (kept in `target/check-nodes-logs/`).
 
 To run the drill on your own setup, do the same by hand: kill a node, then
 stop the primary and promote a standby your way, and watch that published
-pages keep answering, that `/_engine/ready` comes back on every node, and
-that `engine doctor` names the new primary and the leader.
+pages keep answering, that every node's health detail shows a higher
+`primary_losses` and `primary_reachable` back at `true` (readiness alone
+can stay `200` throughout), and that `engine doctor` names the new primary and the leader.
 
 
 The [edge](/docs/edge/) in front of real nodes has a check of its own,
