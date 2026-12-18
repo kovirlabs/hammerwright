@@ -47,7 +47,9 @@
 #                             pre-releases in short form (0.0.9-alpha: v0.0.9a)
 #
 # Output, per target and preset: hammerwright-<version>-<preset>-<target>.tar.gz
-# (engine, licences, README, SECURITY.md) and its .sig, plus SHA256SUMS and
+# (engine, licences, README, SECURITY.md), its software bill of materials
+# (the same name with .cdx.json: CycloneDX, scripts/sbom.py, checked by
+# scripts/check-sbom.py) and a .sig for each, plus SHA256SUMS and
 # SHA256SUMS.sig. Users verify with (docs/content/docs/releases.md):
 #   sha256sum -c --ignore-missing SHA256SUMS
 #   ssh-keygen -Y verify -f allowed_signers -I hammerwright-release \
@@ -70,7 +72,7 @@ while [ $# -gt 0 ]; do
     --targets) TARGETS="$2"; shift ;;
     --out) OUT="$2"; shift ;;
     --skip-editor-check) SKIP_EDITOR=1 ;;
-    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -227,11 +229,10 @@ for target in $TARGETS; do
   eval "export CFLAGS_$tvar=\"\$cflags\""
   for preset in $PRESETS; do
     echo "== building $preset for $target"
-    if [ "$preset" = static ]; then
-      cargo zigbuild --release --locked -p engine-cli --target "$target"
-    else
-      cargo zigbuild --release --locked -p engine-cli --target "$target" --features "$preset"
-    fi
+    # cargo's messages name every crate it compiles, for the SBOM.
+    set -- --release --locked -p engine-cli --target "$target" --message-format=json-render-diagnostics
+    [ "$preset" = static ] || set -- "$@" --features "$preset"
+    cargo zigbuild "$@" > "$WORK/messages.json"
     name="hammerwright-$VERSION-$preset-$target"
     rm -rf "$STAGE"
     mkdir -p "$STAGE/$name"
@@ -248,21 +249,24 @@ for target in $TARGETS; do
     find "$STAGE/$name" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
     tar -C "$STAGE" --sort=name --owner=0 --group=0 --numeric-owner \
       --mtime="@$SOURCE_DATE_EPOCH" -cf - "$name" | gzip -n -9 > "$OUT/$name.tar.gz"
+    python3 scripts/sbom.py --messages "$WORK/messages.json" --preset "$preset" --target "$target" \
+      --tag "v$TAG_VERSION" --binary "$STAGE/$name/engine" --out "$OUT/$name.cdx.json"
   done
 done
 
 echo "== checksums and signatures"
-(cd "$OUT" && sha256sum -- *.tar.gz > SHA256SUMS)
-for f in "$OUT"/*.tar.gz "$OUT/SHA256SUMS"; do
+(cd "$OUT" && sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS)
+for f in "$OUT"/*.tar.gz "$OUT"/*.cdx.json "$OUT/SHA256SUMS"; do
   ssh-keygen -q -Y sign -f "$KEY" -n "$NAMESPACE" "$f"
 done
 
 echo "== verifying"
 (cd "$OUT" && sha256sum -c --quiet SHA256SUMS)
-for f in "$OUT"/*.tar.gz "$OUT/SHA256SUMS"; do
+for f in "$OUT"/*.tar.gz "$OUT"/*.cdx.json "$OUT/SHA256SUMS"; do
   ssh-keygen -Y verify -f "$ALLOWED" -I "$PRINCIPAL" -n "$NAMESPACE" -s "$f.sig" < "$f" >/dev/null \
     || die "signature check failed for $f"
 done
+python3 scripts/check-sbom.py --self-test "$OUT" || die "the SBOM check failed"
 
 if [ "$DRY_RUN" = 1 ]; then
   cat > "$OUT/DRY-RUN" <<EOF

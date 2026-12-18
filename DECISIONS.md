@@ -9156,3 +9156,42 @@ test run.
   generations or the media folder is refused when the backup opens.
 - **Rejected:** relying on `pg_basebackup`'s own file modes, which
   leave the manifests and copied media at the umask.
+
+## v0.1.3 supply chain (2026-12-18)
+
+### A bill of materials with every release
+
+- **Decision:** `scripts/release.sh` writes one CycloneDX 1.6 JSON file per
+  archive (`<archive name>.cdx.json`) with `scripts/sbom.py`, a script over
+  cargo's own output. The crates are those in the `compiler-artifact`
+  messages of the release build itself, so the list is what was compiled.
+  Whether a unit was written to the target's folder or the build machine's
+  tells what is in the binary (`required`) from what only built it
+  (`excluded`: build scripts, procedural macros, their dependencies).
+- **Not only crates:** C code bundled in crates, with versions read from the
+  compiled headers; zig's musl, libunwind and compiler-rt, which
+  cargo-zigbuild links instead of rustup's copies; Rust's standard library
+  and the crates in it; the files in `VENDOR.toml`; the npm packages that
+  the bundler itself listed in `editor-licenses.txt`, with hashes from
+  `package-lock.json`. A crate that compiles or links native code and is
+  not in the script's table stops the build.
+- **No false matches:** our own crates have a `pkg:github` address, not
+  `pkg:cargo`, because they are not on crates.io. BoringSSL's code in
+  `ring` has no version in the crate, so none is claimed.
+- **Reproducible:** no timestamp and no serial number (both optional in
+  CycloneDX), no local path, sorted. The file holds the SHA-256 of the
+  `engine` binary it describes. It is in `SHA256SUMS`, which the ci job
+  `reproducible` compares between two builds, and signed like an archive.
+- **Check:** `scripts/check-sbom.py` runs at the end of every release.sh
+  run. It validates against the official schema and compares the crates and
+  their scope with `cargo tree`, which is a different source from the
+  generator's. It then damages copies of a good SBOM and expects each to be
+  refused. Its two pure Python wheels are pinned in
+  `scripts/release-tools.sh`: fastjsonschema (BSD-3-Clause) and
+  cyclonedx-python-lib (Apache-2.0, only for its schema files).
+- **Rejected:** cargo-cyclonedx and similar generators (they read
+  `cargo metadata`, whose features are unified over the workspace, and know
+  nothing of C code, musl or the editor bundle, so a script was needed
+  anyway); embedding the list in the binary (cargo-auditable: it makes the
+  binary larger and covers crates only); a timestamp from
+  `SOURCE_DATE_EPOCH` (it says nothing the tag doesn't).

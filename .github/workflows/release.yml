@@ -4,9 +4,10 @@
 # What it does: builds the `engine` binary for the static, cms and app
 # presets as static musl binaries for x86_64 and aarch64 Linux, with no
 # runtime dependencies (scripts/release.sh: cargo-zigbuild with a pinned
-# zig, each binary checked with readelf, reproducible), writes SHA-256
-# checksums, signs every archive and the checksum file with the release SSH
-# key, verifies the result, and keeps it as a workflow artifact. It only
+# zig, each binary checked with readelf, reproducible), writes a software
+# bill of materials (.cdx.json) per archive and SHA-256 checksums, signs
+# every archive, SBOM and the checksum file with the release SSH key,
+# verifies the result, and keeps it as a workflow artifact. It only
 # attaches the files to a release when the repository variable
 # HAMMERWRIGHT_PUBLISH_RELEASE is "true": a *draft* release to review and publish
 # by hand.

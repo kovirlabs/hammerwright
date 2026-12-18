@@ -420,7 +420,7 @@ jobs:
   # Release builds are reproducible: the static preset for x86_64 musl,
   # built twice by scripts/release.sh (the same flags a release uses) from
   # two checkouts at different paths into two clean target folders, must
-  # give byte-identical binaries and archives. Dry run: a throwaway key,
+  # give byte-identical binaries, archives and SBOMs. Dry run: a throwaway key,
   # no secrets; the editor bundle has its own job.
   reproducible:
     name: release build is reproducible
@@ -471,7 +471,8 @@ jobs:
           fi
           if ! diff <(cut -d' ' -f1 "$RUNNER_TEMP/out-a/SHA256SUMS") <(cut -d' ' -f1 "$RUNNER_TEMP/out-b/SHA256SUMS"); then
             fail=1
-            echo "::error::the release archives differ"
+            echo "::error::the release archives or SBOMs differ"
+            diff "$RUNNER_TEMP"/out-a/*.cdx.json "$RUNNER_TEMP"/out-b/*.cdx.json | head -n 40
             for f in "$RUNNER_TEMP"/out-a/*.tar.gz; do
               n=$(basename "$f")
               cmp "$f" "$RUNNER_TEMP/out-b/$n" || diff <(tar -tvzf "$f") <(tar -tvzf "$RUNNER_TEMP/out-b/$n") | head -n 40
