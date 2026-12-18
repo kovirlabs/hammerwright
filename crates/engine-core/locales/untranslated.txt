@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1377
+[ar] 1405
 account-profile
 add-passkey
 add-to-cart
@@ -347,6 +347,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-previous-page
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
@@ -510,10 +511,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -601,6 +604,31 @@ admin-slug-moves
 admin-someone
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -1381,7 +1409,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1201
+[bn] 1229
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1718,6 +1746,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -1874,10 +1903,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -1961,6 +1992,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -2584,7 +2640,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1117
+[es] 1145
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2873,6 +2929,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -3029,10 +3086,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -3107,6 +3166,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -3703,7 +3787,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1117
+[fr] 1145
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3992,6 +4076,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -4148,10 +4233,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -4226,6 +4313,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -4822,7 +4934,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1201
+[hi] 1229
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5159,6 +5271,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -5315,10 +5428,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -5402,6 +5517,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -6025,7 +6165,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1117
+[pt] 1145
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6314,6 +6454,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -6470,10 +6611,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -6548,6 +6691,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -7144,7 +7312,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1201
+[sw] 1229
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7481,6 +7649,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -7637,10 +7806,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -7724,6 +7895,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -8347,7 +8543,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1117
+[zh-Hans] 1145
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8636,6 +8832,7 @@ admin-preview-draft-text
 admin-preview-none
 admin-preview-none-text
 admin-preview-published-text
+admin-preview-staged-text
 admin-private-a-form-attachment-only
 admin-profile-passkeys-link
 admin-profile-passkeys-only
@@ -8792,10 +8989,12 @@ admin-rel-rollback-kept
 admin-rel-rollback-now-version
 admin-rel-schedule
 admin-rel-schedule-item
+admin-rel-staged-over
 admin-rel-standing
 admin-rel-standing-changed
 admin-rel-standing-gone
 admin-rel-standing-in-review
+admin-rel-standing-moved
 admin-rel-standing-ready
 admin-rel-standing-unapproved
 admin-rel-state
@@ -8870,6 +9069,31 @@ admin-size
 admin-slug-2
 admin-spam-guard
 admin-spam-refused-today
+admin-stage
+admin-staged-by
+admin-staged-conflict
+admin-staged-conflict-text
+admin-staged-discard
+admin-staged-discard-ask
+admin-staged-discard-help
+admin-staged-discarded
+admin-staged-editing
+admin-staged-has
+admin-staged-live
+admin-staged-moved
+admin-staged-moved-text
+admin-staged-not-live
+admin-staged-open
+admin-staged-preview
+admin-staged-publish
+admin-staged-publish-help
+admin-staged-published
+admin-staged-rebase
+admin-staged-refused
+admin-staged-review
+admin-staged-save
+admin-staged-saved
+admin-staged-to-live
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once

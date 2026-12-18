@@ -23,8 +23,11 @@ the `cms` and `app` presets) and live under **Releases** in the admin
 
 Add an item by its type and id or slug. The release takes the item's
 **current draft** (its version) and remembers the published version it
-replaces, if any. An item can be in one open release at a time; releases
-publish drafts, so an already published item cannot be added.
+replaces, if any. For a published item it takes the
+[draft staged over the live page](/docs/admin/#a-draft-over-a-live-page),
+which keeps serving until the release publishes; a published item without
+one has nothing to release and cannot be added. An item can be in one open
+release at a time.
 
 Each item shows where it stands:
 
@@ -38,6 +41,9 @@ Each item shows where it stands:
   approved. The release shows the warning until the new draft is taken
   (**Take the new draft**, which needs approval again) or the edit is
   undone.
+- **The live page changed since this draft was made**: open the item,
+  check the live version and save the staged draft over it, then take the
+  new draft.
 
 ## Previewing the whole site
 
@@ -83,20 +89,25 @@ releases: release #4 missed its time 2026-12-24T09:00:00Z (no node was running);
 An admin can **Roll back** a published release in one action, after the
 publish re-check. Every item goes back to how it was before the release,
 in one database transaction and one rebuild: an item that replaced a
-published version gets that version back, published (a new version; the
-release's version stays in its history), and an item new in the release
+published version gets that version back, published and at its old address
+(a new version; the release's version stays in its history), and an item new in the release
 goes back to draft, so its page, its feed entry and its sitemap entry
 leave the site.
 
 If someone edited an item after the release published it, the rollback
 first shows a page listing those items. Rolling back anyway replaces
 those edits too (they stay in each item's history). Items deleted since
-are left as they are. The rollback is recorded in the audit log.
+are left as they are. A draft staged over an item after the release is
+kept; as the live page has changed under it, it must be checked and saved
+again before it can be published. The rollback is recorded in the audit
+log.
 
 A rolled-back release cannot be published again as it is. **Copy into a
 new release** makes a new draft release with the same items, each at its
-current draft, to review and publish again (items published since are
-left out: a release stages drafts).
+current draft, to review and publish again. A page the release had
+replaced is live again, so what the release published there is staged over
+it once more (or the newer staged draft is taken, if it has one). Other
+items published since are left out.
 
 ## Scheduled unpublish
 
@@ -127,7 +138,8 @@ review approves it early:
 - previews of drafts exist only in the admin, behind the session.
 
 Set an item's embargo on its **Embargo and unpublish** page (who may
-publish its type; not for an item that is already published), and a
+publish its type; on a published item it holds the staged draft, so it
+needs one), and a
 release's under **Embargo and unpublish** on the release (admins). A
 release cannot be scheduled, or published now, before its embargo ends;
 a scheduled release whose time came during its embargo is published once
@@ -147,4 +159,7 @@ version each item was published at, the unpublish and embargo times,
 `engine_item_unpublish` (one item's unpublish time) and the
 `unpublished` state. Embargoes are holds in `engine_publish_holds`
 (`content/0005_holds`), which the content store reads whenever a save
-would publish an item. All are expand-only.
+would publish an item. `workflow/0006_staged` marks the members and
+reviews that are about a staged draft; the drafts themselves are in
+`engine_staged_drafts` (`content/0008_staged_drafts`). All are
+expand-only.

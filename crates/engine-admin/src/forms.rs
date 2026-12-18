@@ -407,7 +407,7 @@ pub fn parse(
     p.version = form.get("_version").and_then(|v| v.trim().parse().ok());
     p.action = form
         .get("_action")
-        .filter(|a| *a != "save")
+        .filter(|a| !matches!(*a, "save" | "stage"))
         .map(str::to_string);
     Ok(p)
 }

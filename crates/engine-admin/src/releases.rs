@@ -3,7 +3,8 @@
 //! at a set time.
 //!
 //! * Editors build releases: adding an item takes its current draft
-//!   (its version). An item is in at most one open release (a unique
+//!   (its version): its row, or the draft staged over a published item
+//!   (D053). An item is in at most one open release (a unique
 //!   index). Editing a member afterwards marks the release "changed since
 //!   approval" until the member is taken again.
 //! * A member is cleared when its draft passed its approval workflow: the
@@ -38,7 +39,7 @@ use axum::response::{IntoResponse, Response};
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{Action, Session};
 use engine_content::lifecycle::{Action as LAction, Event};
-use engine_content::store::{Actor, Changes, Item, Key, SaveError, Status, Store, holds};
+use engine_content::store::{Actor, Changes, Item, Key, SaveError, Status, Store, Working, holds};
 use engine_core::i18n::fluent::Arg;
 use minijinja::{Value, context};
 
@@ -74,21 +75,25 @@ pub mod sql {
         CREATE = "INSERT INTO engine_releases (name, created_by) VALUES ($1, $2) RETURNING id";
         DELETE = "DELETE FROM engine_releases WHERE id = $1 AND state IN ('draft', 'failed')";
         MEMBERS = "SELECT id, item_type, item_id, draft_version, live_version, approved_version,
-                published_version
+                published_version, staged
             FROM engine_release_items WHERE release_id = $1 ORDER BY id";
+        // What a draft row replaces: the last version that was live. (A
+        // staged draft replaces the live version it is based on.)
         LIVE_VERSION = "SELECT max(version) FROM engine_revisions
             WHERE content_type = $1 AND item_id = $2 AND data->>'status' = 'published'";
         // The release's row is share-locked: a publish claiming it waits
         // for this, and this for it (then finds it published).
         ADD = "INSERT INTO engine_release_items
-                (release_id, item_type, item_id, draft_version, live_version, approved_version, added_by)
-            SELECT $1, $2, $3, $4, $5, $6, $7
+                (release_id, item_type, item_id, draft_version, live_version, approved_version,
+                 added_by, staged)
+            SELECT $1, $2, $3, $4, $5, $6, $7, $8
             WHERE EXISTS (SELECT 1 FROM engine_releases
                 WHERE id = $1 AND state IN ('draft', 'failed') FOR SHARE)
             ON CONFLICT (release_id, item_type, item_id) DO UPDATE
                 SET draft_version = EXCLUDED.draft_version,
                     live_version = EXCLUDED.live_version,
-                    approved_version = EXCLUDED.approved_version
+                    approved_version = EXCLUDED.approved_version,
+                    staged = EXCLUDED.staged
             RETURNING id";
         REMOVE = "DELETE FROM engine_release_items WHERE id = $1 AND release_id = $2
             AND EXISTS (SELECT 1 FROM engine_releases
@@ -96,12 +101,14 @@ pub mod sql {
         OPEN_RELEASE_OF = "SELECT r.id, r.name FROM engine_release_items m
             JOIN engine_releases r ON r.id = m.release_id
             WHERE m.item_type = $1 AND m.item_id = $2 AND m.open";
-        APPROVE_MEMBER = "UPDATE engine_release_items SET draft_version = $3, approved_version = $3
+        APPROVE_MEMBER = "UPDATE engine_release_items SET draft_version = $3, approved_version = $3,
+                live_version = $4, staged = $5
             WHERE item_type = $1 AND item_id = $2 AND open
             AND EXISTS (SELECT 1 FROM engine_releases r WHERE r.id = release_id
                 AND r.state IN ('draft', 'failed'))";
         IN_REVIEW = "SELECT w.item_type, w.item_id FROM engine_workflow w
             JOIN engine_release_items m ON m.item_type = w.item_type AND m.item_id = w.item_id
+                AND m.staged = w.staged
             WHERE m.release_id = $1";
         SCHEDULE = "UPDATE engine_releases
             SET state = 'scheduled', publish_at = $2, scheduled_by = $3, last_error = ''
@@ -123,12 +130,12 @@ pub mod sql {
             SELECT $2, $3, $4, r.embargo_until FROM engine_releases r
             WHERE r.id = $1 AND r.embargo_until > now()
             ON CONFLICT (item_type, item_id, source) DO UPDATE SET until = EXCLUDED.until";
-        SET_EMBARGO = "UPDATE engine_releases SET embargo_until = $2
+        SET_EMBARGO = "UPDATE engine_releases SET embargo_until = $2::timestamptz
             WHERE id = $1 AND state IN ('draft', 'failed', 'scheduled')
-            AND ($2 IS NULL OR state <> 'scheduled' OR publish_at >= $2)";
-        SET_UNPUBLISH = "UPDATE engine_releases SET unpublish_at = $2
+            AND ($2::timestamptz IS NULL OR state <> 'scheduled' OR publish_at >= $2)";
+        SET_UNPUBLISH = "UPDATE engine_releases SET unpublish_at = $2::timestamptz
             WHERE id = $1 AND state IN ('draft', 'failed', 'scheduled', 'published')
-            AND ($2 IS NULL OR $2 > coalesce(published_at, publish_at, '-infinity'))";
+            AND ($2::timestamptz IS NULL OR $2 > coalesce(published_at, publish_at, '-infinity'))";
         ROLLBACK_CLAIM = "UPDATE engine_releases
             SET state = 'rolled_back', ended_at = now(), unpublish_at = NULL
             WHERE id = $1 AND state = 'published' RETURNING id";
@@ -196,6 +203,8 @@ struct Member {
     live_version: Option<i32>,
     approved_version: Option<i32>,
     published_version: Option<i32>,
+    /// `draft_version` is a staged draft's, not the item's own row's.
+    staged: bool,
 }
 
 fn db(a: &Admin) -> &engine_db::Db {
@@ -223,16 +232,28 @@ fn sees(a: &Admin, s: &Session) -> bool {
     s.access.is_admin() || builds(a, s)
 }
 
+/// The published version `w`'s draft replaces, if it ever had one.
+async fn live_version(ex: impl engine_db::Exec, w: &Working) -> Result<Option<i32>, sqlx::Error> {
+    if let Some(s) = w.staged.as_ref().filter(|_| w.is_staged()) {
+        return Ok(Some(s.base));
+    }
+    Ok(sql::LIVE_VERSION
+        .bind(w.live.content_type.as_str())
+        .bind(w.live.id)
+        .scalar_opt::<Option<i32>>(ex)
+        .await?
+        .flatten())
+}
+
 /// The release a workflow's last approval clears an item for, if it is a
-/// member of an open release: its draft at `version` is marked approved
+/// member of an open release: its draft (as in `w`) is marked approved
 /// (and is the draft the release publishes) instead of being published.
 /// `Ok(None)` when the item is in no open release.
 pub(crate) async fn approve_member(
     db: &engine_db::Db,
-    ty: &str,
-    id: i64,
-    version: i32,
+    w: &Working,
 ) -> anyhow::Result<Option<String>> {
+    let (ty, id) = (w.live.content_type.as_str(), w.live.id);
     let Some((_, name)) = sql::OPEN_RELEASE_OF
         .bind(ty)
         .bind(id)
@@ -244,7 +265,9 @@ pub(crate) async fn approve_member(
     sql::APPROVE_MEMBER
         .bind(ty)
         .bind(id)
-        .bind(version)
+        .bind(w.draft().version)
+        .bind(live_version(db, w).await?)
+        .bind(w.is_staged())
         .execute(db)
         .await?;
     Ok(Some(name))
@@ -261,6 +284,8 @@ enum Standing {
     InReview,
     /// Not yet approved.
     Unapproved,
+    /// The live page was edited after its staged draft was made from it.
+    Moved,
     /// Published (or deleted) by other means meanwhile.
     Gone,
 }
@@ -272,16 +297,20 @@ impl Standing {
             Standing::Changed => "changed",
             Standing::InReview => "in-review",
             Standing::Unapproved => "unapproved",
+            Standing::Moved => "moved",
             Standing::Gone => "gone",
         }
     }
 }
 
-fn standing(m: &Member, item: Option<&Item>, in_review: bool) -> Standing {
+fn standing(m: &Member, item: Option<&Working>, in_review: bool) -> Standing {
     match item {
         None => Standing::Gone,
-        Some(i) if i.status == Status::Published => Standing::Gone,
-        Some(i) if i.version != m.draft_version => Standing::Changed,
+        Some(w) if w.draft().status == Status::Published => Standing::Gone,
+        Some(w) if w.is_staged() && w.moved() => Standing::Moved,
+        Some(w) if w.is_staged() != m.staged || w.draft().version != m.draft_version => {
+            Standing::Changed
+        }
         Some(_) if in_review => Standing::InReview,
         Some(_) if m.approved_version != Some(m.draft_version) => Standing::Unapproved,
         Some(_) => Standing::Ready,
@@ -297,15 +326,13 @@ async fn members(db: &engine_db::Db, id: i64) -> anyhow::Result<Vec<Member>> {
 }
 
 /// Each member with its item (as stored now) and standing.
-async fn standings(a: &Admin, id: i64) -> anyhow::Result<Vec<(Member, Option<Item>, Standing)>> {
+async fn standings(a: &Admin, id: i64) -> anyhow::Result<Vec<(Member, Option<Working>, Standing)>> {
     let ms = members(db(a), id).await?;
     let review: Vec<(String, i64)> = sql::IN_REVIEW.bind(id).fetch_all(db(a)).await?;
     let mut out = Vec::with_capacity(ms.len());
     for m in ms {
         let item = if a.store().registry().get(&m.item_type).is_some() {
-            a.store()
-                .get(&m.item_type, &Key::Id(m.item_id), None)
-                .await?
+            a.store().working(&m.item_type, &Key::Id(m.item_id)).await?
         } else {
             None
         };
@@ -443,22 +470,28 @@ pub async fn publish(
                     &[("item", Arg::Str(format!("{} #{}", m.item_type, m.item_id)))],
                 ));
             }
-            let done = batch
-                .update(
-                    &m.item_type,
-                    m.item_id,
-                    m.draft_version,
-                    &Changes::default().status(Status::Published),
-                    actor,
-                )
-                .await
-                .map_err(|e| match e {
-                    SaveError::Conflict { .. } => engine_core::i18n::t(
-                        "admin-rel-err-changed",
-                        &[("item", Arg::Str(format!("{} #{}", m.item_type, m.item_id)))],
-                    ),
-                    e => format!("{} #{}: {e}", m.item_type, m.item_id),
-                })?;
+            let saved = if m.staged {
+                batch
+                    .publish_staged(&m.item_type, m.item_id, m.draft_version, actor)
+                    .await
+            } else {
+                batch
+                    .update(
+                        &m.item_type,
+                        m.item_id,
+                        m.draft_version,
+                        &Changes::default().status(Status::Published),
+                        actor,
+                    )
+                    .await
+            };
+            let done = saved.map_err(|e| match e {
+                SaveError::Conflict { .. } => engine_core::i18n::t(
+                    "admin-rel-err-changed",
+                    &[("item", Arg::Str(format!("{} #{}", m.item_type, m.item_id)))],
+                ),
+                e => format!("{} #{}: {e}", m.item_type, m.item_id),
+            })?;
             sql::PUBLISHED_VERSION
                 .bind(m.id)
                 .bind(done.version)
@@ -628,9 +661,9 @@ pub(crate) async fn site_drafts(store: &Store, id: i64) -> anyhow::Result<(Strin
     let mut drafts = Vec::with_capacity(ms.len());
     for m in &ms {
         if store.registry().get(&m.item_type).is_some()
-            && let Some(i) = store.get(&m.item_type, &Key::Id(m.item_id), None).await?
+            && let Some(w) = store.working(&m.item_type, &Key::Id(m.item_id)).await?
         {
-            drafts.push(i);
+            drafts.push(w.draft().clone());
         }
     }
     let stamp: i64 = sql::STAMP.q().scalar(store.db()).await?;
@@ -1037,13 +1070,14 @@ pub(crate) async fn detail(
             ready &= *st == Standing::Ready;
             let t = reg.get(&m.item_type);
             let title = match (t, item) {
-                (Some(t), Some(i)) => crate::content::title_of(t, i),
+                (Some(t), Some(w)) => crate::content::title_of(t, w.draft()),
                 _ => format!("{} #{}", m.item_type, m.item_id),
             };
             context! {
                 id => m.id, ty => m.item_type, item_id => m.item_id, title,
                 type_label => t.map(|t| t.label.clone()).unwrap_or_else(|| m.item_type.clone()),
                 draft_version => m.draft_version, live_version => m.live_version,
+                staged => m.staged,
                 standing => st.key(), standing_label => tr(&format!("admin-rel-standing-{}", st.key())),
                 can_change => open && s.access.can(&m.item_type, Action::Edit),
             }
@@ -1386,7 +1420,7 @@ pub(crate) async fn act(
                     "admin-rel-not-ended-text",
                 );
             }
-            copy(&a, &s, &r).await
+            copy(&a, &s, &headers, &r).await
         }
         "embargo" | "unpublish_at" => {
             if !s.access.is_admin() {
@@ -1449,6 +1483,45 @@ pub(crate) async fn act(
     }
 }
 
+/// Make `w`'s current draft a member of open release `rel` (or take it
+/// again), held by the release's embargo if it has one. It is cleared now
+/// when no workflow covers it and `s` may publish it; else its review's
+/// last approval clears it. `None` when the release is not open.
+async fn place(
+    tx: &mut engine_db::Tx,
+    s: &Session,
+    rel: i64,
+    t: &engine_content::types::TypeDef,
+    defs: &[crate::workflow::Def],
+    w: &Working,
+) -> Result<Option<i64>, sqlx::Error> {
+    let item = w.draft();
+    let covered = crate::workflow::definition_for(defs, t, item).is_some();
+    let approved = (!covered && s.access.can(&t.name, Action::Publish)).then_some(item.version);
+    let live = live_version(&mut *tx, w).await?;
+    let added = sql::ADD
+        .bind(rel)
+        .bind(t.name.as_str())
+        .bind(item.id)
+        .bind(item.version)
+        .bind(live)
+        .bind(approved)
+        .bind(s.user.id)
+        .bind(w.is_staged())
+        .scalar_opt::<i64>(&mut *tx)
+        .await?;
+    if added.is_some() {
+        sql::HOLD_MEMBER
+            .bind(rel)
+            .bind(t.name.as_str())
+            .bind(item.id)
+            .bind(holds::release(rel))
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(added)
+}
+
 /// Add an item (or take a member's current draft again).
 async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Response {
     let ty = form.get("type").unwrap_or_default().to_string();
@@ -1474,8 +1547,8 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
             "admin-rel-item-unknown-text",
         );
     }
-    let item = match a.store().get(&ty, &Key::parse(key), None).await {
-        Ok(Some(i)) => i,
+    let w = match a.store().working(&ty, &Key::parse(key)).await {
+        Ok(Some(w)) => w,
         Ok(None) => {
             return say(
                 a,
@@ -1487,6 +1560,7 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
         }
         Err(e) => return a.error(s, e),
     };
+    let item = w.draft();
     if item.status == Status::Published {
         return say(
             a,
@@ -1512,44 +1586,17 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
             "admin-rel-full-text",
         );
     }
-    // Cleared now when no workflow covers it and the adder may publish it;
-    // else its review's last approval clears it.
     let defs = match crate::workflow::definitions(db(a)).await {
         Ok(d) => d,
         Err(e) => return a.error(s, e),
     };
-    let covered = crate::workflow::definition_for(&defs, &t, &item).is_some();
-    let approved = (!covered && s.access.can(&ty, Action::Publish)).then_some(item.version);
-    let live: Option<i32> = match sql::LIVE_VERSION
-        .bind(ty.as_str())
-        .bind(item.id)
-        .scalar_opt::<Option<i32>>(db(a))
-        .await
-    {
-        Ok(v) => v.flatten(),
-        Err(e) => return a.error(s, e),
-    };
-    let r2 = sql::ADD
-        .bind(r.id)
-        .bind(ty.as_str())
-        .bind(item.id)
-        .bind(item.version)
-        .bind(live)
-        .bind(approved)
-        .bind(s.user.id)
-        .scalar_opt::<i64>(db(a))
-        .await;
-    if let Ok(Some(_)) = r2
-        && let Err(e) = sql::HOLD_MEMBER
-            .bind(r.id)
-            .bind(ty.as_str())
-            .bind(item.id)
-            .bind(holds::release(r.id))
-            .execute(db(a))
-            .await
-    {
-        return a.error(s, e);
+    let r2 = async {
+        let mut tx = db(a).begin().await?;
+        let added = place(&mut tx, s, r.id, &t, &defs, &w).await?;
+        tx.commit().await?;
+        Ok(added)
     }
+    .await;
     match r2 {
         Ok(Some(_)) => see_other(&format!("{here}?notice=added")),
         Ok(None) => say(
@@ -1664,9 +1711,11 @@ async fn confirm_rollback(a: &Admin, s: &Session, r: &Rel, list: Vec<(String, i6
 
 /// Copy an ended (rolled-back or unpublished) release into a new draft
 /// release: the same items, each at its current draft, cleared as adding
-/// it would clear it. Items published meanwhile are left out (a release
-/// stages drafts).
-async fn copy(a: &Admin, s: &Session, r: &Rel) -> Response {
+/// it would clear it. A page the rolled-back release had replaced is live
+/// again with no draft beside it: what the release published there is
+/// staged over it once more (a newer staged draft is used instead). Other
+/// items published meanwhile are left out.
+async fn copy(a: &Admin, s: &Session, headers: &HeaderMap, r: &Rel) -> Response {
     let ms = match members(db(a), r.id).await {
         Ok(m) => m,
         Err(e) => return a.error(s, e),
@@ -1676,13 +1725,14 @@ async fn copy(a: &Admin, s: &Session, r: &Rel) -> Response {
         Err(e) => return a.error(s, e),
     };
     let name = engine_core::i18n::t("admin-rel-copy-name", &[("name", Arg::Str(r.name.clone()))]);
+    let actor = Admin::actor(s, headers);
     let result: anyhow::Result<i64> = async {
-        let mut tx = db(a).begin().await?;
+        let mut batch = a.store().batch().await?;
         let new: i64 = sql::COPY
             .bind(name.as_str())
             .bind(s.user.id)
             .bind(r.id)
-            .scalar(&mut tx)
+            .scalar(batch.tx()?)
             .await?;
         for m in &ms {
             let Some(t) = a.store().registry().get(&m.item_type) else {
@@ -1691,37 +1741,26 @@ async fn copy(a: &Admin, s: &Session, r: &Rel) -> Response {
             if !s.access.can(&m.item_type, Action::Edit) {
                 continue;
             }
-            let Some(item) = a
-                .store()
-                .get(&m.item_type, &Key::Id(m.item_id), None)
-                .await?
-            else {
-                continue;
+            let mut w = match batch.working(&m.item_type, m.item_id).await {
+                Ok(w) => w,
+                Err(SaveError::NotFound { .. }) => continue,
+                Err(e) => return Err(e.into()),
             };
-            if item.status == Status::Published {
-                continue;
+            if w.draft().status == Status::Published {
+                let (Some(v), Some(_), "rolled_back") =
+                    (m.published_version, m.live_version, r.state.as_str())
+                else {
+                    continue;
+                };
+                let base = w.live.version;
+                let staged = batch
+                    .stage_revision(&m.item_type, m.item_id, v, base, &actor)
+                    .await?;
+                w.staged = Some(staged);
             }
-            let covered = crate::workflow::definition_for(&defs, t, &item).is_some();
-            let approved =
-                (!covered && s.access.can(&m.item_type, Action::Publish)).then_some(item.version);
-            let live: Option<i32> = sql::LIVE_VERSION
-                .bind(m.item_type.as_str())
-                .bind(item.id)
-                .scalar_opt::<Option<i32>>(&mut tx)
-                .await?
-                .flatten();
-            sql::ADD
-                .bind(new)
-                .bind(m.item_type.as_str())
-                .bind(item.id)
-                .bind(item.version)
-                .bind(live)
-                .bind(approved)
-                .bind(s.user.id)
-                .scalar_opt::<i64>(&mut tx)
-                .await?;
+            place(batch.tx()?, s, new, t, &defs, &w).await?;
         }
-        tx.commit().await?;
+        batch.commit().await?;
         Ok(new)
     }
     .await;
@@ -1758,8 +1797,8 @@ pub(crate) async fn item_schedule(
     if !s.access.can(&ty, Action::Publish) {
         return a.forbidden(&s, &tr("admin-sched-forbidden"));
     }
-    let item = match a.store().get(&ty, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let item = match a.store().working(&ty, &Key::Id(id)).await {
+        Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     };
@@ -1813,8 +1852,8 @@ pub(crate) async fn item_schedule_set(
     if let Some(resp) = a.publish_recheck(&s, &here).await {
         return resp;
     }
-    let item = match a.store().get(&ty, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let item = match a.store().working(&ty, &Key::Id(id)).await {
+        Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     };
@@ -1942,7 +1981,7 @@ pub(crate) async fn preview(
     let drafts: Vec<Item> = rows
         .iter()
         .filter(|(_, _, st)| *st != Standing::Gone)
-        .filter_map(|(_, i, _)| i.clone())
+        .filter_map(|(_, w, _)| w.as_ref().map(|w| w.draft().clone()))
         .collect();
     let stamp: i64 = match sql::STAMP.q().scalar(db(&a)).await {
         Ok(v) => v,

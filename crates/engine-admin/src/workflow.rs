@@ -25,7 +25,8 @@
 //! * `/admin/review/` lists what is assigned to the signed-in user, to
 //!   their team (a role they hold) and what is overdue, as cards.
 //!
-//! An item under review is still a draft in its content table; the
+//! An item under review is still a draft: in its content table, or staged
+//! over its live version (D053), which keeps serving. The
 //! `engine_workflow` row marks it, and `engine_workflow_log` keeps the
 //! history. All of it is cell-local state, not federated site data (D040).
 
@@ -37,7 +38,7 @@ use axum::response::{IntoResponse, Response};
 use engine_auth::notify::Message;
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{Access, Action, Auth, Session};
-use engine_content::store::{Changes, Item, Key, SaveError, Status};
+use engine_content::store::{Changes, Item, Key, SaveError, Status, Working};
 use engine_content::types::{FieldKind, TypeDef};
 use minijinja::{Value, context};
 
@@ -62,7 +63,7 @@ pub mod sql {
     engine_db::statements! {
         WAITING = "SELECT w.submitted_by, coalesce(nullif(u.name, ''), u.email) AS by,
                 w.submitted_at, w.note, w.def_id, w.step, w.assignee,
-                coalesce(nullif(v.name, ''), v.email) AS assignee_name, w.due_at
+                coalesce(nullif(v.name, ''), v.email) AS assignee_name, w.due_at, w.staged
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
             LEFT JOIN engine_users v ON v.id = w.assignee
             WHERE w.item_type = $1 AND w.item_id = $2";
@@ -74,14 +75,16 @@ pub mod sql {
             FROM engine_workflow_log l LEFT JOIN engine_users u ON u.id = l.user_id
             WHERE l.item_type = $1 AND l.item_id = $2 ORDER BY l.id DESC LIMIT 20";
         SUBMIT = "INSERT INTO engine_workflow (item_type, item_id, submitted_by, note, submitted_at,
-                def_id, step, assignee, due_at, title, due_soon_sent, overdue_sent)
+                def_id, step, assignee, due_at, title, due_soon_sent, overdue_sent,
+                staged)
             VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8,
-                $5::timestamptz + make_interval(hours => $9::int), $10, false, false)
+                $5::timestamptz + make_interval(hours => $9::int), $10, false, false, $11)
             ON CONFLICT (item_type, item_id) DO UPDATE
             SET submitted_by = excluded.submitted_by, note = excluded.note,
                 submitted_at = excluded.submitted_at, def_id = excluded.def_id,
                 step = excluded.step, assignee = excluded.assignee, due_at = excluded.due_at,
-                title = excluded.title, due_soon_sent = false, overdue_sent = false";
+                title = excluded.title, due_soon_sent = false, overdue_sent = false,
+                staged = excluded.staged";
         ADVANCE = "UPDATE engine_workflow SET step = $4, assignee = $5,
                 due_at = $6::timestamptz + make_interval(hours => $7::int), title = $8,
                 due_soon_sent = false, overdue_sent = false
@@ -97,7 +100,7 @@ pub mod sql {
         QUEUE = "SELECT w.item_type, w.item_id, w.submitted_by,
                 coalesce(nullif(u.name, ''), u.email) AS by, w.submitted_at, w.note,
                 w.def_id, w.step, w.assignee, coalesce(nullif(v.name, ''), v.email) AS assignee_name,
-                w.due_at
+                w.due_at, w.staged
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
             LEFT JOIN engine_users v ON v.id = w.assignee
             ORDER BY w.due_at NULLS LAST, w.submitted_at";
@@ -249,6 +252,9 @@ struct Row {
     assignee: Option<i64>,
     assignee_name: Option<String>,
     due_at: Option<engine_db::Timestamp>,
+    /// The review is about a draft staged over the live version (D053),
+    /// not about the item's own row.
+    staged: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -280,8 +286,31 @@ fn at<'d>(defs: &'d [Def], w: &Row) -> Option<At<'d>> {
     })
 }
 
-async fn waiting(a: &Admin, ty: &str, id: i64) -> anyhow::Result<Option<Row>> {
-    Ok(sql::WAITING.bind(ty).bind(id).fetch_optional(db(a)).await?)
+/// The review `item`'s draft is in, if any. One of a draft it no longer
+/// has (published or discarded by other means) is over.
+async fn waiting(a: &Admin, ty: &str, item: &Working) -> anyhow::Result<Option<Row>> {
+    let row: Option<Row> = sql::WAITING
+        .bind(ty)
+        .bind(item.live.id)
+        .fetch_optional(db(a))
+        .await?;
+    Ok(row.filter(|r| under_review(r, item)))
+}
+
+fn under_review(r: &Row, item: &Working) -> bool {
+    item.draft().status == Status::Draft && r.staged == item.is_staged()
+}
+
+/// End an item's review without a decision (its draft was published or
+/// discarded by other means).
+pub(crate) async fn end_review(a: &Admin, ty: &str, id: i64) -> anyhow::Result<()> {
+    sql::CLEAR.bind(ty).bind(id).execute(db(a)).await?;
+    sql::CLEAR_APPROVALS
+        .bind(ty)
+        .bind(id)
+        .execute(db(a))
+        .await?;
+    Ok(())
 }
 
 async fn log(
@@ -453,20 +482,21 @@ pub(crate) async fn item_state(
     a: &Admin,
     s: &Session,
     ty: &str,
-    item: &Item,
+    working: &Working,
 ) -> anyhow::Result<Value> {
-    let w = waiting(a, ty, item.id).await?;
+    let item = working.draft();
     let published = item.status == Status::Published;
-    if published && w.is_some() {
-        // Published by other means meanwhile: the review is over.
-        sql::CLEAR.bind(ty).bind(item.id).execute(db(a)).await?;
-        sql::CLEAR_APPROVALS
-            .bind(ty)
-            .bind(item.id)
-            .execute(db(a))
-            .await?;
+    let w: Option<Row> = sql::WAITING
+        .bind(ty)
+        .bind(item.id)
+        .fetch_optional(db(a))
+        .await?;
+    if w.as_ref().is_some_and(|w| !under_review(w, working)) {
+        // Its draft was published or discarded by other means meanwhile:
+        // the review is over.
+        end_review(a, ty, item.id).await?;
     }
-    let w = w.filter(|_| !published);
+    let w = w.filter(|w| under_review(w, working));
     let defs = definitions(db(a)).await?;
     let t = a.store().registry().get(ty).cloned();
     let can_publish = s.access.can(ty, Action::Publish);
@@ -587,25 +617,27 @@ pub(crate) async fn item_state(
         can_comment => can_edit || can_publish,
         comments => comments(a, ty, item.id).await?,
         max_comment => MAX_COMMENT,
+        version => item.version,
+        staged => working.is_staged(),
         preview_url => format!("/admin/content/{ty}/{}/preview/", item.id),
         quality => quality,
         history => history,
     })
 }
 
-async fn load(a: &Admin, s: &Session, ty: &str, id: i64) -> Result<Item, Refusal> {
+async fn load(a: &Admin, s: &Session, ty: &str, id: i64) -> Result<Working, Refusal> {
     if a.store().registry().get(ty).is_none() || !s.access.can(ty, Action::View) {
         return Err(Box::new(a.not_found(s)));
     }
-    match a.store().get(ty, &Key::Id(id), None).await {
-        Ok(Some(i)) => Ok(i),
+    match a.store().working(ty, &Key::Id(id)).await {
+        Ok(Some(w)) => Ok(w),
         Ok(None) => Err(Box::new(a.not_found(s))),
         Err(e) => Err(Box::new(a.error(s, e))),
     }
 }
 
 /// `GET /admin/content/<type>/<id>/preview/`: the item, draft or not, in
-/// the site's own page template.
+/// the site's own page template; its staged draft, if it has one.
 pub(crate) async fn preview(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -616,19 +648,23 @@ pub(crate) async fn preview(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let item = match load(&a, &s, &ty, id).await {
-        Ok(i) => i,
+    let working = match load(&a, &s, &ty, id).await {
+        Ok(w) => w,
         Err(r) => return *r,
     };
+    let item = working.draft();
     let Some(p) = a.preview() else {
         return a.not_found(&s);
     };
-    match p.render(&item, &headers, false).await {
+    match p.render(item, &headers, false).await {
         Ok(Some(html)) => {
             let esc = crate::releases::html_escape;
             let version = engine_core::i18n::fluent::Arg::Num(f64::from(item.version));
             let text = if item.status == Status::Published {
                 engine_core::i18n::t("admin-preview-published-text", &[("version", version)])
+            } else if working.is_staged() {
+                let live = engine_core::i18n::fluent::Arg::Num(f64::from(working.live.version));
+                engine_core::i18n::t("admin-preview-staged-text", &[("live", live)])
             } else {
                 engine_core::i18n::t(
                     "admin-preview-draft-text",
@@ -707,17 +743,18 @@ pub(crate) async fn review(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let item = match load(&a, &s, &ty, id).await {
-        Ok(i) => i,
+    let working = match load(&a, &s, &ty, id).await {
+        Ok(w) => w,
         Err(r) => return *r,
     };
+    let item = working.draft();
     let t = a.store().registry().get(&ty).cloned().expect("checked");
-    let title = crate::content::title_of(&t, &item);
+    let title = crate::content::title_of(&t, item);
     let note: String = clean(form.get("note")).chars().take(2000).collect();
     let base = a.auth().public_url().to_string();
     let edit_url = format!("{base}/admin/content/{ty}/{id}/");
     let here = format!("/admin/content/{ty}/{id}/");
-    let (w, defs) = match tokio::try_join!(waiting(&a, &ty, id), definitions(db(&a))) {
+    let (w, defs) = match tokio::try_join!(waiting(&a, &ty, &working), definitions(db(&a))) {
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
@@ -738,7 +775,7 @@ pub(crate) async fn review(
                     "admin-wf-already-published-text",
                 );
             }
-            let def = definition_for(&defs, &t, &item);
+            let def = definition_for(&defs, &t, item);
             let first = def.map(|d| &d.steps[0]);
             let r = sql::SUBMIT
                 .bind(ty.as_str())
@@ -751,6 +788,7 @@ pub(crate) async fn review(
                 .bind(first.and_then(|st| st.user_id))
                 .bind(first.map(|st| st.due_hours))
                 .bind(title.as_str())
+                .bind(working.is_staged())
                 .execute(db(&a))
                 .await;
             if let Err(e) = r {
@@ -845,7 +883,7 @@ pub(crate) async fn review(
             // requires the right to publish), kept in the audit log.
             let mut overridden: Option<(String, String)> = None;
             if action == "approve" && last {
-                let list = match crate::quality::for_item(&a, &defs, &item).await {
+                let list = match crate::quality::for_item(&a, &defs, item).await {
                     Ok(Some(l)) => l,
                     Ok(None) => {
                         return say(
@@ -964,7 +1002,7 @@ pub(crate) async fn review(
                 // draft at this version), not published: the release
                 // publishes it with the others.
                 let for_release = if item.version == version {
-                    match crate::releases::approve_member(db(&a), &ty, id, version).await {
+                    match crate::releases::approve_member(db(&a), &working).await {
                         Ok(r) => r.is_some(),
                         Err(e) => return a.error(&s, e),
                     }
@@ -973,6 +1011,10 @@ pub(crate) async fn review(
                 };
                 let published = if for_release {
                     Ok(item.clone())
+                } else if working.is_staged() {
+                    a.store()
+                        .publish_staged(&ty, id, version, &Admin::actor(&s, &headers))
+                        .await
                 } else {
                     a.store()
                         .update(
@@ -1309,16 +1351,18 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
         if !(to_me || of_team || mine) {
             continue;
         }
-        let Ok(Some(item)) = a.store().get(&t.name, &Key::Id(r.item_id), None).await else {
+        let Ok(Some(working)) = a.store().working(&t.name, &Key::Id(r.item_id)).await else {
             continue;
         };
-        if item.status == Status::Published {
+        if !under_review(&r.w, &working) {
             continue;
         }
+        let item = working.draft();
         let late = stepped.is_some() && r.w.due_at.as_ref().is_some_and(|d| d.unix() <= now);
         let card = context! {
             ty => t.name, type_label => t.label, id => item.id,
-            title => crate::content::title_of(&t, &item),
+            title => crate::content::title_of(&t, item),
+            staged => working.is_staged(),
             by => r.w.by, at => r.w.submitted_at.iso(), note => r.w.note, mine,
             step => stepped.as_ref().map(|at| at.step.name.clone()),
             step_n => stepped.as_ref().map(|at| at.n),
@@ -1385,6 +1429,7 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
                 assignee: *assignee,
                 assignee_name: None,
                 due_at: Some(*due),
+                staged: false,
             };
             let Some(at) = at(&defs, &w) else { continue };
             let people = match step_people(auth, ty, at.step, at.last, *assignee, *submitter).await

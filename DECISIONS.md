@@ -9220,6 +9220,8 @@ test run.
   the rollback still to come) and the approved version. An item is in at
   most one open release: a unique index on members `WHERE open`, cleared
   when the release is published.
+- **Replaced** by "Draft-over-live revisions" (D053) below: published
+  items with a staged draft are members too. As first built:
 - **Decision:** members are drafts. The content model keeps one row per
   item (draft or published), so a published page has no separate draft to
   stage; staging an edit to a live page needs a draft-over-live revision,
@@ -9543,3 +9545,43 @@ The translation workflow's second half (`engine_content::xliff`,
   only moved the overlap to other controls. CSS `:has()`, no script; without
   `:has()` the bar stays at the end of the list. `phone-check.mjs` holds both
   states.
+
+### Draft-over-live revisions, part 1: the model, preview, releases (D053, v0.1.2, 2026-12-18)
+
+- **Context:** releases and reviews could only stage items that were not
+  live; an edit to a published page went live when saved.
+- **Decision:** a published item's draft is one row in its own table,
+  `engine_staged_drafts` (`content/0008_staged_drafts`), not a second
+  content row or a status. The `content_<type>` row stays the only thing
+  public reads see, so they gain no query and no condition, and no reader
+  can forget to filter. Cell-local, never synced (D040).
+- **Decision:** it holds every field as save input, so it stands alone if
+  the live row changes. Its version comes from a sequence and is never
+  reused: an approval of a discarded draft cannot match a later one.
+  Versions of drafts and rows count separately, so release members and
+  reviews record which they are about (`workflow/0006_staged`).
+- **Decision:** publishing is `update_in` with the fields that differ,
+  then the staged row is deleted, in one transaction. It is an `update`
+  to hooks and webhooks (the page was live already), but runs the embargo
+  check, which an ordinary edit of a live page does not. Staging and
+  discarding write an audit row and run no sinks and no hooks (hooks run
+  at publish); fields, checks, relations, uniqueness and slug are already
+  checked when staging, so the author sees the errors.
+- **Decision:** the draft records the live version it was made from. If
+  that moved, publishing is a conflict until the draft is saved again
+  naming the new version. No automatic merge.
+- **Decision:** `Working::draft()` names the one draft that counts (the
+  staged one over a live page, else the row); review, quality checks,
+  preview and releases all use it. An item unpublished meanwhile keeps
+  its staged draft, which the edit page offers; releases and reviews then
+  see the row.
+- **Decision:** a release rollback restores the slug as well as the
+  fields (a staged draft may move a live page; before, the old content
+  came back at the new address). It fails as a whole if the old slug was
+  taken since. Copying a rolled-back release stages what it had published
+  over the pages it replaced, unless a newer staged draft is there.
+- **Rejected:** a draft flag or extra rows in the content tables (every
+  public query would need a filter); drafts as unpublished revisions
+  (revisions are append-only history, one per live version).
+- **Open (part 2):** the visual editor, inline editing, API, CLI and
+  translation imports still save in place (D054).

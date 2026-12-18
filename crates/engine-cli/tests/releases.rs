@@ -8,6 +8,8 @@
 //! * an item is in one open release at a time, and editors cannot publish;
 //! * all or nothing: a member edited after approval fails the publish and
 //!   none of the members is published;
+//! * edits staged over live pages (D053) stay unseen until their release
+//!   publishes them, and survive its rollback;
 //! * a scheduled release whose time passed while no node ran is published
 //!   once by two nodes starting together, and the missed time is logged.
 //!
@@ -598,6 +600,448 @@ fn quality_scenario(db: &str) {
         ),
         2
     );
+}
+
+/// Draft-over-live (D053): an edit to a published page waits beside it,
+/// unseen by every public output, and goes out with a release of new and
+/// live pages; the rollback keeps a newer staged draft, and a copy of the
+/// rolled-back release stages the page's draft again. Then the same
+/// through the review workflow.
+#[tokio::test(flavor = "multi_thread")]
+async fn release_of_new_and_live_pages_with_staged_drafts() {
+    let Some(t) = TestDb::create("release_staged").await else {
+        return;
+    };
+    let url = t.url.clone();
+    tokio::task::spawn_blocking(move || staged_scenario(&url))
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
+fn staged_scenario(db: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site"),
+        &site,
+    );
+    let s = site.to_str().unwrap();
+    engine(db, &["migrate", "--site", s], None);
+    engine(db, &["content", "seed", "--site", s], None);
+    for (who, role, pw) in [
+        ("admin", None, ADMIN_PW),
+        ("ed1", Some("editor"), ED_PW),
+        ("ed2", Some("editor"), ED_PW),
+    ] {
+        let email = format!("{who}@example.org");
+        let mut args = vec![
+            "user", "create", "--site", s, "--email", &email, "--name", who,
+        ];
+        if let Some(r) = role {
+            args.extend(["--role", r]);
+        }
+        args.push("--password-stdin");
+        engine(db, &args, Some(&format!("{pw}\n")));
+    }
+    passwords_on(db, Path::new(s));
+    for (title, body) in [("Live page", "Zebra text."), ("New page", "Okapi text.")] {
+        engine(
+            db,
+            &[
+                "content",
+                "create",
+                "--site",
+                s,
+                "article",
+                "--set",
+                &format!("title={title}"),
+                "--set",
+                "summary=A summary.",
+                "--set",
+                &format!("body={body}"),
+            ],
+            None,
+        );
+    }
+    engine(
+        db,
+        &["content", "publish", "--site", s, "article", "live-page"],
+        None,
+    );
+    engine(db, &["build", "--site", s], None);
+    let id_of = |slug: &str| {
+        db_i64(
+            db,
+            &format!("SELECT id FROM content_article WHERE slug = '{slug}'"),
+        )
+    };
+    let (live, new) = (id_of("live-page"), id_of("new-page"));
+    let staged_version = || {
+        db_i64(
+            db,
+            &format!(
+                "SELECT coalesce(max(version), 0)::bigint FROM engine_staged_drafts WHERE item_id = {live}"
+            ),
+        )
+    };
+    let live_version = || {
+        db_i64(
+            db,
+            &format!("SELECT version::bigint FROM content_article WHERE id = {live}"),
+        )
+    };
+    let file =
+        |rel: &str| std::fs::read_to_string(site.join("public").join(rel)).unwrap_or_default();
+
+    let out = engine(
+        db,
+        &[
+            "api",
+            "token",
+            "create",
+            "--site",
+            s,
+            "--email",
+            "ed1@example.org",
+            "--name",
+            "reader",
+            "--scope",
+            "read",
+        ],
+        None,
+    );
+    let token = out
+        .split_whitespace()
+        .find(|w| w.starts_with("wr_"))
+        .unwrap_or_else(|| panic!("no token: {out}"))
+        .to_string();
+
+    let (_server, port) = serve(db, Path::new(s), &dir.path().join("serve.log"), &[]);
+    let mut ed = Browser::new(port);
+    wait_for("the sign-in page", || {
+        ed.get("/account/login/").status == 200
+    });
+    assert_eq!(ed.login("ed1@example.org", ED_PW).status, 303);
+    let mut anon = Browser::new(port);
+    // Everything the public can read.
+    let mut public = || {
+        let api = anon.api(
+            "GET",
+            &format!("/api/v1/content/article/{live}"),
+            &token,
+            None,
+            &[],
+        );
+        assert_eq!(api.status, 200, "{}", api.body);
+        let mut found = vec![
+            file("articles/live-page/index.html"),
+            file("articles/index.html"),
+            file("articles/feed.xml"),
+            file("sitemap.xml"),
+            api.body,
+        ];
+        for q in ["zebra", "walrus"] {
+            let hits = anon.get(&format!("/search/?q={q}")).body;
+            found.push(hits.contains("/articles/live-page/").to_string());
+        }
+        found
+    };
+    let before = public();
+    assert!(before[0].contains("Zebra text") && before[2].contains("Live page"));
+    assert_eq!(before[5..], ["true", "false"]);
+
+    // --- Stage an edit over the live page ---------------------------------
+    let edit = format!("/admin/content/article/{live}/");
+    let staged = format!("{edit}staged/");
+    let page = ed.get(&edit);
+    assert!(page.body.contains("Save as draft over the live page"));
+    let csrf = hidden(&page.body, "_csrf");
+    let version = hidden(&page.body, "_version");
+    let mark = db_i64(db, "SELECT coalesce(max(id), 0) FROM engine_changes");
+    let stage = [
+        ("_csrf", csrf.as_str()),
+        ("_version", version.as_str()),
+        ("_action", "stage"),
+        ("_status", "published"),
+        ("_slug", "moved-page"),
+        ("title", "Walrus page"),
+        ("body", "Walrus text."),
+    ];
+    let r = ed.post(&edit, &stage);
+    assert_eq!(
+        (r.status, r.location()),
+        (303, staged.as_str()),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        db_i64(db, "SELECT coalesce(max(id), 0) FROM engine_changes"),
+        mark,
+        "nothing for the publisher, search or webhooks to act on"
+    );
+    assert_eq!(public(), before, "nothing public changed");
+    assert_eq!(anon_status(port, "/articles/moved-page/"), 404);
+    let page = ed.get(&staged);
+    assert!(page.body.contains("You are editing the staged draft"));
+    assert!(page.body.contains("Walrus text."));
+    let page = ed.get(&edit);
+    assert!(page.body.contains("A draft is staged over this page"));
+    assert!(page.body.contains("Zebra text.") && !page.body.contains("Walrus text."));
+    assert!(
+        ed.get(&format!("{edit}preview/"))
+            .body
+            .contains("Walrus text.")
+    );
+    // A second draft does not replace the first unseen.
+    let r = ed.post(&edit, &stage);
+    assert_eq!(r.status, 409, "one staged draft per item");
+
+    // --- A release of a new page and the live page's draft ----------------
+    assert_eq!(
+        ed.post("/admin/releases/", &[("_csrf", &csrf), ("name", "Mixed")])
+            .status,
+        303
+    );
+    let rid = db_i64(db, "SELECT id FROM engine_releases WHERE name = 'Mixed'");
+    let here = format!("/admin/releases/{rid}/");
+    for id in [live, new] {
+        let r = ed.post(
+            &here,
+            &[
+                ("_csrf", &csrf),
+                ("action", "add"),
+                ("type", "article"),
+                ("item", &id.to_string()),
+            ],
+        );
+        assert_eq!(r.status, 303, "{}", r.body);
+    }
+    assert_eq!(
+        ed.post(
+            &here,
+            &[
+                ("_csrf", &csrf),
+                ("action", "add"),
+                ("type", "article"),
+                ("item", "why-wrought-iron-lasts")
+            ]
+        )
+        .status,
+        409,
+        "a published item without a draft has nothing to release"
+    );
+    let shown = ed.get(&format!("{here}preview/articles/moved-page/"));
+    assert!(shown.body.contains("Walrus text."), "{}", shown.body);
+    let list = ed.get(&format!("{here}preview/articles/")).body;
+    assert!(list.contains("New page") && list.contains("Walrus page"));
+    assert!(!list.contains("Live page"));
+
+    let mut admin = Browser::new(port);
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
+    let acsrf = hidden(&admin.get(&here).body, "_csrf");
+    // The release's embargo holds the staged draft from every other path.
+    let embargo = |admin: &mut Browser, at: &str| {
+        let r = admin.post(
+            &here,
+            &[("_csrf", &acsrf), ("action", "embargo"), ("embargo", at)],
+        );
+        assert_eq!(r.status, 303, "{}", r.body);
+    };
+    embargo(&mut admin, "2099-01-01T00:00");
+    let publish_staged = |ed: &mut Browser| {
+        ed.post(
+            &staged,
+            &[
+                ("_csrf", &csrf),
+                ("_version", &staged_version().to_string()),
+                ("_action", "publish"),
+            ],
+        )
+    };
+    let r = publish_staged(&mut ed);
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.body.contains("embargoed until"), "{}", r.body);
+    embargo(&mut admin, "");
+    assert_eq!(public(), before, "still nothing public changed");
+
+    let r = admin.post(&here, &[("_csrf", &acsrf), ("action", "publish")]);
+    assert_eq!(
+        r.location(),
+        format!("{here}?notice=published"),
+        "{}",
+        r.body
+    );
+    wait_until("both pages to be live", || {
+        file("articles/moved-page/index.html").contains("Walrus text.")
+            && file("articles/new-page/index.html").contains("Okapi text.")
+    });
+    assert_eq!(
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_release_items WHERE release_id = {rid} AND
+                 ((item_id = {live} AND staged AND live_version = 2 AND published_version = 3)
+                  OR (item_id = {new} AND NOT staged AND live_version IS NULL))"
+            )
+        ),
+        2,
+        "what each member replaced and published is recorded"
+    );
+    assert_eq!(staged_version(), 0, "published, so no draft is left");
+
+    // --- Rolled back, a newer staged draft kept ---------------------------
+    let stage_again = |ed: &mut Browser, title: &str| {
+        let r = ed.post(
+            &edit,
+            &[
+                ("_csrf", &csrf),
+                ("_version", &live_version().to_string()),
+                ("_action", "stage"),
+                ("title", title),
+            ],
+        );
+        assert_eq!(r.status, 303, "{}", r.body);
+    };
+    stage_again(&mut ed, "Newer draft");
+    let newer = staged_version();
+    let r = admin.post(&here, &[("_csrf", &acsrf), ("action", "rollback")]);
+    assert_eq!(
+        r.location(),
+        format!("{here}?notice=rolled-back"),
+        "{}",
+        r.body
+    );
+    wait_until("the old page to be back", || {
+        file("articles/live-page/index.html").contains("Zebra text.")
+            && file("articles/new-page/index.html").is_empty()
+            && file("articles/moved-page/index.html").is_empty()
+    });
+    assert_eq!(staged_version(), newer, "the newer staged draft is kept");
+    let page = ed.get(&staged).body;
+    assert!(page.contains("Newer draft") && page.contains("The live page changed since"));
+    assert_eq!(
+        publish_staged(&mut ed).status,
+        409,
+        "not over a live version it was not made from"
+    );
+    // Once the editor has checked the live version, it may.
+    let r = ed.post(
+        &staged,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &newer.to_string()),
+            ("_base", "3"),
+            ("_rebase", &live_version().to_string()),
+            ("_action", "save"),
+            ("title", "Newer draft"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(!ed.get(&staged).body.contains("The live page changed since"));
+    let r = ed.post(
+        &staged,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &staged_version().to_string()),
+            ("_action", "discard"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(staged_version(), 0);
+
+    // --- A copy stages the replaced page's draft again --------------------
+    let r = ed.post(&here, &[("_csrf", &csrf), ("action", "copy")]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    let copy = r.location().split('?').next().unwrap().to_string();
+    assert!(ed.get(&staged).body.contains("Walrus text."));
+    let r = admin.post(&copy, &[("_csrf", &acsrf), ("action", "publish")]);
+    assert_eq!(
+        r.location(),
+        format!("{copy}?notice=published"),
+        "{}",
+        r.body
+    );
+    wait_until("the copy to be live", || {
+        file("articles/moved-page/index.html").contains("Walrus text.")
+            && file("articles/new-page/index.html").contains("Okapi text.")
+    });
+
+    // --- Review: the staged draft is sent, seen and approved --------------
+    let r = admin.post(
+        "/admin/workflows/",
+        &[
+            ("_csrf", &acsrf),
+            ("action", "save"),
+            ("type", "article"),
+            ("section", ""),
+            ("name", "Sign-off"),
+            ("step_name_1", "Second pair of eyes"),
+            ("step_role_1", "editor"),
+            ("step_user_1", ""),
+            ("step_quorum_1", "1"),
+            ("step_due_1", "24"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let broken = "See [this](/articles/no-such-page/).";
+    let r = ed.post(
+        &edit,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &live_version().to_string()),
+            ("_action", "stage"),
+            ("title", "Reviewed page"),
+            ("body", broken),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let review = format!("{edit}review/");
+    let r = ed.post(&review, &[("_csrf", &csrf), ("action", "submit")]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    let mut ed2 = Browser::new(port);
+    assert_eq!(ed2.login("ed2@example.org", ED_PW).status, 303);
+    assert!(ed2.get("/admin/review/").body.contains("Reviewed page"));
+    let csrf2 = hidden(&ed2.get(&edit).body, "_csrf");
+    let approve = |ed2: &mut Browser| {
+        ed2.post(
+            &review,
+            &[
+                ("_csrf", &csrf2),
+                ("action", "approve"),
+                ("_version", &staged_version().to_string()),
+                ("quality_reason", "Fine."),
+            ],
+        )
+    };
+    let r = approve(&mut ed2);
+    assert!(
+        r.location().contains("quality-blocked"),
+        "the checks read the staged draft: {}",
+        r.location()
+    );
+    let r = ed.post(
+        &staged,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &staged_version().to_string()),
+            ("_base", &live_version().to_string()),
+            ("_action", "save"),
+            ("body", "Reviewed text."),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let was = live_version();
+    let r = approve(&mut ed2);
+    assert!(r.location().ends_with("notice=approved"), "{}", r.body);
+    assert_eq!((live_version(), staged_version()), (was + 1, 0));
+    wait_until("the approved draft to be live", || {
+        file("articles/moved-page/index.html").contains("Reviewed text.")
+    });
+}
+
+fn anon_status(port: u16, path: &str) -> u16 {
+    Browser::new(port).get(path).status
 }
 
 /// Like `wait_for`, with room for a node's start and its first job poll.

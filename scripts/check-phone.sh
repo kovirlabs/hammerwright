@@ -84,6 +84,11 @@ JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_role_requests (user_id, roles, requested_by, created_at, expires_at)
   SELECT e.id, '{developer}', a.id, now(), now() + interval '1 day' FROM engine_users e, engine_users a
   WHERE e.email = 'phone-editor@example.org' AND a.email = 'phone@example.org'"
+# A draft staged over article 2's live page (its notice, its own form), made
+# from an older version, so the warning and its checkbox show too.
+JOBS_SQL="$JOBS_SQL;
+  INSERT INTO engine_staged_drafts (item_type, item_id, base_version, slug, fields, author)
+  SELECT 'article', id, version - 1, slug, '{}', 'phone-editor@example.org' FROM content_article WHERE id = 2"
 if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
   psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
 else
@@ -106,6 +111,7 @@ printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&s
   /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
+  /admin/content/article/2/ /admin/content/article/2/staged/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
 if [ -z "$ONLY" ]; then

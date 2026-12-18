@@ -30,7 +30,7 @@
 <dl>
 <dt>{{ t("admin-type") }}</dt><dd>{{ i.type_label }}</dd>
 <dt>{{ t("admin-rel-standing") }}</dt><dd>{% if i.standing != "ready" %}<strong>{{ i.standing_label }}</strong>{% else %}{{ i.standing_label }}{% endif %}</dd>
-<dt>{{ t("admin-rel-draft-version") }}</dt><dd>{{ i.draft_version }}</dd>
+<dt>{{ t("admin-rel-draft-version") }}</dt><dd>{% if i.staged %}{{ t("admin-rel-staged-over", version=i.draft_version) }}{% else %}{{ i.draft_version }}{% endif %}</dd>
 <dt>{{ t("admin-rel-live-version") }}</dt><dd>{{ i.live_version or t("admin-rel-never-published") }}</dd>
 </dl>
 <p><a href="/admin/content/{{ i.ty }}/{{ i.item_id }}/">{{ t("admin-rel-edit-item", title=i.title) }}</a>

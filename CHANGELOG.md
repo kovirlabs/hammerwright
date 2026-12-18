@@ -9,6 +9,19 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Added
+- **Drafts over live pages** (D053; docs: "The admin", "Content
+  releases"). A published item can hold one staged draft beside its live
+  version: "Save as draft over the live page" on the edit page, then
+  preview, review, publish or discard it. The live page, feeds, sitemap,
+  search, API and webhooks do not change until it is published, through
+  the same versioned save as ever (embargoes hold it; a live version that
+  moved meanwhile is a conflict). Releases accept published items that
+  have one. A rollback also restores an item's slug and keeps a newer
+  staged draft; copying a rolled-back release stages the replaced pages'
+  drafts again. `Store::{working, stage, discard_staged, publish_staged}`
+  (and on `Batch`). Other save paths still change a published item in
+  place (D054). Migrations `content/0008_staged_drafts`,
+  `workflow/0006_staged`.
 - **Environments** (spec v1.2; docs: "Environments", "Command line").
   `engine env export [--config [all|build|operate]] [--content
   <type|type:slugs|release:id>]` writes a versioned bundle (zip with a

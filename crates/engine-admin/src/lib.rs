@@ -215,6 +215,10 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
             "workflow/0005_quality",
             include_str!("../migrations/postgres/workflow_0005_quality.sql"),
         ),
+        engine_db::Migration::new(
+            "workflow/0006_staged",
+            include_str!("../migrations/postgres/workflow_0006_staged.sql"),
+        ),
     ]
 }
 
@@ -773,6 +777,10 @@ pub fn router(admin: Admin) -> Router {
         .route(
             "/admin/content/{ty}/{id}/",
             get(content::edit_form).post(content::save),
+        )
+        .route(
+            "/admin/content/{ty}/{id}/staged/",
+            get(content::staged_form).post(content::staged_save),
         )
         .route(
             "/admin/content/{ty}/{id}/delete/",

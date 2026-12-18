@@ -145,6 +145,16 @@ minutes, once across all nodes. Each notice goes out once per step.
 
 A site overrides any of these templates in `templates/mail/`.
 
+## Edits to published pages
+
+A [draft staged over a live page](/docs/admin/#a-draft-over-a-live-page)
+goes through the same review. The steps, the preview and the quality
+checks are about the draft; the live page keeps serving until the last
+approval publishes the draft (or clears it for its release). If the live
+page changed meanwhile, the approval is refused until the draft is saved
+over the new version. Publishing or discarding the draft by other means
+ends the review.
+
 ## What is stored
 
 Workflows, steps, approvals, comments and the review history are tables of

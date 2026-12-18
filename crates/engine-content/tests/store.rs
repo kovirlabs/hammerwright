@@ -522,3 +522,199 @@ async fn a_template_function_keeps_the_database_error() {
     assert!(msg.contains("home.html") && msg.contains("closed"), "{msg}");
     t.cleanup().await;
 }
+
+/// Draft-over-live (D053): a published item holds one staged draft; the
+/// live row and everything public reads stay as they are until it is
+/// published through the normal save.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_staged_over_a_published_item() {
+    let Some(t) = TestDb::create("content_staged").await else {
+        return;
+    };
+    let (_d, store) = setup(&t).await;
+    let me = Actor::cli(None);
+    let ann = store
+        .create("person", &Changes::default().set("name", "Ann"), &me)
+        .await
+        .unwrap();
+    let draft = Changes::default()
+        .set("title", "Live title")
+        .set("body", "Live body")
+        .set("topics", json!(["Iron"]));
+    let a = store.create("post", &draft, &me).await.unwrap();
+    let edit = |title: &str| Changes::default().set("title", title);
+
+    // Only over a published item.
+    assert!(matches!(
+        store.stage("post", a.id, 1, None, &edit("X"), &me).await,
+        Err(SaveError::Invalid(_))
+    ));
+    let a = store
+        .update(
+            "post",
+            a.id,
+            1,
+            &Changes::default().status(Status::Published),
+            &me,
+        )
+        .await
+        .unwrap();
+    assert_eq!(a.version, 2);
+    let changes = count(&t, "SELECT count(*) FROM engine_revisions").await;
+
+    let ch = Changes {
+        slug: Some("new-address".into()),
+        ..edit("Staged title")
+            .set("by", json!(ann.id))
+            .set("topics", json!(["Iron", "Steel Works"]))
+    };
+    let s = store.stage("post", a.id, 2, None, &ch, &me).await.unwrap();
+    assert_eq!((s.base, s.item.status), (2, Status::Draft));
+    assert_eq!(s.item.slug, "new-address");
+    assert_eq!(s.item.fields["title"], json!("Staged title"));
+    assert_eq!(s.item.fields["by"], json!(ann.id));
+    assert_eq!(s.item.fields["body"], json!("Live body"), "kept from live");
+    assert_eq!(s.item.fields["topics"][1]["slug"], json!("steel-works"));
+
+    // The live row, its revisions and its terms have not moved.
+    let key = Key::Id(a.id);
+    assert_eq!(store.get("post", &key, None).await.unwrap().unwrap(), a);
+    assert_eq!(
+        count(&t, "SELECT count(*) FROM engine_revisions").await,
+        changes
+    );
+    assert_eq!(count(&t, "SELECT count(*) FROM engine_terms").await, 1);
+
+    // One at a time; a replace names the draft's version; bad input is
+    // refused while staging.
+    let conflict = |r: Result<_, SaveError>| matches!(r, Err(SaveError::Conflict { .. }));
+    assert!(conflict(
+        store
+            .stage("post", a.id, 2, None, &ch, &me)
+            .await
+            .map(|_| ())
+    ));
+    let v1 = s.item.version;
+    let s = store
+        .stage("post", a.id, 2, Some(v1), &edit("Staged again"), &me)
+        .await
+        .unwrap();
+    assert!(s.item.version > v1);
+    assert_eq!(s.item.slug, "new-address", "the rest of the draft is kept");
+    assert!(conflict(
+        store
+            .stage("post", a.id, 2, Some(v1), &edit("Lost"), &me)
+            .await
+            .map(|_| ())
+    ));
+    assert!(matches!(
+        store
+            .stage("post", a.id, 2, Some(s.item.version), &edit(""), &me)
+            .await,
+        Err(SaveError::Invalid(_))
+    ));
+
+    // The live version moves on: refused until saved over the new one.
+    let live = store
+        .update("post", a.id, 2, &edit("Live edit"), &me)
+        .await
+        .unwrap();
+    assert!(store.working("post", &key).await.unwrap().unwrap().moved());
+    assert!(conflict(
+        store
+            .publish_staged("post", a.id, s.item.version, &me)
+            .await
+            .map(|_| ())
+    ));
+    let s = store
+        .stage(
+            "post",
+            a.id,
+            live.version,
+            Some(s.item.version),
+            &Changes::default(),
+            &me,
+        )
+        .await
+        .unwrap();
+
+    // Held by an embargo, though the item is published already.
+    let hold = |until: &'static str| {
+        let sql = format!(
+            "INSERT INTO engine_publish_holds VALUES ('post', {}, 'item', now() + interval '{until}')
+             ON CONFLICT (item_type, item_id, source) DO UPDATE SET until = EXCLUDED.until",
+            a.id
+        );
+        let db = t.db.clone();
+        async move { engine_db::testing::exec_sql(&db, &sql).await.unwrap() }
+    };
+    hold("1 hour").await;
+    match store
+        .publish_staged("post", a.id, s.item.version, &me)
+        .await
+    {
+        Err(SaveError::Invalid(e)) => assert!(e.to_string().contains("embargoed"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(store.get("post", &key, None).await.unwrap().unwrap(), live);
+    hold("-1 second").await;
+
+    // Published: the normal save, and no draft is left.
+    let p = store
+        .publish_staged("post", a.id, s.item.version, &me)
+        .await
+        .unwrap();
+    assert_eq!((p.version, p.status), (live.version + 1, Status::Published));
+    assert_eq!(p.published_at, a.published_at);
+    assert_eq!(p.fields["title"], json!("Staged again"));
+    assert_eq!(p.slug, "new-address");
+    assert_eq!(p.fields["topics"].as_array().unwrap().len(), 2);
+    assert!(
+        store
+            .working("post", &key)
+            .await
+            .unwrap()
+            .unwrap()
+            .staged
+            .is_none()
+    );
+    let rev = store.revision("post", a.id, p.version).await.unwrap();
+    assert!(rev.is_some(), "a revision like any save's");
+    assert_eq!(
+        count(
+            &t,
+            "SELECT count(*) FROM engine_audit WHERE note LIKE 'published the draft staged%'"
+        )
+        .await,
+        1
+    );
+
+    // A new draft never reuses a version; discarding keeps the live page.
+    let n = store
+        .stage("post", a.id, p.version, None, &edit("Other"), &me)
+        .await
+        .unwrap();
+    assert!(n.item.version > s.item.version);
+    assert!(conflict(
+        store
+            .discard_staged("post", a.id, s.item.version, &me)
+            .await
+    ));
+    store
+        .discard_staged("post", a.id, n.item.version, &me)
+        .await
+        .unwrap();
+    assert_eq!(store.get("post", &key, None).await.unwrap().unwrap(), p);
+
+    // Deleting the item deletes its staged draft.
+    store
+        .stage("post", a.id, p.version, None, &edit("Gone"), &me)
+        .await
+        .unwrap();
+    store.delete("post", a.id, None, &me).await.unwrap();
+    assert_eq!(
+        count(&t, "SELECT count(*) FROM engine_staged_drafts").await,
+        0
+    );
+    t.cleanup().await;
+}

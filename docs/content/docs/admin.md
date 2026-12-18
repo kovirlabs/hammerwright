@@ -153,6 +153,30 @@ Everything works without JavaScript. With it, the bundled htmx (served from
 your own site, like TagBrush and TagAction) swaps pages without full reloads
 and filters lists as you type.
 
+### A draft over a live page
+
+**Save** on a published item changes the live page at once. To prepare a
+change without touching it, choose **Save as draft over the live page**:
+the live page keeps serving, and the edit waits beside it as the item's
+**staged draft**. An item has at most one. Pages, feeds, the sitemap,
+search, the API and webhooks see only the live version.
+
+The edit page then says that a draft is staged, with links to edit it
+(`/admin/content/<type>/<id>/staged/`) and preview it, and buttons to
+**Publish the staged draft** (who may publish the type, after the publish
+re-check) and to discard it, which cannot be undone. Publishing it is the
+item's normal save: hooks, checks, a revision, an audit row, and refused
+while an embargo holds the item. It can also be sent for review or added
+to a [release](/docs/content-releases/).
+
+If the live page changes after the draft was made from it, the draft is
+not published over changes it does not have. Compare the two, tick **I
+have checked live version N** on the draft's form and save it; it can then
+be published.
+
+The visual editor, editing in lists, the API, the command line and
+translation imports still change a published item in place.
+
 ### When two people edit the same item
 
 Each form remembers the version it was opened at. If someone else saved the

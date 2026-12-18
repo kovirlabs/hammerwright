@@ -15,6 +15,22 @@ engine_db::statements! {
     HOLD_CLEAR = "DELETE FROM engine_publish_holds
         WHERE item_type = $1 AND item_id = $2 AND source = $3";
     HOLDS_OF_SOURCE_CLEAR = "DELETE FROM engine_publish_holds WHERE source = $1";
+    // Drafts staged over a live version (content/0008_staged_drafts). Every
+    // writer locks the item's row first, so these need no lock of their own.
+    STAGED = "SELECT version, base_version, slug, fields, source_version, author,
+            created_at, updated_at
+        FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    STAGED_SAVE = "INSERT INTO engine_staged_drafts
+            (item_type, item_id, base_version, slug, fields, source_version, author)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (item_type, item_id) DO UPDATE
+        SET version = EXCLUDED.version, base_version = EXCLUDED.base_version,
+            slug = EXCLUDED.slug, fields = EXCLUDED.fields,
+            source_version = EXCLUDED.source_version, author = EXCLUDED.author,
+            updated_at = now()";
+    STAGED_DELETE = "DELETE FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    STAGED_TERMS = "SELECT slug, id, name FROM engine_terms
+        WHERE vocabulary = $1 AND slug = ANY($2)";
     REVISION_DATA = "SELECT op, data FROM engine_revisions
         WHERE content_type = $1 AND item_id = $2 AND version = $3";
     HOLD_OF = "SELECT until FROM engine_publish_holds
