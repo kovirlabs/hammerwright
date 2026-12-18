@@ -717,6 +717,50 @@ async fn xliff_export_and_import() {
         .assert_status(422)
         .assert_contains("expired");
 
+    // Into a published translation: staged over it, the live one stays
+    // (D054); its state follows the live version.
+    let tid = a.translation.unwrap().0;
+    let actor = Actor::console();
+    let live = store
+        .save(
+            "article",
+            tid,
+            a.translation.unwrap().1,
+            &Changes::default().status(Status::Published),
+            &actor,
+        )
+        .await
+        .unwrap()
+        .into_item();
+    let newer = file.replace("PL Quenching oil", "PL Olej hartowniczy");
+    let (body, ct) = upload(&csrf, "newer.xlf", newer.as_bytes());
+    let preview = editor
+        .post("/admin/translations/import/")
+        .body(body, &ct)
+        .send()
+        .await;
+    let token = preview.form_with("token").get("token").unwrap().to_string();
+    editor
+        .post("/admin/translations/import/apply/")
+        .form(&[("_csrf", &csrf), ("token", &token)])
+        .no_redirects()
+        .send()
+        .await
+        .assert_status(303);
+    let w = store
+        .working("article", &engine_content::store::Key::Id(tid))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.live.version, live.version);
+    assert_eq!(w.live.fields["title"], "PL Quenching oil");
+    assert!(w.is_staged());
+    assert_eq!(w.draft().fields["title"], "PL Olej hartowniczy");
+    editor
+        .get("/admin/translations/?lang=pl")
+        .await
+        .assert_contains("live, with staged changes");
+
     // Untrusted files are refused whole.
     let refused = async |name: &str, bytes: &[u8], why: &str| {
         let (body, ct) = upload(&csrf, name, bytes);

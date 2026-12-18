@@ -2,9 +2,10 @@
 {% block content %}
 <h1>{{ title }}</h1>
 <p>{{ t("admin-delete-question", type=ty.label | lower, title=('<strong>' ~ (item.title | e) ~ '</strong>') | safe, version=item.version, status=t("status-" ~ item.status)) }}{% if item.url %} {{ t("admin-delete-page-removed", url=item.url) }}{% endif %} {{ t("admin-delete-history-kept") }}</p>
+{% if staged %}<p><strong>{{ t("admin-delete-staged") }}</strong></p>{% endif %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="_version" value="{{ item.version }}">
+<input type="hidden" name="_version" value="{{ version }}">
 <p>
 <button type="submit">{{ t("admin-delete") }}</button>
 <a href="/admin/content/{{ ty.name }}/{{ item.id }}/">{{ t("admin-cancel") }}</a>

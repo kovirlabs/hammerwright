@@ -9583,5 +9583,42 @@ The translation workflow's second half (`engine_content::xliff`,
 - **Rejected:** a draft flag or extra rows in the content tables (every
   public query would need a filter); drafts as unpublished revisions
   (revisions are append-only history, one per live version).
-- **Open (part 2):** the visual editor, inline editing, API, CLI and
-  translation imports still save in place (D054).
+- **Part 2** (below) moved every other save path onto it.
+
+### Draft-over-live revisions, part 2: every save stages (D053, D054, v0.1.2, 2026-12-18)
+
+- **Decision:** one rule in one place, `Store::save` (`Batch::save`): a
+  draft is saved in place; over a published item the change is staged;
+  only a status in the change reaches the live page. `published` publishes
+  it with the draft staged already as one versioned save (one revision,
+  one audit row, embargo check); `draft` unpublishes. The admin, API, CLI
+  and imports all call it and decide only who may publish.
+- **`Store::update` stays, in place,** for workflow approval, releases and
+  rollback, and for a site's own Rust code, whose meaning does not change
+  under it. It is documented as such.
+- **Decision:** the versions of staged drafts start above 1,000,000,000
+  (`content/0009_staged_versions`), so one number says which of the two a
+  writer read. Before, both counted from 1: a save based on live version 3
+  could have replaced a staged draft numbered 3 unseen. People are shown
+  the small number. **Rejected:** a second version field in every form, API
+  body and `If-Match`.
+- **Default, reversible (API and CLI):** an update of a published item
+  stages. `"status": "published"` in the API, or `--publish`, publishes in
+  the same transaction, with the publish right. Answers say `staged`.
+  Reversing it means passing `published` for callers that name no status.
+- **Default, reversible (CSV):** `published` in a row's status column is
+  not a publish request over a live item, because every export writes it;
+  publish in bulk afterwards, or `content import --publish`.
+- **Decision:** a save that changes nothing stages nothing, so importing
+  an unedited export does not leave a draft over every page.
+- **Decision:** unpublishing through a save makes the staged draft the
+  item's own; the version that was live is in the history. A scheduled or
+  release unpublish, where no one is asked, keeps the two apart as in
+  part 1. Deleting names the staged draft's version, so one staged since
+  the confirmation was opened is not lost unseen.
+- **Decision:** lists show live values and say "with staged changes"; the
+  edit forms open the staged draft. A translation's out-of-date state
+  stays that of its live version.
+- **Decision:** an environment import may stage over a published item
+  under the rule it has for drafts: a newer edit here wins unless
+  `--overwrite`. Its release takes the staged draft as the member.

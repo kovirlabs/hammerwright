@@ -112,7 +112,7 @@ smoke() {
     [ "$code" = 200 ] || fail "the $name binary answers $p with $code against the new schema: $(curl -s "http://127.0.0.1:$PORT$p" | head -c 300) $(tail -n 5 "$WORK/$name.log")"
   done
   title="Edited by the $name binary"
-  "$bin" content set article 1 --site "$SITE" --set "title=$title" >/dev/null ||
+  "$bin" content set article 1 --publish --site "$SITE" --set "title=$title" >/dev/null ||
     fail "the $name binary cannot edit against the new schema"
   i=0
   until cat "$SITE/public/index.html" "$SITE/public/articles/index.html" 2>/dev/null |

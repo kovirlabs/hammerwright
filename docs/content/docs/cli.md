@@ -268,17 +268,17 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
-| `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
+| `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item with the draft staged over it, or make it a draft again (a staged draft becomes the item's) |
 | `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
 | `engine db seed` | run `seed/*.toml`, `seed/*.sql` and the app crate's seed functions (safe to run again) |
 | `engine db fixtures load [name] [--force]` / `list` | migrate and load `fixtures/<name>/` into a fresh database |
 | `engine content list <type> [--all] [--order o] [--limit n]` | list items |
-| `engine content show <type> [<id or slug>]` | print one item as JSON |
+| `engine content show <type> [<id or slug>] [--draft]` | print one item as JSON (`--draft`: the draft staged over it, if any) |
 | `engine content create <type> --set f=v... [--slug s] [--publish]` | create an item |
-| `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item |
+| `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item; over a published one the change is staged as a draft unless `--publish` |
 | `engine content delete <type> <id or slug> [--expect-version n]` | delete an item |
 | `engine content revisions <type> [<id or slug>]` | list revisions |
-| `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version |
+| `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version (staged, over a published item) |
 | `engine content terms <vocabulary>` | list terms |
 | `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag; takes the publish lock, and refuses while a serving node leads |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |

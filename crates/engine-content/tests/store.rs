@@ -718,3 +718,193 @@ async fn a_draft_staged_over_a_published_item() {
     );
     t.cleanup().await;
 }
+
+/// One rule for every writer (D053): a save over a published item stages,
+/// and only an explicit status reaches the live page.
+#[tokio::test]
+async fn a_save_stages_over_a_published_item() {
+    let Some(t) = TestDb::create("content_save").await else {
+        return;
+    };
+    let (_dir, store) = setup(&t).await;
+    let me = Actor::console();
+    let title = |s: &str| Changes::default().set("title", s);
+    let live = async |id: i64| {
+        let i = store.get("post", &Key::Id(id), None).await.unwrap();
+        let i = i.unwrap();
+        (i.fields["title"].as_str().unwrap().to_string(), i.version)
+    };
+    let a = store
+        .create("post", &title("One").set("body", "x"), &me)
+        .await
+        .unwrap();
+    // A draft is saved in place.
+    let a = store
+        .save("post", a.id, a.version, &title("Two"), &me)
+        .await
+        .unwrap();
+    assert!(!a.is_staged());
+    let a = store
+        .save(
+            "post",
+            a.item().id,
+            a.item().version,
+            &Changes::default().status(Status::Published),
+            &me,
+        )
+        .await
+        .unwrap()
+        .into_item();
+    assert_eq!(a.status, Status::Published);
+
+    // A save that changes nothing stages nothing.
+    let same = store
+        .save("post", a.id, a.version, &title("Two"), &me)
+        .await
+        .unwrap();
+    assert!(!same.is_staged());
+    assert_eq!(same.item().version, a.version);
+
+    // A change is staged; the live page stays.
+    let s = store
+        .save("post", a.id, a.version, &title("Three"), &me)
+        .await
+        .unwrap();
+    assert!(s.is_staged());
+    assert!(s.item().version > engine_content::store::STAGED_VERSIONS);
+    assert_eq!(live(a.id).await, ("Two".into(), a.version));
+    // A writer who read the live page did not see the draft: a conflict,
+    // for a delete too.
+    assert!(matches!(
+        store
+            .save("post", a.id, a.version, &title("Four"), &me)
+            .await,
+        Err(SaveError::Conflict { current, .. }) if current == s.item().version
+    ));
+    assert!(matches!(
+        store.delete("post", a.id, Some(a.version), &me).await,
+        Err(SaveError::Conflict { .. })
+    ));
+    // The next save goes over the draft and keeps the rest of it.
+    let s = store
+        .save(
+            "post",
+            a.id,
+            s.item().version,
+            &Changes::default().set("body", "staged body"),
+            &me,
+        )
+        .await
+        .unwrap();
+    assert_eq!(s.item().fields["title"], "Three");
+    // A restore is a save like any other.
+    let r = store
+        .restore("post", a.id, 1, s.item().version, |f| f == "title", &me)
+        .await
+        .unwrap();
+    assert!(r.is_staged());
+    assert_eq!(r.item().fields["title"], "One");
+    assert_eq!(r.item().fields["body"], "staged body");
+    assert_eq!(live(a.id).await, ("Two".into(), a.version));
+
+    // Publishing takes the draft with the change, as one new version.
+    let p = store
+        .save(
+            "post",
+            a.id,
+            r.item().version,
+            &title("Five").status(Status::Published),
+            &me,
+        )
+        .await
+        .unwrap();
+    assert!(!p.is_staged());
+    assert_eq!(p.item().fields["body"], "staged body");
+    assert_eq!(live(a.id).await, ("Five".into(), a.version + 1));
+    assert_eq!(
+        count(&t, "SELECT count(*) FROM engine_staged_drafts").await,
+        0
+    );
+
+    // Unpublishing keeps the staged changes: they are the item's draft.
+    let s = store
+        .save("post", a.id, p.item().version, &title("Six"), &me)
+        .await
+        .unwrap();
+    let u = store
+        .save(
+            "post",
+            a.id,
+            s.item().version,
+            &Changes::default().status(Status::Draft),
+            &me,
+        )
+        .await
+        .unwrap();
+    assert!(!u.is_staged());
+    assert_eq!(u.item().status, Status::Draft);
+    assert_eq!(u.item().fields["title"], "Six");
+    assert_eq!(
+        count(&t, "SELECT count(*) FROM engine_staged_drafts").await,
+        0
+    );
+}
+
+/// An embargo holds a change published in one step over a live page too,
+/// and a draft made from an older live version asks first.
+#[tokio::test]
+async fn publishing_a_save_is_checked() {
+    let Some(t) = TestDb::create("content_save_checks").await else {
+        return;
+    };
+    let (_dir, store) = setup(&t).await;
+    let me = Actor::console();
+    let title = |s: &str| Changes::default().set("title", s);
+    let a = store
+        .create("post", &title("One").status(Status::Published), &me)
+        .await
+        .unwrap();
+    let s = store
+        .save("post", a.id, a.version, &title("Two"), &me)
+        .await
+        .unwrap();
+    // Site code changes the live page in place.
+    let b = store
+        .update("post", a.id, a.version, &title("Hotfix"), &me)
+        .await
+        .unwrap();
+    let publish = Changes::default().status(Status::Published);
+    assert!(matches!(
+        store
+            .save("post", a.id, s.item().version, &publish, &me)
+            .await,
+        Err(SaveError::Conflict { .. })
+    ));
+    let mut checked = publish.clone();
+    checked.rebase = Some(b.version);
+    let p = store
+        .save("post", a.id, s.item().version, &checked, &me)
+        .await
+        .unwrap();
+    assert_eq!(p.item().fields["title"], "Two");
+    engine_db::query(
+        "INSERT INTO engine_publish_holds (item_type, item_id, source, until)
+         VALUES ('post', $1, 'item', now() + interval '1 hour')",
+    )
+    .bind(a.id)
+    .execute(store.db())
+    .await
+    .unwrap();
+    assert!(matches!(
+        store
+            .save(
+                "post",
+                a.id,
+                p.item().version,
+                &title("Held").status(Status::Published),
+                &me
+            )
+            .await,
+        Err(SaveError::Invalid(_))
+    ));
+}

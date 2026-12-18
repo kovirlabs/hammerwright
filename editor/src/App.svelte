@@ -59,13 +59,13 @@
   <div class="editor">
     <div class="bar">
       <p class="state">
-        Version {ed.version}, {ed.status}{#if ed.dirty}, <strong>unsaved changes</strong>{/if}
-        {#if ed.url && ed.status === "published"} · <a href={ed.url} target="_blank" rel="noopener">View the published page</a>{/if}
+        {#if ed.staged}Draft over the live page{:else}Version {ed.version}, {ed.status}{/if}{#if ed.dirty}, <strong>unsaved changes</strong>{/if}
+        {#if ed.url && (ed.staged || ed.status === "published")} · <a href={ed.url} target="_blank" rel="noopener">View the published page</a>{/if}
       </p>
       <div class="buttons">
         <button type="button" disabled={!ed.canUndo} onclick={() => ed.undo()}>Undo{#if ed.undoLabel}<span class="visually-hidden">: {ed.undoLabel}</span>{/if}</button>
-        <button type="button" disabled={ed.saving || !ed.dirty} onclick={() => save(false)}>{ed.status === "published" ? "Save and update the site" : "Save draft"}</button>
-        {#if ed.item.can_publish && ed.status !== "published"}
+        <button type="button" disabled={ed.saving || !ed.dirty} onclick={() => save(false)}>Save draft</button>
+        {#if ed.item.can_publish && (ed.status !== "published" || ed.dirty)}
           <button type="button" class="primary" disabled={ed.saving} onclick={() => save(true)}>Save and publish</button>
         {/if}
       </div>

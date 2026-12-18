@@ -25,8 +25,8 @@
 //! migration the source had is applied here, then plans a diff (added,
 //! changed, removed, conflicting) and applies it in one transaction. An
 //! item edited here after the source's copy wins unless `overwrite`; a
-//! published item is never changed, and imported content lands as drafts
-//! (or as a new draft release), so the quality gates and the workflow
+//! published page never changes: imported content lands as drafts, over a
+//! published item as its staged draft (or all in a new draft release), so the quality gates and the workflow
 //! still apply. The import runs on the target site's own database and
 //! login only (D012).
 
@@ -871,7 +871,7 @@ fn ch(part: Part, kind: Kind, what: impl Into<String>, note: impl Into<String>) 
 }
 
 /// Plan the import of `b` into `site`. `overwrite`: an item edited here
-/// after the source's copy is replaced anyway (never a published one).
+/// after the source's copy is replaced anyway (a published one only by a staged draft).
 pub async fn plan(site: &Site<'_>, b: &Bundle, overwrite: bool) -> Result<Plan, String> {
     check_migrations(site.store, b).await?;
     plan_inner(site, b, overwrite)
@@ -1168,17 +1168,20 @@ async fn plan_content(
                 p.acts.push(Act::Item(idx, None));
             }
             Some(h) => {
+                // What the import would replace: a published item's staged
+                // draft, or (with none) it stages one.
+                let live = h.status == Status::Published;
+                let h = if live {
+                    let key = engine_content::store::Key::Id(h.id);
+                    store
+                        .working(&rec.ty, &key)
+                        .await?
+                        .map_or(h, |w| w.draft().clone())
+                } else {
+                    h
+                };
                 let mine = portable(store, t, &h, &mut media_here).await?;
                 if mine == rec.fields {
-                    continue;
-                }
-                if h.status == Status::Published {
-                    p.changes.push(ch(
-                        Part::Content,
-                        Kind::Conflicting,
-                        label,
-                        "published here: an import never changes a published item",
-                    ));
                     continue;
                 }
                 if h.updated_at > rec.updated_at && !overwrite {
@@ -1190,8 +1193,12 @@ async fn plan_content(
                     ));
                     continue;
                 }
-                p.changes
-                    .push(ch(Part::Content, Kind::Changed, label, "as a draft"));
+                let how = if live {
+                    "as a draft over the published page"
+                } else {
+                    "as a draft"
+                };
+                p.changes.push(ch(Part::Content, Kind::Changed, label, how));
                 p.acts.push(Act::Item(idx, Some((h.id, h.version))));
             }
         }
@@ -1322,7 +1329,7 @@ async fn apply_tx(
     let mut b = store.batch().await.map_err(why)?;
     let default = store.registry().default_locale();
     let mut made: HashMap<(String, String), i64> = HashMap::new();
-    let mut members: Vec<(String, i64, i32)> = Vec::new();
+    let mut members: Vec<(String, i64, i32, bool)> = Vec::new();
     for act in &plan.acts {
         done.changes += 1;
         match act {
@@ -1492,16 +1499,19 @@ async fn apply_tx(
                     fields.push((name.clone(), v));
                 }
                 let locale = rec.locale.clone();
+                let mut over_live = false;
                 let item = match target {
                     Some((id, version)) => {
                         let c = Changes {
                             fields,
-                            status: Some(Status::Draft),
                             ..Default::default()
                         };
-                        b.update(&rec.ty, *id, *version, &c, actor)
+                        let saved = b
+                            .save(&rec.ty, *id, *version, &c, actor)
                             .await
-                            .map_err(why)?
+                            .map_err(why)?;
+                        over_live = saved.is_staged();
+                        saved.into_item()
                     }
                     None => match (&locale, &rec.source) {
                         (Some(l), Some(src)) if *l != default => {
@@ -1550,7 +1560,10 @@ async fn apply_tx(
                 if locale.as_deref().is_none_or(|l| l == default) {
                     made.insert((rec.ty.clone(), rec.slug.clone()), item.id);
                 }
-                members.push((rec.ty.clone(), item.id, item.version));
+                // Published still: the import changed nothing of it.
+                if item.status == Status::Draft {
+                    members.push((rec.ty.clone(), item.id, item.version, over_live));
+                }
             }
         }
     }
@@ -1565,10 +1578,10 @@ async fn apply_tx(
                 .bind(name.as_str())
                 .scalar(&mut *tx)
                 .await?;
-        for (ty, item, version) in &members {
+        for (ty, item, version, over_live) in &members {
             engine_db::query(
-                "INSERT INTO engine_release_items (release_id, item_type, item_id, draft_version, live_version)
-                 SELECT $1, $2, $3, $4, (SELECT max(version) FROM engine_revisions
+                "INSERT INTO engine_release_items (release_id, item_type, item_id, draft_version, staged, live_version)
+                 SELECT $1, $2, $3, $4, $5, (SELECT max(version) FROM engine_revisions
                      WHERE content_type = $2 AND item_id = $3 AND data->>'status' = 'published')
                  ON CONFLICT DO NOTHING",
             )
@@ -1576,6 +1589,7 @@ async fn apply_tx(
             .bind(ty.as_str())
             .bind(*item)
             .bind(*version)
+            .bind(*over_live)
             .execute(&mut *tx)
             .await?;
         }

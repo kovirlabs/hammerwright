@@ -20,6 +20,8 @@ engine_db::statements! {
     STAGED = "SELECT version, base_version, slug, fields, source_version, author,
             created_at, updated_at
         FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    STAGED_VERSIONS = "SELECT item_id, version FROM engine_staged_drafts
+        WHERE item_type = $1 AND item_id = ANY($2)";
     STAGED_SAVE = "INSERT INTO engine_staged_drafts
             (item_type, item_id, base_version, slug, fields, source_version, author)
         VALUES ($1, $2, $3, $4, $5, $6, $7)

@@ -82,7 +82,7 @@
 <h3><a href="{{ r.url }}">{{ r.title }}</a></h3>
 <dl>
 <dt>{{ t("admin-tr-language") }}</dt><dd>{{ r.lang_name }} ({{ r.lang }})</dd>
-<dt>{{ t("admin-tr-state") }}</dt><dd>{{ t(r.state_label) }}</dd>
+<dt>{{ t("admin-tr-state") }}</dt><dd>{{ t(r.state_label) }}{% if r.staged %} · {{ t("admin-live-staged") }}{% endif %}</dd>
 </dl>
 <p><a href="{{ r.url }}">{{ t("admin-tr-open", title=r.title) }}</a>{% if r.edit_url %} · <a href="{{ r.edit_url }}">{{ t("admin-tr-edit-translation") }}</a>{% endif %}</p>
 </article>

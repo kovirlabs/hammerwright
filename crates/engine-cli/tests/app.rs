@@ -697,6 +697,7 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
             s,
             "update",
             "support-requests-are-open",
+            "--publish",
             "--set",
             "title=Support requests: now with receipts",
         ],

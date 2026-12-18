@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_content::schema::{self, SyncOptions};
-use engine_content::store::{Actor, ActorKind, Changes, Item, Key, ListQuery, SaveError, Status};
+use engine_content::store::{
+    Actor, ActorKind, Changes, Item, Key, ListQuery, SaveError, Saved, Status, Working,
+};
 use engine_content::{ContentApp, Registry, site as content_site, value};
 use engine_core::builder::{self, BuildOptions, BuildReport};
 
@@ -64,6 +66,9 @@ pub enum ContentCmd {
         site: SiteArg,
         #[arg(value_name = "TYPE")]
         type_name: String,
+        /// The draft staged over a published item, if it has one.
+        #[arg(long)]
+        draft: bool,
         /// Id or slug (omit for a singleton).
         key: Option<String>,
     },
@@ -87,7 +92,8 @@ pub enum ContentCmd {
         #[arg(long)]
         author: Option<String>,
     },
-    /// Change an item. Only the given fields change.
+    /// Change an item. Only the given fields change. Over a published item
+    /// the change is staged as a draft; `--publish` puts it live at once.
     Set {
         #[command(flatten)]
         site: SiteArg,
@@ -110,7 +116,8 @@ pub enum ContentCmd {
         #[arg(long)]
         author: Option<String>,
     },
-    /// Publish an item (`set TYPE KEY --publish`).
+    /// Publish an item, with the draft staged over it if it has one
+    /// (`set TYPE KEY --publish`).
     Publish {
         #[command(flatten)]
         site: SiteArg,
@@ -152,7 +159,8 @@ pub enum ContentCmd {
         key: Option<String>,
     },
     /// Bring an item back to an earlier revision (`revisions` lists
-    /// them): its fields as they were then, saved as a new version.
+    /// them): its fields as they were then, saved as a new version (over a
+    /// published item, as a staged draft).
     Restore {
         #[command(flatten)]
         site: SiteArg,
@@ -205,6 +213,10 @@ pub enum ContentCmd {
         type_name: String,
         #[arg(value_name = "FILE")]
         file: PathBuf,
+        /// Publish changes to published items at once (default: they are
+        /// staged as drafts over the live pages).
+        #[arg(long, conflicts_with = "dry_run")]
+        publish: bool,
         /// Check every row and save nothing.
         #[arg(long)]
         dry_run: bool,
@@ -361,6 +373,28 @@ fn find(app: &ContentApp, type_name: &str, key: Option<&str>) -> Result<Item> {
     })
 }
 
+/// The draft a change to `item` is based on: the one staged over it when it
+/// is published, else the item.
+fn draft_of(app: &ContentApp, item: &Item) -> Result<Working> {
+    app.rt
+        .block_on(app.store.working(&item.content_type, &Key::Id(item.id)))?
+        .with_context(|| format!("{} #{} was deleted meanwhile", item.content_type, item.id))
+}
+
+/// Say what a save did, and whether the live page changed.
+fn report(app: &ContentApp, verb: &str, done: &Saved) {
+    if done.is_staged() {
+        saved(app, &format!("{verb} as a staged draft:"), done.item());
+        println!(
+            "the live page is unchanged; publish with: engine content publish {} {}",
+            done.item().content_type,
+            done.item().id
+        );
+    } else {
+        saved(app, verb, done.item());
+    }
+}
+
 fn title_of(app: &ContentApp, i: &Item) -> String {
     app.store
         .registry()
@@ -514,8 +548,16 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 if items.len() == 1 { "" } else { "s" }
             );
         }
-        ContentCmd::Show { type_name, key, .. } => {
-            let item = find(app, &type_name, key.as_deref())?;
+        ContentCmd::Show {
+            type_name,
+            key,
+            draft,
+            ..
+        } => {
+            let mut item = find(app, &type_name, key.as_deref())?;
+            if draft {
+                item = draft_of(app, &item)?.draft().clone();
+            }
             println!("{}", serde_json::to_string_pretty(&item)?);
         }
         ContentCmd::Create {
@@ -570,21 +612,24 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             } else {
                 Some(find(app, &type_name, key.as_deref())?)
             };
-            let item = match existing {
-                Some(cur) => rt
-                    .block_on(store.update(
-                        &type_name,
-                        cur.id,
-                        expect_version.unwrap_or(cur.version),
-                        &changes,
-                        &actor(author.clone()),
-                    ))
-                    .map_err(save_error)?,
-                None => rt
-                    .block_on(store.create(&type_name, &changes, &actor(author.clone())))
-                    .map_err(save_error)?,
-            };
-            saved(app, "saved", &item);
+            match existing {
+                Some(cur) => {
+                    let version = match expect_version {
+                        Some(v) => v,
+                        None => draft_of(app, &cur)?.draft().version,
+                    };
+                    let done = rt
+                        .block_on(store.save(&type_name, cur.id, version, &changes, &actor(author)))
+                        .map_err(save_error)?;
+                    report(app, "saved", &done);
+                }
+                None => {
+                    let item = rt
+                        .block_on(store.create(&type_name, &changes, &actor(author)))
+                        .map_err(save_error)?;
+                    saved(app, "saved", &item);
+                }
+            }
         }
         ContentCmd::Publish {
             type_name,
@@ -600,6 +645,8 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
         } => {
             let publish = publish_kind;
             let cur = find(app, &type_name, key.as_deref())?;
+            let w = draft_of(app, &cur)?;
+            let (version, had_draft) = (w.draft().version, w.is_staged());
             let changes = Changes {
                 status: Some(if publish {
                     Status::Published
@@ -608,14 +655,24 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 }),
                 ..Default::default()
             };
-            let item = rt
-                .block_on(store.update(&type_name, cur.id, cur.version, &changes, &actor(author)))
+            let done = rt
+                .block_on(store.save(&type_name, cur.id, version, &changes, &actor(author)))
                 .map_err(save_error)?;
             saved(
                 app,
                 if publish { "published" } else { "unpublished" },
-                &item,
+                done.item(),
             );
+            if had_draft {
+                println!(
+                    "{}",
+                    if publish {
+                        "with the draft staged over it"
+                    } else {
+                        "the draft staged over it is now the item's draft"
+                    }
+                );
+            }
         }
         ContentCmd::Delete {
             type_name,
@@ -625,9 +682,19 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             ..
         } => {
             let cur = find(app, &type_name, Some(&key))?;
+            let staged = draft_of(app, &cur)?.staged.is_some();
             rt.block_on(store.delete(&type_name, cur.id, expect_version, &actor(author)))
                 .map_err(save_error)?;
-            println!("deleted {type_name} #{} `{}`", cur.id, cur.slug);
+            println!(
+                "deleted {type_name} #{} `{}`{}",
+                cur.id,
+                cur.slug,
+                if staged {
+                    " and the draft staged over it"
+                } else {
+                    ""
+                }
+            );
         }
         ContentCmd::Revisions { type_name, key, .. } => {
             let cur = find(app, &type_name, key.as_deref())?;
@@ -650,17 +717,21 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             ..
         } => {
             let cur = find(app, &type_name, key.as_deref())?;
-            let item = rt
+            let version = match expect_version {
+                Some(v) => v,
+                None => draft_of(app, &cur)?.draft().version,
+            };
+            let done = rt
                 .block_on(store.restore(
                     &type_name,
                     cur.id,
                     to_version,
-                    expect_version.unwrap_or(cur.version),
+                    version,
                     |_| true,
                     &actor(author),
                 ))
                 .map_err(save_error)?;
-            saved(app, &format!("restored version {to_version} as"), &item);
+            report(app, &format!("restored version {to_version} as"), &done);
         }
         ContentCmd::Terms { vocabulary, .. } => {
             for t in rt.block_on(store.terms(&vocabulary))? {
@@ -677,9 +748,17 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             type_name,
             file,
             dry_run,
+            publish,
             author,
             ..
-        } => crate::contrib::import_content(app, &type_name, &file, dry_run, &actor(author))?,
+        } => crate::contrib::import_content(
+            app,
+            &type_name,
+            &file,
+            dry_run,
+            publish,
+            &actor(author),
+        )?,
         ContentCmd::Seed { author, .. } => {
             let report = rt.block_on(engine_content::seed::seed_dir(
                 store,

@@ -70,7 +70,7 @@
 <tr>
 {% if can_bulk %}<td data-label=""><label class="kit-check"><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></label></td>{% endif %}
 <th scope="row"><a href="{{ r.edit }}"{% if r.locale %} lang="{{ r.locale }}"{% endif %}>{{ r.title }}</a>{% if r.locale %} <small>({{ locale_name(r.locale) }})</small>{% endif %}</th>
-<td data-label="{{ t('status') }}">{{ r.status }}</td>
+<td data-label="{{ t('status') }}">{{ r.status }}{% if r.staged %}, <a href="{{ r.edit }}">{{ t("admin-staged-changes") }}</a>{% endif %}</td>
 {% for c in r.cols %}
 <td data-label="{{ c.label }}">{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
 {% endfor %}

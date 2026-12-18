@@ -18,6 +18,7 @@ use serde_json::Value as Json;
 
 use crate::Admin;
 use crate::content::title_of;
+use engine_core::i18n::fluent::Arg;
 
 #[derive(Deserialize, Default)]
 pub(crate) struct BackQ {
@@ -64,8 +65,8 @@ pub(crate) async fn form(
     {
         return a.forbidden(&s, &format!("change `{field}` of {ty} items"));
     }
-    let item = match a.store().get(&t.name, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let item = match a.store().working(&t.name, &Key::Id(id)).await {
+        Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     };
@@ -151,7 +152,7 @@ pub(crate) async fn save(
     };
     let saved = a
         .store()
-        .update(
+        .save(
             &t.name,
             id,
             version,
@@ -161,15 +162,28 @@ pub(crate) async fn save(
         .await;
     let label = crate::forms::label_of(&fd);
     match saved {
-        Ok(item) => {
-            let msg = format!("{label} of “{}” saved.", title_of(&t, &item));
+        Ok(done) => {
+            let staged = done.is_staged();
+            let item = done.into_item();
+            let title = title_of(&t, &item);
+            let msg = if staged {
+                engine_core::i18n::t(
+                    "admin-inline-staged",
+                    &[
+                        ("field", Arg::Str(label.clone())),
+                        ("title", Arg::Str(title)),
+                    ],
+                )
+            } else {
+                format!("{label} of “{title}” saved.")
+            };
             if is_htmx(&headers) {
                 let value = super::cell_text(&fd, item.fields.get(&field).unwrap_or(&Json::Null));
                 let mut r = a.ui().page(
                     StatusCode::OK,
                     "admin/inline_cell.html",
                     context! {
-                        value, message => msg,
+                        value, staged, message => msg,
                         label, title => title_of(&t, &item),
                         href => format!("/admin/content/{ty}/{id}/field/{field}/?back={}", engine_auth::web::url_encode(&back)),
                     },

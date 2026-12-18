@@ -247,7 +247,32 @@ fn scenario(db: &str) {
     });
     assert!(read(&page_file).contains("<em>draft</em>"));
 
-    // Edit it: the published page is rewritten.
+    // Edit it: the change waits as a staged draft until it is published,
+    // and the published page is then rewritten (D053).
+    let live_title = |t: &str| {
+        db_i64(
+            db,
+            &format!("SELECT count(*) FROM content_article WHERE title = '{t}'"),
+        )
+    };
+    let publish_staged = |b: &mut Browser| {
+        let page = b.get(&edit);
+        assert!(
+            page.body.contains("You are editing the staged draft"),
+            "{}",
+            page.body
+        );
+        let (csrf, version) = (hidden(&page.body, "_csrf"), hidden(&page.body, "_version"));
+        let r = b.post(
+            &format!("{edit}staged/"),
+            &[
+                ("_csrf", &csrf),
+                ("_version", &version),
+                ("_action", "publish"),
+            ],
+        );
+        assert_eq!(r.status, 303, "{}", r.body);
+    };
     let form = ed1.get(&edit);
     assert_eq!(form.status, 200);
     let v1 = hidden(&form.body, "_version");
@@ -261,6 +286,15 @@ fn scenario(db: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(live_title("Made in the admin"), 1, "the live page stays");
+    assert!(
+        ed1.get("/admin/content/article/?q=Made+in+the+admin")
+            .body
+            .contains("with staged changes")
+    );
+    let form = ed1.get(&edit);
+    assert!(form.body.contains("value=\"Made in the admin, edited\""));
+    publish_staged(&mut ed1);
     wait_for("the rewritten page", || {
         read(&page_file).contains("Made in the admin, edited")
     });
@@ -281,6 +315,7 @@ fn scenario(db: &str) {
             ("_version", &v_ed1),
             ("title", "Title by editor one"),
             ("body", "Body by editor one."),
+            ("_action", "save_publish"),
         ],
     );
     assert_eq!(r.status, 303, "first save wins: {}", r.body);
@@ -325,6 +360,7 @@ fn scenario(db: &str) {
             ("_version", &v_now),
             ("title", "Title by editor two"),
             ("body", "Body by editor two."),
+            ("_action", "save_publish"),
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
@@ -361,6 +397,12 @@ fn scenario(db: &str) {
         &[("_csrf", &csrf), ("_version", &cur_v)],
     );
     assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(
+        live_title("Title by editor two"),
+        1,
+        "a restore over a live page is staged"
+    );
+    publish_staged(&mut ed1);
     wait_for("the restored title", || {
         read(&page_file).contains("Title by editor one")
     });
@@ -399,6 +441,15 @@ fn scenario(db: &str) {
     );
     let r = put(&mut ed1, v, Some(&csrf));
     assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("\"staged\":true"), "{}", r.body);
+    let sections = |what: &str| {
+        db_i64(
+            db,
+            &format!("SELECT count(*) FROM content_article WHERE sections::text LIKE '%{what}%'"),
+        )
+    };
+    assert_eq!(sections("Saved from"), 0, "the live page stays");
+    publish_staged(&mut ed1);
     wait_for("the block saved as JSON on the site", || {
         read(&page_file).contains("Saved from <strong>JSON</strong>")
     });
@@ -505,21 +556,21 @@ fn scenario(db: &str) {
         assert!(!read(&page_file).contains("hammerwright-block"));
         // Saving all block fields at once, with the version check.
         let save = format!("{api}blocks/");
-        let body = |version: i64| {
+        let body = |version: i64, status: &str| {
             format!(
-                r#"{{"version": {version}, "fields": {{"sections": [
+                r#"{{"version": {version}, "status": {status}, "fields": {{"sections": [
                     {{"type": "panel", "id": "p1", "text": "Saved by the **editor**", "background": "surface"}},
                     {{"type": "quote", "id": "{id0}", "text": "Second now"}}]}}}}"#
             )
         };
-        let r = send(&mut ed1, "PUT", &save, &body(v - 1), Some(&csrf));
+        let r = send(&mut ed1, "PUT", &save, &body(v - 1, "null"), Some(&csrf));
         assert_eq!(r.status, 409, "{}", r.body);
         assert!(
             r.body.contains(&format!("\"current_version\":{v}")),
             "{}",
             r.body
         );
-        let r = send(&mut ed1, "PUT", &save, &body(v), Some(&csrf));
+        let r = send(&mut ed1, "PUT", &save, &body(v, "null"), Some(&csrf));
         assert_eq!(r.status, 200, "{}", r.body);
         let saved: serde_json::Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(
@@ -527,6 +578,23 @@ fn scenario(db: &str) {
             "ids kept: {saved}"
         );
         assert_eq!(saved["fields"]["sections"][1]["id"], id0.as_str());
+        assert_eq!(saved["staged"], true, "{saved}");
+        assert_eq!(sections("Second now"), 0, "the live page stays");
+        // The editor loads the staged draft, and publishes when asked.
+        let doc: serde_json::Value = serde_json::from_str(&ed1.get(&api).body).unwrap();
+        assert_eq!(doc["staged"], true);
+        assert_eq!(doc["version"], saved["version"]);
+        assert_eq!(doc["fields"]["sections"][0]["id"], "p1");
+        let now = doc["version"].as_i64().unwrap();
+        let r = send(
+            &mut ed1,
+            "PUT",
+            &save,
+            &body(now, "\"published\""),
+            Some(&csrf),
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(r.body.contains("\"staged\":false"), "{}", r.body);
         wait_for("the editor's blocks on the site, in the new order", || {
             let p = read(&page_file);
             matches!((p.find("Saved by the <strong>editor</strong>"), p.find("Second now")), (Some(a), Some(b)) if a < b)
@@ -635,6 +703,63 @@ fn scenario(db: &str) {
             ("_csrf", &cc),
             ("_version", &cv),
             ("title", "Contributor title"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    // Without the right to publish, the change only waits; asking to
+    // publish it is refused.
+    assert_eq!(live_title("Contributor title"), 0);
+    let f = cont.get(&edit);
+    assert!(!f.body.contains("save_publish") && !f.body.contains("value=\"unpublish\""));
+    let cv = hidden(&f.body, "_version");
+    for action in ["save_publish", "unpublish"] {
+        let r = cont.post(
+            &edit,
+            &[
+                ("_csrf", &cc),
+                ("_version", &cv),
+                ("title", "Contributor title"),
+                ("_action", action),
+            ],
+        );
+        assert_eq!(r.status, 403, "{action}: {}", r.body);
+    }
+    // Deleting says the staged draft goes too; unpublishing keeps it.
+    let del = ed1.get(&format!("{edit}delete/"));
+    assert!(
+        del.body.contains("The draft staged over it is deleted too"),
+        "{}",
+        del.body
+    );
+    let f = ed1.get(&edit);
+    assert!(f.body.contains("it becomes the item’s draft"), "{}", f.body);
+    let r = ed1.post(
+        &edit,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &hidden(&f.body, "_version")),
+            ("_action", "unpublish"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(live_title("Contributor title"), 1);
+    assert_eq!(
+        db_i64(
+            db,
+            "SELECT count(*) FROM content_article a WHERE title = 'Contributor title'
+             AND status = 'draft' AND NOT EXISTS (SELECT FROM engine_staged_drafts d
+                 WHERE d.item_type = 'article' AND d.item_id = a.id)"
+        ),
+        1,
+        "the staged draft is the item's own now"
+    );
+    let f = ed1.get(&edit);
+    let r = ed1.post(
+        &edit,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &hidden(&f.body, "_version")),
+            ("_status", "published"),
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);

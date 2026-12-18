@@ -11,7 +11,7 @@ change are in [DECISIONS.md](DECISIONS.md).
 ### Added
 - **Drafts over live pages** (D053; docs: "The admin", "Content
   releases"). A published item can hold one staged draft beside its live
-  version: "Save as draft over the live page" on the edit page, then
+  version: save it, then
   preview, review, publish or discard it. The live page, feeds, sitemap,
   search, API and webhooks do not change until it is published, through
   the same versioned save as ever (embargoes hold it; a live version that
@@ -19,8 +19,7 @@ change are in [DECISIONS.md](DECISIONS.md).
   have one. A rollback also restores an item's slug and keeps a newer
   staged draft; copying a rolled-back release stages the replaced pages'
   drafts again. `Store::{working, stage, discard_staged, publish_staged}`
-  (and on `Batch`). Other save paths still change a published item in
-  place (D054). Migrations `content/0008_staged_drafts`,
+  (and on `Batch`). Migrations `content/0008_staged_drafts`,
   `workflow/0006_staged`.
 - **Environments** (spec v1.2; docs: "Environments", "Command line").
   `engine env export [--config [all|build|operate]] [--content
@@ -118,6 +117,26 @@ change are in [DECISIONS.md](DECISIONS.md).
   at each stage; plus embargo leaks and scheduled unpublish.
 
 ### Changed
+- **Breaking: saving a published item no longer changes the live page**
+  (D053, D054; docs: "The admin", "API", "Command line"). Every save
+  stages a draft over it: the edit form, visual editor, list editing, bulk
+  changes, revision restore, CSV and XLIFF imports, the API and
+  `engine content set|restore|import`. The page changes on an explicit
+  publish: "Save and publish", `"status": "published"` in an API `PATCH`,
+  `--publish` or `engine content publish`, which publish the change with
+  everything staged in one transaction. **Scripts** that relied on
+  `content set` or `PATCH` to update a live page must add this.
+  API answers to changes say `"staged": true|false`, and
+  `GET ...?draft=true` reads the staged draft; `content show --draft`
+  does on the command line. A change or delete based on the live version
+  while a draft is staged is a conflict (409). Unpublishing turns a staged
+  draft into the item's draft. An environment import stages over published
+  items instead of reporting a conflict, and its release takes those
+  drafts. In Rust: `Store::save` (and `Batch::save`) is the writers' path;
+  `Store::update` still saves in place; `Store::restore` returns `Saved`;
+  `Store::delete` takes the draft's version. Migration
+  `content/0009_staged_versions` (staged drafts get new versions, so
+  approvals of those from a pre-release build ask again).
 - A workflow step that names one user must name an account with a content
   role (D052): an admin, super-admin or developer account, or one with no
   role, is refused with the user error when the definition is saved. A

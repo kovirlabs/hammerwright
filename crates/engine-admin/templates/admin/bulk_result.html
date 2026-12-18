@@ -2,6 +2,7 @@
 {% block content %}
 <h1>{{ t("admin-bulk-action") }}</h1>
 <p role="status"><strong>{{ summary }}</strong></p>
+{% if n_staged %}<p>{{ t("admin-bulk-staged", n=n_staged) }}</p>{% endif %}
 {% if failed %}
 <h2 id="failed">Not done ({{ failed | length }})</h2>
 <ul aria-labelledby="failed">
@@ -19,7 +20,7 @@
 {% if done %}
 <h2 id="done">Done ({{ done | length }})</h2>
 <ul aria-labelledby="done">
-{% for d in done %}<li>{{ d.title }}</li>
+{% for d in done %}<li>{{ d.title }}{% if d.staged %} <small>({{ t("admin-staged-cell") }})</small>{% endif %}</li>
 {% endfor %}
 </ul>
 {% endif %}

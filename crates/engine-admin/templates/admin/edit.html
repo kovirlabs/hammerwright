@@ -82,8 +82,8 @@
 {% endmacro %}
 
 {% macro save_buttons() %}
-<p>{% if not (conflict and conflict.stage_only) %}<button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% elif on_staged %}{{ t("admin-staged-save") }}{% else %}{{ t("admin-save") }}{% endif %}</button>{% endif %}
-{% if can_stage %}<button type="submit" name="_action" value="stage" class="outline">{{ t("admin-stage") }}</button>{% endif %}</p>
+<p><button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% elif on_staged %}{{ t("admin-staged-save") }}{% elif live_page %}{{ t("admin-stage") }}{% else %}{{ t("admin-save") }}{% endif %}</button>
+{% if live_page and can_publish %}<button type="submit" name="_action" value="save_publish" class="outline">{{ t("admin-save-publish") }}</button>{% endif %}</p>
 {% endmacro %}
 
 {% block content %}
@@ -107,8 +107,7 @@
 <p>{% if staged.published %}{{ t("admin-staged-live", live=staged.live) }}{% else %}{{ t("admin-staged-not-live") }}{% endif %}</p>
 <p>{{ t("admin-staged-by", who=staged.by or t("admin-someone")) }} {{ staged.at | time }}.</p>
 {% if staged.moved %}<p role="alert"><strong>{{ t("admin-staged-moved", base=staged.base, live=staged.live) }}</strong> {{ t("admin-staged-moved-text") }}</p>{% endif %}
-{% if on_staged %}<p><a href="/admin/content/{{ ty.name }}/{{ item.id }}/">{{ t("admin-staged-to-live") }}</a></p>
-{% else %}<p><a href="{{ staged.url }}">{{ t("admin-staged-open") }}</a></p>{% endif %}
+{% if not on_staged %}<p><a href="{{ staged.url }}">{{ t("admin-staged-open") }}</a></p>{% endif %}
 {% if staged.can_preview and staged.published %}<p><a href="/admin/content/{{ ty.name }}/{{ item.id }}/preview/">{{ t("admin-staged-preview") }}</a></p>{% endif %}
 {% if can_publish and not staged.moved %}
 <form method="post" action="{{ staged.url }}">
@@ -274,7 +273,7 @@
 {% else %}
 <p>{% if conflict.status_changed %}{{ t("admin-conflict-same-status") }}{% else %}{{ t("admin-conflict-same") }}{% endif %}</p>
 {% endif %}
-<p>{{ t("admin-to-keep-the-current-version") }} <a href="{{ action_url }}">{{ t("admin-discard-your-changes-and-reload-it") }}</a>{{ t("admin-to-replace-it-with-yours-review-the") }} <strong>{% if conflict.stage_only %}{{ t("admin-stage") }}{% else %}{{ t("admin-save-my-version") }}{% endif %}</strong>.</p>
+<p>{{ t("admin-to-keep-the-current-version") }} <a href="{{ action_url }}">{{ t("admin-discard-your-changes-and-reload-it") }}</a>{{ t("admin-to-replace-it-with-yours-review-the") }} <strong>{{ t("admin-save-my-version") }}</strong>.</p>
 </section>
 {% endif %}
 {% if errors and not conflict %}<p role="alert"><strong>{% if errors._ %}{{ t("admin-not-saved-because", why=errors._) }}{% else %}{{ t("admin-not-saved-fields") }}{% endif %}</strong>{% if errors.status %} <strong>{{ t("status") }} {{ errors.status }}.</strong>{% endif %}</p>{% endif %}
@@ -297,7 +296,9 @@
 <label for="f-up-to-date">{{ t("admin-translation-mark-up-to-date", version=translations.up_to_date) }}</label>
 </p>
 {% endif %}
-{% if on_staged or (conflict and conflict.stage_only) %}
+{% if live_page %}
+<p>{{ t("admin-live-save-help") }}</p>
+{% elif on_staged %}
 {% elif can_publish %}
 <p>
 <label for="f-status">{{ t("status") }}</label>
@@ -320,6 +321,16 @@
 </fieldset>
 {{ save_buttons() }}
 </form>
+{% if live_page and can_publish %}
+<details><summary>{{ t("admin-unpublish-ask") }}</summary>
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ version }}">
+<p>{{ t("admin-unpublish-help") }}{% if on_staged %} {{ t("admin-unpublish-staged") }}{% endif %}</p>
+<p><button type="submit" name="_action" value="unpublish">{{ t("admin-unpublish") }}</button></p>
+</form>
+</details>
+{% endif %}
 {% else %}
 <p>{{ t("admin-read-only-type", type=ty.label | lower) }}</p>
 {% for f in fields %}{{ input(f) }}{% endfor %}

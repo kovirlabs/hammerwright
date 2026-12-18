@@ -73,6 +73,7 @@ fn set_title(db: &str, s: &str, title: &str) {
         &[
             "content",
             "set",
+            "--publish",
             "article",
             "1",
             "--site",

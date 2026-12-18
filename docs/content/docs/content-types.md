@@ -145,7 +145,8 @@ quick fixes:
 engine content seed                                     # seed/*.toml
 engine content list article [--all]
 engine content create article --set title="Hello" --set body=@hello.md --publish
-engine content set article hello --set title="Hello again"
+engine content set article hello --set title="Hello again"  # staged: the live page stays
+engine content publish article hello                        # publishes it with that change
 engine content set article hello --unpublish
 engine content set settings --set tagline="Made by hand"
 engine content revisions article hello
@@ -154,6 +155,10 @@ engine content delete article hello
 
 `--set field=@file` reads the value from a file. `terms` fields take a
 comma-separated list; `blocks` fields take JSON.
+
+A change to a published item is
+[staged as a draft over it](/docs/admin/#a-draft-over-a-live-page), and the
+command says so. `set ... --publish` changes the live page at once.
 
 ### Versions and revisions
 

@@ -27,8 +27,7 @@
 <dialog bind:this={dialog} role="alertdialog" aria-labelledby="conflict-heading" aria-describedby="conflict-text" class="conflict" onclose={() => (ed.conflict = null)}>
   <h2 id="conflict-heading">Your changes were not saved</h2>
   <p id="conflict-text">
-    Someone saved this item while you were editing it. You started from version {ed.conflict?.mine};
-    it is now version {ed.conflict?.current}. Nothing was overwritten, and your changes are still here.
+    Someone saved this item while you were editing it. Nothing was overwritten, and your changes are still here.
   </p>
   <p>
     <a href="{ed.editUrl}revisions/" target="_blank" rel="noopener">See what changed in the history</a> (opens in a new tab).

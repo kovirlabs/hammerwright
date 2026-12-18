@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::{Action, FieldAccess};
 use engine_content::exchange;
-use engine_content::store::{Key, ListQuery, SaveError};
+use engine_content::store::ListQuery;
 use minijinja::context;
 
 use crate::Admin;
@@ -244,25 +244,15 @@ pub(crate) async fn import(
             results.push(context! { line => r.line, label => r.label, outcome });
             continue;
         }
-        let out = match r.id {
-            Some(id) => match a.store().get(&t.name, &Key::Id(id), None).await {
-                Ok(Some(item)) => a
-                    .store()
-                    .update(&t.name, id, item.version, &r.changes, &actor)
-                    .await
-                    .map(|_| "updated"),
-                Ok(None) => Err(SaveError::NotFound {
-                    content_type: t.name.clone(),
-                    key: format!("#{id}"),
-                }),
-                Err(e) => Err(SaveError::Other(e)),
-            },
-            None => a
-                .store()
-                .create(&t.name, &r.changes, &actor)
-                .await
-                .map(|_| "created"),
-        };
+        // Never published by its status column alone: rows on live items
+        // are staged (`engine content import --publish` is the other way).
+        let out = exchange::save_row(a.store(), &t.name, r, false, &actor)
+            .await
+            .map(|d| match (r.id, d.is_staged()) {
+                (None, _) => "created",
+                (Some(_), false) => "updated",
+                (Some(_), true) => "staged over the live page",
+            });
         match out {
             Ok(o) => {
                 saved += 1;

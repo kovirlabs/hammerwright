@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1405
+[ar] 1422
 account-profile
 add-passkey
 add-to-cart
@@ -56,6 +56,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -87,6 +88,8 @@ admin-delete-history-kept
 admin-delete-it
 admin-delete-page-removed
 admin-delete-question
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -191,6 +194,7 @@ admin-import
 admin-import-from-csv
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -213,6 +217,8 @@ admin-line
 admin-lines
 admin-linked-sign-in-providers
 admin-list-caption
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -541,6 +547,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review
@@ -560,6 +568,7 @@ admin-row
 admin-save
 admin-save-form
 admin-save-my-version
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -606,6 +615,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -625,10 +636,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -669,6 +681,11 @@ admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
 admin-unpublish
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-updated
 admin-upload
 admin-uploaded
@@ -1409,7 +1426,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1229
+[bn] 1246
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1453,6 +1470,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -1472,6 +1490,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -1566,6 +1586,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -1586,6 +1607,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -1933,6 +1956,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -1958,6 +1983,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -1994,6 +2020,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -2013,10 +2041,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -2054,6 +2083,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-upload-busy
 admin-upload-cancel
@@ -2640,7 +2674,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1145
+[es] 1162
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2684,6 +2718,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -2703,6 +2738,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -2797,6 +2834,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -2817,6 +2855,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -3116,6 +3156,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -3132,6 +3174,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -3168,6 +3211,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -3187,10 +3232,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -3228,6 +3274,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-uploaded
 admin-uploaded-2
@@ -3787,7 +3838,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1145
+[fr] 1162
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3831,6 +3882,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -3850,6 +3902,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -3944,6 +3998,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -3964,6 +4019,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -4263,6 +4320,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -4279,6 +4338,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -4315,6 +4375,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -4334,10 +4396,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -4375,6 +4438,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-uploaded
 admin-uploaded-2
@@ -4934,7 +5002,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1229
+[hi] 1246
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4978,6 +5046,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -4997,6 +5066,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -5091,6 +5162,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -5111,6 +5183,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -5458,6 +5532,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -5483,6 +5559,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -5519,6 +5596,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -5538,10 +5617,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -5579,6 +5659,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-upload-busy
 admin-upload-cancel
@@ -6165,7 +6250,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1145
+[pt] 1162
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6209,6 +6294,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -6228,6 +6314,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -6322,6 +6410,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -6342,6 +6431,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -6641,6 +6732,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -6657,6 +6750,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -6693,6 +6787,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -6712,10 +6808,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -6753,6 +6850,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-uploaded
 admin-uploaded-2
@@ -7312,7 +7414,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1229
+[sw] 1246
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7356,6 +7458,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -7375,6 +7478,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -7469,6 +7574,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -7489,6 +7595,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -7836,6 +7944,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -7861,6 +7971,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -7897,6 +8008,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -7916,10 +8029,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -7957,6 +8071,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-upload-busy
 admin-upload-cancel
@@ -8543,7 +8662,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1145
+[zh-Hans] 1162
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8587,6 +8706,7 @@ admin-breached-list
 admin-breached-none
 admin-breached-passwords
 admin-bulk-action
+admin-bulk-staged
 admin-button-text
 admin-buyer
 admin-by
@@ -8606,6 +8726,8 @@ admin-current
 admin-dead
 admin-defined-in
 admin-delete-it
+admin-delete-staged
+admin-delete-staged-too
 admin-delete-this-file
 admin-delete-this-form
 admin-delete-this-redirect
@@ -8700,6 +8822,7 @@ admin-images
 admin-import
 admin-in-an-export-carry-a
 admin-in-front-so-spreadsheets-do-not-run
+admin-inline-staged
 admin-instead-it-edits-the-same-blocks
 admin-introduction-optional
 admin-item
@@ -8720,6 +8843,8 @@ admin-like
 admin-line
 admin-lines
 admin-linked-sign-in-providers
+admin-live-save-help
+admin-live-staged
 admin-loading-the-editor
 admin-longest-answer-in-characters
 admin-lower-case-letters-digits-or
@@ -9019,6 +9144,8 @@ admin-rename
 admin-rename-and-delete-taxonomy-terms
 admin-request
 admin-required
+admin-restore-over-staged
+admin-restore-stages
 admin-result
 admin-retry
 admin-review-history
@@ -9035,6 +9162,7 @@ admin-role-requests-intro
 admin-role-requests-none
 admin-row
 admin-save-form
+admin-save-publish
 admin-saved-pages-showing-this-file-are
 admin-sched
 admin-sched-embargo-help
@@ -9071,6 +9199,8 @@ admin-spam-guard
 admin-spam-refused-today
 admin-stage
 admin-staged-by
+admin-staged-cell
+admin-staged-changes
 admin-staged-conflict
 admin-staged-conflict-text
 admin-staged-discard
@@ -9090,10 +9220,11 @@ admin-staged-publish-help
 admin-staged-published
 admin-staged-rebase
 admin-staged-refused
+admin-staged-restored
 admin-staged-review
 admin-staged-save
 admin-staged-saved
-admin-staged-to-live
+admin-staged-unchanged
 admin-starts-with
 admin-state
 admin-store-each-value-of-this-field-once
@@ -9131,6 +9262,11 @@ admin-translations-side-by-side
 admin-turn-passwords-off
 admin-turn-passwords-on
 admin-two-factor
+admin-unpublish-ask
+admin-unpublish-help
+admin-unpublish-refused
+admin-unpublish-staged
+admin-unpublished-done
 admin-upload
 admin-uploaded
 admin-uploaded-2

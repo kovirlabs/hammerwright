@@ -438,10 +438,18 @@ pub(crate) async fn status(
             .find(|(t, _)| t == tag)
             .map_or_else(|| tag.to_string(), |(_, n)| n.clone())
     };
+    let ids: Vec<i64> = rows.iter().filter_map(|r| r.translation).collect();
+    let staged = match a.store().staged_versions(&ty.name, &ids).await {
+        Ok(x) => x,
+        Err(e) => return a.error(&s, e),
+    };
     let list: Vec<Value> = rows
         .iter()
         .map(|r| {
             context! {
+                // The state is the live version's; this, what waits over it.
+                staged => r.state != TranslationState::Draft
+                    && r.translation.is_some_and(|id| staged.contains_key(&id)),
                 title => r.title.clone().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| r.slug.clone()),
                 lang => r.locale,
                 lang_name => name_of(&r.locale),

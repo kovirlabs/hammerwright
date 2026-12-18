@@ -312,6 +312,7 @@ async fn rules_checks_hooks_audit_and_restore() {
         .restore("event", ev.id, 1, ev.version, |_| true, &Actor::console())
         .await
         .unwrap();
+    let restored = restored.into_item();
     assert_eq!(restored.fields["title"], "Rust night");
     assert_eq!(restored.version, ev.version + 1);
     assert_eq!(restored.status, Status::Draft, "status stays as it is");

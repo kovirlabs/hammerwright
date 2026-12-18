@@ -260,8 +260,10 @@ Translation agencies and their tools read XLIFF 2.0. In
    of them. It is checked whole first, and a preview lists every item it
    will change, field by field, before anything is saved.
 4. **Apply.** The import is saved all together or not at all. A missing
-   translation is made as a draft; an existing one gets the new text and
-   keeps its status, as a save in the editor does. Drafts are then
+   translation is made as a draft; an existing one gets the new text as a
+   save in the editor does: a published one as a
+   [draft over the live page](/docs/admin/#a-draft-over-a-live-page), which
+   serves unchanged until you publish. Drafts are then
    reviewed and published through the content type's workflow as usual.
 
 **When the source changed since the export,** the preview says so for

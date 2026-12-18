@@ -1076,7 +1076,8 @@ pub(crate) async fn detail(
             context! {
                 id => m.id, ty => m.item_type, item_id => m.item_id, title,
                 type_label => t.map(|t| t.label.clone()).unwrap_or_else(|| m.item_type.clone()),
-                draft_version => m.draft_version, live_version => m.live_version,
+                draft_version => m.draft_version,
+                draft_shown => engine_content::store::shown_version(m.draft_version), live_version => m.live_version,
                 staged => m.staged,
                 standing => st.key(), standing_label => tr(&format!("admin-rel-standing-{}", st.key())),
                 can_change => open && s.access.can(&m.item_type, Action::Edit),

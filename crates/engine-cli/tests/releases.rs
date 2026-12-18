@@ -762,19 +762,14 @@ fn staged_scenario(db: &str) {
     let stage = [
         ("_csrf", csrf.as_str()),
         ("_version", version.as_str()),
-        ("_action", "stage"),
+        ("_action", "save"),
         ("_status", "published"),
         ("_slug", "moved-page"),
         ("title", "Walrus page"),
         ("body", "Walrus text."),
     ];
     let r = ed.post(&edit, &stage);
-    assert_eq!(
-        (r.status, r.location()),
-        (303, staged.as_str()),
-        "{}",
-        r.body
-    );
+    assert_eq!((r.status, r.location()), (303, edit.as_str()), "{}", r.body);
     assert_eq!(
         db_i64(db, "SELECT coalesce(max(id), 0) FROM engine_changes"),
         mark,
@@ -786,8 +781,7 @@ fn staged_scenario(db: &str) {
     assert!(page.body.contains("You are editing the staged draft"));
     assert!(page.body.contains("Walrus text."));
     let page = ed.get(&edit);
-    assert!(page.body.contains("A draft is staged over this page"));
-    assert!(page.body.contains("Zebra text.") && !page.body.contains("Walrus text."));
+    assert!(page.body.contains("Walrus text.") && !page.body.contains("Zebra text."));
     assert!(
         ed.get(&format!("{edit}preview/"))
             .body
@@ -897,7 +891,7 @@ fn staged_scenario(db: &str) {
             &[
                 ("_csrf", &csrf),
                 ("_version", &live_version().to_string()),
-                ("_action", "stage"),
+                ("_action", "save"),
                 ("title", title),
             ],
         );
@@ -990,7 +984,7 @@ fn staged_scenario(db: &str) {
         &[
             ("_csrf", &csrf),
             ("_version", &live_version().to_string()),
-            ("_action", "stage"),
+            ("_action", "save"),
             ("title", "Reviewed page"),
             ("body", broken),
         ],

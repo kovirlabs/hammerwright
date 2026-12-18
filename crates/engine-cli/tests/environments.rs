@@ -272,6 +272,37 @@ fn scenario(db_a: &str, db_b: &str) {
         "{dry}"
     );
 
+    // Over an item published here the change is staged: the live page stays.
+    engine(
+        db_b,
+        &["content", "publish", "--site", sb, "article", &slug],
+        None,
+    );
+    let out = engine(
+        db_b,
+        &["env", "import", "--site", sb, bs, "--apply", "--overwrite"],
+        None,
+    );
+    assert!(out.contains("as a draft over the published page"), "{out}");
+    assert_eq!(
+        sql_text(
+            db_b,
+            &format!("SELECT status || ': ' || summary FROM content_article WHERE slug = '{slug}'")
+        ),
+        "published: Edited on staging"
+    );
+    assert_eq!(
+        sql_text(
+            db_b,
+            &format!(
+                "SELECT count(*) FROM engine_staged_drafts d JOIN content_article a
+                 ON a.id = d.item_id WHERE a.slug = '{slug}'
+                 AND d.fields->>'summary' <> 'Edited on staging'"
+            )
+        ),
+        "1"
+    );
+
     // A field the target keeps sensitive is refused, and nothing changes.
     let ty = site_b.join("types/article.toml");
     let t = std::fs::read_to_string(&ty).unwrap().replace(
@@ -289,6 +320,6 @@ fn scenario(db_a: &str, db_b: &str) {
             db_b,
             "SELECT count(*) FROM engine_audit WHERE object_type = 'bundle_import'"
         ),
-        "1"
+        "2"
     );
 }

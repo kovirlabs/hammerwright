@@ -14,8 +14,8 @@
 //! * `POST /admin/translations/import/apply/`: the preview's file, checked
 //!   again against the site as it is now, written in one `Batch`: all of
 //!   it or nothing. A missing translation is made (as a draft); an
-//!   existing one gets the new text and keeps its status, as the editor's
-//!   save does. Stale units are left out unless asked for, and an item is
+//!   existing one gets the new text as the editor's save does: a draft in
+//!   place, a published one as a draft staged over it (D053, D054). Stale units are left out unless asked for, and an item is
 //!   marked up to date only when every unit of it in the file matches the
 //!   source's current version. One audit row per import, and each item's
 //!   own rows share its batch id.
@@ -729,7 +729,7 @@ pub(crate) async fn import_apply(
     };
     let batch = engine_content::lifecycle::new_batch();
     let actor = Admin::actor(&s, &headers).with_batch(batch.clone());
-    let (mut made, mut changed) = (0usize, 0usize);
+    let (mut made, mut changed, mut staged) = (0usize, 0usize, 0usize);
     for c in &p.changes {
         if !c.acts(with_stale) {
             continue;
@@ -748,7 +748,10 @@ pub(crate) async fn import_apply(
                     source_version: c.up_to_date().then_some(c.source_version),
                     ..Default::default()
                 };
-                b.update(&c.ty, id, version, &ch, &actor).await
+                b.save(&c.ty, id, version, &ch, &actor).await.map(|d| {
+                    staged += usize::from(d.is_staged());
+                    d.into_item()
+                })
             }
         };
         if let Err(e) = r {
@@ -761,7 +764,7 @@ pub(crate) async fn import_apply(
         }
     }
     let note = format!(
-        "XLIFF import into {}: {} unit(s), {made} translation(s) made, {changed} changed{}",
+        "XLIFF import into {}: {} unit(s), {made} translation(s) made, {changed} changed ({staged} staged over live pages){}",
         p.lang,
         p.units,
         if with_stale {

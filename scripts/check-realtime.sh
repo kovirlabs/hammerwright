@@ -75,7 +75,7 @@ cp scripts/a11y/realtime-e2e.mjs "$TOOLS/realtime-e2e.mjs"
 
 # One browser run ($1: base URL, $2: label).
 run() {
-  E2E_EDIT="\"$E\" content set --site \"$S\" article 1 --set \"title=$TITLE ($2)\" >/dev/null" \
+  E2E_EDIT="\"$E\" content set --publish --site \"$S\" article 1 --set \"title=$TITLE ($2)\" >/dev/null" \
     node "$TOOLS/realtime-e2e.mjs" --base "$1" --path /articles/ --region latest \
     --after "$TITLE ($2)"
 }

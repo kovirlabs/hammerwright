@@ -155,27 +155,42 @@ and filters lists as you type.
 
 ### A draft over a live page
 
-**Save** on a published item changes the live page at once. To prepare a
-change without touching it, choose **Save as draft over the live page**:
-the live page keeps serving, and the edit waits beside it as the item's
-**staged draft**. An item has at most one. Pages, feeds, the sitemap,
-search, the API and webhooks see only the live version.
+Saving a published item never changes the live page. The edit waits beside
+it as the item's **staged draft**, and the page keeps serving until someone
+publishes. An item has at most one staged draft. Pages, feeds, the sitemap,
+search, the API's normal reads and webhooks see only the live version.
 
-The edit page then says that a draft is staged, with links to edit it
-(`/admin/content/<type>/<id>/staged/`) and preview it, and buttons to
-**Publish the staged draft** (who may publish the type, after the publish
-re-check) and to discard it, which cannot be undone. Publishing it is the
-item's normal save: hooks, checks, a revision, an audit row, and refused
-while an embargo holds the item. It can also be sent for review or added
-to a [release](/docs/content-releases/).
+This holds for every way of saving: the edit form, the visual editor,
+editing in a list, bulk changes, restoring a version, CSV and translation
+imports, environment bundles, the API and the command line.
 
-If the live page changes after the draft was made from it, the draft is
-not published over changes it does not have. Compare the two, tick **I
-have checked live version N** on the draft's form and save it; it can then
-be published.
+On the edit page of a published item:
 
-The visual editor, editing in lists, the API, the command line and
-translation imports still change a published item in place.
+- **Save as draft over the live page** (then **Save the staged draft**)
+  stages the change. From then on the page opens the staged draft, as the
+  visual editor and the list's edit forms do.
+- **Save and publish** saves and publishes in one step, with everything
+  staged so far. It needs the right to publish and asks for the publish
+  re-check.
+- **Publish the staged draft** publishes it as last saved.
+- **Discard the staged draft** deletes it. This cannot be undone.
+- **Unpublish** takes the page off the site. The staged draft is kept: it
+  becomes the item's draft, and the version that was live stays in the
+  history.
+
+Publishing is the item's normal save: hooks, checks, a revision, an audit
+row, and refused while an embargo holds the item. The draft can also be sent
+for review or added to a [release](/docs/content-releases/).
+
+Lists show such an item as *published, with staged changes*, and
+**Translations** as *live, with staged changes*. A list's columns show the
+live values. Deleting an item deletes its staged draft too; the
+confirmation says so.
+
+If the live page changes after the draft was made from it (a release
+rollback, or the site's own code), the draft is not published over changes
+it does not have. Compare the two, tick **I have checked live version N**
+on the form and save it; it can then be published.
 
 ### When two people edit the same item
 

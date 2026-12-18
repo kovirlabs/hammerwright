@@ -47,6 +47,8 @@ export interface Item {
   slug: string;
   status: "draft" | "published";
   version: number;
+  /** A draft over a published page, which serves unchanged. */
+  staged: boolean;
   title: string;
   type_label: string;
   url: string | null;
@@ -70,6 +72,7 @@ export interface SaveResult {
   id: number;
   version: number;
   status: "draft" | "published";
+  staged: boolean;
   url: string | null;
   fields: Record<string, Block[]>;
 }

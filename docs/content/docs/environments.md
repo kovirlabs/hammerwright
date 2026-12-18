@@ -83,14 +83,15 @@ This prints one line per change and a summary, and changes nothing:
 ```
 
 - **Added** and **changed** are applied.
+  A change to an item that is published here is staged as a
+  [draft over it](/docs/admin/#a-draft-over-a-live-page); the live page
+  does not change. A release bundle's new release takes that draft.
 - **Removed**: the configuration a full export carries (files, flags,
   hand-made redirects, forms made in the admin) is the source's whole
   set, so what only this copy has is removed. Content is never removed.
 - **Conflicting** is left as it is:
   - an item edited here after the bundle's copy (this site's newer edit
     wins, unless `--overwrite`);
-  - an item published here (an import never changes a published item;
-    edit it here, or publish the source's version through a release);
   - a workflow definition only this copy has (items may be in review
     under it; remove it in the admin);
   - content of a type this copy does not have yet.
