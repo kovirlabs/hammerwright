@@ -237,7 +237,7 @@ for (const visitor of visitors) {
         const sideways = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
         const { lang, dir } = document.documentElement;
         // Select mode: the bulk bar covers no row until one is ticked, then
-        // it is on the screen wherever the page is scrolled.
+        // it is on the screen with that row.
         let bar = "";
         const form = document.querySelector(".kit-bar");
         const tick = document.querySelector(".kit-row-check input");
@@ -248,9 +248,13 @@ for (const visitor of visitors) {
             return r.top < b.bottom - 1 && r.bottom > b.top + 1;
           });
           if (under.length) bar = `the bulk bar covers ${under.length} row(s) with nothing ticked`;
+          // With the ticked row at the top: before that, a long menu can fill
+          // the screen, and the bar never leaves <main>.
           tick.checked = true;
+          tick.closest("tr").scrollIntoView({ block: "start", behavior: "instant" });
           if (form.getBoundingClientRect().bottom > innerHeight + 1) bar ||= "the bulk bar is off the screen with a row ticked";
           tick.checked = false;
+          scrollTo({ top: 0, behavior: "instant" });
         }
         return { small, sideways, lang, dir, bar };
       });
