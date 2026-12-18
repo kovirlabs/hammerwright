@@ -552,7 +552,10 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
             ));
         }
         let ids: Vec<i64> = media.keys().copied().collect();
-        let mut list = Vec::new();
+        // Without media nothing is pushed, and the bundle still carries an
+        // empty media.json.
+        #[cfg_attr(not(feature = "media"), allow(unused_mut))]
+        let mut list: Vec<MediaRecord> = Vec::new();
         #[cfg(feature = "media")]
         if let Some(ms) = site.media {
             for id in ids {

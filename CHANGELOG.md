@@ -123,6 +123,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   `content/0006_translation_imports` gained its down step, so
   `engine migrate rollback` can undo the content records again.
 
+### Fixed
+- `engine-admin` builds again without the `media` feature (environment
+  bundles; such a bundle carries an empty media list).
+- Phones: the bulk-action bar on `/admin/jobs/` no longer covers job cards
+  before a job is ticked. It stays at the end of the list until then, and
+  follows the screen once one is.
+
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 
 The control room as its own host process (the capsule, D010), reached

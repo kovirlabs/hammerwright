@@ -4,6 +4,8 @@
 //   - a tap target under 44 CSS px (inline links inside a sentence are
 //     exempt, as in WCAG 2.5.8; a checkbox counts with its label),
 //   - content wider than the screen (sideways scrolling),
+//   - a bulk bar that covers rows before one is ticked, or is off the
+//     screen once one is,
 //   - its size on a first visit (empty cache, every request, as
 //     transferred): over SIZE_LIMIT, or its own line in PAGE_LIMITS.
 // Then the key pages in SLOW_PAGES load on a throttled connection and CPU
@@ -234,7 +236,23 @@ for (const visitor of visitors) {
         }
         const sideways = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
         const { lang, dir } = document.documentElement;
-        return { small, sideways, lang, dir };
+        // Select mode: the bulk bar covers no row until one is ticked, then
+        // it is on the screen wherever the page is scrolled.
+        let bar = "";
+        const form = document.querySelector(".kit-bar");
+        const tick = document.querySelector(".kit-row-check input");
+        if (form && tick) {
+          const b = form.getBoundingClientRect();
+          const under = [...document.querySelectorAll("main tbody tr")].filter((tr) => {
+            const r = tr.getBoundingClientRect();
+            return r.top < b.bottom - 1 && r.bottom > b.top + 1;
+          });
+          if (under.length) bar = `the bulk bar covers ${under.length} row(s) with nothing ticked`;
+          tick.checked = true;
+          if (form.getBoundingClientRect().bottom > innerHeight + 1) bar ||= "the bulk bar is off the screen with a row ticked";
+          tick.checked = false;
+        }
+        return { small, sideways, lang, dir, bar };
       });
       const at = `${visitor.name} ${path} ${width} ${lang}`;
       if (status >= 400 && visitor.listed.has(path)) problem(`${at}: answered ${status}`);
@@ -243,6 +261,7 @@ for (const visitor of visitors) {
       }
       if (found.sideways) problem(`${at}: sideways scroll`);
       if (found.small.length) problem(`${at}: ${found.small.length} small: ${found.small.slice(0, 4).join("; ")}`);
+      if (found.bar) problem(`${at}: ${found.bar}`);
       const limit = budget(path);
       if (size.kb > limit.kb) problem(`${at}: ${size.kb} KB transferred, over ${limit.kb}`);
       if (size.js_kb > limit.js_kb) problem(`${at}: ${size.js_kb} KB of JavaScript, over ${limit.js_kb}`);

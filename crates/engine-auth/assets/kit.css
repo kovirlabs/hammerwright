@@ -126,8 +126,13 @@ main td img { max-inline-size: 100%; block-size: auto; }
 }
 
 /* ---- Select mode and bulk actions ---------------------------------- */
-.kit-bar {
+/* The bar follows the screen only once a row is ticked. Until then it stays
+   at the end of the list: on a phone it is tall enough to cover the controls
+   of the cards under it before anyone has chosen a row (WCAG 2.5.8). */
+main:has(.kit-row-check input:checked) .kit-bar {
   position: sticky; inset-block-end: 0; z-index: 5;
+}
+.kit-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
   min-block-size: var(--kit-bar); padding: 0.5rem 0.75rem;
   margin-block: 0.75rem; margin-inline: -0.75rem;

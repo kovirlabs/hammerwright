@@ -9535,3 +9535,11 @@ The translation workflow's second half (`engine_content::xliff`,
 - **Reversible:** the format is versioned; a later version can add parts
   (terms, media without items) and the reader refuses versions it does
   not know.
+- **The bulk bar is sticky only once a row is ticked** (`kit.css`, changes
+  the phone-first kit's always-sticky bar): on a phone it is about 255 px
+  tall and covered the controls of the cards under it on arrival, so whether
+  axe's `target-size` passed depended on the fonts and on how many lines the
+  menu takes (one more menu entry failed it). A 24 px checkbox was tried and
+  only moved the overlap to other controls. CSS `:has()`, no script; without
+  `:has()` the bar stays at the end of the list. `phone-check.mjs` holds both
+  states.
