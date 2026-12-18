@@ -211,7 +211,7 @@ sign_in() {
   [ -n "$(curl -s -b "$JAR" "http://127.0.0.1:$1/admin/content/article/1/" | csrf)" ] ||
     fail "the editor could not sign in through port $1"
 }
-# edit PORT TITLE: the editor saves article 1's title through that node's
+# edit PORT TITLE: the editor saves and publishes article 1's title through that node's
 # admin (the form's version, only the title sent; other fields are kept).
 edit() {
   f="$(curl -s -b "$JAR" -c "$JAR" "http://127.0.0.1:$1/admin/content/article/1/")"
@@ -220,6 +220,7 @@ edit() {
   [ -n "$t" ] && [ -n "$v" ] || fail "no edit form for article 1 through port $1"
   code="$(curl -s -o "$WORK/save.html" -w '%{http_code}' -b "$JAR" -c "$JAR" \
     --data-urlencode "_csrf=$t" --data-urlencode "_version=$v" --data-urlencode "title=$2" \
+    --data-urlencode "_action=save_publish" \
     "http://127.0.0.1:$1/admin/content/article/1/")"
   case "$code" in
   2?? | 30?) ;;

@@ -303,6 +303,117 @@ fn scenario(db_a: &str, db_b: &str) {
         "1"
     );
 
+    // The command line: a change says it is staged, `--publish` puts it
+    // live with what was staged before.
+    let summary = || {
+        sql_text(
+            db_b,
+            &format!("SELECT summary FROM content_article WHERE slug = '{slug}'"),
+        )
+    };
+    let set = |args: &[&str]| {
+        let mut all = vec!["content", "set", "--site", sb, "article", slug.as_str()];
+        all.extend_from_slice(args);
+        engine(db_b, &all, None)
+    };
+    let out = set(&["--set", "summary=From the command line"]);
+    assert!(out.contains("the live page is unchanged"), "{out}");
+    assert_eq!(summary(), "Edited on staging");
+    let show = |draft: &[&str]| {
+        let mut all = vec!["content", "show", "--site", sb, "article", slug.as_str()];
+        all.extend_from_slice(draft);
+        engine(db_b, &all, None)
+    };
+    assert!(show(&[]).contains("Edited on staging"));
+    assert!(show(&["--draft"]).contains("From the command line"));
+    set(&["--set", "title=Put live", "--publish"]);
+    assert_eq!(summary(), "From the command line");
+    let out = engine(
+        db_b,
+        &[
+            "content",
+            "restore",
+            "--site",
+            sb,
+            "article",
+            &slug,
+            "--version",
+            "1",
+        ],
+        None,
+    );
+    assert!(out.contains("the live page is unchanged"), "{out}");
+    assert_eq!(summary(), "From the command line");
+    let id = sql_text(
+        db_b,
+        &format!("SELECT id FROM content_article WHERE slug = '{slug}'"),
+    );
+    let csv = root.path().join("rows.csv");
+    std::fs::write(
+        &csv,
+        format!("id,summary,status\n{id},From a CSV,published\n"),
+    )
+    .unwrap();
+    let import = |more: &[&str]| {
+        let mut all = vec!["content", "import", "--site", sb, "article"];
+        all.push(csv.to_str().unwrap());
+        all.extend_from_slice(more);
+        engine(db_b, &all, None)
+    };
+    let out = import(&[]);
+    assert!(out.contains("1 of them staged as drafts"), "{out}");
+    assert_eq!(summary(), "From the command line");
+    import(&["--publish"]);
+    assert_eq!(summary(), "From a CSV");
+
+    // A release bundle: its new release takes the staged draft.
+    sql_exec(db_a, "INSERT INTO engine_releases (name) VALUES ('Spring')");
+    sql_exec(
+        db_a,
+        &format!(
+            "INSERT INTO engine_release_items (release_id, item_type, item_id, draft_version)
+             SELECT r.id, 'article', a.id, a.version FROM engine_releases r, content_article a
+             WHERE r.name = 'Spring' AND a.slug = '{slug}'"
+        ),
+    );
+    let rid = sql_text(db_a, "SELECT max(id) FROM engine_releases");
+    let spring = root.path().join("spring.zip");
+    let sp = spring.to_str().unwrap();
+    engine(
+        db_a,
+        &[
+            "env",
+            "export",
+            "--site",
+            sa,
+            "--content",
+            &format!("release:{rid}"),
+            "--out",
+            sp,
+        ],
+        None,
+    );
+    engine(
+        db_b,
+        &["env", "import", "--site", sb, sp, "--apply", "--overwrite"],
+        None,
+    );
+    assert_eq!(summary(), "From a CSV", "the live page stays");
+    assert_eq!(
+        sql_text(
+            db_b,
+            &format!(
+                "SELECT count(*) FROM engine_release_items i
+                 JOIN engine_staged_drafts d USING (item_type, item_id)
+                 JOIN content_article a ON a.id = i.item_id
+                 WHERE i.item_id = {id} AND i.staged AND i.draft_version = d.version
+                 AND i.live_version = a.version"
+            )
+        ),
+        "1",
+        "the release's member is the staged draft"
+    );
+
     // A field the target keeps sensitive is refused, and nothing changes.
     let ty = site_b.join("types/article.toml");
     let t = std::fs::read_to_string(&ty).unwrap().replace(
@@ -320,6 +431,6 @@ fn scenario(db_a: &str, db_b: &str) {
             db_b,
             "SELECT count(*) FROM engine_audit WHERE object_type = 'bundle_import'"
         ),
-        "2"
+        "3"
     );
 }
