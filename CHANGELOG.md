@@ -156,6 +156,12 @@ change are in [DECISIONS.md](DECISIONS.md).
   `engine migrate rollback` can undo the content records again.
 
 ### Fixed
+- `engine-cli` builds again without warnings when `roles` is off.
+- The load generator's editors and the benchmark's edit timing publish
+  their edits instead of only staging them (D053). The generator's editors
+  open published items only, and sign in again when publishing asks for a
+  fresh credential check. The benchmark's account is now an editor, since a
+  super-admin holds no content rights.
 - `engine-admin` builds again without the `media` feature (environment
   bundles; such a bundle carries an empty media list).
 - Phones: the bulk-action bar on `/admin/jobs/` no longer covers job cards

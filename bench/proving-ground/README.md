@@ -23,7 +23,7 @@ four shapes in about five minutes against a local copy of `examples/cms-site`.
 | `members` | sign up, read the 6-digit code from Mailpit, sign in, use signed-in pages, sign out, come back | `members`, `mailpit`; the site's `[auth] registration = "open"` |
 | `senders` | open a form, take longer than the spam guard's minimum, send it, see the answer | `form` |
 | `live` | open a page and follow its `/_engine/live` event stream | `live` |
-| `editors` | sign in by emailed code, edit published items, wait until the public page shows the edit | `editors`, `mailpit` |
+| `editors` | sign in by emailed code, edit published items with "Save and publish", wait until the public page shows the edit | `editors`, `mailpit` |
 
 Visitors are shared 70/10/10/10 over the first four (those a site has);
 `weight` sets a site's share, `mix` a site's own proportions. There is one

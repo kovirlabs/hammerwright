@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_content::ContentApp;
 use engine_content::redirects::{Input, Redirects};
-use engine_content::store::{Actor, Key, ListQuery, Status};
+use engine_content::store::{Actor, ListQuery, Status};
 
 use crate::SiteArg;
 
@@ -342,6 +342,7 @@ impl ActingAs {
     ) -> Result<Option<engine_content::store::Granted>> {
         use crate::cms::ContentCmd as C;
         use engine_auth::{Action, FieldAccess};
+        use engine_content::store::Key;
         let deny =
             |what: &str| -> anyhow::Error { anyhow::anyhow!("{} may not {what}", self.email) };
         let item = |ty: &str, key: Option<&str>| -> Result<(i64, engine_auth::Access)> {

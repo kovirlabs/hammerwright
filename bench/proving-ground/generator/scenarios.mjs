@@ -215,8 +215,9 @@ async function live(v) {
 }
 
 // Signs in by emailed code (which the engine allows an editor who has no
-// passkey yet), then edits published items and waits until the public page
-// shows the edit.
+// passkey yet), then edits published items with "Save and publish" (a plain
+// save only stages a draft over the live page) and waits until the public
+// page shows the edit.
 async function editors(v) {
   const p = v.session ?? v.person();
   const email = v.site.editors.accounts[v.index];
@@ -227,7 +228,7 @@ async function editors(v) {
     v.session = p;
   }
   while (!v.left) {
-    const at0 = await p.page(list);
+    const at0 = await p.page(`${list}?status=published`);
     if (at0.path.startsWith("/account/login/")) {
       v.session = null;
       return v.stats.count(v.key, "sessions_ended");
@@ -244,7 +245,7 @@ async function editors(v) {
     const mark = `pg${v.cfg.container}x${at36.toString(36)}`;
     const old = (field(f, name) ?? "").replace(/ \(pg\w+\)$/, "");
     set(f, name, `${old} (${mark})`);
-    set(f, "_action", "save");
+    set(f, "_action", "save_publish");
     await v.think();
     if (v.left) return;
     const start = performance.now();
@@ -253,6 +254,12 @@ async function editors(v) {
       // Someone else saved it first: the engine's conflict screen.
       v.stats.count(v.key, "conflicts");
       continue;
+    }
+    if (r.location?.startsWith("/account/recheck/")) {
+      // Publishing needs a sign-in of the last hours (4 by default), which a
+      // long soak outlives; nothing was saved. Sign in again.
+      v.session = null;
+      return v.stats.count(v.key, "sessions_ended");
     }
     v.stats.count(v.key, "edits");
     const shown = links(page.body).map((l) => p.own(l, at)).find((l) => l?.startsWith(v.site.editors.public));
