@@ -8,3 +8,7 @@ sort_by = "weight"
 
 Start with [Getting started](/docs/getting-started/), then read the pages in
 order, or jump to the one you need.
+
+To answer a customer's security or accessibility questionnaire, see the
+[security overview](/docs/security-overview/) and the
+[accessibility conformance report](/docs/accessibility-conformance/).

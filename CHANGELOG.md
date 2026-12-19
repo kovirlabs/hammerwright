@@ -12,6 +12,11 @@ The control room as its own host process (the capsule, D010), reached
 only over WireGuard; each site keeps a read-only readings page (D032).
 
 ### Added
+- **Evidence pages in the docs** (spec v1.3 "Evidence"; docs: "Security
+  overview", "Accessibility conformance report"). Answers for a customer's
+  security questionnaire, with what the operator must do, what is not
+  provided and a starting-point mapping to SOC 2 and ISO 27001; and a WCAG
+  2.2 A and AA report for the admin and the starter themes.
 - **PgBouncer transaction mode: the 1.21+ requirement is named and
   checked** (D051; docs: "Databases", "Several engine nodes", "Site
   configuration"). With `pooler = "transaction"` the engine keeps its

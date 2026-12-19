@@ -179,6 +179,17 @@ only from environment variables and redacted in `Debug` and errors. A
 change that touches accounts, sessions, uploads or the API needs tests that
 try to break it.
 
+### The evidence pages
+
+Customers rely on two pages:
+[the security overview](docs/content/docs/security-overview.md) and
+[the accessibility conformance report](docs/content/docs/accessibility-conformance.md).
+A change to sign-in, roles, isolation, encryption, logging, backups,
+releases or CI updates the first; a change to the admin's or a theme's
+templates or styles updates the second. Do it in the same pull request,
+state new gaps as plainly as new features, and set the commit and date at
+the top of the page to what you checked.
+
 ### Components
 
 Built-in components are templates named `components/<name>.html`, render

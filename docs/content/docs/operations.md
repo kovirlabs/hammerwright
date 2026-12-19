@@ -213,3 +213,11 @@ bounds, without a restart or a memory kill.
 Scheduled backups of the database (with point-in-time recovery), the
 media and the published output, their retention and the restore are in
 [Backups and point-in-time restore](/docs/backups/).
+
+## Security and accessibility questionnaires
+
+When a client sends a questionnaire, start from the
+[security overview](/docs/security-overview/): what the product does, what
+is your part as the operator, what is not provided, and a mapping to SOC 2
+and ISO 27001. The [accessibility conformance
+report](/docs/accessibility-conformance/) covers WCAG 2.2 A and AA.
