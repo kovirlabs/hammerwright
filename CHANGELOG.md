@@ -6,6 +6,24 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.2 asset library (roadmap item 15)
+
+### Added
+- **Asset library, part 1** (spec v1.2; docs: "Media"). Files have a title,
+  caption, credit, keywords, a rights note and a last day of use.
+  - **Focal point**: tap the picture or type two numbers;
+    `media(id, ratio="16:9")` gives copies cropped around it.
+  - **Rights that end**: expired and soon-to-expire files are marked in the
+    library and the picker, and listed under "Expiring". They stay on the
+    site by default; `[media] withdraw_expired = true` answers 410 for them.
+  - **Where a file is used**: each file's page lists the content items that
+    use it, kept current by every save; deleting a used file asks first.
+    `engine media reindex` rebuilds the list after direct SQL changes.
+
+### Changed
+- Deleting a media file that content uses needs the page's new box ticked;
+  a script posting the old form gets a 409.
+
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 
 The control room as its own host process (the capsule, D010), reached

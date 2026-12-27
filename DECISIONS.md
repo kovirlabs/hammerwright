@@ -9156,3 +9156,34 @@ test run.
   generations or the media folder is refused when the backup opens.
 - **Rejected:** relying on `pg_basebackup`'s own file modes, which
   leave the manifests and copied media at the umask.
+
+## v0.1.2 asset library (roadmap item 15)
+
+### Asset library: details, focal point, rights, usage (v0.1.2, 2026-12-27)
+
+- **Sync format unchanged:** the new columns are part of the media record.
+  The envelope carries a row's payload as JSON, so its version stays 1.
+  `withdrawn_at`, the crops and the usage index are this cell's own.
+- **Crops are made when a render first asks** for a ratio, not at upload:
+  only the template knows the ratio, and most files are never cropped. The
+  focal point is part of the file name, so a file still never changes and
+  stays cacheable for a year; crops of an older point go a day after the
+  move. Crops have their own table: writing one is no change of the record
+  and re-renders nothing. One crop is decoded at a time, and 24 ratios per
+  file bound a template that passes on a visitor's value.
+- **Rejected:** CSS `object-position` (sends the pixels it hides; needs
+  inline styles the policy forbids); cropping per request.
+- **Expired rights are only flagged by default** (reversible): a wrong date
+  must not take a picture off a site. `[media] withdraw_expired` moves the
+  public folder to `withdrawn/`, so serving still asks no database, 410
+  costs one look for a file that is missing anyway, and a front server that
+  serves the folder itself stops too. Days are UTC.
+- **Usage is written by a lifecycle sink** in the save's transaction, from
+  the item's values before and after: every save path is covered, and a save
+  that leaves its files alone costs no statement. A hash of the content
+  types' fields says when to rebuild; the rebuild locks the index so no save
+  falls between. **Rejected:** a trigger per content table (needs the field
+  kinds in SQL, and a migration for each change of a type); reading the
+  revisions (they would count old uses).
+- **No foreign key** from usage to media: an item naming a deleted file must
+  still save.

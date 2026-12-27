@@ -16,6 +16,7 @@ max_mb = 10            # largest upload
 max_megapixels = 40    # largest image (decompression bombs are refused)
 widths = [320, 640, 960, 1280, 1920]   # resized copies for srcset
 jpeg_quality = 82
+withdraw_expired = false   # true: take files off the site when their rights end
 ```
 
 ## What happens to an upload
@@ -38,6 +39,58 @@ jpeg_quality = 82
   downloaded, never shown in the browser.
 - **Resized copies** for each of `widths` smaller than the original are
   written next to it at upload time (GIF copies are PNG).
+
+## What you can say about a file
+
+Each file's page in the library has a description (alt text), a title, a
+caption, a credit, keywords, a licence or rights note, the last day it may be
+used, and a focal point. Templates get the description, title, caption and
+credit; the rights note and the keywords are for editors only.
+
+### The focal point
+
+The focal point is the part of a picture that stays in view when a template
+crops it. Tap the picture to set it, or type the two numbers (percent from the
+left and from the top). Without one, the centre is used. Changing it rewrites
+the published pages that show the file.
+
+A template asks for a shape with `ratio`, see [in templates](#in-templates).
+
+### When the rights end
+
+A file with a **May be used until** date is usable through that day (UTC).
+Files whose rights have ended, or end within 30 days, are marked in the
+library and in the picker of a `media` field, and listed under **Expiring**
+(`/admin/media/?filter=expiring`).
+
+**By default that is all that happens**: an expired file stays on the site
+until someone acts, so a wrong date never breaks a page. To take such files
+off the site by themselves:
+
+```toml
+[media]
+withdraw_expired = true
+```
+
+`engine serve` then looks every ten minutes, and at once when a file is saved.
+An expired public file's address and all its copies answer `410 Gone`,
+`media()` returns nothing for it (its pages are written again without it), its
+copies are removed from the bucket, and each withdrawal is written to the
+server's log. The file itself is kept in `withdrawn/` in the media folder and
+can still be downloaded in the admin. A later date, an empty one, or turning
+the setting off puts it back. Browsers and proxies may keep a copy they
+already have, since files are cached for a year.
+
+### Where a file is used
+
+A file's page lists the content items that use it: in a `media` field (the
+item's own or a block's), or by its address (`/media/<id>/...`) in any text.
+Drafts count; older revisions don't, and neither do templates that name a file
+themselves. Deleting a file that is in use asks first.
+
+The list is updated with every save, in the same transaction, and built by
+`engine serve` the first time and when the content types change. After
+changing items directly in SQL, run `engine media reindex`.
 
 ## Uploading from a phone
 
@@ -168,7 +221,8 @@ headers: a `sandbox` Content-Security-Policy, `nosniff` and
 ## In templates
 
 `media(id)` returns the file (or nothing for a missing or private one):
-`url`, `srcset`, `width`, `height`, `alt`, `mime`, `variants`. A content
+`url`, `srcset`, `width`, `height`, `alt`, `title`, `caption`, `credit`,
+`mime`, `variants`. A content
 type can have a `media` field (a library number, chosen from a list in the
 admin):
 
@@ -184,6 +238,19 @@ type = "media"
 {{ component("gallery", images=[media(3), media(4), media(5)]) }}
 ```
 
+`media(id, ratio="16:9")` returns the picture cropped to that shape around its
+[focal point](#the-focal-point), with a `srcset` of its own:
+
+```jinja
+{{ component("image", image=media(page.cover, ratio="16:9"), sizes="100vw") }}
+```
+
+A ratio is two whole numbers from 1 to 100. The copies are made when a page
+first asks for them and kept next to the original; pictures are never
+enlarged. A file can have crops in up to 24 ratios, so write the ratio in the
+template and never take it from a request. If a crop can't be made, the whole
+picture is shown and the reason is in the server's log. PDFs ignore `ratio`.
+
 `image` writes one `<img>` with `srcset`, `sizes`, `width`, `height`,
 `loading="lazy"` and `decoding="async"` (in a `<figure>` with a `caption`);
 `alt` defaults to the file's description, and `alt=""` marks decoration.
@@ -198,4 +265,5 @@ deleting it rewrites the published pages that show it.
 ```sh
 engine media add --site . photo.jpg --alt "The forge at dusk"   # prints its number
 engine media list --site .
+engine media reindex --site .     # after changing content directly in SQL
 ```
