@@ -52,6 +52,12 @@ without it `start()` returns `None` and the test is skipped. Each
 and its own copy of the site folder (built at start, into the copy's
 output folder), so tests run in parallel.
 
+In this repository, the engine's own `control` test (the control room's
+site half) also needs the features `testing` and `app`; run it with
+`scripts/test-postgres.sh -p engine-cli --test control`. To use a server
+that is already running, set `HAMMERWRIGHT_PG_URL` for the script; `cargo
+test` on its own reads only `ENGINE_TEST_DATABASE_URL`.
+
 ### Sharing a database server
 
 Several test runs may use one PostgreSQL server at once (two checkouts,
