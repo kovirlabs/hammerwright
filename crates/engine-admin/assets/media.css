@@ -1,0 +1,10 @@
+/* One file's page in the media library (templates/admin/media_item.html),
+   loaded by that page only: the mark on the picture's focal point. Its
+   place is in the SVG's own attributes, so no style is written inline. */
+.focal{position:relative;display:inline-block;max-inline-size:100%;touch-action:manipulation}
+.focal img{display:block;max-inline-size:100%;block-size:auto}
+.focal>svg{position:absolute;inset:0;inline-size:100%;block-size:100%;pointer-events:none;overflow:hidden}
+.focal circle{fill:none;stroke:#fff;stroke-width:3}
+.focal circle+circle{stroke:#000;stroke-width:1.5}
+.focal-tap{display:none}
+@media (scripting:enabled){.focal-tap{display:block}.focal{cursor:crosshair}}

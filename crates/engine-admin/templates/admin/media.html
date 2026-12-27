@@ -72,26 +72,28 @@ data-m-failed="{{ t("admin-upload-failed") }}"></div>
 </section>
 <nav aria-label="{{ t('filter') }}">
 <ul>
-<li><a href="/admin/media/"{% if not kind and not private %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
+<li><a href="/admin/media/"{% if not kind and not private and not expiring %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
 <li><a href="/admin/media/?kind=image"{% if kind == "image" %} aria-current="page"{% endif %}>{{ t("admin-images") }}</a></li>
 <li><a href="/admin/media/?kind=pdf"{% if kind == "pdf" %} aria-current="page"{% endif %}>{{ t("admin-pdfs") }}</a></li>
+<li><a href="/admin/media/?filter=expiring"{% if expiring %} aria-current="page"{% endif %}><span aria-hidden="true">◷</span>&nbsp;{{ t("admin-media-expiring") }}</a></li>
 <li><a href="/admin/media/?private=1"{% if private %} aria-current="page"{% endif %}>{{ t("admin-form-attachments") }}</a></li>
 </ul>
 </nav>
 <table tabindex="0">
 <caption>{{ pager.total }} file{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">{{ t("mail-preview") }}</th><th scope="col">{{ t("admin-file") }}</th><th scope="col">{{ t("admin-description") }}</th><th scope="col">{{ t("admin-size") }}</th><th scope="col">{{ t("admin-uploaded-2") }}</th></tr></thead>
+<thead><tr><th scope="col">{{ t("mail-preview") }}</th><th scope="col">{{ t("admin-file") }}</th><th scope="col">{{ t("admin-description") }}</th><th scope="col">{{ t("admin-media-rights") }}</th><th scope="col">{{ t("admin-size") }}</th><th scope="col">{{ t("admin-uploaded-2") }}</th></tr></thead>
 <tbody>
 {% for m in items %}
 <tr>
-<td data-label="{{ t('mail-preview') }}">{% if m.is_image and m.thumb %}<img src="{{ m.thumb }}" alt="" width="80" loading="lazy">{% elif m.is_image %}image{% else %}PDF{% endif %}</td>
-<th scope="row"><a href="/admin/media/{{ m.id }}/">{{ m.name }}</a> <small>#{{ m.id }}</small></th>
+<td data-label="{{ t('mail-preview') }}">{% if m.is_image and m.thumb %}<img src="{{ m.thumb }}" alt="" width="80" loading="lazy">{% elif m.is_image %}{{ t("admin-media-image") }}{% else %}PDF{% endif %}</td>
+<th scope="row"><a href="/admin/media/{{ m.id }}/">{{ m.title or m.name }}</a> <small>#{{ m.id }}</small></th>
 <td data-label="{{ t('admin-description') }}">{{ m.alt or "—" }}</td>
+<td data-label="{{ t('admin-media-rights') }}">{% if m.flag %}<strong><span aria-hidden="true">{{ m.flag.icon }}</span> {{ m.flag.text }}</strong>{% else %}—{% endif %}{% if m.credit %} <small>{{ m.credit }}</small>{% endif %}</td>
 <td data-label="{{ t('admin-size') }}">{% if m.width %}{{ m.width }}×{{ m.height }}, {% endif %}{{ m.kb }} KB</td>
 <td data-label="{{ t('admin-uploaded-2') }}">{{ m.created_at | time }}</td>
 </tr>
 {% else %}
-<tr><td colspan="5">{{ t("admin-no-files-yet") }}</td></tr>
+<tr><td colspan="6">{% if expiring %}{{ t("admin-media-expiring-none", days=soon_days) }}{% else %}{{ t("admin-no-files-yet") }}{% endif %}</td></tr>
 {% endfor %}
 </tbody>
 </table>

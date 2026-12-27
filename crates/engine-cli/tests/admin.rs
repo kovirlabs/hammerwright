@@ -794,3 +794,207 @@ fn scenario(db: &str) {
 
     drop(server);
 }
+
+/// The asset library (v0.1.2): the focal point crops the published page's
+/// picture, expired rights are flagged (and withdrawn only when the site
+/// asks for it), and the usage index follows edits and guards deletes.
+#[cfg(feature = "media")]
+#[tokio::test(flavor = "multi_thread")]
+async fn media_rights_focal_point_and_usage() {
+    let Some(t) = TestDb::create("media_rights_and_usage").await else {
+        return;
+    };
+    let url = t.url.clone();
+    tokio::task::spawn_blocking(move || media_scenario(&url))
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
+#[cfg(feature = "media")]
+fn media_scenario(db: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
+    copy_dir(&example, &site);
+    // The article shows its cover as a square.
+    let tpl = site.join("templates/article.html");
+    let text = read(&tpl);
+    assert!(text.contains("media(page.cover)"), "{text}");
+    std::fs::write(
+        &tpl,
+        text.replace("media(page.cover)", "media(page.cover, ratio=\"1:1\")"),
+    )
+    .unwrap();
+    let s = site.to_str().unwrap();
+    engine(db, &["migrate", "--site", s], None);
+    for f in ["harbour-at-dusk.jpg", "forge-yard.jpg"] {
+        let f = example.join("media-samples").join(f);
+        let f = f.to_str().unwrap();
+        engine(db, &["media", "add", "--site", s, f], None);
+    }
+    engine(db, &["build", "--site", s], None);
+    let args = ["user", "create", "--site", s, "--email", "ed1@example.org"];
+    let args = [&args[..], &["--role", "editor", "--password-stdin"]].concat();
+    engine(db, &args, Some(&format!("{ED_PW}\n")));
+    passwords_on(db, &site);
+    let (server, port) = serve(db, &site, &dir.path().join("serve.log"), &[]);
+
+    let mut ed = Browser::new(port);
+    assert_eq!(ed.login("ed1@example.org", ED_PW).status, 303);
+    let page = ed.get("/admin/media/1/");
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("No content item uses this file."),
+        "{}",
+        page.body
+    );
+    let csrf = hidden(&page.body, "_csrf");
+    // Save what is given over the file's page; the other fields empty.
+    let save = |ed: &mut Browser, id: i64, fields: &[(&str, &str)]| {
+        let at = format!("/admin/media/{id}/");
+        let v = hidden(&ed.get(&at).body, "_version");
+        let form = [&[("_csrf", csrf.as_str()), ("_version", &v)], fields].concat();
+        ed.post(&at, &form)
+    };
+
+    // Details: refused with what was typed kept, then saved.
+    let r = save(&mut ed, 1, &[("title", "Dusk"), ("focal_x", "10")]);
+    assert_eq!(r.status, 422, "one number is no point: {}", r.body);
+    assert!(r.body.contains("value=\"Dusk\""), "{}", r.body);
+    let r = save(&mut ed, 1, &[("rights_expires", "2027-02-30")]);
+    assert_eq!(r.status, 422, "{}", r.body);
+    let expired = [
+        ("title", "Dusk"),
+        ("credit", "A. Painter"),
+        ("rights_expires", "2020-01-31"),
+        ("focal_x", "10"),
+        ("focal_y", "20"),
+    ];
+    let r = save(&mut ed, 1, &expired);
+    assert_eq!(r.status, 303, "{}", r.body);
+    let page = ed.get("/admin/media/1/").body;
+    assert!(page.contains("Rights ended on 2020-01-31"), "{page}");
+    assert!(page.contains("x=\"10%\" y=\"20%\""), "the mark: {page}");
+
+    // Flagged in the library, under the filter and in the picker; the other
+    // file isn't.
+    for at in ["/admin/media/", "/admin/media/?filter=expiring"] {
+        let list = ed.get(at).body;
+        assert!(list.contains("Rights ended on 2020-01-31"), "{at}: {list}");
+        assert_eq!(list.contains("forge-yard.jpg"), !at.contains("filter"));
+    }
+    let new = "/admin/content/article/new/";
+    let form = ed.get(new).body;
+    assert!(
+        form.contains("#1 Dusk (Rights ended on 2020-01-31)"),
+        "{form}"
+    );
+
+    // An article with the cover and, in its text, the other file.
+    let other = "Text ![yard](/media/2/forge-yard.jpg) end.";
+    let r = ed.post(
+        new,
+        &[
+            ("_csrf", &csrf),
+            ("title", "Uses both files"),
+            ("body", other),
+            ("cover", "1"),
+            ("_status", "published"),
+            ("_action", "save"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let edit = r.location().split('?').next().unwrap().to_string();
+    let file = site.join("public/articles/uses-both-files/index.html");
+    let square = "/media/1/harbour-at-dusk-1x1-010020-320.jpg";
+    wait_for("the page with its cropped cover", || {
+        read(&file).contains(square)
+    });
+    let mut anon = Browser::new(port);
+    assert_eq!(anon.get(square).status, 200);
+    for id in [1, 2] {
+        let page = ed.get(&format!("/admin/media/{id}/")).body;
+        assert!(page.contains(&format!("href=\"{edit}\"")), "#{id}: {page}");
+        assert!(page.contains("Uses both files"), "#{id}: {page}");
+    }
+
+    // Deleting a file in use asks first.
+    let v = hidden(&ed.get("/admin/media/2/").body, "_version");
+    let del = [("_csrf", csrf.as_str()), ("_version", v.as_str())];
+    let r = ed.post("/admin/media/2/delete/", &del);
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(
+        r.body.contains("Content still uses this file"),
+        "{}",
+        r.body
+    );
+    assert_eq!(anon.get("/media/2/forge-yard.jpg").status, 200);
+    // An edit that drops the reference drops the use, and then it doesn't.
+    let v_item = hidden(&ed.get(&edit).body, "_version");
+    let r = ed.post(
+        &edit,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &v_item),
+            ("title", "Uses both files"),
+            ("body", "No picture."),
+            ("cover", "1"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let page = ed.get("/admin/media/2/").body;
+    assert!(page.contains("No content item uses this file."), "{page}");
+    let r = ed.post("/admin/media/2/delete/", &del);
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(anon.get("/media/2/forge-yard.jpg").status, 404);
+
+    // Expired, but by default still served.
+    assert_eq!(anon.get("/media/1/harbour-at-dusk.jpg").status, 200);
+    drop(server);
+
+    // With the setting on, the file is withdrawn: 410, and off the page.
+    let conf = site.join("site.toml");
+    let text = read(&conf).replace("[media]\n", "[media]\nwithdraw_expired = true\n");
+    std::fs::write(&conf, text).unwrap();
+    let log = dir.path().join("serve2.log");
+    let (server, port) = serve(db, &site, &log, &[]);
+    let mut anon = Browser::new(port);
+    wait_for("the withdrawal", || {
+        anon.get("/media/1/harbour-at-dusk.jpg").status == 410
+    });
+    assert_eq!(anon.get(square).status, 410);
+    wait_for("the page without the picture", || {
+        !read(&file).contains("/media/1/")
+    });
+    assert!(
+        read(&log).contains("media: withdrew #1 harbour-at-dusk.jpg"),
+        "{}",
+        read(&log)
+    );
+    // A later date puts both back.
+    let mut ed = Browser::new(port);
+    assert_eq!(ed.login("ed1@example.org", ED_PW).status, 303);
+    let page = ed.get("/admin/media/1/").body;
+    assert!(page.contains("Withdrawn from the site"), "{page}");
+    let csrf = hidden(&page, "_csrf");
+    let v = hidden(&page, "_version");
+    let form = [
+        ("_csrf", csrf.as_str()),
+        ("_version", v.as_str()),
+        ("rights_expires", ""),
+    ];
+    assert_eq!(ed.post("/admin/media/1/", &form).status, 303);
+    assert_eq!(anon.get("/media/1/harbour-at-dusk.jpg").status, 200);
+    wait_for("the page with the picture again", || {
+        read(&file).contains("/media/1/harbour-at-dusk-1x1-050050-320.jpg")
+    });
+
+    // Deleting the item takes its uses along.
+    let v_item = hidden(&ed.get(&edit).body, "_version");
+    let del = [("_csrf", csrf.as_str()), ("_version", v_item.as_str())];
+    assert_eq!(ed.post(&format!("{edit}delete/"), &del).status, 303);
+    let page = ed.get("/admin/media/1/").body;
+    assert!(page.contains("No content item uses this file."), "{page}");
+    drop(server);
+}

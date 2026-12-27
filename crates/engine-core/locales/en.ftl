@@ -744,6 +744,41 @@ admin-manage-accounts-and-roles = Manage accounts and roles
 admin-manage-forms-and-read-their = Manage forms and read their submissions
 admin-markdown-html-is-cleaned-when-the = Markdown. HTML is cleaned when the page is published.
 admin-media = Media
+admin-media-caption = Caption
+admin-media-credit = Credit
+admin-media-delete-ask = Content still uses this file. Tick the box to delete it all the same.
+admin-media-delete-used = Delete it although content uses it
+admin-media-details = Details
+admin-media-expiring = Expiring
+admin-media-expiring-none = No file’s rights have ended or end in the next { $days } days.
+admin-media-file = The file
+admin-media-file-name = File name
+admin-media-focal = Focal point
+admin-media-focal-both = Give both numbers of the focal point, or neither.
+admin-media-focal-help = The part that stays in view when the picture is cropped. Leave both empty for the centre.
+admin-media-focal-tap = Tap the picture to set its focal point: the part that stays in view when it is cropped.
+admin-media-focal-x = From the left, in percent
+admin-media-focal-y = From the top, in percent
+admin-media-image = image
+admin-media-keywords = Keywords
+admin-media-keywords-help = Separated by commas.
+admin-media-rights = Rights
+admin-media-rights-expired = Rights ended on { $date }
+admin-media-rights-note = Licence or rights note
+admin-media-rights-note-help = For editors only: never shown on the site.
+admin-media-rights-soon = Rights end on { $date }
+admin-media-rights-until = May be used until
+admin-media-rights-until-help = The last day, UTC. Leave it empty when the rights don’t end.
+admin-media-title = Title
+admin-media-used = Where it is used
+admin-media-used-count = { $count ->
+        [one] { $count } content item uses this file.
+       *[other] { $count } content items use this file.
+    }
+admin-media-used-more = { $count } more, not listed here
+admin-media-used-none = No content item uses this file. Templates that name it themselves are not counted.
+admin-media-withdrawn = Withdrawn from the site
+admin-media-withdrawn-help = Its rights have ended, so its address answers “gone”. A later date puts it back.
 admin-message-after-sending = Message after sending
 admin-mode-request = mode = "request"
 admin-model = (model)

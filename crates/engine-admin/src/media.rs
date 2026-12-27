@@ -1,8 +1,10 @@
 //! The media library (`media` feature): `/admin/media/`.
 //!
 //! Upload (multipart, checked by `engine_media`), list with type filter and
-//! paging, describe (alt text, version-checked), delete, and download of
-//! private files (form attachments). Who: anyone who may create or edit
+//! paging, `?filter=expiring` (rights that ended or end soon), describe
+//! (texts, rights, focal point; version-checked), where a file is used,
+//! delete (asking first when it is used), and download of private files
+//! (form attachments). Who: anyone who may create or edit
 //! some content type ([`engine_auth::Access::can_manage_media`]).
 //!
 //! The form takes a file in one request and needs no script. The page's own
@@ -21,10 +23,14 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, head, post};
 use axum::{Form, Router};
-use engine_auth::Session;
 use engine_auth::web::{FormData, csrf_ok, forbidden_csrf, see_other};
+use engine_auth::{Action, Session};
+use engine_content::store::{ListQuery, Status};
+use engine_core::i18n;
 use engine_media::upload::{body_limit, read_multipart};
-use engine_media::{ImageData, Media, MediaError, PartialError, Partials, Progress, Upload};
+use engine_media::{
+    Details, ImageData, Media, MediaError, PartialError, Partials, Progress, Rights, Upload,
+};
 use minijinja::context;
 use serde::Deserialize;
 use serde_json::json;
@@ -37,6 +43,7 @@ pub(crate) struct ListQ {
     page: Option<i64>,
     kind: Option<String>,
     private: Option<String>,
+    filter: Option<String>,
     notice: Option<String>,
 }
 
@@ -48,8 +55,33 @@ fn allowed(a: &Admin, s: &Session) -> Result<(), Refusal> {
     }
 }
 
+/// What an editor should know about a file's rights, in the request's
+/// language: withdrawn, ended or ending soon.
+pub(crate) fn flag(m: &Media) -> Option<String> {
+    if m.withdrawn_at.is_some() {
+        return Some(i18n::t("admin-media-withdrawn", &[]));
+    }
+    let id = match m.rights() {
+        Rights::Fine => return None,
+        Rights::Soon => "admin-media-rights-soon",
+        Rights::Expired => "admin-media-rights-expired",
+    };
+    let date = m.rights_expires.as_deref().unwrap_or("");
+    Some(i18n::t(
+        id,
+        &[("date", i18n::fluent::Arg::Str(date.into()))],
+    ))
+}
+
 fn view(m: &Media) -> minijinja::Value {
+    let icon = match m.rights() {
+        _ if m.withdrawn_at.is_some() => "✕",
+        Rights::Expired => "⚠",
+        _ => "◷",
+    };
     context! {
+        flag => flag(m).map(|text| context! { icon, text }), withdrawn => m.withdrawn_at.is_some(),
+        title => m.title, credit => m.credit,
         id => m.id, name => m.file_name(), original_name => m.original_name, mime => m.mime,
         kb => (m.bytes + 1023) / 1024, width => m.width, height => m.height, alt => m.alt,
         private => m.private, version => m.version, created_at => m.created_at,
@@ -72,19 +104,36 @@ async fn list_page(
     };
     let kind = q.kind.as_deref().filter(|k| ["image", "pdf"].contains(k));
     let private = q.private.as_deref() == Some("1");
-    let total = match store.count(private, kind).await {
+    let expiring = q.filter.as_deref() == Some("expiring");
+    let (kind, private) = if expiring {
+        (None, false)
+    } else {
+        (kind, private)
+    };
+    let total = if expiring {
+        store.expiring_count().await
+    } else {
+        store.count(private, kind).await
+    };
+    let total = match total {
         Ok(n) => n,
         Err(e) => return a.error(s, e),
     };
     let href = |p: i64| {
         format!(
-            "/admin/media/?page={p}{}{}",
+            "/admin/media/?page={p}{}{}{}",
+            if expiring { "&filter=expiring" } else { "" },
             kind.map(|k| format!("&kind={k}")).unwrap_or_default(),
             if private { "&private=1" } else { "" }
         )
     };
     let pager = Pager::new(q.page.unwrap_or(1), total, href);
-    let items = match store.list(private, kind, PER_PAGE, pager.offset()).await {
+    let items = if expiring {
+        store.expiring(PER_PAGE, pager.offset()).await
+    } else {
+        store.list(private, kind, PER_PAGE, pager.offset()).await
+    };
+    let items = match items {
         Ok(v) => v,
         Err(e) => return a.error(s, e),
     };
@@ -95,7 +144,9 @@ async fn list_page(
         "admin/media.html",
         a.base(s, "Media"),
         context! {
-            items, pager, kind, private, error, notice => q.notice,
+            items, pager, kind, private, expiring, error,
+            soon_days => engine_media::library::SOON_DAYS,
+            notice => q.notice,
             max_mb => cfg.max_mb, max_megapixels => cfg.max_megapixels,
             // For the script: photos are made no larger than the widest
             // copy the server makes (no width when it makes none).
@@ -141,6 +192,7 @@ pub(crate) async fn upload(
         page: None,
         kind: None,
         private: None,
+        filter: None,
         notice: None,
     };
     let parts = match read_multipart(mp, store.config().max_bytes(), 1).await {
@@ -209,6 +261,93 @@ pub(crate) struct ItemQ {
     notice: Option<String>,
 }
 
+/// Used-by items named on a file's page.
+const USED_SHOWN: usize = 20;
+
+/// Where file `m` is used: the items this account may see by name, the rest
+/// as a number. `None` without an index or for a private file.
+async fn used(a: &Admin, s: &Session, m: &Media) -> anyhow::Result<Option<minijinja::Value>> {
+    let Some(store) = a.media().filter(|st| st.indexes_usage() && !m.private) else {
+        return Ok(None);
+    };
+    let all = store.used_by(m.id).await?;
+    let mut items = Vec::new();
+    let shown: Vec<_> = all
+        .iter()
+        .filter(|u| s.access.can(&u.content_type, Action::View))
+        .take(USED_SHOWN)
+        .collect();
+    // One query per content type (the uses come sorted by it).
+    for group in shown.chunk_by(|x, y| x.content_type == y.content_type) {
+        let ty = &group[0].content_type;
+        let Some(t) = a.store().registry().get(ty) else {
+            continue;
+        };
+        let q = ListQuery {
+            ids: Some(group.iter().map(|u| u.item_id).collect()),
+            limit: Some(USED_SHOWN as i64),
+            ..Default::default()
+        };
+        for i in a.store().list(ty, &q).await? {
+            let fields = group.iter().find(|u| u.item_id == i.id).map(|u| &u.fields);
+            items.push(context! {
+                url => crate::content::edit_url(ty, i.id), title => crate::content::title_of(t, &i),
+                type => t.label, draft => i.status == Status::Draft, fields,
+            });
+        }
+    }
+    let more = all.len() - items.len();
+    Ok(Some(context! { total => all.len(), items, more }))
+}
+
+/// The form's fields as saved.
+fn fields_of(m: &Media) -> minijinja::Value {
+    let d = Details::of(m);
+    let percent = |v: f64| format!("{:.0}", v * 100.0);
+    context! {
+        alt => d.alt, title => d.title, caption => d.caption, credit => d.credit,
+        keywords => d.keywords, rights_note => d.rights_note,
+        rights_expires => d.rights_expires.unwrap_or_default(),
+        focal_x => d.focal.map(|f| percent(f.0)).unwrap_or_default(),
+        focal_y => d.focal.map(|f| percent(f.1)).unwrap_or_default(),
+    }
+}
+
+/// The form's fields as sent, to show again with an error.
+fn fields_sent(form: &FormData) -> minijinja::Value {
+    let v = |k: &str| form.get(k).unwrap_or("").to_string();
+    context! {
+        alt => v("alt"), title => v("title"), caption => v("caption"), credit => v("credit"),
+        keywords => v("keywords"), rights_note => v("rights_note"),
+        rights_expires => v("rights_expires"), focal_x => v("focal_x"), focal_y => v("focal_y"),
+    }
+}
+
+/// The details a form asks for. A PDF's form has no focal point.
+fn details_sent(form: &FormData) -> Result<Details, MediaError> {
+    let v = |k: &str| form.get(k).unwrap_or("").trim().to_string();
+    let percent = |s: String| s.parse::<f64>().map(|n| n / 100.0);
+    let focal = match (v("focal_x"), v("focal_y")) {
+        (x, y) if x.is_empty() && y.is_empty() => None,
+        (x, y) => match (percent(x), percent(y)) {
+            (Ok(x), Ok(y)) => Some((x, y)),
+            _ => {
+                return Err(MediaError::Invalid(i18n::t("admin-media-focal-both", &[])));
+            }
+        },
+    };
+    Ok(Details {
+        alt: v("alt"),
+        title: v("title"),
+        caption: v("caption"),
+        credit: v("credit"),
+        rights_note: v("rights_note"),
+        rights_expires: Some(v("rights_expires")),
+        keywords: v("keywords"),
+        focal,
+    })
+}
+
 async fn item_page(
     a: &Admin,
     s: &Session,
@@ -216,6 +355,7 @@ async fn item_page(
     status: StatusCode,
     notice: Option<String>,
     error: Option<String>,
+    sent: Option<&FormData>,
 ) -> Response {
     let Some(store) = a.media() else {
         return a.not_found(s);
@@ -225,11 +365,16 @@ async fn item_page(
         Ok(None) => return a.not_found(s),
         Err(e) => return a.error(s, e),
     };
+    let used = match used(a, s, &m).await {
+        Ok(u) => u,
+        Err(e) => return a.error(s, e),
+    };
+    let f = sent.map_or_else(|| fields_of(&m), fields_sent);
     a.page(
         status,
         "admin/media_item.html",
         a.base(s, &m.file_name()),
-        context! { m => view(&m), notice, error },
+        context! { m => view(&m), f, used, notice, error },
     )
 }
 
@@ -247,7 +392,7 @@ pub(crate) async fn item(
     if let Err(r) = allowed(&a, &s) {
         return *r;
     }
-    item_page(&a, &s, id, StatusCode::OK, q.notice, None).await
+    item_page(&a, &s, id, StatusCode::OK, q.notice, None, None).await
 }
 
 pub(crate) async fn save(
@@ -271,13 +416,17 @@ pub(crate) async fn save(
         .get("_version")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    match store
-        .set_alt(id, version, form.get("alt").unwrap_or(""))
-        .await
-    {
+    let saved = match details_sent(&form) {
+        Ok(d) => store.set_details(id, version, &d).await,
+        Err(e) => Err(e),
+    };
+    match saved {
         Ok(_) => see_other(&format!("/admin/media/{id}/?notice=saved")),
         Err(MediaError::Other(e)) => a.error(&s, e),
-        Err(e) => item_page(&a, &s, id, media_status(&e), None, Some(e.to_string())).await,
+        Err(e) => {
+            let (status, message) = (media_status(&e), Some(e.to_string()));
+            item_page(&a, &s, id, status, None, message, Some(&form)).await
+        }
     }
 }
 
@@ -302,10 +451,24 @@ pub(crate) async fn delete(
         .get("_version")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    // Used by content: ask first (the page's box), whoever sends this.
+    if form.get("used").is_none() && store.indexes_usage() {
+        match store.used_by(id).await {
+            Ok(u) if u.is_empty() => {}
+            Ok(_) => {
+                let message = Some(i18n::t("admin-media-delete-ask", &[]));
+                return item_page(&a, &s, id, StatusCode::CONFLICT, None, message, None).await;
+            }
+            Err(e) => return a.error(&s, e),
+        }
+    }
     match store.delete(id, version).await {
         Ok(()) => see_other("/admin/media/?notice=deleted"),
         Err(MediaError::Other(e)) => a.error(&s, e),
-        Err(e) => item_page(&a, &s, id, media_status(&e), None, Some(e.to_string())).await,
+        Err(e) => {
+            let (status, message) = (media_status(&e), Some(e.to_string()));
+            item_page(&a, &s, id, status, None, message, None).await
+        }
     }
 }
 

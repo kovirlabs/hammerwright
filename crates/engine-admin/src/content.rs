@@ -82,8 +82,15 @@ async fn relation_options(
         let opts = files
             .iter()
             .map(|f| {
-                let what = if f.alt.is_empty() { &f.name } else { &f.alt };
-                (f.id.to_string(), format!("#{} {what}", f.id))
+                let what = [&f.title, &f.alt, &f.name]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&f.name);
+                let mut label = format!("#{} {what}", f.id);
+                if let Some(flag) = crate::media::flag(f) {
+                    label.push_str(&format!(" ({flag})"));
+                }
+                (f.id.to_string(), label)
             })
             .collect();
         out.insert(crate::forms::MEDIA_OPTIONS.to_string(), opts);

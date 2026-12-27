@@ -23,6 +23,13 @@ pub enum MediaCmd {
         #[arg(long, default_value = "")]
         alt: String,
     },
+    /// Read every content item again to see which files it uses. Saves keep
+    /// this index current; run it after changing items directly in SQL.
+    #[cfg(feature = "content")]
+    Reindex {
+        #[command(flatten)]
+        site: SiteArg,
+    },
     /// List the library, newest first.
     List {
         #[command(flatten)]
@@ -30,6 +37,47 @@ pub enum MediaCmd {
         #[arg(long, default_value_t = 50)]
         limit: i64,
     },
+}
+
+/// What the usage index ("Where is this used") reads of the content types.
+#[cfg(feature = "content")]
+pub(crate) fn layout(
+    reg: &engine_content::Registry,
+    cfg: &engine_core::config::SiteConfig,
+) -> engine_media::usage::Layout {
+    use engine_content::types::FieldKind;
+    use engine_media::usage::{Layout, TypeLayout};
+    let names = |fields: &[engine_content::types::FieldDef], kinds: &[FieldKind]| {
+        fields
+            .iter()
+            .filter(|f| kinds.contains(&f.kind))
+            .map(|f| f.name.clone())
+            .collect()
+    };
+    const TEXT: &[FieldKind] = &[
+        FieldKind::Text,
+        FieldKind::Markdown,
+        FieldKind::Url,
+        FieldKind::Blocks,
+    ];
+    Layout {
+        types: reg
+            .types()
+            .map(|t| {
+                let l = TypeLayout {
+                    table: t.table(),
+                    media: names(&t.fields, &[FieldKind::Media]),
+                    text: names(&t.fields, TEXT),
+                };
+                (t.name.clone(), l)
+            })
+            .collect(),
+        blocks: reg
+            .blocks()
+            .map(|b| (b.name.clone(), names(&b.fields, &[FieldKind::Media])))
+            .collect(),
+        base_url: cfg.site.base_url.clone(),
+    }
 }
 
 /// The site's media store on its database.
@@ -48,6 +96,11 @@ pub fn store(site: &std::path::Path, db: &engine_db::Db) -> Result<MediaStore> {
              ENGINE_SECRET_KEY or [auth] secret_key_file"
         })?;
         store = store.with_user_content_key(key.derive(b"hammerwright user content v1"));
+    }
+    #[cfg(feature = "content")]
+    {
+        let reg = engine_content::Registry::load(site)?;
+        store = store.with_usage(layout(&reg, &cfg));
     }
     // With a bucket target, public files go to its `media/` too.
     #[cfg(feature = "s3")]
@@ -90,6 +143,13 @@ pub fn media_cmd(cmd: MediaCmd) -> Result<()> {
                     String::new()
                 }
             );
+        }
+        #[cfg(feature = "content")]
+        MediaCmd::Reindex { site } => {
+            let c = crate::db::connect(&site.site)?;
+            c.ensure_migrated()?;
+            let n = c.rt.block_on(store(&site.site, &c.db)?.rebuild_usage())?;
+            println!("Media usage index: {n} use(s).");
         }
         MediaCmd::List { site, limit } => {
             let c = crate::db::connect(&site.site)?;

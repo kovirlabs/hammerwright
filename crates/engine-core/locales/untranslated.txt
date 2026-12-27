@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1036
+[ar] 1068
 account-profile
 add-passkey
 add-to-cart
@@ -194,6 +194,38 @@ admin-lowercase-letters-digits-and-cannot
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -1040,7 +1072,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 860
+[bn] 892
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1246,6 +1278,38 @@ admin-maintenance-tags
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -1902,7 +1966,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 776
+[es] 808
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2060,6 +2124,38 @@ admin-lowercase-letters-digits-and-cannot
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -2680,7 +2776,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 776
+[fr] 808
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2838,6 +2934,38 @@ admin-lowercase-letters-digits-and-cannot
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -3458,7 +3586,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 860
+[hi] 892
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3664,6 +3792,38 @@ admin-maintenance-tags
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -4320,7 +4480,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 776
+[pt] 808
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4478,6 +4638,38 @@ admin-lowercase-letters-digits-and-cannot
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -5098,7 +5290,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 860
+[sw] 892
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5304,6 +5496,38 @@ admin-maintenance-tags
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
@@ -5960,7 +6184,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 776
+[zh-Hans] 808
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6118,6 +6342,38 @@ admin-lowercase-letters-digits-and-cannot
 admin-manage-accounts-and-roles
 admin-manage-forms-and-read-their
 admin-markdown-html-is-cleaned-when-the
+admin-media-caption
+admin-media-credit
+admin-media-delete-ask
+admin-media-delete-used
+admin-media-details
+admin-media-expiring
+admin-media-expiring-none
+admin-media-file
+admin-media-file-name
+admin-media-focal
+admin-media-focal-both
+admin-media-focal-help
+admin-media-focal-tap
+admin-media-focal-x
+admin-media-focal-y
+admin-media-image
+admin-media-keywords
+admin-media-keywords-help
+admin-media-rights
+admin-media-rights-expired
+admin-media-rights-note
+admin-media-rights-note-help
+admin-media-rights-soon
+admin-media-rights-until
+admin-media-rights-until-help
+admin-media-title
+admin-media-used
+admin-media-used-count
+admin-media-used-more
+admin-media-used-none
+admin-media-withdrawn
+admin-media-withdrawn-help
 admin-message-after-sending
 admin-mode-request
 admin-model
