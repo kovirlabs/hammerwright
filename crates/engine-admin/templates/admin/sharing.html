@@ -16,7 +16,7 @@
 <li class="card">
 <h3>{{ l.name }}</h3>
 <p>{% if not l.offered %}{{ t("admin-share-not-offered") }}{% elif l.subscribed and not l.agreed %}<strong>{{ t("admin-share-key-changed") }}</strong>{% elif l.subscribed %}{{ t("admin-share-subscribed") }}{% else %}{{ t("admin-share-not-subscribed") }}{% endif %}
-{% if l.imported %}{{ t("admin-share-imported") }} {{ l.imported | time }}.{% endif %}</p>
+{% if l.imported %}{{ " " }}{{ t("admin-share-imported") }} {{ l.imported | time }}.{% endif %}</p>
 {% if l.error %}<p><strong>{{ t("admin-share-failed") }}</strong> {{ l.error }}</p>{% endif %}
 {% if l.notes %}<details><summary>{{ t("admin-share-notes", n=l.notes | length) }}</summary>
 <ul>{% for n in l.notes %}<li>{{ n }}</li>{% endfor %}</ul></details>{% endif %}

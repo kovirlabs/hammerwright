@@ -341,7 +341,7 @@ pub(crate) async fn item(
         .map(|f| {
             let (theirs, ours) = (c.fields.get(&f.name), mine.get(&f.name));
             context! {
-                name => f.name, label => f.label,
+                name => f.name, label => crate::forms::label_of(f),
                 library => shown(theirs), here => shown(ours),
                 same => theirs.unwrap_or(&Json::Null) == ours.unwrap_or(&Json::Null),
                 overridden => c.overrides.contains(&f.name),

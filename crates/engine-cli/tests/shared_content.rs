@@ -222,6 +222,11 @@ fn scenario(da: &str, db: &str) {
 
     // An override opens one field; the library's update leaves it alone,
     // flags it, and fills the others.
+    let page = ed.get(&item).body;
+    assert!(
+        page.contains("<h2>Title</h2>"),
+        "each card names its field: {page}"
+    );
     act(&mut ed, &item, &[("op", "override"), ("field", "title")]);
     assert!(ed.get(&edit).body.contains("name=\"title\""));
     set(db, sb, "title=Ours", false);
