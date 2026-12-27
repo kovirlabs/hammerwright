@@ -251,12 +251,16 @@ jobs:
       - run: |
           sudo env "PATH=$PATH" HAMMERWRIGHT_NODES_SLICE=1 \
             "HAMMERWRIGHT_ENGINE=$PWD/target/debug/engine" scripts/check-nodes.sh
+      # The engine's `admin:` and `database:` lines (failover, sessions)
+      # first: under load, errors from the search page fill the tail.
       - name: The check's logs (nodes, databases, Caddy, load)
         if: failure()
         run: |
           for f in target/check-nodes-logs/*; do
             [ -f "$f" ] || continue
-            echo "== $f"; tail -n 60 "$f"
+            echo "== $f: admin and database lines (first 200)"
+            grep -aE '^(admin|database): ' "$f" | head -n 200 || true
+            echo "== $f: the last 60 lines"; tail -n 60 "$f"
           done
 
   # Zero-downtime deploys: the migrations added since the merge-base with

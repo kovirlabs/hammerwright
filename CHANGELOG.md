@@ -191,7 +191,12 @@ only over WireGuard; each site keeps a read-only readings page (D032).
 ### Fixed
 - `check-control-room.sh` and `check-speed.sh` build their wrk image under
   tags of their own instead of reusing `wrought-bench-loadgen`, which on a
-  bench host can name the proving ground's generator.
+  bench host can name the proving ground's generator. `bench/allocator.sh`
+  does the same (`wrought-bench-alloc-wrk`).
+- `scripts/test-postgres.sh -p <crate>` tests only that crate; it used to
+  run the whole workspace all the same.
+- engine-cli's `control` test names the features it needs instead of
+  running 0 tests, and says why when it is skipped for want of a database.
 
 ### Security
 - **Client address behind a proxy.** From a trusted proxy, only the
