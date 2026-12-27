@@ -9622,3 +9622,59 @@ The translation workflow's second half (`engine_content::xliff`,
 - **Decision:** an environment import may stage over a published item
   under the rule it has for drafts: a newer edit here wins unless
   `--overwrite`. Its release takes the staged draft as the member.
+
+### Content shared between sites: signed bundles through the control room (spec v1.2, D055, v0.1.2, 2026-12-27)
+
+- **Context:** v1.2 asks for content shared between the sites of one
+  install with local overrides. Each site has its own database, and no
+  site may read another's (D012). The owner approved the model (Q54).
+- **Decision:** the control room's process is the only thing that moves a
+  bundle, and only over each site's own control socket. The library keeps
+  its current bundle in its own database; the room fetches it, signs it
+  into its spool (`share/` in its 0700 state folder) and hands it to each
+  subscriber. The room never opens a file in a site's folder for this: a
+  site could swap such a file for a link to another site's, which the room
+  can read. Bytes are raw beside the JSON line and the room streams them,
+  so its memory does not grow with a bundle.
+- **Decision:** the cell keys of D017 are made here, by the room, on
+  first use (`cells/<site>.json`, 0600). The path did not exist in code
+  before. A site is held to the first cell id it reports and a cell to
+  one site, or a site could have bundles signed as another's library.
+- **Decision:** the signature covers a small envelope (library cell,
+  organisation, sequence, SHA-256, length), with a kind so no other signed
+  document of a cell passes as a share, not the zip. The subscriber checks
+  it before it reads the bundle's bytes. The key and the organisation are
+  pinned when an admin subscribes; a change of either needs an admin again.
+- **Decision:** a bundle holds everything the library offers, not a
+  delta. One missed is made good by the next, a withdrawn item is seen by
+  its absence, and the spool keeps one file per library. It is made again
+  only when the published versions of the offered types changed; a round
+  on an unchanged library reads one index entry, and never wakes a
+  sleeping database.
+- **Decision:** the environments format and its one apply path
+  (`environments::apply`, one transaction), with a planner of its own:
+  the environments' rule "the newer edit wins" is about whole items, this
+  one merges by field.
+- **Decision:** a copy is an ordinary content row with a marker
+  (`engine_share_items`: the library's values, the overridden fields, the
+  conflicts), not a second kind of item. Public reads, search and feeds
+  gain no query. "Read-only" is enforced in `Batch::save`, the one path of
+  the admin, API, CLI and imports, by comparing the saved values (one
+  index lookup a save), and shown in the forms through the account's field
+  rights. `Store::update` stays free, as for D053: releases, rollback and
+  a site's own code use it.
+- **Decision:** an override is explicit. A difference nobody declared (a
+  rolled-back release, a discarded draft) is not one, and the next update
+  offers the library's value again, as a draft.
+- **Default, reversible:** offering is to the whole organisation; the
+  library does not approve each subscriber.
+- **Default, reversible:** one item that is not valid on the subscriber
+  refuses the whole bundle, as an environment import does. What can be
+  told beforehand (no such type, field, language or related item) is left
+  out with a note instead.
+- **Rejected:** a spool folder the sites write to and read from (shared
+  permissions between site users, and the link attack above); a
+  read-only database role on the library (D012); sharing by cache or HTTP
+  between sites (nothing to review, and a page would depend on another
+  site being up).
+- **Next:** shared components and themes; unsubscribe and detach.

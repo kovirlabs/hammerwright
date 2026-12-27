@@ -131,6 +131,9 @@ part your role does not cover shows the diff and says which part, but
 cannot be applied by you. The checked bundle is kept for your account for
 a day, so applying it needs no second upload. It is applied once.
 
+To keep one item in several different sites, use [shared
+content](/docs/shared-content/) instead: a bundle is a copy made once.
+
 ## Limits
 
 A bundle may be up to sixteen times this machine's CSV import size (at

@@ -21,6 +21,20 @@ change are in [DECISIONS.md](DECISIONS.md).
   drafts again. `Store::{working, stage, discard_staged, publish_staged}`
   (and on `Batch`). Migrations `content/0008_staged_drafts`,
   `workflow/0006_staged`.
+- **Content shared between sites** (spec v1.2, D055; docs: "Shared
+  content", "The control room"). A site can be its organisation's
+  library: its admins offer types or single items, other sites' admins
+  subscribe, and the control room moves the bundles, signed with the
+  library cell's key, over each site's own control socket. No site reads
+  another's database, files or socket. Shared items arrive as drafts
+  (staged over a published copy), read-only until a field is overridden;
+  a library's update fills the other fields and flags the overridden ones
+  it changed. Forged, unsigned, altered, replayed and other
+  organisations' bundles change nothing. Admin pages `/admin/sharing/`
+  and `/admin/sharing/{type}/{id}/`; commands `engine control-room share`,
+  `site organisation`, `site forget-cell` and `site add --organisation`.
+  Each cell's Ed25519 key is made and kept in the control room's state
+  folder (D017). Migration `content/0010_sharing`.
 - **Environments** (spec v1.2; docs: "Environments", "Command line").
   `engine env export [--config [all|build|operate]] [--content
   <type|type:slugs|release:id>]` writes a versioned bundle (zip with a
