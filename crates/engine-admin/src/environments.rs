@@ -208,6 +208,9 @@ pub struct ExportSpec {
     pub operate: bool,
     /// `type`, `type:slug,slug` or `release:<id>`.
     pub content: Vec<String>,
+    /// For another site (a share bundle, D055): only published items,
+    /// no private or held files, no list of this site's migrations.
+    pub public: bool,
 }
 
 /// The site a bundle is exported from or imported into.
@@ -320,11 +323,12 @@ fn build_files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
 
 /// Field values that mean the same on every site: relations by slug,
 /// media files by `sha256:<hash>`; `sensitive` fields left out.
-async fn portable(
+pub(crate) async fn portable(
     store: &Store,
     t: &TypeDef,
     item: &Item,
     media: &mut BTreeMap<i64, Option<String>>,
+    public: bool,
 ) -> anyhow::Result<Map<String, Json>> {
     let mut out = Map::new();
     for (name, v) in item.input_fields(t) {
@@ -350,9 +354,11 @@ async fn portable(
                         // so its own hash differs from site to site).
                         let sha: Option<String> = engine_db::query(
                             "SELECT COALESCE(substring(upload_id FROM '^bundle:([0-9a-f]{64})$'), sha256)
-                             FROM engine_media WHERE id = $1",
+                             FROM engine_media WHERE id = $1
+                               AND NOT ($2 AND (private OR quarantine IS NOT NULL))",
                         )
                         .bind(id)
+                        .bind(public)
                         .scalar_opt(store.db())
                         .await?;
                         slot.insert(sha);
@@ -373,7 +379,12 @@ async fn portable(
 /// The items `content` names: `type` (every item), `type:a,b` (by slug)
 /// or `release:<id>` (its members' drafts). Translations come with their
 /// default-language item. Also the release's name, for a release.
-async fn chosen(store: &Store, content: &[String]) -> anyhow::Result<(Vec<Item>, Option<String>)> {
+async fn chosen(
+    store: &Store,
+    content: &[String],
+    public: bool,
+) -> anyhow::Result<(Vec<Item>, Option<String>)> {
+    let status = public.then_some(Status::Published);
     let reg = store.registry();
     let mut picked: Vec<(String, i64)> = Vec::new();
     let mut release = None;
@@ -407,7 +418,7 @@ async fn chosen(store: &Store, content: &[String]) -> anyhow::Result<(Vec<Item>,
         };
         reg.require(ty)?;
         let q = ListQuery {
-            status: None,
+            status,
             order: "oldest".into(),
             ..Default::default()
         };
@@ -432,7 +443,7 @@ async fn chosen(store: &Store, content: &[String]) -> anyhow::Result<(Vec<Item>,
         if t.translatable {
             // The whole group: the default-language item and every translation.
             let q = ListQuery {
-                status: None,
+                status,
                 order: "oldest".into(),
                 ..Default::default()
             };
@@ -514,7 +525,7 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
     }
     if !spec.content.is_empty() {
         parts.push("content".to_string());
-        let (items, release) = chosen(store, &spec.content).await?;
+        let (items, release) = chosen(store, &spec.content, spec.public).await?;
         let reg = store.registry();
         let default = reg.default_locale();
         let mut media: BTreeMap<i64, Option<String>> = BTreeMap::new();
@@ -541,7 +552,7 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
                 source,
                 status: i.status.as_str().to_string(),
                 updated_at: i.updated_at.clone(),
-                fields: portable(store, t, i, &mut media).await?,
+                fields: portable(store, t, i, &mut media, spec.public).await?,
             });
         }
         files.push(("content/items.json".into(), json(&records)?));
@@ -595,7 +606,10 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
         created_at,
         source,
         parts,
-        migrations: applied_migrations(store).await?,
+        migrations: match spec.public {
+            true => Vec::new(),
+            false => applied_migrations(store).await?,
+        },
         entries: files
             .iter()
             .map(|(p, d)| Entry {
@@ -749,7 +763,10 @@ impl Bundle {
         Ok(Bundle { manifest, entries })
     }
 
-    fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Option<T>, String> {
+    pub(crate) fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Option<T>, String> {
         self.entries
             .get(path)
             .map(|b| serde_json::from_slice(b).map_err(|e| format!("{path}: {e}")))
@@ -808,19 +825,36 @@ enum Act {
 }
 
 /// What an import would do, for showing and for [`apply`].
+#[derive(Default)]
 pub struct Plan {
     pub changes: Vec<Change>,
     acts: Vec<Act>,
-    items: Vec<ItemRecord>,
+    pub(crate) items: Vec<ItemRecord>,
     media: Vec<MediaRecord>,
     #[cfg_attr(not(feature = "media"), allow(dead_code))]
     media_bytes: BTreeMap<String, Vec<u8>>,
     release: Option<String>,
     /// The content types it writes.
     pub types: BTreeSet<String>,
+    /// A library's share (D055): the origin markers to write with it.
+    pub(crate) share: Option<crate::sharing::SharePlan>,
 }
 
 impl Plan {
+    /// Add one item to write: a new one, or over the one at (id, version).
+    /// Answers its place in `items`.
+    pub(crate) fn push_item(&mut self, rec: ItemRecord, target: Option<(i64, i32)>) -> usize {
+        let idx = self.items.len();
+        let kind = target.map_or(Kind::Added, |_| Kind::Changed);
+        let label = item_label(&rec);
+        self.changes
+            .push(ch(Part::Content, kind, label, "as a draft"));
+        self.types.insert(rec.ty.clone());
+        self.acts.push(Act::Item(idx, target));
+        self.items.push(rec);
+        idx
+    }
+
     /// Whether it changes anything in `part`.
     pub fn touches(&self, part: Part) -> bool {
         self.changes
@@ -881,15 +915,7 @@ pub async fn plan(site: &Site<'_>, b: &Bundle, overwrite: bool) -> Result<Plan, 
 
 async fn plan_inner(site: &Site<'_>, b: &Bundle, overwrite: bool) -> anyhow::Result<Plan> {
     let store = site.store;
-    let mut p = Plan {
-        changes: Vec::new(),
-        acts: Vec::new(),
-        items: Vec::new(),
-        media: Vec::new(),
-        media_bytes: BTreeMap::new(),
-        release: None,
-        types: BTreeSet::new(),
-    };
+    let mut p = Plan::default();
     let parts = &b.manifest.parts;
     let err = |e: String| anyhow::anyhow!(e);
     if parts.iter().any(|x| x == "build") {
@@ -1083,20 +1109,16 @@ fn diff_map<V: PartialEq + Clone>(
     }
 }
 
-async fn plan_content(
-    site: &Site<'_>,
-    b: &Bundle,
-    overwrite: bool,
-    p: &mut Plan,
-) -> anyhow::Result<()> {
-    let store = site.store;
-    let reg = store.registry();
-    let default = reg.default_locale();
+pub(crate) fn item_label(rec: &ItemRecord) -> String {
+    match &rec.locale {
+        Some(l) => format!("{}/{} ({l})", rec.ty, rec.slug),
+        None => format!("{}/{}", rec.ty, rec.slug),
+    }
+}
+
+/// The bundle's media records and files into the plan.
+pub(crate) fn plan_media(b: &Bundle, p: &mut Plan) -> anyhow::Result<()> {
     let err = |e: String| anyhow::anyhow!(e);
-    let items: Vec<ItemRecord> = b
-        .json("content/items.json")
-        .map_err(err)?
-        .unwrap_or_default();
     p.media = b
         .json("content/media.json")
         .map_err(err)?
@@ -1115,16 +1137,31 @@ async fn plan_content(
             .ok_or_else(|| anyhow::anyhow!("content/media.json: media/{} is missing", m.sha256))?;
         p.media_bytes.insert(m.sha256.clone(), data.clone());
     }
+    Ok(())
+}
+
+async fn plan_content(
+    site: &Site<'_>,
+    b: &Bundle,
+    overwrite: bool,
+    p: &mut Plan,
+) -> anyhow::Result<()> {
+    let store = site.store;
+    let reg = store.registry();
+    let default = reg.default_locale();
+    let err = |e: String| anyhow::anyhow!(e);
+    let items: Vec<ItemRecord> = b
+        .json("content/items.json")
+        .map_err(err)?
+        .unwrap_or_default();
+    plan_media(b, p)?;
     p.release = b
         .json::<Json>("content/release.json")
         .map_err(err)?
         .and_then(|v| v.get("name").and_then(Json::as_str).map(str::to_string));
     let mut media_here: BTreeMap<i64, Option<String>> = BTreeMap::new();
     for rec in items {
-        let label = match &rec.locale {
-            Some(l) => format!("{}/{} ({l})", rec.ty, rec.slug),
-            None => format!("{}/{}", rec.ty, rec.slug),
-        };
+        let label = item_label(&rec);
         let Some(t) = reg.get(&rec.ty) else {
             p.changes.push(ch(
                 Part::Content,
@@ -1180,7 +1217,7 @@ async fn plan_content(
                 } else {
                     h
                 };
-                let mine = portable(store, t, &h, &mut media_here).await?;
+                let mine = portable(store, t, &h, &mut media_here, false).await?;
                 if mine == rec.fields {
                     continue;
                 }
@@ -1327,8 +1364,16 @@ async fn apply_tx(
     let store = site.store;
     let why = |e| anyhow::anyhow!(crate::contrib::bulk::why(e));
     let mut b = store.batch().await.map_err(why)?;
+    if plan.share.is_some() {
+        b = b.from_library();
+    }
     let default = store.registry().default_locale();
-    let mut made: HashMap<(String, String), i64> = HashMap::new();
+    let mut made: HashMap<(String, String), i64> = match &plan.share {
+        Some(s) => s.known.clone(),
+        None => HashMap::new(),
+    };
+    // Where each of the plan's items is now, for the share's markers.
+    let mut ids: HashMap<usize, i64> = HashMap::new();
     let mut members: Vec<(String, i64, i32, bool)> = Vec::new();
     for act in &plan.acts {
         done.changes += 1;
@@ -1493,7 +1538,8 @@ async fn apply_tx(
                         }
                         _ => v.clone(),
                     };
-                    if v.is_null() {
+                    // A library's update may empty a field.
+                    if v.is_null() && !(plan.share.is_some() && target.is_some()) {
                         continue;
                     }
                     fields.push((name.clone(), v));
@@ -1557,6 +1603,7 @@ async fn apply_tx(
                         }
                     },
                 };
+                ids.insert(*idx, item.id);
                 if locale.as_deref().is_none_or(|l| l == default) {
                     made.insert((rec.ty.clone(), rec.slug.clone()), item.id);
                 }
@@ -1595,6 +1642,9 @@ async fn apply_tx(
         }
         done.release = Some(id);
     }
+    if let Some(s) = &plan.share {
+        s.record(b.tx()?, &ids).await?;
+    }
     let note = format!(
         "bundle import ({what}): {} added, {} changed, {} removed, {} conflicting (kept as they are)",
         plan.count(Kind::Added),
@@ -1608,7 +1658,11 @@ async fn apply_tx(
         .unwrap_or_else(|| engine_content::lifecycle::random_hex(8));
     let ev = engine_content::lifecycle::Event {
         id: engine_content::lifecycle::random_hex(8),
-        source: "environments",
+        source: if plan.share.is_some() {
+            "sharing"
+        } else {
+            "environments"
+        },
         object_type: "bundle_import".into(),
         object_id: batch,
         action: engine_content::lifecycle::Action::Create,

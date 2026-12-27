@@ -1239,8 +1239,13 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 cdn: cfg.cache.cdn.clone(),
                 flags: flags.clone(),
             })?;
+            let sharing = engine_admin::sharing::Sharing::new(store.clone(), site.clone());
+            #[cfg(feature = "media")]
+            let sharing = sharing.with_media(extras.media.clone());
+            c.set_sharing(sharing.clone(), rt.clone());
             #[allow(unused_mut)]
             let mut admin = engine_admin::Admin::new(web, store, content.clone())
+                .with_sharing(sharing)
                 .with_output(output.clone())
                 .with_site_dir(site.clone())
                 .with_design(engine_admin::design::Design {

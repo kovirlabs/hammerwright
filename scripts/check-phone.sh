@@ -88,7 +88,8 @@ JOBS_SQL="$JOBS_SQL;
 # from an older version, so the warning and its checkbox show too.
 JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_staged_drafts (item_type, item_id, base_version, slug, fields, author)
-  SELECT 'article', id, version - 1, slug, '{}', 'phone-editor@example.org' FROM content_article WHERE id = 2"
+  SELECT 'article', id, version - 1, slug, '{}', 'phone-editor@example.org' FROM content_article WHERE id = 2;
+  $SHARE_SQL"
 if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
   psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
 else
@@ -108,10 +109,10 @@ echo /account/login/ > "$WORK/public-paths.txt"
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
-  /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
+  /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
-  /admin/content/article/2/ /admin/content/article/2/staged/ \
+  /admin/content/article/2/ /admin/content/article/2/staged/ /admin/sharing/author/1/ /admin/content/author/1/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
 if [ -z "$ONLY" ]; then

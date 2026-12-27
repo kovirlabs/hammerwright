@@ -1,0 +1,93 @@
+{% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
+{#- Shared content (DECISIONS.md, "Content shared between sites"): what
+    this site offers, the libraries it can subscribe to, and the copies it
+    holds. One column at 360 px; every state is said in words (D005). -#}
+{% block content %}
+<h1>{{ t("admin-share-title") }}</h1>
+<p>{{ t("admin-share-intro") }}</p>
+<p>{% if organisation %}{{ t("admin-share-organisation", name=organisation) }}{% else %}{{ t("admin-share-no-organisation") }}{% endif %}</p>
+{% if operate %}
+<section aria-labelledby="share-libraries">
+<h2 id="share-libraries">{{ t("admin-share-libraries") }}</h2>
+{% if libraries %}
+<ul class="grid" role="list">
+{% for l in libraries %}
+<li class="card">
+<h3>{{ l.name }}</h3>
+<p>{% if not l.offered %}{{ t("admin-share-not-offered") }}{% elif l.subscribed and not l.agreed %}<strong>{{ t("admin-share-key-changed") }}</strong>{% elif l.subscribed %}{{ t("admin-share-subscribed") }}{% else %}{{ t("admin-share-not-subscribed") }}{% endif %}
+{% if l.imported %}{{ t("admin-share-imported") }} {{ l.imported | time }}.{% endif %}</p>
+{% if l.error %}<p><strong>{{ t("admin-share-failed") }}</strong> {{ l.error }}</p>{% endif %}
+{% if l.notes %}<details><summary>{{ t("admin-share-notes", n=l.notes | length) }}</summary>
+<ul>{% for n in l.notes %}<li>{{ n }}</li>{% endfor %}</ul></details>{% endif %}
+{% if l.offered and organisation %}
+<form method="post" action="/admin/sharing/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="library" value="{{ l.cell }}">
+{% if l.subscribed and l.agreed %}<button type="submit" name="op" value="again" class="outline" aria-label="{{ t('admin-share-again-from', library=l.name) }}">{{ t("admin-share-again") }}</button>
+{% else %}<button type="submit" name="op" value="subscribe" aria-label="{{ t('admin-share-subscribe-to', library=l.name) }}">{{ t("admin-share-subscribe") }}</button>{% endif %}
+</form>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("admin-share-no-libraries") }}</p>
+{% endif %}
+</section>
+<section aria-labelledby="share-offers">
+<h2 id="share-offers">{{ t("admin-share-offers") }}</h2>
+<p>{% if offering %}{{ t("admin-share-offering") }}{% if ready %} {{ t("admin-share-ready") }} {{ ready | time }}.{% endif %}{% else %}{{ t("admin-share-not-offering") }}{% endif %}</p>
+<form method="post" action="/admin/sharing/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if offering %}<button type="submit" name="op" value="offer-off" class="outline">{{ t("admin-share-offer-off") }}</button>
+{% else %}<button type="submit" name="op" value="offer-on">{{ t("admin-share-offer-on") }}</button>{% endif %}
+</form>
+{% if offers %}
+<ul class="grid" role="list">
+{% for o in offers %}
+<li class="card">
+<p><strong>{{ o.label }}</strong>{% if o.slug %}: <code>{{ o.slug }}</code>{% else %}: {{ t("admin-share-whole-type") }}{% endif %}</p>
+<form method="post" action="/admin/sharing/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="type" value="{{ o.ty }}">
+<input type="hidden" name="slug" value="{{ o.slug }}">
+<button type="submit" name="op" value="unshare" class="outline" aria-label="{{ t('admin-share-unshare-this', what=o.label ~ ' ' ~ o.slug) }}">{{ t("admin-share-unshare") }}</button>
+</form>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+<form method="post" action="/admin/sharing/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="share-type">{{ t("admin-share-type") }}</label>
+<select id="share-type" name="type" required>
+{% for x in types %}<option value="{{ x.name }}">{{ x.label }}</option>{% endfor %}
+</select></p>
+<p><label for="share-slug">{{ t("admin-share-slug") }}</label>
+<input type="text" id="share-slug" name="slug" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="share-slug-help"></p>
+<p id="share-slug-help">{{ t("admin-share-slug-help") }}</p>
+<p><button type="submit" name="op" value="share">{{ t("admin-share-share") }}</button></p>
+</form>
+</section>
+{% endif %}
+<section aria-labelledby="share-items">
+<h2 id="share-items">{{ t("admin-share-items") }}</h2>
+{% if items %}
+<ul class="grid" role="list">
+{% for i in items %}
+<li class="card">
+<p><a href="{{ i.url }}">{{ i.label }}: {{ i.slug }}{% if i.locale %} ({{ i.locale }}){% endif %}</a></p>
+<p>{{ t("admin-share-from", library=i.library) }}
+{% if i.conflicts %}<strong>{{ t("admin-share-conflicts", n=i.conflicts) }}</strong>{% endif %}
+{% if i.overrides %}{{ t("admin-share-overrides", n=i.overrides) }}{% endif %}
+{% if i.withdrawn %}{{ t("admin-share-withdrawn") }}{% endif %}</p>
+</li>
+{% endfor %}
+</ul>
+{{ kit.pager(pager) }}
+{% else %}
+<p>{{ t("admin-share-no-items") }}</p>
+{% endif %}
+</section>
+{% endblock %}

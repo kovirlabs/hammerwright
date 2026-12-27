@@ -207,3 +207,17 @@ can_exec_in() {
   rm -f "$probe"
   return 1
 }
+
+# For the accessibility and phone checks of the cms-site: author 1 is a
+# local copy of a library's (D055), with a field overridden here and changed
+# in the library since, one library to subscribe to and one that failed.
+# shellcheck disable=SC2034 # used by the scripts that source this
+SHARE_SQL="UPDATE engine_share_site SET organisation = 'Acme', offering = true, bundle_at = now();
+  INSERT INTO engine_share_offers (item_type, slug) VALUES ('author', ''), ('article', 'a-long-slug-that-has-to-wrap-on-a-phone');
+  INSERT INTO engine_share_libraries (cell, name, offered_key, public_key, organisation, subscribed_at, imported_at, error, notes) VALUES
+    ('01900000-0000-7000-8000-000000000001', 'main-library', 'aa', 'aa', 'Acme', now(), now(), 'article/x: the title is too long',
+     '[\"article/y: this site has no such type\"]'),
+    ('01900000-0000-7000-8000-000000000002', 'other-library', 'bb', NULL, NULL, NULL, NULL, NULL, '[]');
+  INSERT INTO engine_share_items (library, item_type, slug, item_id, fields, overrides, conflicts)
+  SELECT '01900000-0000-7000-8000-000000000001', 'author', slug, id, '{\"name\": \"The name in the library\", \"bio\": null}', '{name}', '{name}'
+  FROM content_author WHERE id = 1"

@@ -158,7 +158,16 @@ async fn narrowed(a: &Admin, s: Session, t: &TypeDef, id: i64) -> Result<Session
     if !s.access.can(&t.name, Action::View) {
         return Err(Box::new(a.not_found(&s)));
     }
-    Ok(s)
+    // A library's fields are read-only until they are overridden (D055).
+    match engine_content::shared::held(a.store().db(), &t.name, id).await {
+        Ok(None) => Ok(s),
+        Ok(Some(h)) => {
+            let mut s = s;
+            s.access = s.access.holding(&t.name, h.fields);
+            Ok(s)
+        }
+        Err(e) => Err(Box::new(a.error(&s, e))),
+    }
 }
 
 /// The type named in the path, if the user may view it.
@@ -387,6 +396,19 @@ async fn form_page(
     };
     #[cfg(not(feature = "workflow"))]
     let workflow: Option<Value> = None;
+    let shared = match item {
+        Some(i) => match crate::sharing::copy_view(a.store(), &t.name, i.id).await {
+            Ok(c) => c.map(|c| {
+                context! {
+                    library => c.library, conflicts => c.conflicts.len(),
+                    withdrawn => c.withdrawn,
+                    url => crate::sharing_web::item_url(&t.name, i.id),
+                }
+            }),
+            Err(e) => return a.error(s, e),
+        },
+        None => None,
+    };
     let translations = item.and_then(|i| crate::translations::panel(a, s, t, i));
     #[cfg(feature = "workflow")]
     let can_preview = a.preview().is_some();
@@ -413,6 +435,7 @@ async fn form_page(
             locale_dir => i.locale.as_deref().map(|l| if engine_core::i18n::data::is_rtl(l) { "rtl" } else { "ltr" }),
         }),
         translations,
+        shared,
         staged,
         // This form edits the staged draft, not the live page.
         on_staged => editing.staged(),

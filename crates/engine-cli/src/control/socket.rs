@@ -14,7 +14,9 @@
 //! carries that credential. Root is not admitted. Nothing here needs the
 //! database.
 //!
-//! One JSON object per line each way.
+//! One JSON object per line each way. The two share operations that move a
+//! bundle (D055) send its bytes raw beside the line, so neither side holds
+//! a bundle as text and the room, which streams them, not at all.
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use super::levers::Lever;
-use super::{By, ControlRoom, Operator, key};
+use super::{By, ControlRoom, Operator, key, share};
 
 /// Where the server listens for `engine control`: `.engine/control.sock`,
 /// or, when that path is too long for a Unix socket, a name made from it
@@ -74,6 +76,24 @@ pub enum Op {
     Flag {
         name: String,
         on: bool,
+    },
+    /// What this site offers as a library, and whether a bundle is ready
+    /// ([`engine_admin::sharing::SiteShare`]). `asleep` while its database
+    /// sleeps: the room never wakes one.
+    ShareStatus,
+    /// The bundle with this hash: `{"bytes": n}`, then n raw bytes.
+    ShareBundle {
+        sha256: String,
+    },
+    /// The site's organisation and its libraries; answers what the site
+    /// is subscribed to.
+    ShareAnnounce {
+        announce: engine_admin::sharing::Announce,
+    },
+    /// A signed bundle for a subscriber: checked first (an `ok` answer),
+    /// then its raw bytes, then the result.
+    ShareReceive {
+        envelope: engine_db::share_format::ShareEnvelope,
     },
     /// The fault-injection suite (debug builds with `fault-injection`).
     Fault {
@@ -172,9 +192,9 @@ async fn one(c: Arc<ControlRoom>, stream: tokio::net::UnixStream, peers: Peers) 
     let cred = stream.peer_cred().ok();
     let (r, mut w) = stream.into_split();
     let mut line = String::new();
-    tokio::io::BufReader::new(r.take(64 * 1024))
-        .read_line(&mut line)
-        .await?;
+    let mut r = tokio::io::BufReader::new(r);
+    (&mut r).take(64 * 1024).read_line(&mut line).await?;
+    let mut body = None;
     let a = if !cred.is_some_and(|p| peers.admits(p.uid(), p.gid())) {
         answer(Err(
             "refused: not the site's owner or the control room".into()
@@ -186,10 +206,45 @@ async fn one(c: Arc<ControlRoom>, stream: tokio::net::UnixStream, peers: Peers) 
                 super::alert("a request on the control socket had a wrong credential");
                 answer(Err("refused: wrong credential".into()))
             }
+            Ok(Ask {
+                op: Op::ShareReceive { envelope },
+                ..
+            }) => {
+                let first = share::check(&c, &envelope).await;
+                if first.ok {
+                    // Genuine and wanted: now its bytes, as many as signed
+                    // (`check` holds them to the site's limit).
+                    write_line(&mut w, &first).await?;
+                    let mut zip = Vec::new();
+                    let mut from = (&mut r).take(envelope.bytes);
+                    let read = from.read_to_end(&mut zip);
+                    tokio::time::timeout(share::BODY_WAIT, read).await??;
+                    share::receive(&c, envelope, zip).await
+                } else {
+                    first
+                }
+            }
+            Ok(Ask {
+                op: Op::ShareBundle { sha256 },
+                ..
+            }) => {
+                let (a, b) = share::bundle(&c, sha256).await;
+                body = b;
+                a
+            }
             Ok(ask) => handle(&c, ask).await,
         }
     };
-    let mut out = serde_json::to_vec(&a)?;
+    write_line(&mut w, &a).await?;
+    if let Some(b) = body {
+        w.write_all(&b).await?;
+    }
+    Ok(())
+}
+
+async fn write_line(w: &mut tokio::net::unix::OwnedWriteHalf, a: &Answer) -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut out = serde_json::to_vec(a)?;
     out.push(b'\n');
     w.write_all(&out).await?;
     Ok(())
@@ -252,6 +307,10 @@ async fn handle(c: &ControlRoom, ask: Ask) -> Answer {
                     .map_err(|e| format!("{e:#}")),
             )
         }
+        Op::ShareStatus => share::status(c).await,
+        Op::ShareAnnounce { announce } => share::announced(c, announce).await,
+        // With their bytes, in `one`.
+        Op::ShareBundle { .. } | Op::ShareReceive { .. } => answer(Err("bad request".into())),
         Op::Fault { compartment, fault } => answer(fault_op(c, &compartment, &fault)),
     }
 }
@@ -313,6 +372,84 @@ fn send(
     via: Option<&str>,
     wait: std::time::Duration,
 ) -> Result<Option<Answer>> {
+    let Some(mut r) = open(site, op, who, via, wait)? else {
+        return Ok(None);
+    };
+    read_answer(&mut r).map(Some)
+}
+
+/// The longest answer line read (the panel's readings are the largest).
+const MAX_ANSWER: u64 = 16 << 20;
+
+fn read_answer(r: &mut Conn) -> Result<Answer> {
+    use std::io::Read as _;
+    let mut out = String::new();
+    r.take(MAX_ANSWER).read_line(&mut out)?;
+    serde_json::from_str(&out).context("the server's answer on the control socket")
+}
+
+type Conn = std::io::BufReader<std::os::unix::net::UnixStream>;
+
+/// Fetch a library's bundle into `to`; `Ok(Err(why))` when it has none.
+/// At most `max` bytes are read, whatever the site says.
+pub fn fetch_bundle(
+    site: &Path,
+    sha256: &str,
+    max: u64,
+    who: &str,
+    wait: std::time::Duration,
+    to: &mut impl std::io::Write,
+) -> Result<Result<u64, String>> {
+    use std::io::Read as _;
+    let op = Op::ShareBundle {
+        sha256: sha256.to_string(),
+    };
+    let Some(mut r) = open(site, op, who, Some("control room"), wait)? else {
+        return Ok(Err("the site is not running".into()));
+    };
+    let a = read_answer(&mut r)?;
+    if !a.ok {
+        return Ok(Err(a.message));
+    }
+    let n = a.data["bytes"].as_u64().context("the bundle's length")?;
+    if n > max {
+        bail!("the bundle is over {} MiB", max / (1024 * 1024));
+    }
+    let got = std::io::copy(&mut r.take(n), to)?;
+    if got != n {
+        bail!("the bundle ended early");
+    }
+    Ok(Ok(n))
+}
+
+/// Hand a signed bundle to a subscriber: its answer. The site checks the
+/// envelope before the bytes are sent.
+pub fn deliver(
+    site: &Path,
+    envelope: engine_db::share_format::ShareEnvelope,
+    bundle: &mut impl std::io::Read,
+    who: &str,
+    wait: std::time::Duration,
+) -> Result<Option<Answer>> {
+    let op = Op::ShareReceive { envelope };
+    let Some(mut r) = open(site, op, who, Some("control room"), wait)? else {
+        return Ok(None);
+    };
+    let first = read_answer(&mut r)?;
+    if !first.ok {
+        return Ok(Some(first));
+    }
+    std::io::copy(bundle, r.get_mut())?;
+    read_answer(&mut r).map(Some)
+}
+
+fn open(
+    site: &Path,
+    op: Op,
+    who: &str,
+    via: Option<&str>,
+    wait: std::time::Duration,
+) -> Result<Option<Conn>> {
     let p = path(site);
     let mut s = match std::os::unix::net::UnixStream::connect(&p) {
         Ok(s) => s,
@@ -335,11 +472,7 @@ fn send(
     s.set_read_timeout(Some(wait))?;
     s.set_write_timeout(Some(wait))?;
     s.write_all(&line)?;
-    let mut out = String::new();
-    std::io::BufReader::new(s).read_line(&mut out)?;
-    Ok(Some(
-        serde_json::from_str(&out).context("the server's answer on the control socket")?,
-    ))
+    Ok(Some(std::io::BufReader::new(s)))
 }
 
 /// The local user, for the audit log.

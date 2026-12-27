@@ -493,9 +493,19 @@ pub struct Batch<'s> {
     store: &'s Store,
     tx: Option<engine_db::Tx>,
     events: Vec<engine_lifecycle::Event>,
+    /// The batch brings a library's values ([`Batch::from_library`]).
+    library: bool,
 }
 
 impl Batch<'_> {
+    /// This batch writes what a library shared with this site (D055), so
+    /// its saves may change the fields that come from there. Only the
+    /// share import and "use the library's value" call it.
+    pub fn from_library(mut self) -> Self {
+        self.library = true;
+        self
+    }
+
     /// [`Store::save`], in the batch. After an error the batch is spent:
     /// drop it (nothing is kept).
     pub async fn save(
@@ -519,8 +529,7 @@ impl Batch<'_> {
         note: Option<String>,
         actor: &Actor,
     ) -> Result<Saved, SaveError> {
-        let st = self.store;
-        let t = st.reg.require(type_name)?;
+        let t = self.store.reg.require(type_name)?;
         let w = self.working(type_name, id).await?;
         let now = w.draft().version;
         if version != now {
@@ -531,10 +540,35 @@ impl Batch<'_> {
                 current: now,
             });
         }
+        // A local copy of a library's item: the fields not overridden here
+        // are read-only. Checked on the saved values, so a form that sends
+        // every field back unchanged passes; an error drops the batch.
+        let held = match self.library {
+            true => None,
+            false => crate::shared::held(self.tx()?, type_name, id).await?,
+        };
+        let before = held.map(|h| (h, w.draft().input_fields(t)));
+        let saved = self.save_working(t, w, ch, note, actor).await?;
+        if let Some((h, before)) = before {
+            h.check(&before, &saved.item().input_fields(t))?;
+        }
+        Ok(saved)
+    }
+
+    /// Save over `w`, the item as it is now, its row locked.
+    async fn save_working(
+        &mut self,
+        t: &TypeDef,
+        w: Working,
+        ch: &Changes,
+        note: Option<String>,
+        actor: &Actor,
+    ) -> Result<Saved, SaveError> {
+        let st = self.store;
         if w.live.status != Status::Published {
             let target = imp::Target {
-                id,
-                expected: version,
+                id: w.live.id,
+                expected: w.draft().version,
                 note,
                 staged: false,
             };
@@ -1424,6 +1458,7 @@ impl Store {
             store: self,
             tx: Some(tx),
             events: Vec::new(),
+            library: false,
         })
     }
 
@@ -1475,6 +1510,7 @@ impl Store {
             store: self,
             tx: Some(self.db.begin().await?),
             events: Vec::new(),
+            library: false,
         };
         b.discard_staged(type_name, id, expected, actor).await?;
         b.commit().await

@@ -21,6 +21,7 @@ pub mod roles;
 pub mod scope;
 #[doc(hidden)]
 pub mod share;
+pub mod share_format;
 pub mod sleep;
 pub mod sql;
 pub mod sync_format;

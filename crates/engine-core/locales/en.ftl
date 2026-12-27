@@ -1545,6 +1545,71 @@ admin-env-gone = This check has expired or was already applied. Check the bundle
 admin-env-forbidden = import environment bundles
 admin-env-applied = The bundle was imported.
 admin-env-applied-restart = The bundle was imported. Restart the site to load the new types, forms and design tokens.
+admin-share-title = Shared content
+admin-share-intro = Content kept once in a library site and used by the other sites of the same organisation. Shared items arrive here as drafts and go through this site's own review and quality checks.
+admin-share-organisation = This site belongs to { $name }.
+admin-share-no-organisation = The host's operator has not recorded an organisation for this site, so nothing can be shared with it or from it.
+admin-share-libraries = Libraries
+admin-share-no-libraries = No other site of this organisation offers shared content.
+admin-share-subscribed = Subscribed.
+admin-share-not-subscribed = Not subscribed: nothing comes from it.
+admin-share-not-offered = It no longer offers shared content. The copies here stay.
+admin-share-key-changed = Its signing key or the organisation changed since you subscribed, so nothing comes from it. Check with its admins, then subscribe again.
+admin-share-imported = Last import:
+admin-share-failed = The last bundle was not imported:
+admin-share-notes = { $n ->
+    [one] { $n } note from the last import
+   *[other] { $n } notes from the last import
+}
+admin-share-subscribe = Subscribe
+admin-share-subscribe-to = Subscribe to { $library }
+admin-share-again = Fetch again
+admin-share-again-from = Fetch from { $library } again
+admin-share-offers = Offered by this site
+admin-share-offering = This site is a library: the published items below are offered to the other sites of its organisation.
+admin-share-not-offering = This site offers nothing to other sites.
+admin-share-ready = Last changed:
+admin-share-offer-on = Offer shared content
+admin-share-offer-off = Stop offering
+admin-share-whole-type = every published item
+admin-share-type = Type
+admin-share-slug = Item (slug)
+admin-share-slug-help = Leave it empty to share every published item of the type.
+admin-share-share = Share
+admin-share-unshare = Stop sharing
+admin-share-unshare-this = Stop sharing { $what }
+admin-share-no-type = This site has no such type.
+admin-share-no-item = There is no item with that slug.
+admin-share-items = Items from libraries
+admin-share-no-items = No items from a library yet.
+admin-share-from = From the library { $library }.
+admin-share-conflicts = { $n ->
+    [one] { $n } overridden field changed in the library.
+   *[other] { $n } overridden fields changed in the library.
+}
+admin-share-overrides = { $n ->
+    [one] { $n } field overridden here.
+   *[other] { $n } fields overridden here.
+}
+admin-share-withdrawn = The library no longer shares it. The copy here stays.
+admin-share-read-only = Its fields are read-only here until you override them.
+admin-share-compare = Compare with the library and override fields
+admin-share-item-intro = An overridden field is this site's own: edit it like any other, and the library's updates leave it alone.
+admin-share-edit = Edit the item
+admin-share-field-same = The same as in the library.
+admin-share-field-behind = Differs from the library's last value.
+admin-share-field-overridden = Overridden here.
+admin-share-field-conflict = Overridden here, and changed in the library since.
+admin-share-library-value = Library
+admin-share-here-value = This site
+admin-share-empty = (empty)
+admin-share-override = Override
+admin-share-keep = Keep this site's
+admin-share-use-library = Use the library's
+admin-share-saved = Saved.
+admin-share-gone = Nothing to change: it was changed or removed meanwhile.
+admin-share-forbidden = manage shared content
+admin-share-forbidden-field = change this field
 admin-xl-imported = The translations were imported.
 admin-translations-caption = Each language’s { $type }, field by field
 admin-translations-of = Translations of “{ $title }”

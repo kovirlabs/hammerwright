@@ -553,6 +553,7 @@ mod tests {
     #[test]
     fn a_bad_site_name_never_reaches_the_drop_in() {
         let bad = SiteEntry {
+            organisation: None,
             name: "x.service, /bin/sh".into(),
             path: "/srv/x".into(),
         };

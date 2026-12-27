@@ -304,7 +304,10 @@ check_site() {
     # the first one changes nothing), with dead jobs to list.
     if [ "$name" = cms-site ]; then
       JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
-        SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2)"
+        SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2);
+        $SHARE_SQL"
+      echo /admin/sharing/ >> "$site/admin-paths.txt"
+      printf '/admin/sharing/author/1/\n/admin/content/author/1/\n' >> "$site/editor-paths.txt"
       if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
         psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
       else

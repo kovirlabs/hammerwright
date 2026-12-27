@@ -74,6 +74,7 @@ pub fn cmd(cmd: EnvCmd) -> Result<()> {
                 build,
                 operate,
                 content,
+                public: false,
             };
             let conn = connect(&site.site)?;
             let app = conn.app()?;

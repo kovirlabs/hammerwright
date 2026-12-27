@@ -51,6 +51,8 @@ pub mod releases;
 #[cfg(feature = "roles")]
 mod rolechanges;
 mod security;
+pub mod sharing;
+mod sharing_web;
 mod translation_files;
 mod translations;
 #[cfg(feature = "jobs")]
@@ -181,6 +183,8 @@ struct Inner {
     output: Option<std::path::PathBuf>,
     /// The site's folder (environment bundles write its build files).
     site_dir: Option<std::path::PathBuf>,
+    /// Content shared with the sites of this organisation (D055).
+    sharing: Option<sharing::Sharing>,
     /// The site's own readings, in process (`/admin/readings/`, D032).
     readings: Option<Arc<dyn engine_core::readings::Source>>,
     /// The site purges its CDN by tag (`[cache.cdn] purge`): the Site
@@ -249,6 +253,7 @@ impl Admin {
                 design: None,
                 output: None,
                 site_dir: None,
+                sharing: None,
                 readings: None,
                 #[cfg(feature = "jobs")]
                 cdn_purge: false,
@@ -261,6 +266,17 @@ impl Admin {
     pub fn with_output(mut self, dir: std::path::PathBuf) -> Self {
         self.inner_mut().output = Some(dir);
         self
+    }
+
+    /// Content shared with the other sites of the organisation
+    /// (`/admin/sharing/`).
+    pub fn with_sharing(mut self, s: sharing::Sharing) -> Self {
+        self.inner_mut().sharing = Some(s);
+        self
+    }
+
+    pub(crate) fn sharing(&self) -> Option<&sharing::Sharing> {
+        self.inner.sharing.as_ref()
     }
 
     /// The site's folder: environment bundles (`/admin/environments/`)
@@ -554,6 +570,7 @@ impl Admin {
                 readings => self.readings().is_some() && readings::may_see(a),
                 maintenance => self.has_jobs() && a.is_admin(),
                 environments => environments_web::may_use(self, a),
+                sharing => sharing_web::may_use(self, a),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
@@ -824,6 +841,14 @@ pub fn router(admin: Admin) -> Router {
                 )),
         )
         .route("/admin/environments/apply/", post(environments_web::apply))
+        .route(
+            "/admin/sharing/",
+            get(sharing_web::page).post(sharing_web::act),
+        )
+        .route(
+            "/admin/sharing/{type}/{id}/",
+            get(sharing_web::item).post(sharing_web::item_act),
+        )
         .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",
             get(content::revision),

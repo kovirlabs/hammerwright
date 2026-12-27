@@ -99,6 +99,17 @@
 {% if not on_staged %}· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} {{ item.updated_at | time }}</small>{% endif %}
 </p>
 {% endif %}
+{% if shared %}
+{#- A local copy of a library's item (DECISIONS.md, "Content shared between
+    sites"): its fields are read-only above until they are overridden. -#}
+<section aria-labelledby="shared-heading" class="card">
+<h2 id="shared-heading">{{ t("admin-share-from", library=shared.library) }}</h2>
+<p>{{ t("admin-share-read-only") }}</p>
+{% if shared.withdrawn %}<p>{{ t("admin-share-withdrawn") }}</p>{% endif %}
+{% if shared.conflicts %}<p><strong>{{ t("admin-share-conflicts", n=shared.conflicts) }}</strong></p>{% endif %}
+<p><a href="{{ shared.url }}">{{ t("admin-share-compare") }}</a></p>
+</section>
+{% endif %}
 {% if staged %}
 {#- The draft staged over the live page (DECISIONS.md, "Draft-over-live
     revisions"): what serves, what waits, and what can be done with it. -#}

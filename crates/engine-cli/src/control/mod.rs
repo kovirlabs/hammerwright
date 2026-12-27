@@ -25,6 +25,7 @@ pub mod capsule;
 pub(crate) mod cli;
 pub mod key;
 pub mod levers;
+mod share;
 pub mod socket;
 pub mod view;
 
@@ -378,6 +379,9 @@ pub struct ControlRoom {
     #[cfg(feature = "jobs")]
     last_purge: tokio::sync::Mutex<Option<Instant>>,
     spool_lock: Mutex<()>,
+    /// Sharing with other sites (D055), and the runtime its queries and
+    /// saves run on: the site's own, not the control room's thread.
+    share: OnceLock<(engine_admin::sharing::Sharing, tokio::runtime::Handle)>,
 }
 
 impl std::fmt::Debug for ControlRoom {
@@ -443,6 +447,7 @@ impl ControlRoom {
             purger: Mutex::default(),
             #[cfg(feature = "jobs")]
             last_purge: tokio::sync::Mutex::default(),
+            share: OnceLock::new(),
             spool_lock: Mutex::default(),
         });
         Ok(c)

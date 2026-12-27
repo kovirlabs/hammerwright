@@ -962,6 +962,7 @@ dependencies = [
  "notify",
  "qrcode",
  "rcgen",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

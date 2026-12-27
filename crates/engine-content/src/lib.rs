@@ -22,6 +22,7 @@ pub mod render;
 pub mod sanitize;
 pub mod schema;
 pub mod seed;
+pub mod shared;
 pub mod site;
 pub mod slug;
 pub mod sql;
@@ -84,6 +85,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "content/0009_staged_versions",
             include_str!("../migrations/postgres/0009_staged_versions.sql"),
+        ),
+        Migration::new(
+            "content/0010_sharing",
+            include_str!("../migrations/postgres/0010_sharing.sql"),
         ),
     ]);
     all
