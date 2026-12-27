@@ -47,7 +47,8 @@ pub fn parse_file_name(file: &str) -> Option<Kind> {
     let (stem, ext) = file.rsplit_once('.')?;
     let kind = Kind::from_ext(ext)?;
     let ok = !stem.is_empty()
-        && stem.len() <= 70
+        // The longest: a 60-character name with `-100x100-100100-8192`.
+        && stem.len() <= 90
         && stem
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -69,6 +70,19 @@ async fn serve(
     };
     let path = store.public_dir().join(&id).join(&file);
     let Ok(bytes) = tokio::fs::read(&path).await else {
+        // Its rights ended ([media] withdraw_expired). Only a missing file
+        // pays for this look; the answer may change back.
+        if tokio::fs::try_exists(store.withdrawn_dir().join(&id))
+            .await
+            .unwrap_or(false)
+        {
+            return (
+                StatusCode::GONE,
+                [(header::CACHE_CONTROL, "public, max-age=60")],
+                "gone",
+            )
+                .into_response();
+        }
         return not_found();
     };
     let mut resp = bytes.into_response();

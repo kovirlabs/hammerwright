@@ -32,7 +32,9 @@
 //!   and goes through all of this when it is finished, not before.
 //!
 //! Resized copies (`widths`, default 320 to 1920 px) are written at upload
-//! time next to the original, for `srcset`.
+//! time next to the original, for `srcset`; copies cropped to an aspect ratio
+//! around the file's focal point when a template first asks for one
+//! (`media(id, ratio="16:9")`).
 //!
 //! `[media]` in `site.toml` (all optional, see [`MediaConfig`]):
 //!
@@ -44,9 +46,11 @@
 //! widths = [320, 640, 960, 1280, 1920]
 //! jpeg_quality = 82
 //! clamav = "tcp://127.0.0.1:3310"   # optional malware scan (off by default)
+//! withdraw_expired = false          # true: 410 once a file's rights have ended
 //! ```
 
 pub mod ext;
+pub mod library;
 pub mod partial;
 pub mod process;
 pub mod scan;
@@ -55,6 +59,7 @@ pub mod sql;
 pub mod storage;
 pub mod store;
 pub mod upload;
+pub mod usage;
 pub mod web;
 
 use std::path::{Path, PathBuf};
@@ -64,6 +69,7 @@ use engine_db::Migration;
 use serde::Deserialize;
 
 pub use ext::{ImageData, MediaExtension};
+pub use library::{Details, Rights};
 pub use partial::{PartialError, Partials, Progress};
 pub use scan::{Scanner, Verdict};
 pub use sniff::Kind;
@@ -89,6 +95,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "media/0005_upload_id",
             include_str!("../migrations/postgres/0005_upload_id.sql"),
+        ),
+        Migration::new(
+            "media/0006_library",
+            include_str!("../migrations/postgres/0006_library.sql"),
         ),
     ]);
     all
@@ -150,6 +160,10 @@ pub struct MediaConfig {
     /// admin under the strict headers alone.
     #[serde(default)]
     pub user_content_url: Option<String>,
+    /// Take public files away from `/media/` (410) once their rights have
+    /// ended ([`library`]). Off: they are only marked in the admin.
+    #[serde(default)]
+    pub withdraw_expired: bool,
 }
 
 impl Default for MediaConfig {

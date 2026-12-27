@@ -609,7 +609,9 @@ impl Partials {
     }
 }
 
-/// Remove abandoned uploads now (a restart) and every ten minutes.
+/// The library's upkeep, now (a restart) and every ten minutes: abandoned
+/// uploads, orphaned folders, rights that ended, old crops, and the usage
+/// index when it isn't there yet.
 pub async fn sweep_forever(store: MediaStore) {
     let partials = store.partials();
     loop {
@@ -620,6 +622,17 @@ pub async fn sweep_forever(store: MediaStore) {
             Ok(0) => {}
             Ok(n) => eprintln!("media: removed {n} file folders no library row owns"),
             Err(e) => eprintln!("media: removing orphaned file folders: {e:#}"),
+        }
+        if let Err(e) = store.apply_rights().await {
+            eprintln!("media: looking for expired rights: {e:#}");
+        }
+        if let Err(e) = store.sweep_crops().await {
+            eprintln!("media: removing old crops: {e:#}");
+        }
+        match store.ensure_usage().await {
+            Ok(None) => {}
+            Ok(Some(n)) => println!("Media usage index: {n} use(s)."),
+            Err(e) => eprintln!("media: building the usage index: {e:#}"),
         }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }

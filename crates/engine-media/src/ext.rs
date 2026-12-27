@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use engine_core::builder::SiteExtension;
 use engine_core::tags::{self, CacheTag};
-use minijinja::value::Value;
+use minijinja::value::{Kwargs, Value};
 use minijinja::{Error, ErrorKind, State};
 use serde::Serialize;
 
+use crate::process::Ratio;
+use crate::store::Crop;
 use crate::{Media, MediaStore};
 
 /// What templates get from `media(id)`.
@@ -20,6 +22,9 @@ pub struct ImageData {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub alt: String,
+    pub title: String,
+    pub caption: String,
+    pub credit: String,
     pub mime: String,
     pub is_image: bool,
     pub name: String,
@@ -28,7 +33,7 @@ pub struct ImageData {
 }
 
 impl ImageData {
-    /// `None` for private files.
+    /// `None` for private and withdrawn files.
     pub fn of(m: &Media) -> Option<ImageData> {
         Some(ImageData {
             id: m.id,
@@ -37,6 +42,9 @@ impl ImageData {
             width: m.width,
             height: m.height,
             alt: m.alt.clone(),
+            title: m.title.clone(),
+            caption: m.caption.clone(),
+            credit: m.credit.clone(),
             mime: m.mime.clone(),
             is_image: m.is_image(),
             name: m.file_name(),
@@ -47,17 +55,46 @@ impl ImageData {
                 .collect(),
         })
     }
+
+    /// The same file, shown as its copies in one aspect ratio.
+    fn cropped(mut self, m: &Media, c: &Crop) -> ImageData {
+        let url = |w: u32| {
+            let file = m.crop_file(&c.ratio, &c.focal, w);
+            format!("/media/{}/{file}", m.id)
+        };
+        let Some(&(w, h)) = c.sizes.last() else {
+            return self;
+        };
+        self.url = url(w);
+        self.width = Some(w as i32);
+        self.height = Some(h as i32);
+        let set: Vec<String> = c
+            .sizes
+            .iter()
+            .map(|(w, _)| format!("{} {w}w", url(*w)))
+            .collect();
+        self.srcset = Some(set.join(", "));
+        self.variants = c.sizes[..c.sizes.len() - 1]
+            .iter()
+            .map(|(w, _)| serde_json::json!({ "width": w, "url": url(*w) }))
+            .collect();
+        self
+    }
 }
 
+/// Files by number and aspect ratio.
+type Memo = HashMap<(i64, Option<String>), Value>;
+
 /// Adds `media(id)` to templates: the public file with its `srcset`, or
-/// none (missing or private). Pages record the tag `i:media:<id>`, so a
+/// none (missing, private or withdrawn). `media(id, ratio="16:9")` gives its
+/// copies cropped to that shape around the file's focal point. Pages record the tag `i:media:<id>`, so a
 /// changed description or a deleted file re-renders them.
 #[derive(Clone)]
 pub struct MediaExtension {
     store: MediaStore,
     rt: tokio::runtime::Handle,
     /// During a whole-site render: each file looked up once.
-    memo: Arc<Mutex<Option<HashMap<i64, Value>>>>,
+    memo: Arc<Mutex<Option<Memo>>>,
 }
 
 impl MediaExtension {
@@ -73,11 +110,11 @@ impl MediaExtension {
     /// `<head>` and the page's own `media()` ask for the same file, and a
     /// page rendered per request would otherwise query it twice. Kept in
     /// the render's temporaries; the cache tag is recorded on every call.
-    fn lookup_once(&self, state: &State, id: &Value) -> Result<Value, Error> {
+    fn lookup_once(&self, state: &State, id: &Value, ratio: Option<Ratio>) -> Result<Value, Error> {
         if id.is_undefined() || id.is_none() {
             return Ok(Value::from(()));
         }
-        let memo = format!("\0media\0{id:?}");
+        let memo = format!("\0media\0{id:?}\0{ratio:?}");
         if let Some(v) = state.get_temp(&memo) {
             if let Some(n) = i64::try_from(id.clone())
                 .ok()
@@ -87,12 +124,12 @@ impl MediaExtension {
             }
             return Ok(v);
         }
-        let v = self.lookup(id)?;
+        let v = self.lookup(id, ratio)?;
         state.set_temp(&memo, v.clone());
         Ok(v)
     }
 
-    fn lookup(&self, id: &Value) -> Result<Value, Error> {
+    fn lookup(&self, id: &Value, ratio: Option<Ratio>) -> Result<Value, Error> {
         if id.is_undefined() || id.is_none() {
             return Ok(Value::from(()));
         }
@@ -109,12 +146,13 @@ impl MediaExtension {
             },
         };
         tags::record(CacheTag::item("media", id.to_string()));
+        let key = (id, ratio.map(|r| r.to_string()));
         if let Some(v) = self
             .memo
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .and_then(|m| m.get(&id))
+            .and_then(|m| m.get(&key))
         {
             return Ok(v.clone());
         }
@@ -122,12 +160,26 @@ impl MediaExtension {
             .rt
             .block_on(self.store.get(id))
             .map_err(|e| engine_core::templates::fn_error_in(&format!("media({id})"), e))?;
-        let v = match m.as_ref().and_then(ImageData::of) {
-            Some(d) => Value::from_serialize(&d),
+        let v = match m.as_ref().and_then(|m| Some((m, ImageData::of(m)?))) {
+            Some((m, d)) => {
+                let crop = match ratio {
+                    Some(r) => self.rt.block_on(self.store.crop(m, r)),
+                    None => Ok(None),
+                };
+                Value::from_serialize(match crop {
+                    Ok(Some(c)) => d.cropped(m, &c),
+                    Ok(None) => d,
+                    // A page with the whole picture beats no page.
+                    Err(e) => {
+                        eprintln!("media: #{id} is shown uncropped: {e:#}");
+                        d
+                    }
+                })
+            }
             None => Value::from(()),
         };
         if let Some(memo) = self.memo.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-            memo.insert(id, v.clone());
+            memo.insert(key, v.clone());
         }
         Ok(v)
     }
@@ -136,9 +188,22 @@ impl MediaExtension {
 impl SiteExtension for MediaExtension {
     fn extend_env(&self, env: &mut minijinja::Environment<'static>) {
         let me = Arc::new(self.clone());
-        env.add_function("media", move |state: &State, id: Value| {
-            me.lookup_once(state, &id)
-        });
+        env.add_function(
+            "media",
+            move |state: &State, id: Value, options: Kwargs| -> Result<Value, Error> {
+                let ratio = match options.get::<Option<String>>("ratio")? {
+                    Some(r) => Some(Ratio::parse(&r).ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::InvalidOperation,
+                            "media(id, ratio): a ratio is two numbers from 1 to 100, \"16:9\"",
+                        )
+                    })?),
+                    None => None,
+                };
+                options.assert_all_used()?;
+                me.lookup_once(state, &id, ratio)
+            },
+        );
     }
 
     fn begin_bulk(&self) -> anyhow::Result<()> {
