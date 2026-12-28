@@ -105,7 +105,7 @@ printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&s
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
   /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
-printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
+printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ '/admin/media/?q=a&rights=open&select=1' /admin/media/1/ /admin/media/folders/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
 if [ -z "$ONLY" ]; then

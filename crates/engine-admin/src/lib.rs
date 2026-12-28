@@ -33,6 +33,8 @@ pub mod jobs;
 pub mod maintenance;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "media")]
+mod media_library;
 #[cfg(feature = "forms")]
 mod moderation;
 #[cfg(feature = "payments")]
@@ -88,13 +90,13 @@ const HTMX_LICENSE: UiAsset = UiAsset {
 /// Uploads that continue (`templates/admin/media.html`): the module is
 /// loaded by the media page only.
 const UPLOAD_JS: UiAsset = UiAsset {
-    name: "upload-1.mjs",
+    name: "upload-2.mjs",
     body: include_bytes!("../assets/upload.mjs"),
     content_type: "text/javascript; charset=utf-8",
 };
 
 /// One file's page (`templates/admin/media_item.html`): choosing the focal
-/// point by tapping the picture, and the mark's style.
+/// point by tapping the picture. The style is the whole media library's.
 const FOCAL_JS: UiAsset = UiAsset {
     name: "focal-1.mjs",
     body: include_bytes!("../assets/focal.mjs"),

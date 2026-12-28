@@ -5,9 +5,14 @@
    script the form sends the file in one request. The server checks
    everything again; nothing here is a security check.
 
+   Several files go one after the other, each with what the form's other
+   fields say. One the server refuses doesn't hold up the rest.
+
    Kept in the browser: one cookie with the upload's number and a hash of the
    bytes being sent (`id.hash.flag`), so the same file chosen again after a
-   reload continues. No name, no contents, no token. Signing out clears it. */
+   reload continues; with several files also a short hash for each that is
+   done (`.a-b-c`), so choosing them all again doesn't send those twice. No
+   name, no contents, no token. Signing out clears it. */
 const form = document.querySelector("form[data-upload]");
 if (form) {
   const $ = (name) => form.querySelector(`[data-upload-${name}]`);
@@ -62,18 +67,22 @@ if (form) {
   };
 
   // ----- The note that survives a reload ----------------------------------
+  // Files of this go that are in the library.
+  let marks = [];
   const note = {
     read() {
       const all = document.cookie.split("; ").find((c) => c.startsWith(`${cfg.note}=`));
-      const [id, sum, flag] = (all?.slice(cfg.note.length + 1) ?? "").split(".");
-      return { id: /^[\w-]+$/.test(id) ? id : "", sum, flag };
+      const [id, sum, flag, marks] = (all?.slice(cfg.note.length + 1) ?? "").split(".");
+      return { id: /^[\w-]+$/.test(id) ? id : "", sum, flag, marks: marks ? marks.split("-") : [] };
     },
     // `flag`: o (the original is sent), s (making a photo smaller), or none.
     write(id, sum, flag, age = 86400) {
       const secure = location.protocol === "https:" ? "; Secure" : "";
-      document.cookie = `${cfg.note}=${id}.${sum}.${flag}; Path=/admin/media/; SameSite=Strict; Max-Age=${age}${secure}`;
+      const done = marks.length ? `.${marks.join("-")}` : "";
+      document.cookie = `${cfg.note}=${id}.${sum}.${flag}${done}; Path=/admin/media/; SameSite=Strict; Max-Age=${age}${secure}`;
     },
-    clear: () => note.write("", "", "", 0),
+    // Of the upload; the marks stay until the last file is through.
+    clear: () => note.write("", "", "", marks.length ? 86400 : 0),
   };
 
   // ----- Requests ----------------------------------------------------------
@@ -212,17 +221,93 @@ if (form) {
     show("stopped");
     say(key);
   };
-  const ended = (key, more) => {
-    job = null;
+  // The server's own words, which may be in another language.
+  const because = (more) => {
+    if (!more) return;
+    const why = document.createElement("bdi");
+    why.textContent = more;
+    status.append(" ", why);
+  };
+  const ended = (key, more, values) => {
+    job = batch = null;
+    marks = [];
     forget();
     show("choose");
-    say(key);
-    if (more) {
-      // The server's own words, which may be in another language.
-      const why = document.createElement("bdi");
-      why.textContent = more;
-      status.append(" ", why);
+    say(key, values);
+    because(more);
+  };
+
+  // ----- Several files -----------------------------------------------------------
+  const MAX_FILES = 100;
+  // The files of this go: `at` is the one being sent, `ids` are in the
+  // library, `known` were before a reload, `failed` were refused.
+  let batch = null;
+
+  // Tells a file chosen again from the others, without reading it.
+  const markOf = async (file) => {
+    if (!crypto.subtle) return "";
+    const text = new TextEncoder().encode(`${file.name}|${file.size}|${file.lastModified}`);
+    const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", text));
+    return Array.from(sum.slice(0, 5), (b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  const nextFile = async () => {
+    const mine = batch;
+    show("prepare");
+    while (++mine.at < mine.files.length) {
+      const file = mine.files[mine.at];
+      mine.mark = await markOf(file);
+      if (mine !== batch) return;
+      if (mine.mark && marks.includes(mine.mark)) {
+        mine.known++;
+        continue;
+      }
+      const many = mine.files.length > 1;
+      $("queue").textContent = many ? text("file-of", { at: mine.at + 1, total: mine.files.length }) : "";
+      if (many) {
+        const name = document.createElement("bdi");
+        name.textContent = file.name;
+        $("queue").append(" ", name);
+      }
+      start(file);
+      return;
     }
+    lastDone();
+  };
+  const lastDone = () => {
+    const { files, ids, known, failed } = batch;
+    batch = null;
+    marks = [];
+    forget();
+    if (!failed.length && ids.length) {
+      const one = files.length === 1;
+      const folder = Number(form.elements.folder.value);
+      location.assign(
+        one ? `${cfg.home}${ids[0]}/?notice=uploaded` : `${cfg.home}?${folder ? `folder=${folder}&` : ""}notice=uploaded&n=${ids.length}`,
+      );
+      return;
+    }
+    input.value = "";
+    show("choose");
+    if (!failed.length) return say("already");
+    say("some", { done: ids.length + known, total: files.length });
+    const list = document.createElement("ul");
+    for (const [name, key, more] of failed) {
+      const item = document.createElement("li");
+      const [what, why] = [document.createElement("bdi"), document.createElement("bdi")];
+      what.textContent = name;
+      why.textContent = more ?? "";
+      item.append(what, ": ", text(key), " ", why);
+      list.append(item);
+    }
+    status.append(list);
+  };
+  // This file can't be uploaded: say so, or go on with the others.
+  const refused = (key, more) => {
+    if (batch.files.length === 1) return ended(key, more);
+    job = null;
+    forget();
+    batch.failed.push([batch.files[batch.at].name, key, more]);
+    nextFile();
   };
 
   // One request: the next thing the upload needs.
@@ -246,9 +331,17 @@ if (form) {
     }
     show("finish");
     say("finishing");
-    const alt = JSON.stringify({ alt: form.elements.alt.value });
+    const said = (name) => form.elements[name].value;
+    const about = JSON.stringify({
+      alt: said("alt"),
+      credit: said("credit"),
+      keywords: said("keywords"),
+      rights_note: said("rights_note"),
+      rights_expires: said("rights_expires"),
+      folder: Number(said("folder")) || null,
+    });
     // Checking and resizing can take long, and say nothing meanwhile.
-    return ask(me, "POST", `${up.id}/finish/`, { "Content-Type": "application/json" }, alt, { quiet: 130000 });
+    return ask(me, "POST", `${up.id}/finish/`, { "Content-Type": "application/json" }, about, { quiet: 130000 });
   };
 
   const run = async () => {
@@ -268,8 +361,11 @@ if (form) {
       const s = r.status;
       if (finishing) {
         if (s === 200) {
-          note.clear();
-          location.assign(`${cfg.home}${Number(r.json.id)}/?notice=uploaded`);
+          batch.ids.push(Number(r.json.id));
+          if (batch.files.length > 1 && batch.mark) marks.push(batch.mark);
+          job = null;
+          forget();
+          nextFile();
           return;
         }
         show("run");
@@ -302,8 +398,13 @@ if (form) {
         note.clear();
         Object.assign(up, { id: "", offset: null, seen: 0 });
         return stopped("expired");
-      } else if (s === 413) return ended("large");
-      else if (s === 415) return ended("refused", r.json?.error?.message);
+      } else if (s === 413) return refused("large");
+      else if (s === 415) return refused("refused", r.json?.error?.message);
+      else if (s === 422) {
+        stopped("details");
+        because(r.json?.error?.message);
+        return;
+      }
       else if (s === 507) return stopped("full");
       else if (r.code === "too_many_uploads") return stopped("many");
       else if (s !== 423 && s !== 0 && s !== 408 && s !== 429 && s < 500) return stopped("failed");
@@ -349,11 +450,11 @@ if (form) {
     try {
       sum = await hash(blob);
     } catch {
-      if (me === job) ended("unreadable");
+      if (me === job) refused("unreadable");
       return;
     }
     if (me !== job) return;
-    if (!blob.size) return ended("unreadable");
+    if (!blob.size) return refused("unreadable");
     up = { blob, name: file.name, sum, flag, id: "", offset: null, seen: 0, part: 256 * KIB };
     if (old.id && old.sum && old.sum === sum) up.id = old.id;
     else if (old.id) {
@@ -367,7 +468,11 @@ if (form) {
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (!job && input.files[0]) start(input.files[0]);
+    if (job || batch || !input.files.length) return;
+    if (input.files.length > MAX_FILES) return say("too-many-files", { max: MAX_FILES });
+    marks = note.read().marks;
+    batch = { files: [...input.files], at: -1, ids: [], known: 0, failed: [], mark: "" };
+    nextFile();
   });
   pause.addEventListener("click", () => {
     halt();
@@ -380,12 +485,17 @@ if (form) {
     const id = up ? up.id : note.read().id;
     // Best effort: without an answer the server removes it after a day.
     if (id) ask({}, "DELETE", `${id}/`, {});
-    ended("cancelled");
+    const done = batch ? batch.ids.length + batch.known : 0;
+    if (done) ended("cancelled-rest", "", { done });
+    else ended("cancelled");
   });
 
   // ----- After a reload ----------------------------------------------------------
-  $("script").hidden = false;
+  // Without this script the form takes one file.
+  input.multiple = true;
+  for (const el of form.querySelectorAll("[data-upload-script]")) el.hidden = false;
   const left = note.read();
+  marks = left.marks;
   if (left.flag) original.checked = true;
   if (left.id) {
     ask({}, "HEAD", `${left.id}/`, {}).then((r) => {

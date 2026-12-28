@@ -1,0 +1,35 @@
+{% extends "admin/base.html" %}
+{% macro branch(all) %}
+<ul>
+{% for f in all %}
+<li><a href="/admin/media/?folder={{ f.id }}" class="kit-tap" hx-boost="false">{{ f.name }}</a> <small>{{ t("admin-media-files", count=f.files) }}</small> <a href="/admin/media/folders/{{ f.id }}/" class="kit-tap" aria-label="{{ t("admin-media-folder-change-named", name=f.name) }}">{{ t("admin-media-folder-change") }}</a>
+{% if f.inside %}{{ branch(f.inside) }}{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endmacro %}
+{% block content %}
+<p><a href="/admin/media/" hx-boost="false">{{ t("admin-all-media") }}</a></p>
+<h1>{{ t("admin-media-folders") }}</h1>
+{% if notice == "saved" %}<p role="status"><strong>{{ t("admin-media-folder-saved") }}</strong></p>{% endif %}
+{% if notice == "deleted" %}<p role="status"><strong>{{ t("admin-deleted") }}</strong></p>{% endif %}
+{% if tree %}{{ branch(tree) }}{% else %}<p>{{ t("admin-media-folders-none") }}</p>{% endif %}
+<h2>{{ t("admin-media-folder-new") }}</h2>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<form method="post" action="/admin/media/folders/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="name">{{ t("admin-media-folder-name") }}</label>
+<input id="name" name="name" required maxlength="100" value="{{ name or "" }}">
+</p>
+<p>
+<label for="parent">{{ t("admin-media-folder-in") }}</label>
+<select id="parent" name="parent">
+<option value="">{{ t("admin-media-folder-top") }}</option>
+{% for f in folders %}<option value="{{ f.id }}"{% if parent == f.id %} selected{% endif %}>{{ f.path }}</option>
+{% endfor %}
+</select>
+</p>
+<p><button type="submit">{{ t("admin-media-folder-create") }}</button></p>
+</form>
+{% endblock %}

@@ -907,12 +907,18 @@ fn media_scenario(db: &str) {
     assert_eq!(r.status, 303, "{}", r.body);
     let edit = r.location().split('?').next().unwrap().to_string();
     let file = site.join("public/articles/uses-both-files/index.html");
-    let square = "/media/1/harbour-at-dusk-1x1-010020-320.jpg";
+    // The copies' names hold a hash of what made them.
+    let square = |html: &str| {
+        html.split([' ', '"', ','])
+            .find(|u| u.starts_with("/media/1/harbour-at-dusk-1x1-") && u.ends_with("-320.jpg"))
+            .map(str::to_string)
+    };
     wait_for("the page with its cropped cover", || {
-        read(&file).contains(square)
+        square(&read(&file)).is_some()
     });
+    let first = square(&read(&file)).unwrap();
     let mut anon = Browser::new(port);
-    assert_eq!(anon.get(square).status, 200);
+    assert_eq!(anon.get(&first).status, 200);
     for id in [1, 2] {
         let page = ed.get(&format!("/admin/media/{id}/")).body;
         assert!(page.contains(&format!("href=\"{edit}\"")), "#{id}: {page}");
@@ -963,7 +969,7 @@ fn media_scenario(db: &str) {
     wait_for("the withdrawal", || {
         anon.get("/media/1/harbour-at-dusk.jpg").status == 410
     });
-    assert_eq!(anon.get(square).status, 410);
+    assert_eq!(anon.get(&first).status, 410);
     wait_for("the page without the picture", || {
         !read(&file).contains("/media/1/")
     });
@@ -987,7 +993,7 @@ fn media_scenario(db: &str) {
     assert_eq!(ed.post("/admin/media/1/", &form).status, 303);
     assert_eq!(anon.get("/media/1/harbour-at-dusk.jpg").status, 200);
     wait_for("the page with the picture again", || {
-        read(&file).contains("/media/1/harbour-at-dusk-1x1-050050-320.jpg")
+        square(&read(&file)).is_some_and(|url| url != first)
     });
 
     // Deleting the item takes its uses along.
@@ -996,5 +1002,204 @@ fn media_scenario(db: &str) {
     assert_eq!(ed.post(&format!("{edit}delete/"), &del).status, 303);
     let page = ed.get("/admin/media/1/").body;
     assert!(page.contains("No content item uses this file."), "{page}");
+    drop(server);
+}
+
+/// Folders, search, bulk changes and renditions over HTTP, and who may.
+#[cfg(feature = "media")]
+#[tokio::test(flavor = "multi_thread")]
+async fn media_folders_search_bulk_and_renditions() {
+    let Some(t) = TestDb::create("media_folders_and_bulk").await else {
+        return;
+    };
+    let url = t.url.clone();
+    tokio::task::spawn_blocking(move || media_bulk_scenario(&url))
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
+#[cfg(feature = "media")]
+fn media_bulk_scenario(db: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
+    copy_dir(&example, &site);
+    let s = site.to_str().unwrap();
+    engine(db, &["migrate", "--site", s], None);
+    for f in ["harbour-at-dusk.jpg", "forge-yard.jpg"] {
+        let f = example.join("media-samples").join(f);
+        let f = f.to_str().unwrap();
+        engine(db, &["media", "add", "--site", s, f], None);
+    }
+    engine(db, &["build", "--site", s], None);
+    for (email, role) in [("ed1@example.org", "editor"), ("boss@example.org", "admin")] {
+        let args = ["user", "create", "--site", s, "--email", email];
+        let args = [&args[..], &["--role", role, "--password-stdin"]].concat();
+        engine(db, &args, Some(&format!("{ED_PW}\n")));
+    }
+    passwords_on(db, &site);
+    let (server, port) = serve(db, &site, &dir.path().join("serve.log"), &[]);
+    let mut ed = Browser::new(port);
+    assert_eq!(ed.login("ed1@example.org", ED_PW).status, 303);
+    let csrf = hidden(&ed.get("/admin/media/").body, "_csrf");
+    let post = |ed: &mut Browser, at: &str, fields: &[(&str, &str)]| {
+        ed.post(at, &[&[("_csrf", csrf.as_str())], fields].concat())
+    };
+
+    // A folder in a folder; a name twice is refused with what was typed.
+    let folders = "/admin/media/folders/";
+    assert_eq!(post(&mut ed, folders, &[("name", "Press")]).status, 303);
+    let inner = [("name", "2027"), ("parent", "1")];
+    assert_eq!(post(&mut ed, folders, &inner).status, 303);
+    let r = post(&mut ed, folders, &[("name", "press")]);
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert!(r.body.contains("value=\"press\""), "{}", r.body);
+    let r = post(
+        &mut ed,
+        &format!("{folders}1/"),
+        &[("name", "Press"), ("parent", "2")],
+    );
+    assert_eq!(r.status, 422, "into itself: {}", r.body);
+    assert_eq!(ed.get(&format!("{folders}9/")).status, 404);
+
+    // Everything that matches goes into the inner folder, unless the list
+    // is not the one that was looked at.
+    let page = ed.get("/admin/media/?q=harb&select=1").body;
+    assert!(
+        page.contains("harbour-at-dusk.jpg") && !page.contains("forge-yard.jpg"),
+        "{page}"
+    );
+    let total = hidden(&page, "total");
+    assert_eq!(total, "1");
+    let bulk = "/admin/media/bulk/";
+    let all = [
+        ("scope", "all"),
+        ("q", "harb"),
+        ("action", "move"),
+        ("to", "2"),
+    ];
+    let r = post(&mut ed, bulk, &[&all[..], &[("total", "2")]].concat());
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.body.contains("the list changed"), "{}", r.body);
+    let r = post(
+        &mut ed,
+        bulk,
+        &[&all[..], &[("total", total.as_str())]].concat(),
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(r.location(), "/admin/media/?q=harb&notice=changed&n=1&of=1");
+    let page = ed.get(r.location()).body;
+    assert!(page.contains("Changed 1 of 1 file."), "{page}");
+    let outer = ed.get("/admin/media/?folder=1").body;
+    assert!(
+        outer.contains("harbour-at-dusk.jpg") && !outer.contains("forge-yard.jpg"),
+        "{outer}"
+    );
+    assert!(
+        ed.get("/admin/media/?folder=none")
+            .body
+            .contains("forge-yard.jpg")
+    );
+    assert!(
+        ed.get("/admin/media/?folder=77")
+            .body
+            .contains("No file matches.")
+    );
+    let r = post(&mut ed, &format!("{folders}2/"), &[("action", "delete")]);
+    assert_eq!(r.status, 422, "it has a file: {}", r.body);
+
+    // The ticked files get a keyword and rights; a mistake changes nothing
+    // and keeps the ticks.
+    let ticked = [("id", "1"), ("id", "2")];
+    let r = post(
+        &mut ed,
+        bulk,
+        &[&ticked[..], &[("action", "tag"), ("tag", "Yard")]].concat(),
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let wrong = [
+        ("action", "rights"),
+        ("ends", "on"),
+        ("credit", "A. Painter"),
+    ];
+    let r = post(&mut ed, bulk, &[&ticked[..], &wrong].concat());
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert!(
+        r.body.contains("Give the day the rights end."),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("value=\"1\" form=\"media-bulk\" checked"),
+        "{}",
+        r.body
+    );
+    let right = [&wrong[..], &[("end", "2020-01-31")]].concat();
+    let r = post(&mut ed, bulk, &[&ticked[..], &right].concat());
+    assert_eq!(r.status, 303, "{}", r.body);
+    let page = ed
+        .get("/admin/media/?tag=yard&rights=expired&until=2020-01-31")
+        .body;
+    assert!(
+        page.contains("harbour-at-dusk.jpg") && page.contains("forge-yard.jpg"),
+        "{page}"
+    );
+    assert!(
+        ed.get("/admin/media/?until=2020-01-30")
+            .body
+            .contains("No file matches.")
+    );
+    assert_eq!(ed.get("/admin/media/?until=soon").status, 422);
+
+    // A rendition is made when it is first asked for, and again after the
+    // focal point moved.
+    let card = "/admin/media/1/rendition/card/";
+    assert!(
+        ed.get("/admin/media/1/").body.contains(card),
+        "not made yet"
+    );
+    let r = ed.get(card);
+    assert_eq!(r.status, 303, "{}", r.body);
+    let first = r.location().to_string();
+    assert!(
+        first.starts_with("/media/1/harbour-at-dusk-4x3-"),
+        "{first}"
+    );
+    assert_eq!(Browser::new(port).get(&first).status, 200);
+    let page = ed.get("/admin/media/1/").body;
+    assert!(page.contains(&first) && !page.contains(card), "{page}");
+    let v = hidden(&page, "_version");
+    let form = [("_version", v.as_str()), ("focal_x", "5"), ("focal_y", "5")];
+    assert_eq!(post(&mut ed, "/admin/media/1/", &form).status, 303);
+    assert!(
+        ed.get("/admin/media/1/").body.contains(card),
+        "to be made again"
+    );
+    assert_ne!(ed.get(card).location(), first);
+    assert_eq!(ed.get("/admin/media/1/rendition/poster/").status, 404);
+
+    // Administrators hold no content rights (D039), here neither.
+    let mut boss = Browser::new(port);
+    assert_eq!(boss.sign_in("boss@example.org").status, 303);
+    let csrf = hidden(&boss.get("/admin/").body, "_csrf");
+    for at in [
+        "/admin/media/?select=1",
+        folders,
+        "/admin/media/folders/1/",
+        card,
+    ] {
+        assert_eq!(boss.get(at).status, 403, "{at}");
+    }
+    let form = [
+        ("_csrf", csrf.as_str()),
+        ("name", "Mine"),
+        ("action", "tag"),
+        ("tag", "x"),
+        ("id", "1"),
+    ];
+    for at in [bulk, folders, "/admin/media/folders/1/"] {
+        assert_eq!(boss.post(at, &form).status, 403, "{at}");
+    }
     drop(server);
 }

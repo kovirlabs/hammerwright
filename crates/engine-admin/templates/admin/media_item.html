@@ -60,6 +60,15 @@
 <input id="keywords" name="keywords" maxlength="500" value="{{ f.keywords }}" aria-describedby="keywords-help">
 <small id="keywords-help">{{ t("admin-media-keywords-help") }}</small>
 </p>
+{% if tags %}<p>{% for x in tags %}<a href="/admin/media/?tag={{ x | urlencode }}" class="kit-tap" hx-boost="false">{{ x }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+<p>
+<label for="folder">{{ t("admin-media-folder") }}</label>
+<select id="folder" name="folder">
+<option value="">{{ t("admin-media-no-folder") }}</option>
+{% for x in folders %}<option value="{{ x.id }}"{% if f.folder == x.id %} selected{% endif %}>{{ x.path }}</option>
+{% endfor %}
+</select>
+</p>
 <p>
 <label for="rights_note">{{ t("admin-media-rights-note") }}</label>
 <textarea id="rights_note" name="rights_note" rows="3" maxlength="2000" aria-describedby="rights-note-help">{{ f.rights_note }}</textarea>
@@ -86,6 +95,16 @@
 <p>{{ t("admin-media-used-none") }}</p>
 {% endif %}
 {% endif %}
+{% if renditions %}
+<h2>{{ t("admin-media-renditions") }}</h2>
+<p>{{ t("admin-media-renditions-help") }}</p>
+<ul class="renditions">
+{% for r in renditions %}
+<li><a href="{% if r.made %}{{ r.made.url }}{% else %}{{ r.make }}{% endif %}" hx-boost="false"><img src="{% if r.made %}{{ r.made.small }}{% else %}{{ r.make }}{% endif %}" alt="" loading="lazy"> {{ r.name }}</a>
+<small>{% if r.ratio %}{{ r.ratio }}{% else %}{{ t("admin-media-whole") }}{% endif %}{% if r.made %}, {{ r.made.width }}×{{ r.made.height }}{% elif r.width %}, {{ t("admin-media-up-to", width=r.width) }}{% endif %}</small></li>
+{% endfor %}
+</ul>
+{% endif %}
 <h2>{{ t("admin-media-file") }}</h2>
 <dl>
 <dt>{{ t("admin-number") }}</dt><dd>{{ m.id }}</dd>
@@ -98,7 +117,7 @@
 </dl>
 {% if m.url and m.is_image %}
 <h2>{{ t("admin-use-it-in-a-template") }}</h2>
-<pre tabindex="0"><code>{{ "{{ component(\"image\", image=media(" ~ m.id ~ ", ratio=\"16:9\"), sizes=\"100vw\") }}" }}</code></pre>
+<pre tabindex="0"><code>{{ "{{ component(\"image\", image=media(" ~ m.id ~ ", " ~ ("rendition=\"" ~ renditions[0].name ~ "\"" if renditions else "ratio=\"16:9\"") ~ "), sizes=\"100vw\") }}" }}</code></pre>
 {% endif %}
 <h2>{{ t("admin-delete") }}</h2>
 <form method="post" action="/admin/media/{{ m.id }}/delete/" hx-boost="false">

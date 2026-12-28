@@ -1,10 +1,10 @@
 //! The media library (`media` feature): `/admin/media/`.
 //!
-//! Upload (multipart, checked by `engine_media`), list with type filter and
-//! paging, `?filter=expiring` (rights that ended or end soon), describe
+//! Upload (multipart, checked by `engine_media`), describe
 //! (texts, rights, focal point; version-checked), where a file is used,
 //! delete (asking first when it is used), and download of private files
-//! (form attachments). Who: anyone who may create or edit
+//! (form attachments). The list with its search, bulk changes, folders and
+//! renditions: [`crate::media_library`]. Who: anyone who may create or edit
 //! some content type ([`engine_auth::Access::can_manage_media`]).
 //!
 //! The form takes a file in one request and needs no script. The page's own
@@ -35,19 +35,11 @@ use minijinja::context;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::Admin;
 use crate::blocksapi::{self, json_response};
-use crate::{Admin, PER_PAGE, Pager};
+use crate::media_library::{self as library, ListQ, Problem, folder_options, list_page};
 
-#[derive(Deserialize)]
-pub(crate) struct ListQ {
-    page: Option<i64>,
-    kind: Option<String>,
-    private: Option<String>,
-    filter: Option<String>,
-    notice: Option<String>,
-}
-
-fn allowed(a: &Admin, s: &Session) -> Result<(), Refusal> {
+pub(crate) fn allowed(a: &Admin, s: &Session) -> Result<(), Refusal> {
     if s.access.can_manage_media() {
         Ok(())
     } else {
@@ -73,7 +65,7 @@ pub(crate) fn flag(m: &Media) -> Option<String> {
     ))
 }
 
-fn view(m: &Media) -> minijinja::Value {
+pub(crate) fn view(m: &Media) -> minijinja::Value {
     let icon = match m.rights() {
         _ if m.withdrawn_at.is_some() => "✕",
         Rights::Expired => "⚠",
@@ -92,86 +84,6 @@ fn view(m: &Media) -> minijinja::Value {
     }
 }
 
-async fn list_page(
-    a: &Admin,
-    s: &Session,
-    q: &ListQ,
-    status: StatusCode,
-    error: Option<String>,
-) -> Response {
-    let Some(store) = a.media() else {
-        return a.not_found(s);
-    };
-    let kind = q.kind.as_deref().filter(|k| ["image", "pdf"].contains(k));
-    let private = q.private.as_deref() == Some("1");
-    let expiring = q.filter.as_deref() == Some("expiring");
-    let (kind, private) = if expiring {
-        (None, false)
-    } else {
-        (kind, private)
-    };
-    let total = if expiring {
-        store.expiring_count().await
-    } else {
-        store.count(private, kind).await
-    };
-    let total = match total {
-        Ok(n) => n,
-        Err(e) => return a.error(s, e),
-    };
-    let href = |p: i64| {
-        format!(
-            "/admin/media/?page={p}{}{}{}",
-            if expiring { "&filter=expiring" } else { "" },
-            kind.map(|k| format!("&kind={k}")).unwrap_or_default(),
-            if private { "&private=1" } else { "" }
-        )
-    };
-    let pager = Pager::new(q.page.unwrap_or(1), total, href);
-    let items = if expiring {
-        store.expiring(PER_PAGE, pager.offset()).await
-    } else {
-        store.list(private, kind, PER_PAGE, pager.offset()).await
-    };
-    let items = match items {
-        Ok(v) => v,
-        Err(e) => return a.error(s, e),
-    };
-    let items: Vec<_> = items.iter().map(view).collect();
-    let cfg = store.config();
-    a.page(
-        status,
-        "admin/media.html",
-        a.base(s, "Media"),
-        context! {
-            items, pager, kind, private, expiring, error,
-            soon_days => engine_media::library::SOON_DAYS,
-            notice => q.notice,
-            max_mb => cfg.max_mb, max_megapixels => cfg.max_megapixels,
-            // For the script: photos are made no larger than the widest
-            // copy the server makes (no width when it makes none).
-            max_width => cfg.widths.iter().max(), jpeg_quality => cfg.jpeg_quality,
-            upload_note => engine_auth::web::UPLOAD_NOTE, uploads => UPLOADS,
-        },
-    )
-}
-
-pub(crate) async fn list(
-    State(a): State<Admin>,
-    headers: HeaderMap,
-    uri: Uri,
-    Query(q): Query<ListQ>,
-) -> Response {
-    let s = match a.require(&headers, &uri).await {
-        Ok(s) => s,
-        Err(r) => return *r,
-    };
-    if let Err(r) = allowed(&a, &s) {
-        return *r;
-    }
-    list_page(&a, &s, &q, StatusCode::OK, None).await
-}
-
 pub(crate) async fn upload(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -188,66 +100,62 @@ pub(crate) async fn upload(
     let Some(store) = a.media() else {
         return a.not_found(&s);
     };
-    let q = ListQ {
-        page: None,
-        kind: None,
-        private: None,
-        filter: None,
-        notice: None,
-    };
+    let q = ListQ::default();
     let parts = match read_multipart(mp, store.config().max_bytes(), 1).await {
         Ok(p) => p,
         Err(MediaError::Other(e)) => return a.error(&s, e),
         Err(e) => {
             let status = media_status(&e);
-            return list_page(&a, &s, &q, status, Some(e.to_string())).await;
+            let problem = Problem::Upload(e.to_string());
+            return list_page(&a, &s, &q, status, Some(problem)).await;
         }
     };
     // The CSRF token travels in the multipart body.
-    if !csrf_ok(&s, &headers, &FormData(parts.fields.clone())) {
+    let form = FormData(parts.fields);
+    if !csrf_ok(&s, &headers, &form) {
         return forbidden_csrf(a.ui());
     }
-    let alt = parts
-        .fields
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "alt")
-        .map(|(_, v)| v.as_str())
-        .unwrap_or("");
     let Some(file) = parts.files.first() else {
         return list_page(
             &a,
             &s,
             &q,
             StatusCode::UNPROCESSABLE_ENTITY,
-            Some("Choose a file to upload.".into()),
+            Some(Problem::Upload("Choose a file to upload.".into())),
         )
         .await;
     };
-    match store
-        .upload(Upload {
-            bytes: &file.bytes,
-            filename: &file.filename,
-            alt,
-            private: false,
-            uploaded_by: Some(s.user.id),
-            upload_id: None,
-        })
-        .await
-    {
+    let stored = match details_sent(&form) {
+        Ok(d) => {
+            let up = Upload {
+                bytes: &file.bytes,
+                filename: &file.filename,
+                alt: &d.alt,
+                private: false,
+                uploaded_by: Some(s.user.id),
+                upload_id: None,
+            };
+            store.upload_with(up, &d).await
+        }
+        Err(e) => Err(e),
+    };
+    match stored {
         Ok(m) => see_other(&format!("/admin/media/{}/?notice=uploaded", m.id)),
         Err(MediaError::Other(e)) => a.error(&s, e),
-        Err(e) => list_page(&a, &s, &q, media_status(&e), Some(e.to_string())).await,
+        Err(e) => {
+            let problem = Problem::Upload(e.to_string());
+            list_page(&a, &s, &q, media_status(&e), Some(problem)).await
+        }
     }
 }
 
-fn media_status(e: &MediaError) -> StatusCode {
+pub(crate) fn media_status(e: &MediaError) -> StatusCode {
     match e {
         MediaError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         MediaError::Refused(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         MediaError::Later(_) => StatusCode::SERVICE_UNAVAILABLE,
         MediaError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        MediaError::Conflict { .. } => StatusCode::CONFLICT,
+        MediaError::Conflict { .. } | MediaError::ListChanged { .. } => StatusCode::CONFLICT,
         MediaError::NotFound => StatusCode::NOT_FOUND,
         MediaError::Other(e) if engine_db::health::is_unavailable_any(e) => {
             StatusCode::SERVICE_UNAVAILABLE
@@ -308,6 +216,7 @@ fn fields_of(m: &Media) -> minijinja::Value {
         alt => d.alt, title => d.title, caption => d.caption, credit => d.credit,
         keywords => d.keywords, rights_note => d.rights_note,
         rights_expires => d.rights_expires.unwrap_or_default(),
+        folder => d.folder.map(|f| f.to_string()).unwrap_or_default(),
         focal_x => d.focal.map(|f| percent(f.0)).unwrap_or_default(),
         focal_y => d.focal.map(|f| percent(f.1)).unwrap_or_default(),
     }
@@ -320,6 +229,16 @@ fn fields_sent(form: &FormData) -> minijinja::Value {
         alt => v("alt"), title => v("title"), caption => v("caption"), credit => v("credit"),
         keywords => v("keywords"), rights_note => v("rights_note"),
         rights_expires => v("rights_expires"), focal_x => v("focal_x"), focal_y => v("focal_y"),
+        folder => v("folder"),
+    }
+}
+
+/// The folder a form or an address names; empty is none.
+pub(crate) fn folder_sent(v: &str) -> Result<Option<i64>, MediaError> {
+    match v {
+        "" => Ok(None),
+        // No folder has number 0: refused as one that is gone.
+        v => Ok(Some(v.parse().unwrap_or(0))),
     }
 }
 
@@ -345,6 +264,7 @@ fn details_sent(form: &FormData) -> Result<Details, MediaError> {
         rights_expires: Some(v("rights_expires")),
         keywords: v("keywords"),
         focal,
+        folder: folder_sent(&v("folder"))?,
     })
 }
 
@@ -369,12 +289,22 @@ async fn item_page(
         Ok(u) => u,
         Err(e) => return a.error(s, e),
     };
+    let (folders, renditions) = match (store.folders().await, store.renditions(&m).await) {
+        (Ok(f), Ok(r)) => (folder_options(&f), library::shown(&m, &r)),
+        (Err(e), _) | (_, Err(e)) => return a.error(s, e),
+    };
+    let tags: Vec<_> = m
+        .keywords
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
     let f = sent.map_or_else(|| fields_of(&m), fields_sent);
     a.page(
         status,
         "admin/media_item.html",
         a.base(s, &m.file_name()),
-        context! { m => view(&m), f, used, notice, error },
+        context! { m => view(&m), f, used, notice, error, folders, renditions, tags },
     )
 }
 
@@ -545,7 +475,7 @@ const TUS_RESUMABLE: HeaderName = HeaderName::from_static("tus-resumable");
 const UPLOAD_OFFSET: HeaderName = HeaderName::from_static("upload-offset");
 const UPLOAD_LENGTH: HeaderName = HeaderName::from_static("upload-length");
 const UPLOAD_EXPIRES: HeaderName = HeaderName::from_static("upload-expires");
-const UPLOADS: &str = "/admin/api/media/uploads/";
+pub(crate) const UPLOADS: &str = "/admin/api/media/uploads/";
 
 /// The gate of every request about an upload in parts.
 async fn parts_gate(a: &Admin, headers: &HeaderMap) -> Result<(Partials, Session), Refusal> {
@@ -760,10 +690,17 @@ pub(crate) async fn part_cancel(
 #[serde(default, deny_unknown_fields)]
 struct Finish {
     alt: String,
+    title: String,
+    caption: String,
+    credit: String,
+    keywords: String,
+    rights_note: String,
+    rights_expires: Option<String>,
+    folder: Option<i64>,
 }
 
-/// `POST /admin/api/media/uploads/<id>/finish/`, body `{"alt": "..."}` (or
-/// none): check the complete file and put it into the library.
+/// `POST /admin/api/media/uploads/<id>/finish/`, body `{"alt": "...",
+/// "credit": "...", ...}` (or none): check the complete file and put it into the library.
 pub(crate) async fn part_finish(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -780,11 +717,24 @@ pub(crate) async fn part_finish(
         match serde_json::from_slice(&body) {
             Ok(f) => f,
             Err(_) => {
-                return part_error(PartialError::Invalid("the body must be {\"alt\": \"...\"}"));
+                return part_error(PartialError::Invalid(
+                    "the body must be JSON like {\"alt\": \"...\", \"credit\": \"...\"}",
+                ));
             }
         }
     };
-    match parts.finish(s.user.id, &id, &finish.alt).await {
+    let details = Details {
+        alt: finish.alt,
+        title: finish.title,
+        caption: finish.caption,
+        credit: finish.credit,
+        rights_note: finish.rights_note,
+        rights_expires: finish.rights_expires,
+        keywords: finish.keywords,
+        focal: None,
+        folder: finish.folder,
+    };
+    match parts.finish(s.user.id, &id, &details).await {
         Ok(m) => json_response(
             StatusCode::OK,
             &json!({
@@ -799,22 +749,23 @@ pub(crate) async fn part_finish(
 
 /// The library's routes; uploads get a body limit that fits `[media] max_mb`.
 pub(crate) fn routes(r: Router<Admin>, max_bytes: u64) -> Router<Admin> {
-    r.route(
-        "/admin/media/",
-        get(list)
-            .post(upload)
-            .layer(DefaultBodyLimit::max(body_limit(max_bytes, 1))),
-    )
-    .route("/admin/media/{id}/", get(item).post(save))
-    .route("/admin/media/{id}/delete/", post(delete))
-    .route("/admin/media/{id}/file", get(file))
-    .route("/admin/api/media/uploads/", post(part_create))
-    .route(
-        "/admin/api/media/uploads/{id}/",
-        head(part_offset).patch(part_append).delete(part_cancel),
-    )
-    .route(
-        "/admin/api/media/uploads/{id}/finish/",
-        post(part_finish).layer(DefaultBodyLimit::max(16 * 1024)),
-    )
+    library::routes(r)
+        .route(
+            "/admin/media/",
+            get(library::list)
+                .post(upload)
+                .layer(DefaultBodyLimit::max(body_limit(max_bytes, 1))),
+        )
+        .route("/admin/media/{id}/", get(item).post(save))
+        .route("/admin/media/{id}/delete/", post(delete))
+        .route("/admin/media/{id}/file", get(file))
+        .route("/admin/api/media/uploads/", post(part_create))
+        .route(
+            "/admin/api/media/uploads/{id}/",
+            head(part_offset).patch(part_append).delete(part_cancel),
+        )
+        .route(
+            "/admin/api/media/uploads/{id}/finish/",
+            post(part_finish).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
 }
