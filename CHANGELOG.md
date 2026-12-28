@@ -129,6 +129,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   languages through a two-step, two-role workflow, previewed whole,
   published at a set time and rolled back, checking the published output
   at each stage; plus embargo leaks and scheduled unpublish.
+- **The health detail says whether a node has reached the primary** (docs:
+  "Several engine nodes", "Operations"). `database.primary_reachable` is
+  `false` from the moment the node loses the primary until it reaches a
+  server that takes writes, and `database.primary_losses` counts the
+  losses, so a failover drill has something to wait on. `/_engine/ready` is
+  unchanged: still `200` on the published copy.
+- **Engine migrations need a down step**: a test fails, naming the file,
+  when one has no `-- migrate:down` part. Migrations released without one
+  are listed in the test.
 
 ### Changed
 - **Breaking: saving a published item no longer changes the live page**
