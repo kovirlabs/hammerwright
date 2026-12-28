@@ -25,14 +25,19 @@ CREATE INDEX engine_media_withdrawn ON engine_media (id) WHERE withdrawn_at IS N
 -- they are not part of the record (a new crop is not a change of the file).
 CREATE TABLE engine_media_crops (
     media_id bigint NOT NULL REFERENCES engine_media (id) ON DELETE CASCADE,
-    -- `16x9`, in lowest terms.
+    -- Hash of the file's contents, the shape, the focal point and the
+    -- settings: part of the copies' file names.
+    key text NOT NULL,
+    -- `16x9` in lowest terms, or `full` for the whole picture.
     ratio text NOT NULL,
-    -- The focal point it was cut around, in percent: `050033`.
+    -- The widest copy a named rendition asks for; 0 without one.
+    max_width integer NOT NULL,
+    -- The focal point, in percent: `050033`.
     focal text NOT NULL,
     -- [[width, height], ...], smallest first.
     sizes jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (media_id, ratio, focal)
+    PRIMARY KEY (media_id, key)
 );
 
 -- Which content items use which file: derived from the items as they are

@@ -1,6 +1,5 @@
 -- The asset library, part 2 (DECISIONS.md, "Asset library: renditions,
--- folders, search"): a folder tree, what the search reads, and cropped
--- copies named by a hash of what made them.
+-- folders, search"): a folder tree and what the search reads.
 CREATE TABLE engine_media_folders (
     id bigserial PRIMARY KEY,
     -- Null: at the top. A folder is deleted only when it is empty.
@@ -33,35 +32,7 @@ CREATE INDEX engine_media_folder ON engine_media (folder_id) WHERE folder_id IS 
 CREATE INDEX engine_media_tags ON engine_media USING gin (tags);
 CREATE INDEX engine_media_tsv ON engine_media USING gin (tsv);
 
--- Derived copies, made again when a page next asks.
-DROP TABLE engine_media_crops;
-CREATE TABLE engine_media_crops (
-    media_id bigint NOT NULL REFERENCES engine_media (id) ON DELETE CASCADE,
-    -- Hash of the file's contents, the shape, the focal point and the
-    -- settings: part of the copies' file names.
-    key text NOT NULL,
-    -- `16x9` in lowest terms, or `full` for the whole picture.
-    ratio text NOT NULL,
-    -- The widest copy a named rendition asks for; 0 without one.
-    max_width integer NOT NULL,
-    -- The focal point, in percent: `050033`.
-    focal text NOT NULL,
-    -- [[width, height], ...], smallest first.
-    sizes jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (media_id, key)
-);
-
 -- migrate:down
-DROP TABLE engine_media_crops;
-CREATE TABLE engine_media_crops (
-    media_id bigint NOT NULL REFERENCES engine_media (id) ON DELETE CASCADE,
-    ratio text NOT NULL,
-    focal text NOT NULL,
-    sizes jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (media_id, ratio, focal)
-);
 ALTER TABLE engine_media DROP COLUMN tsv, DROP COLUMN tags, DROP COLUMN folder_id;
 SELECT engine_records_drop('engine_media_folders');
 DROP TABLE engine_media_folders;

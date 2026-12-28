@@ -9756,7 +9756,9 @@ The translation workflow's second half (`engine_content::xliff`,
   SHA-256, the shape, the focal point, `widths` and `jpeg_quality`, and part
   of the file name (it replaces the focal point there; no release had that).
   So a changed setting gives new files too, and an address stays cacheable
-  for a year. Migration 0007 empties the crops table: they are derived.
+  for a year. The crops table is created once, in `media/0006_library`, in
+  its final shape: 0006 and 0007 are both unreleased, and a release's
+  migrations may only add (see "Expand and contract").
 - **Copies of older settings are kept** until the file is deleted. Published
   pages may still name them, and nothing says when the last one is rewritten.
 - **The file's page makes missing renditions** as the browser loads their
