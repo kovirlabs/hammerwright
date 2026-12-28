@@ -20,7 +20,21 @@ change are in [DECISIONS.md](DECISIONS.md).
     use it, kept current by every save; deleting a used file asks first.
     `engine media reindex` rebuilds the list after direct SQL changes.
 
+- **Asset library, part 2** (docs: "Media").
+  - **Renditions**: name a site's sizes and crops in `[media.renditions]` and
+    use them with `media(id, rendition="card")`. Made when first asked for,
+    kept by content hash, listed on each picture's page.
+  - **Several files in one upload**, up to 100, one after the other over the
+    resumable uploads, with one folder, credit, rights and set of keywords.
+  - **Folders** with move and rename, and a **search** by name, description,
+    keyword, folder, rights and their last day.
+  - **Select files** moves, tags or sets the rights of the ticked files or of
+    everything that matches.
+  - `finish/` of the upload API takes the new details too.
+
 ### Changed
+- A change of a file's folder, keywords or rights note no longer writes the
+  pages that show it again: none of them is on a page.
 - Deleting a media file that content uses needs the page's new box ticked;
   a script posting the old form gets a 409.
 

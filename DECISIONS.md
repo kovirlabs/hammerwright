@@ -9187,3 +9187,39 @@ test run.
   revisions (they would count old uses).
 - **No foreign key** from usage to media: an item naming a deleted file must
   still save.
+
+### Asset library: renditions, folders, search, bulk (v0.1.2, 2026-12-28)
+
+- **One kind of crop:** a named rendition and `ratio="16:9"` are the same
+  `Shape` in the same table and code. The key is a hash of the file's own
+  SHA-256, the shape, the focal point, `widths` and `jpeg_quality`, and part
+  of the file name (it replaces the focal point there; no release had that).
+  So a changed setting gives new files too, and an address stays cacheable
+  for a year. Migration 0007 empties the crops table: they are derived.
+- **Copies of older settings are kept** until the file is deleted. Published
+  pages may still name them, and nothing says when the last one is rewritten.
+- **The file's page makes missing renditions** as the browser loads their
+  pictures (lazily): an editor sees at once what a focal point does.
+- **The library has its own `tsvector`,** in the table, as the site search
+  has. **Rejected:** rows in `engine_search`, which visitors query and which
+  needs the `search` feature. Text search configuration `simple`: file names
+  and credits are in no language; every word matches as a beginning.
+- **Keywords are the tags:** a generated `tags` array beside the text an
+  editor types, so there is one truth. **Rejected:** the taxonomy's terms,
+  which are public and belong to content types.
+- **Folders are places, not addresses:** no URL, page or right depends on one.
+  They are records (D004). Changes of the tree take one advisory lock, so two
+  moves can't make a circle; the tree (at most 1,000) is read whole.
+- **Editors' notes write no page:** the change log now fires only for columns
+  a page can show. Moving 5,000 files would have rendered every page using
+  one of them.
+- **"All that match" carries the number the editor saw.** The server matches
+  again with the rows locked and refuses if the number differs. **Rejected:**
+  a confirmation page as for jobs: the count is on the button's own form, and
+  nothing here deletes.
+- **Several files are a queue in the browser** over the same uploads, one at
+  a time: the server holds one file in memory, and the checks, limits and
+  origin are those of a single upload. The cookie also keeps a 40-bit hash
+  per finished file (of name, size and date) so a reload doesn't send them
+  twice. Without the script the form takes one file: several in one request
+  would be held in memory together.
