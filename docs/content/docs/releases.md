@@ -12,6 +12,7 @@ hammerwright-<version>-static-x86_64-unknown-linux-musl.tar.gz
 hammerwright-<version>-cms-x86_64-unknown-linux-musl.tar.gz
 hammerwright-<version>-app-x86_64-unknown-linux-musl.tar.gz
 hammerwright-<version>-<preset>-aarch64-unknown-linux-musl.tar.gz   (Raspberry Pi 4/5, ARM servers)
+hammerwright-<version>-<preset>-<target>.cdx.json              (what is in that binary, one per archive)
 SHA256SUMS
 *.sig                                                          (one signature per file)
 ```
@@ -68,6 +69,55 @@ ldd engine     # not a dynamic executable
 `ldd` must say `not a dynamic executable` (some versions say `statically
 linked`); a list of libraries means it is not a release binary.
 
+## What is in a binary (SBOM)
+
+Beside each archive is its software bill of materials: the same name with
+`.cdx.json`, in the [CycloneDX](https://cyclonedx.org) 1.6 JSON format. It
+lists what is in that one binary, for its preset and processor:
+
+- every Rust crate compiled for it: name, version, licence, download
+  address and the checksum from `Cargo.lock`;
+- the C code bundled in crates (mimalloc, libdeflate, brotli, and
+  BoringSSL's code in `ring`, which has no version number of its own);
+- musl, libunwind, Rust's standard library and the crates inside it;
+- the JavaScript and CSS served from the binary, with each npm package in
+  the visual editor's bundle.
+
+Entries with `"scope": "excluded"` are not in the binary. They were used to
+build it: build scripts, procedural macros and their dependencies, and the
+compilers (rustc, zig, cargo-zigbuild). Test-only dependencies are left out.
+
+`SHA256SUMS` covers the file and it has its own signature, so verify it like
+an archive, with `F=hammerwright-$V-cms-x86_64-unknown-linux-musl.cdx.json`
+in the commands above. It also names the binary it describes; these two must
+print the same checksum:
+
+```sh
+jq -r '.metadata.component.hashes[0].content' "$F"
+sha256sum engine    # the one from the archive
+```
+
+To look for known vulnerabilities, give the file to any scanner that reads
+CycloneDX, for example one of:
+
+```sh
+osv-scanner scan -L "$F"
+grype "sbom:$F"
+trivy sbom "$F"
+```
+
+The SBOM doesn't change after the release but the vulnerability databases
+do, so scan again from time to time. When reading the result:
+
+- A finding says that a version is affected, not that Hammerwright uses the
+  affected part. Check the entry's scope first: some scanners also report
+  build-only entries, and others skip them.
+- Scanners match Rust crates and npm packages well, and bundled C code less
+  well. For musl, mimalloc, libdeflate, brotli and BoringSSL, also look at
+  those projects' own advisories.
+- Report a vulnerability that does affect Hammerwright as `SECURITY.md`
+  describes.
+
 ## Rebuilding a release yourself
 
 Release builds are reproducible: building the tagged commit gives the same
@@ -81,11 +131,11 @@ git clone https://github.com/kovirlabs/hammerwright && cd hammerwright
 git checkout v$V
 scripts/release.sh --dry-run --skip-editor-check --presets cms \
   --targets x86_64-unknown-linux-musl --out /path/to/rebuild
-sha256sum /path/to/rebuild/*.tar.gz    # compare with the published SHA256SUMS
+sha256sum /path/to/rebuild/*.tar.gz /path/to/rebuild/*.cdx.json    # compare with the published SHA256SUMS
 ```
 
-The dry run signs with a throwaway key, so only the `.tar.gz` checksums are
-comparable, not the signatures. The script maps every build path (the
+The dry run signs with a throwaway key, so only the checksums of the
+archives and SBOMs are comparable, not the signatures. The script maps every build path (the
 checkout, the cargo and rustup homes, the target folder) to a fixed name,
 so where you clone does not matter.
 
@@ -101,11 +151,17 @@ every preset for `x86_64-unknown-linux-musl` and
 (`scripts/release-tools.sh`, exact versions and wheel hashes), refuses any
 binary that `readelf` shows with a program interpreter, a dynamic section or
 a `NEEDED` library, writes reproducible archives (remapped build paths,
-fixed file order, modes, owners and times), `SHA256SUMS`, and a signature for
-each file, then verifies them against `release/allowed_signers`. The private
+fixed file order, modes, owners and times), an SBOM for each
+(`scripts/sbom.py`), `SHA256SUMS`, and a signature for each file, then
+verifies them against `release/allowed_signers`. `scripts/check-sbom.py`
+then fails the run when an SBOM is missing, is not valid CycloneDX, or lists
+other crates than `cargo tree` shows for the same features and target. A
+new crate that compiles C code stops the build until `scripts/sbom.py` can
+name that code. The private
 key exists only as the CI secret `RELEASE_SIGNING_KEY`. On every pull
 request, the ci job `reproducible` builds the static preset twice, from two
-checkout paths into two target folders, and fails on any byte difference.
+checkout paths into two target folders, and fails on any byte difference in
+the binary, the archive or the SBOM.
 
 Before the tag:
 

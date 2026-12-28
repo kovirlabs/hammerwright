@@ -6,6 +6,19 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.3 supply chain
+
+### Added
+- **A software bill of materials with every release** (spec v1.3 "Supply
+  chain"; docs: "Releases and verification"). Each archive has a CycloneDX
+  1.6 file, `<archive name>.cdx.json`, listing the crates compiled into that
+  binary (licence, source, `Cargo.lock` checksum), the bundled C code, musl
+  and Rust's standard library, the npm packages in the editor bundle and the
+  toolchain; build-only entries are marked. It is in `SHA256SUMS`, signed
+  and reproducible like the archives. `scripts/check-sbom.py` fails a
+  release, or a dry run, whose SBOM is missing, invalid or does not match
+  `cargo tree`.
+
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 
 The control room as its own host process (the capsule, D010), reached
