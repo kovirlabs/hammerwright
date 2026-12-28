@@ -150,7 +150,7 @@ pub(crate) fn auth_for(site: &Path, pools: &engine_db::Pools) -> Result<Auth> {
     }
     #[allow(unreachable_code)]
     Ok(Auth::new(
-        pools.site.clone(),
+        pools.clone(),
         AuthConfig::from_site(cfg.auth.as_ref())?,
         &cfg.site.name,
         &url,

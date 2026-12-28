@@ -123,7 +123,10 @@ pub(crate) async fn item(
         Err(e) => return a.error(&s, e),
     };
     let buyer = match o.user_id {
-        Some(u) => orders.user_email(u).await.ok().flatten(),
+        Some(u) => match a.auth().people(vec![u]).await {
+            Ok(p) => p.get(u).map(|p| p.email.clone()),
+            Err(_) => None,
+        },
         None => None,
     };
     let events = match orders.events_of(o.id).await {

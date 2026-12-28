@@ -65,12 +65,16 @@ organisation-owned with one line in the site's migration:
 ```sql
 CREATE TABLE projects (
     id bigserial PRIMARY KEY,
-    org_id bigint NOT NULL REFERENCES engine_organisations (id) ON DELETE CASCADE,
+    org_id bigint NOT NULL,
     name text NOT NULL
 );
 CREATE INDEX projects_org ON projects (org_id);
 SELECT engine_org_rows('projects');
 ```
+
+`org_id` has no foreign key, because organisations are with the accounts,
+which may be in a [users database of their
+own](/docs/databases/#a-users-database-of-its-own).
 
 Then read and write it in a transaction keyed to the organisation.
 `auth.in_organisation(org_id, &user)` checks that the account is a

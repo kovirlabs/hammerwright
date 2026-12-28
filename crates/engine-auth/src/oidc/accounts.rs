@@ -306,6 +306,7 @@ impl Auth {
             // The same identity made an account in a parallel request;
             // drop ours and use that one.
             sql::DELETE_USER.bind(user.id).execute(self.db()).await?;
+            self.relay_now().await;
             return Box::pin(self.oidc_sign_in(provider, claims, ip)).await;
         }
         let msg = crate::notify::Message {

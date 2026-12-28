@@ -107,11 +107,23 @@ pub fn parts(
     let forms = engine_forms::FormStore::new(db.clone());
     let audit = crate::life::audit_config(cfg)?;
     let cleanup_db = db.clone();
+    // What changes to accounts still owe the site's database
+    // (`engine_auth::outbox`): normally nothing, each change relays its own.
+    #[cfg(feature = "auth")]
+    let outbox = alerts_auth(
+        cfg,
+        pools,
+        public_url,
+        #[cfg(feature = "mail")]
+        None,
+    )?;
     handlers.register("engine.cleanup", move |_ctx| {
         let j = j.clone();
         let (audit, db) = (audit.clone(), cleanup_db.clone());
         #[cfg(feature = "forms")]
         let forms = forms.clone();
+        #[cfg(feature = "auth")]
+        let outbox = outbox.clone();
         async move {
             // Finished jobs a week, dead ones a month.
             let n = j
@@ -135,6 +147,8 @@ pub fn parts(
                 );
             }
             engine_webhooks::prune(&db, 30).await?;
+            #[cfg(feature = "auth")]
+            outbox.relay_outbox().await?;
             Ok(())
         }
     });
@@ -279,8 +293,7 @@ pub(crate) fn alerts_auth(
         notifier = std::sync::Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
     }
     Ok(engine_auth::Auth::new(
-        // The accounts' tables are still in the site's database.
-        pools.site.clone(),
+        pools.clone(),
         engine_auth::AuthConfig::from_site(cfg.auth.as_ref())?,
         &cfg.site.name,
         public_url,

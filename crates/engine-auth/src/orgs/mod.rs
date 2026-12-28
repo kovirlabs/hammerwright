@@ -430,17 +430,18 @@ impl Auth {
 
     /// A transaction keyed to `org_id` for row-level security
     /// ([`engine_db::scope`]): it sees and writes that organisation's rows
-    /// only. The engine's own reads use it; so do a site's handlers, through
-    /// [`Auth::in_organisation`].
+    /// only. In the accounts' database, for the engine's own reads; a site's
+    /// handlers have [`Auth::in_organisation`].
     async fn org_tx(&self, org_id: i64) -> Result<Tx, sqlx::Error> {
         self.db().begin_scoped(Scope::org(org_id)).await
     }
 
     /// For a site's handlers: a transaction keyed to `org_id` (its
     /// organisation-owned tables, made with `engine_org_rows`, show that
-    /// organisation's rows only) and `user`'s role there, read in the same
-    /// transaction; refused unless `user` is an active member. Commit it
-    /// after the writes.
+    /// organisation's rows only) and `user`'s role there; refused unless
+    /// `user` is an active member. The transaction is on the site's own
+    /// database, where those tables are; the membership is read just before
+    /// it, in the accounts'. Commit it after the writes.
     pub async fn in_organisation(
         &self,
         org_id: i64,
@@ -449,16 +450,11 @@ impl Auth {
         if !user.active {
             return Err(forbidden());
         }
-        let mut tx = self.org_tx(org_id).await?;
-        let role: Option<String> = sql::MEMBER_ROLE
-            .bind(org_id)
-            .bind(user.id)
-            .scalar_opt(&mut tx)
-            .await?;
-        match role {
-            Some(r) => Ok((tx, r)),
-            None => Err(forbidden()),
-        }
+        // Its connection is back in the pool before the next is taken.
+        let role = self.org_role(org_id, user.id).await?;
+        let role = role.ok_or_else(forbidden)?;
+        let tx = self.site().begin_scoped(Scope::org(org_id)).await?;
+        Ok((tx, role))
     }
 
     /// `by`'s role when it manages `org_id`, else an error.

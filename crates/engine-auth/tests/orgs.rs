@@ -9,7 +9,6 @@ use std::sync::Arc;
 use engine_auth::notify::MemoryNotifier;
 use engine_auth::orgs::Subscriber;
 use engine_auth::{Auth, AuthConfig, AuthError, User};
-use engine_db::migrate;
 use engine_db::testing::TestDb;
 
 fn config(extra: &str) -> AuthConfig {
@@ -50,12 +49,10 @@ async fn members_invitations_and_handover() {
     let Some(mut t) = TestDb::create("orgs_rules").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
     let mail = Arc::new(MemoryNotifier::default());
     // As the request role: row-level security filters every query.
-    let app = t.request_role().await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let auth = Auth::new(
         app.clone(),
         config(""),
@@ -146,10 +143,8 @@ async fn members_invitations_and_handover() {
 
     // A new account from an invitation: verified by the link.
     let mut t2 = TestDb::create("orgs_rules_new").await.unwrap();
-    migrate::apply(&t2.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app2 = t2.request_role().await.unwrap();
+    t2.migrate(&engine_auth::migrations()).await.unwrap();
+    let app2 = t2.request_pools().await.unwrap();
     let auth2 = Auth::new(
         app2.clone(),
         config(""),
@@ -304,11 +299,9 @@ async fn staff_only_creation_and_the_per_account_limit() {
     let Some(mut t) = TestDb::create("orgs_creation").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
     // As the request role: row-level security filters every query.
-    let app = t.request_role().await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let auth = Auth::new(
         app.clone(),
         config("creation = \"staff\"\nmax_per_account = 1"),

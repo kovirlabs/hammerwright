@@ -19,7 +19,7 @@ use engine_db::{Db, Timestamp};
 use serde::Serialize;
 
 use crate::access::{Access, ObjectActions};
-use crate::sql;
+use crate::{Auth, sql};
 
 /// Who a grant is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,13 +139,12 @@ pub async fn actions_on_one(
 }
 
 /// The grants on one item.
-pub async fn grants_on(db: &Db, type_name: &str, id: i64) -> Result<Vec<Grant>> {
+pub async fn grants_on(auth: &Auth, type_name: &str, id: i64) -> Result<Vec<Grant>> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
         i64,
         Option<String>,
         Option<i64>,
-        Option<String>,
         bool,
         bool,
         bool,
@@ -155,26 +154,35 @@ pub async fn grants_on(db: &Db, type_name: &str, id: i64) -> Result<Vec<Grant>> 
     )> = sql::OBJECT_GRANTS_ON
         .bind(type_name)
         .bind(id)
-        .fetch_all(db)
+        .fetch_all(auth.site())
         .await?;
-    Ok(rows
+    let people = auth
+        .people(rows.iter().filter_map(|r| r.2).collect())
+        .await?;
+    let mut grants: Vec<Grant> = rows
         .into_iter()
-        .map(|(gid, role, user_id, email, v, e, p, d, by, at)| Grant {
+        .map(|(gid, role, user_id, v, e, p, d, by, at)| Grant {
             id: gid,
             role,
             user_id,
-            email,
+            email: user_id.and_then(|u| Some(people.get(u)?.email.clone())),
             actions: ObjectActions::from_flags(v, e, p, d).names(),
             created_by: by,
             created_at: at.iso(),
         })
-        .collect())
+        .collect();
+    // Roles first (as read), then accounts by address.
+    grants.sort_by(|a, b| {
+        let key = |g: &Grant| (g.role.is_none(), g.email.clone());
+        key(a).cmp(&key(b))
+    });
+    Ok(grants)
 }
 
 /// Give `who` the rights `flags` (view, edit, publish, delete) on one item,
 /// replacing what it had there. Any right gives `view` too.
 pub async fn grant(
-    db: &Db,
+    auth: &Auth,
     type_name: &str,
     item_id: i64,
     who: &Who,
@@ -191,22 +199,30 @@ pub async fn grant(
             if !crate::roles::valid_role_name(r) {
                 anyhow::bail!("there is no role `{r}`");
             }
+            if !sql::ROLE_EXISTS.bind(r.as_str()).scalar(auth.db()).await? {
+                anyhow::bail!("there is no role `{r}`");
+            }
             sql::UPSERT_ROLE_GRANT
                 .bind(type_name)
                 .bind(item_id)
                 .bind(r.as_str())
         }
-        Who::User(u) => sql::UPSERT_USER_GRANT
-            .bind(type_name)
-            .bind(item_id)
-            .bind(*u),
+        Who::User(u) => {
+            if auth.people(vec![*u]).await?.get(*u).is_none() {
+                anyhow::bail!("there is no account {u}");
+            }
+            sql::UPSERT_USER_GRANT
+                .bind(type_name)
+                .bind(item_id)
+                .bind(*u)
+        }
     };
     Ok(q.bind(view)
         .bind(e)
         .bind(p)
         .bind(d)
         .bind(by)
-        .scalar(db)
+        .scalar(auth.site())
         .await?)
 }
 
@@ -223,17 +239,17 @@ pub async fn revoke(db: &Db, type_name: &str, item_id: i64, grant_id: i64) -> Re
 
 /// The rights of the active account `email` (the console's `--as`):
 /// `None` when there is no such active account.
-pub async fn access_of(db: &Db, email: &str) -> Result<Option<Access>> {
+pub async fn access_of(auth: &Auth, email: &str) -> Result<Option<Access>> {
     let id: Option<i64> = sql::USER_ID_BY_EMAIL
         .bind(crate::normalize_email(email))
-        .scalar_opt(db)
+        .scalar_opt(auth.db())
         .await?;
     let Some(id) = id else { return Ok(None) };
-    let active: bool = sql::USER_IS_ACTIVE.bind(id).scalar(db).await?;
+    let active: bool = sql::USER_IS_ACTIVE.bind(id).scalar(auth.db()).await?;
     if !active {
         return Ok(None);
     }
-    Ok(Some(crate::roles::access_for(db, id).await?))
+    Ok(Some(crate::roles::access_for(auth, id).await?))
 }
 
 /// Remove every grant of an item (it was deleted).

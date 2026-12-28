@@ -60,6 +60,10 @@ pub fn migrations() -> Vec<Migration> {
             "lifecycle/0004_ops",
             include_str!("../migrations/0004_ops.sql"),
         ),
+        Migration::new(
+            "lifecycle/0005_outbox_key",
+            include_str!("../migrations/0005_outbox_key.sql"),
+        ),
     ]
 }
 

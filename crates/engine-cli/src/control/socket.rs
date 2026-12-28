@@ -301,7 +301,7 @@ async fn handle(c: &ControlRoom, ask: Ask) -> Answer {
             let actor = by.op.actor();
             answer(
                 c.flags
-                    .set(&c.db, &actor, &name, on)
+                    .set(&c.pools.site, &actor, &name, on)
                     .await
                     .map(|()| format!("{name} is {}", if on { "on" } else { "off" }))
                     .map_err(|e| format!("{e:#}")),

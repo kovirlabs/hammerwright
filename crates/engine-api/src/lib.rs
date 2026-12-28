@@ -35,16 +35,21 @@ pub mod web;
 
 use anyhow::Result;
 use engine_db::Migration;
+use engine_db::migrate::Target;
 use serde::Deserialize;
 
 pub use tokens::{NewToken, Scope, Token, TokenStore};
 
-/// The `api` feature's schema.
+/// The `api` feature's schema: tokens are credentials of accounts, so it is
+/// in the users database.
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "api/0001_tokens",
-        include_str!("../migrations/postgres/0001_tokens.sql"),
-    )]
+    vec![
+        Migration::new(
+            "api/0001_tokens",
+            include_str!("../migrations/postgres/0001_tokens.sql"),
+        )
+        .for_target(Target::Users),
+    ]
 }
 
 fn d_rpm() -> u32 {

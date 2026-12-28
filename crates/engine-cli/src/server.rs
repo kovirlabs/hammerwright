@@ -1114,7 +1114,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             notifier = Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
         }
         let auth = engine_auth::Auth::new(
-            db.clone(),
+            pools.clone(),
             w.auth_cfg,
             &cfg.site.name,
             &public_url,
@@ -1123,6 +1123,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         let n = rt.block_on(auth.check_totp_storage())?;
         if n > 0 {
             say!("Encrypted {n} two-factor secret(s) stored by an earlier version.");
+        }
+        // What a process that stopped after an account change left behind.
+        if let Err(e) = rt.block_on(auth.relay_outbox()) {
+            eprintln!("auth: the outbox will be relayed later: {e:#}");
         }
         auth
     };
@@ -1265,7 +1269,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 public_url: public_url.clone(),
                 cfg: cfg.control.clone(),
                 reg: reg.clone(),
-                db: db.clone(),
+                pools: pools.clone(),
                 secure_cookie: auth.config().cookie_secure,
                 behind_proxy: auth.config().behind_proxy,
                 auth_cfg: auth.config().clone(),
@@ -1316,7 +1320,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             }
             #[cfg(feature = "api")]
             {
-                admin = admin.with_api_tokens(engine_api::TokenStore::new(db.clone()));
+                admin = admin.with_api_tokens(engine_api::TokenStore::new(pools.users().clone()));
             }
             #[cfg(any(feature = "workflow", feature = "visual-editor"))]
             {

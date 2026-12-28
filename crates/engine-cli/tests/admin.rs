@@ -103,9 +103,10 @@ fn scenario(db: &str) {
     served(port, db, Path::new(s));
     let log = dir.path().join("serve.log");
     let logf = std::fs::File::create(&log).unwrap();
-    let child = Command::new(ENGINE)
+    let mut c = Command::new(ENGINE);
+    databases(&mut c, db);
+    let child = c
         .args(["serve", "--site", s, "--port", &port.to_string()])
-        .env("ENGINE_DATABASE_URL", db)
         .env("ENGINE_DATABASE_MAX_CONNECTIONS", "4")
         .env("ENGINE_SECRET_KEY", SITE_KEY)
         .env("ENGINE_PUBLIC_URL", format!("http://localhost:{port}"))
@@ -932,7 +933,7 @@ fn db_exec(db: &str, sql: &str) {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         engine_db::testing::exec_sql(&d, sql).await.unwrap();
@@ -946,7 +947,7 @@ fn db_i64(db: &str, sql: &str) -> i64 {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         let n = engine_db::testing::query_i64(&d, sql).await.unwrap();
@@ -1141,11 +1142,13 @@ fn workflow_scenario(db: &str) {
     assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 3);
     // A step saved before the rule that names an admin shows as needing a
     // new user (the rule's flag, not the form's).
+    let boss = db_i64(
+        db,
+        "SELECT id FROM engine_users WHERE email = 'admin@example.org'",
+    );
     db_exec(
         db,
-        "UPDATE engine_workflow_step SET user_id =
-            (SELECT id FROM engine_users WHERE email = 'admin@example.org')
-         WHERE user_id IS NOT NULL",
+        &format!("UPDATE engine_workflow_step SET user_id = {boss} WHERE user_id IS NOT NULL"),
     );
     let page = admin.get("/admin/workflows/");
     assert!(

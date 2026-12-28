@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue};
-use engine_db::migrate;
 use engine_db::testing::{TestDb, exec_sql, query_i64, query_text};
 use engine_payments::fake::{Fake, Outcome, SIGNATURE_HEADER};
 use engine_payments::provider::Provider;
@@ -33,14 +32,14 @@ async fn setup(name: &str) -> Option<(TestDb, Payments, Arc<Fake>, i64)> {
     let mut all = engine_auth::migrations();
     all.extend(engine_jobs::migrations());
     all.extend(engine_payments::migrations());
-    migrate::apply(&t.db, &all).await.unwrap();
+    t.migrate(&all).await.unwrap();
     exec_sql(
-        &t.db,
+        t.users(),
         "INSERT INTO engine_users (email, password_hash) VALUES ('ann@example.org', 'x')",
     )
     .await
     .unwrap();
-    let uid = query_i64(&t.db, "SELECT id FROM engine_users")
+    let uid = query_i64(t.users(), "SELECT id FROM engine_users")
         .await
         .unwrap();
     let cfg: toml::Table = toml::from_str("provider = \"fake\"\ncurrency = \"GBP\"").unwrap();

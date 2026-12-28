@@ -132,7 +132,7 @@ fn exec(db: &str, sql: &str) {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         engine_db::testing::exec_sql(&d, sql).await.unwrap();

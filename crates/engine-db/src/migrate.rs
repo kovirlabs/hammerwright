@@ -63,13 +63,27 @@ pub enum Target {
     #[default]
     Site,
     Users,
+    /// Each of them has it (functions and the cell that tables on either
+    /// side need); with one database it runs once.
+    Both,
 }
 
 impl Target {
+    /// Whether a migration of this target runs in the database of `db`.
+    pub fn is_in(self, db: Target) -> bool {
+        self == Target::Both || self == db
+    }
+
+    /// Whether a migration of this target finds what one of `made` made.
+    fn reaches(self, made: Target) -> bool {
+        made == Target::Both || self == made
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Target::Site => "site",
             Target::Users => "users",
+            Target::Both => "both",
         }
     }
 }
@@ -245,6 +259,16 @@ impl Migration {
         self
     }
 
+    /// The same migration with SQL revised after it shipped: sites that
+    /// applied it as it was keep it (`shipped` is the checksum they
+    /// recorded, and what new sites record). Only for a revision whose
+    /// difference a later migration brings to those sites, such as a
+    /// foreign key that no longer fits.
+    pub fn revised(mut self, shipped: &str) -> Self {
+        self.checksum = shipped.to_string();
+        self
+    }
+
     /// Whether it carries `-- migrate:contract`: it removes or reshapes
     /// what the previous release's binary uses.
     pub fn is_contract(&self) -> bool {
@@ -348,13 +372,15 @@ pub fn lint_targets(migrations: &[Migration]) -> Vec<(String, Finding)> {
     let mut out = Vec::new();
     for (m, list) in &parsed {
         for s in list {
-            let elsewhere = named_tables(s)
-                .iter()
-                .any(|t| made.get(t).is_some_and(|by| !by.contains(&m.target)));
+            let elsewhere = named_tables(s).iter().any(|t| {
+                made.get(t)
+                    .is_some_and(|by| !by.iter().any(|t| m.target.reaches(*t)))
+            });
             if elsewhere {
                 let why = match m.target {
                     Target::Site => "names a table of the users database from the site's",
                     Target::Users => "names a table of the site's database from the users'",
+                    Target::Both => "names a table only one of the databases has",
                 };
                 let statement = shown(s);
                 out.push((m.id.clone(), Finding { statement, why }));
@@ -795,11 +821,11 @@ pub struct Status {
     pub target: Target,
 }
 
-/// The migrations of one target.
+/// The migrations that run in the database of `target` (`Site`, `Users`).
 pub fn of_target(migrations: &[Migration], target: Target) -> Vec<Migration> {
     migrations
         .iter()
-        .filter(|m| m.target == target)
+        .filter(|m| m.target.is_in(target))
         .cloned()
         .collect()
 }
@@ -1015,7 +1041,7 @@ pub(crate) async fn rollback_on(
             // What a site's database recorded of the other set before the
             // split is that database's history now.
             let foreign =
-                holds.is_some_and(|t| migrations.iter().any(|m| m.id == id && m.target != t));
+                holds.is_some_and(|t| migrations.iter().any(|m| m.id == id && !m.target.is_in(t)));
             if !foreign {
                 order.push((at, *db, id, down));
             }

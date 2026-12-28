@@ -55,7 +55,7 @@ async fn connect(db: &str) -> engine_db::Db {
 
 fn db_exec(db: &str, sql: &str) {
     rt().block_on(async {
-        let d = connect(db).await;
+        let d = connect(&url_of(db, sql)).await;
         engine_db::testing::exec_sql(&d, sql).await.unwrap();
         d.close().await;
     });
@@ -63,7 +63,7 @@ fn db_exec(db: &str, sql: &str) {
 
 fn db_i64(db: &str, sql: &str) -> i64 {
     rt().block_on(async {
-        let d = connect(db).await;
+        let d = connect(&url_of(db, sql)).await;
         let n = engine_db::testing::query_i64(&d, sql).await.unwrap();
         d.close().await;
         n

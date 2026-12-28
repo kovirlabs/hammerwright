@@ -69,6 +69,7 @@ value = Valor
 ## Account pages
 
 account-admin = Administração
+account-deleted-person = conta excluída
 account-profile = Perfil
 ask-new-link = Pedir um novo link
 back-to-sign-in = Voltar para o login

@@ -60,17 +60,17 @@ const OPEN: &[&str] = &["draft", "failed"];
 pub mod sql {
     engine_db::statements! {
         LIST = "SELECT r.id, r.name, r.state, r.publish_at, r.created_at,
-                coalesce(nullif(u.name, ''), u.email) AS by, r.last_error,
+                r.created_by, r.last_error,
                 r.unpublish_at, r.embargo_until, r.ended_at, r.copied_from,
                 (SELECT count(*) FROM engine_release_items m WHERE m.release_id = r.id) AS members
-            FROM engine_releases r LEFT JOIN engine_users u ON u.id = r.created_by
+            FROM engine_releases r
             ORDER BY (r.state IN ('draft', 'scheduled', 'failed')) DESC,
                 coalesce(r.publish_at, r.created_at) DESC, r.id DESC
             LIMIT 200";
         GET = "SELECT r.id, r.name, r.state, r.publish_at, r.created_at,
-                coalesce(nullif(u.name, ''), u.email) AS by, r.last_error,
+                r.created_by, r.last_error,
                 r.unpublish_at, r.embargo_until, r.ended_at, r.copied_from, 0::bigint AS members
-            FROM engine_releases r LEFT JOIN engine_users u ON u.id = r.created_by
+            FROM engine_releases r
             WHERE r.id = $1";
         CREATE = "INSERT INTO engine_releases (name, created_by) VALUES ($1, $2) RETURNING id";
         DELETE = "DELETE FROM engine_releases WHERE id = $1 AND state IN ('draft', 'failed')";
@@ -185,7 +185,7 @@ struct Rel {
     state: String,
     publish_at: Option<engine_db::Timestamp>,
     created_at: engine_db::Timestamp,
-    by: Option<String>,
+    created_by: Option<i64>,
     last_error: String,
     unpublish_at: Option<engine_db::Timestamp>,
     embargo_until: Option<engine_db::Timestamp>,
@@ -208,7 +208,7 @@ struct Member {
 }
 
 fn db(a: &Admin) -> &engine_db::Db {
-    a.auth().db()
+    a.store().db()
 }
 
 fn tr(id: &str) -> String {
@@ -646,8 +646,8 @@ pub(crate) async fn open_release_of(
 /// (`release_held`).
 async fn tell_owners(auth: &engine_auth::Auth, id: i64, why: &str) {
     let r = async {
-        let owners: Vec<(i64,)> = sql::OWNERS.bind(id).fetch_all(auth.db()).await?;
-        let name: Option<String> = sql::NAME.bind(id).scalar_opt(auth.db()).await?;
+        let owners: Vec<(i64,)> = sql::OWNERS.bind(id).fetch_all(auth.site()).await?;
+        let name: Option<String> = sql::NAME.bind(id).scalar_opt(auth.site()).await?;
         let url = format!("{}/admin/releases/{id}/", auth.public_url());
         for (uid,) in owners {
             let Some(u) = auth.user(uid).await? else {
@@ -986,11 +986,11 @@ fn state_label(state: &str) -> String {
     tr(&format!("admin-rel-state-{state}"))
 }
 
-fn card(r: &Rel) -> Value {
+fn card(r: &Rel, people: &engine_auth::People) -> Value {
     context! {
         id => r.id, name => r.name, state => r.state, state_label => state_label(&r.state),
         publish_at => r.publish_at.as_ref().map(|t| t.iso()),
-        created_at => r.created_at.iso(), by => r.by, members => r.members,
+        created_at => r.created_at.iso(), by => people.name(r.created_by), members => r.members,
         error => r.last_error,
         unpublish_at => r.unpublish_at.as_ref().map(|t| t.iso()),
         embargo_until => r.embargo_until.as_ref().map(|t| t.iso()),
@@ -1012,7 +1012,15 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
         Ok(r) => r,
         Err(e) => return a.error(&s, e),
     };
-    let releases: Vec<Value> = rows.iter().map(card).collect();
+    let people = match a
+        .auth()
+        .people(rows.iter().filter_map(|r| r.created_by).collect())
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => return a.error(&s, e),
+    };
+    let releases: Vec<Value> = rows.iter().map(|r| card(r, &people)).collect();
     a.page(
         StatusCode::OK,
         "admin/releases.html",
@@ -1139,7 +1147,11 @@ pub(crate) async fn detail(
         _ => None,
     };
     let notice = query.iter().find(|(k, _)| *k == "notice").map(|(_, n)| *n);
-    let rel = card(&r);
+    let people = match a.auth().people(r.created_by.into_iter().collect()).await {
+        Ok(p) => p,
+        Err(e) => return a.error(&s, e),
+    };
+    let rel = card(&r, &people);
     let title = r.name.clone();
     a.page(
         StatusCode::OK,
@@ -1727,12 +1739,16 @@ async fn confirm_rollback(a: &Admin, s: &Session, r: &Rel, list: Vec<(String, i6
             version => item.as_ref().map(|i| i.version),
         });
     }
+    let people = match a.auth().people(r.created_by.into_iter().collect()).await {
+        Ok(p) => p,
+        Err(e) => return a.error(s, e),
+    };
     let title = tr("admin-rel-rollback-confirm");
     a.page(
         StatusCode::CONFLICT,
         "admin/release_rollback.html",
         a.base(s, &title),
-        context! { release => card(r), items },
+        context! { release => card(r, &people), items },
     )
 }
 

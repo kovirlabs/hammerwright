@@ -69,6 +69,7 @@ value = मान
 ## Account pages
 
 account-admin = एडमिन
+account-deleted-person = हटाया गया खाता
 account-profile = प्रोफ़ाइल
 ask-new-link = नया लिंक माँगें
 back-to-sign-in = साइन इन पर वापस जाएँ

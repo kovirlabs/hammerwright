@@ -69,6 +69,7 @@ value = 值
 ## Account pages
 
 account-admin = 管理后台
+account-deleted-person = 已删除的账户
 account-profile = 个人资料
 ask-new-link = 重新获取链接
 back-to-sign-in = 返回登录

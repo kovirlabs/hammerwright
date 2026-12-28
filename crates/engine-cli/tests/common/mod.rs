@@ -45,6 +45,60 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// The database accounts are in, of the site whose own is at `db`: that
+/// one, or the users database [`engine_db::testing::TestDb`] made beside it
+/// under `ENGINE_TEST_USERS_DATABASE`.
+pub fn users_url(db: &str) -> String {
+    if !engine_db::testing::split() {
+        return db.to_string();
+    }
+    let path = db.split('?').next().unwrap();
+    let name = path.rsplit('/').next().unwrap();
+    engine_db::testing::with_database(db, &engine_db::roles::users_database(name))
+}
+
+/// The database `sql` is for: the accounts' when it names one of their
+/// tables. (A statement can't name tables of both.)
+pub fn url_of(db: &str, sql: &str) -> String {
+    const ACCOUNTS: [&str; 21] = [
+        "engine_users",
+        "engine_user_roles",
+        "engine_roles",
+        "engine_role_requests",
+        "engine_sessions",
+        "engine_passkey",
+        "engine_recovery_codes",
+        "engine_setup_links",
+        "engine_password_resets",
+        "engine_email_",
+        "engine_auth_",
+        "engine_oidc_",
+        "engine_notices",
+        "engine_notify_prefs",
+        "engine_alerts",
+        "engine_known_devices",
+        "engine_not_me",
+        "engine_door_",
+        "engine_org",
+        "engine_api_tokens",
+        "engine_outbox",
+    ];
+    if ACCOUNTS.iter().any(|t| sql.contains(t)) {
+        users_url(db)
+    } else {
+        db.to_string()
+    }
+}
+
+/// Point `c` at the site's database `db`, and at its users database when it
+/// has one.
+pub fn databases(c: &mut Command, db: &str) {
+    c.env("ENGINE_DATABASE_URL", db);
+    if engine_db::testing::split() {
+        c.env("ENGINE_DATABASE_USERS_URL", users_url(db));
+    }
+}
+
 pub fn engine(db_url: &str, args: &[&str], stdin: Option<&str>) -> String {
     engine_env(db_url, args, stdin, &[])
 }
@@ -57,8 +111,8 @@ pub fn engine_env(
     env: &[(&str, &str)],
 ) -> String {
     let mut c = Command::new(ENGINE);
-    c.env("ENGINE_DATABASE_URL", db_url)
-        .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
+    databases(&mut c, db_url);
+    c.env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
         .env("ENGINE_SECRET_KEY", SITE_KEY);
     // The caller's variables win (a site key of its own, for one).
     for (k, v) in env {
@@ -656,6 +710,7 @@ pub fn serve_on(
 ) -> (Server, u16) {
     let logf = std::fs::File::create(log).unwrap();
     let mut cmd = Command::new(ENGINE);
+    databases(&mut cmd, db);
     cmd.args([
         "serve",
         "--site",
@@ -663,7 +718,6 @@ pub fn serve_on(
         "--port",
         &port.to_string(),
     ])
-    .env("ENGINE_DATABASE_URL", db)
     .env("ENGINE_DATABASE_MAX_CONNECTIONS", "4")
     .env("ENGINE_SECRET_KEY", SITE_KEY)
     .env("ENGINE_PUBLIC_URL", format!("http://localhost:{port}"))

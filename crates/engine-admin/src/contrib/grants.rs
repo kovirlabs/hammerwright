@@ -82,7 +82,7 @@ pub(crate) async fn page(
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     };
-    let grants = match objects::grants_on(a.store().db(), &t.name, id).await {
+    let grants = match objects::grants_on(a.auth(), &t.name, id).await {
         Ok(g) => g,
         Err(e) => return a.error(&s, e),
     };
@@ -149,7 +149,7 @@ pub(crate) async fn add(
     if !(flags.0 || flags.1 || flags.2 || flags.3) {
         return warn("Choose at least one right.");
     }
-    match objects::grant(a.store().db(), &t.name, id, &who, flags, &s.user.email).await {
+    match objects::grant(a.auth(), &t.name, id, &who, flags, &s.user.email).await {
         Ok(_) => {
             let mut change = Map::new();
             match &who {

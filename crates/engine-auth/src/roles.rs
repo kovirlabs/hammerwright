@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result};
 use engine_db::{Db, Exec, Timestamp, Tx};
+use engine_lifecycle::audit::Queued;
 use serde::Serialize;
 
 use crate::sql;
@@ -143,10 +144,10 @@ pub(crate) async fn active_admin_count(ex: impl Exec) -> Result<i64> {
 
 type JsonCol = sqlx::types::Json<serde_json::Value>;
 
-pub(crate) async fn access_for(db: &Db, user_id: i64) -> Result<Access> {
-    let mut acc = role_access(db, user_id).await?;
+pub(crate) async fn access_for(auth: &Auth, user_id: i64) -> Result<Access> {
+    let mut acc = role_access(auth.db(), user_id).await?;
     if !acc.is_privileged() {
-        acc.objects = crate::objects::summary(db, user_id, &acc.roles).await?;
+        acc.objects = crate::objects::summary(auth.site(), user_id, &acc.roles).await?;
     }
     Ok(acc)
 }
@@ -276,10 +277,21 @@ impl Auth {
             .execute(self.db())
             .await?;
         if done == 1 {
+            self.relay_now().await;
             Ok(())
         } else {
             Err(self.role_problem(name, expected_version).await?)
         }
+    }
+
+    /// Of the accounts `ids`, those holding a role that does content work:
+    /// not only admin, super-admin or developer (D052). One query.
+    pub async fn content_users(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(i64,)> = sql::CONTENT_USERS.bind(ids).fetch_all(self.db()).await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     async fn role_problem(&self, name: &str, expected: i32) -> Result<AuthError> {
@@ -504,17 +516,17 @@ impl Auth {
             "roles".into(),
             serde_json::json!({ "from": from, "to": roles }),
         );
-        engine_lifecycle::audit::write_operator(
-            &mut tx,
+        let entry = Queued::operator(
             actor,
             "create",
             "role_code",
             &user_id.to_string(),
             change,
             Some("one-time code for a role change made in the host shell"),
-        )
-        .await?;
+        );
+        crate::outbox::audit(&mut tx, &entry).await?;
         tx.commit().await?;
+        self.relay_now().await;
         self.host_code_alert("role_code_issued", "made", requester.id, user_id, &roles)
             .await;
         Ok(HostCode { code, from, roles })
@@ -585,6 +597,7 @@ impl Auth {
             "confirmed with a passkey and a host-shell code",
         )
         .await?;
+        self.relay_now().await;
         self.host_code_alert("role_code_used", "used", requester, user_id, roles)
             .await;
         Ok(())
@@ -767,10 +780,13 @@ impl Auth {
         note: &str,
     ) -> Result<(), AuthError> {
         let tx = self.db().begin().await?;
-        Self::apply_roles_in(tx, user_id, roles, actor, note).await
+        Self::apply_roles_in(tx, user_id, roles, actor, note).await?;
+        self.relay_now().await;
+        Ok(())
     }
 
-    /// [`Self::apply_roles`] in `tx`, which it commits.
+    /// [`Self::apply_roles`] in `tx`, which it commits. The caller relays
+    /// the audit row ([`Auth::relay_now`]).
     async fn apply_roles_in(
         mut tx: Tx,
         user_id: i64,
@@ -799,16 +815,15 @@ impl Auth {
             "roles".into(),
             serde_json::json!({ "from": before, "to": roles }),
         );
-        engine_lifecycle::audit::write_operator(
-            &mut tx,
+        let entry = Queued::operator(
             actor,
             "update",
             "user_roles",
             &user_id.to_string(),
             change,
             Some(note),
-        )
-        .await?;
+        );
+        crate::outbox::audit(&mut tx, &entry).await?;
         tx.commit().await?;
         Ok(())
     }

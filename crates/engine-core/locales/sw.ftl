@@ -68,6 +68,7 @@ value = Thamani
 ## Account pages
 
 account-admin = Usimamizi
+account-deleted-person = akaunti iliyofutwa
 account-profile = Wasifu
 ask-new-link = Omba kiungo kipya
 back-to-sign-in = Rudi kwenye kuingia

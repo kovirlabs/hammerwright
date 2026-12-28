@@ -376,7 +376,7 @@ fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
             let rights = engine_db::roles::inspect(&db).await;
             // The publish lock is in the site's own database.
             let lead = match cfg.target {
-                Target::Site => {
+                Target::Site | Target::Both => {
                     Some(engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await)
                 }
                 Target::Users => None,
@@ -433,7 +433,7 @@ fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
 fn owner_setting(target: Target) -> (&'static str, &'static str) {
     use engine_db::config::{OWNER_URL_ENV, USERS_OWNER_URL_ENV};
     match target {
-        Target::Site => (OWNER_URL_ENV, "owner_url"),
+        Target::Site | Target::Both => (OWNER_URL_ENV, "owner_url"),
         Target::Users => (USERS_OWNER_URL_ENV, "users_owner_url"),
     }
 }

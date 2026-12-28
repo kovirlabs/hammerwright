@@ -76,9 +76,20 @@ fn permits() -> &'static Semaphore {
     &PERMITS
 }
 
+/// Set (to anything but `0`), every [`TestDb`] has a users database beside
+/// it, so the same tests run against either kind of site.
+pub const SPLIT_ENV: &str = "ENGINE_TEST_USERS_DATABASE";
+
+/// Whether [`SPLIT_ENV`] asks for two databases.
+pub fn split() -> bool {
+    std::env::var(SPLIT_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 pub struct TestDb {
     pub url: String,
     pub db: Db,
+    /// The users database's URL and pool, under [`SPLIT_ENV`].
+    pub users: Option<(String, Db)>,
     admin_url: String,
     name: String,
     /// The request role [`TestDb::request_role`] made, dropped with the
@@ -125,14 +136,30 @@ impl TestDb {
         exec(&admin, &format!("CREATE DATABASE {name}"))
             .await
             .expect("creating test database");
-        admin.close().await;
         let url = with_database(&admin_url, &name);
         let db = Db::connect(&small(url.clone(), POOL_SIZE))
             .await
             .expect("connecting to test database");
+        let users = if split() {
+            let name = crate::roles::users_database(&name);
+            exec(&admin, &format!("CREATE DATABASE {name}"))
+                .await
+                .expect("creating the test users database");
+            let url = with_database(&admin_url, &name);
+            let mut cfg = small(url.clone(), POOL_SIZE);
+            cfg.target = crate::migrate::Target::Users;
+            let db = Db::connect(&cfg)
+                .await
+                .expect("connecting to the test users database");
+            Some((url, db))
+        } else {
+            None
+        };
+        admin.close().await;
         Some(TestDb {
             url,
             db,
+            users,
             admin_url,
             name,
             app_role: None,
@@ -140,12 +167,30 @@ impl TestDb {
         })
     }
 
-    /// A pool connected as a request role of this database, like a site's
+    /// Both pools, as the engine holds them.
+    pub fn pools(&self) -> crate::Pools {
+        match &self.users {
+            Some((_, users)) => crate::Pools::two(self.db.clone(), users.clone()),
+            None => crate::Pools::one(self.db.clone()),
+        }
+    }
+
+    /// The pool accounts are in.
+    pub fn users(&self) -> &Db {
+        self.users.as_ref().map_or(&self.db, |(_, db)| db)
+    }
+
+    /// Apply each migration in its database.
+    pub async fn migrate(&self, all: &[crate::Migration]) -> Result<Vec<String>> {
+        self.pools().apply(all).await
+    }
+
+    /// Pools connected as a request role of the databases, like a site's
     /// `<site>_app` (`crate::roles`): rows only, `NOSUPERUSER
     /// NOBYPASSRLS`, so row-level security filters it (the test URL's login
     /// usually is a superuser, which it never filters). Grants cover the
     /// tables there now and those `self.db` makes later.
-    pub async fn request_role(&mut self) -> Result<Db> {
+    pub async fn request_pools(&mut self) -> Result<crate::Pools> {
         let role = format!("{}_app", self.name);
         let password = format!("pw-{}", self.name);
         let admin = Db::connect(&small(self.admin_url.clone(), 1)).await?;
@@ -159,22 +204,38 @@ impl TestDb {
         .await?;
         admin.close().await;
         self.app_role = Some(role.clone());
-        for st in crate::roles::grant_statements(&role)? {
-            exec(&self.db, &st).await?;
+        for db in self.pools().each() {
+            for st in crate::roles::grant_statements(&role)? {
+                exec(db, &st).await?;
+            }
         }
-        let url = with_login(&self.url, &role, &password);
-        Db::connect(&small(url, POOL_SIZE)).await
+        let connect = async |url: &str| {
+            let url = with_login(url, &role, &password);
+            Db::connect(&small(url, POOL_SIZE)).await
+        };
+        let site = connect(&self.url).await?;
+        Ok(match &self.users {
+            Some((url, _)) => crate::Pools::two(site, connect(url).await?),
+            None => crate::Pools::one(site),
+        })
+    }
+
+    /// The site's pool of [`TestDb::request_pools`].
+    pub async fn request_role(&mut self) -> Result<Db> {
+        Ok(self.request_pools().await?.site)
     }
 
     /// Drop the database.
     pub async fn cleanup(self) {
-        self.db.close().await;
+        self.pools().close().await;
         if let Ok(admin) = Db::connect(&small(self.admin_url.clone(), 1)).await {
-            let _ = exec(
-                &admin,
-                &format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
-            )
-            .await;
+            for name in [self.name.clone(), crate::roles::users_database(&self.name)] {
+                let _ = exec(
+                    &admin,
+                    &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                )
+                .await;
+            }
             if let Some(r) = &self.app_role {
                 let _ = exec(&admin, &format!("DROP ROLE IF EXISTS {r}")).await;
             }
@@ -191,13 +252,14 @@ impl TestDb {
     pub fn cleanup_blocking(self) {
         let TestDb {
             db,
+            users,
             admin_url,
             name,
             app_role,
             _permit,
             ..
         } = self;
-        drop(db);
+        drop((db, users));
         let _ = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -205,11 +267,13 @@ impl TestDb {
                 .ok()?;
             rt.block_on(async {
                 let admin = Db::connect(&small(admin_url, 1)).await.ok()?;
-                let _ = exec(
-                    &admin,
-                    &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-                )
-                .await;
+                for name in [name.clone(), crate::roles::users_database(&name)] {
+                    let _ = exec(
+                        &admin,
+                        &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                    )
+                    .await;
+                }
                 if let Some(r) = app_role {
                     let _ = exec(&admin, &format!("DROP ROLE IF EXISTS {r}")).await;
                 }

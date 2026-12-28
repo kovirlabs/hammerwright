@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue};
-use engine_db::migrate;
 use engine_db::testing::{TestDb, exec_sql, query_i64};
 use engine_payments::fake::{Fake, Outcome, SIGNATURE_HEADER, Shape};
 use engine_payments::provider::SubAction;
@@ -36,14 +35,14 @@ async fn setup(name: &str, shape: Shape) -> Option<(TestDb, Payments, Arc<Fake>,
     let mut all = engine_auth::migrations();
     all.extend(engine_jobs::migrations());
     all.extend(engine_payments::migrations());
-    migrate::apply(&t.db, &all).await.unwrap();
+    t.migrate(&all).await.unwrap();
     exec_sql(
-        &t.db,
+        t.users(),
         "INSERT INTO engine_users (email, password_hash) VALUES ('ann@example.org', 'x')",
     )
     .await
     .unwrap();
-    let uid = query_i64(&t.db, "SELECT id FROM engine_users")
+    let uid = query_i64(t.users(), "SELECT id FROM engine_users")
         .await
         .unwrap();
     let cfg: toml::Table = toml::from_str(CONFIG).unwrap();
@@ -252,7 +251,7 @@ async fn organisation_subscriptions_are_row_secured() {
         "INSERT INTO engine_org_members (org_id, user_id, role, joined_at)
              VALUES (1, 1, 'owner', now())",
     ] {
-        exec_sql(&t.db, sql).await.unwrap();
+        exec_sql(t.users(), sql).await.unwrap();
     }
     let app = t.request_role().await.unwrap();
     let cfg: toml::Table = toml::from_str(CONFIG).unwrap();

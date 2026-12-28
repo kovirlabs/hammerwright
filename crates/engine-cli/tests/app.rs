@@ -65,7 +65,7 @@ fn count(db: &str, sql: &str) -> i64 {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         let n = engine_db::testing::query_i64(&d, sql).await.unwrap();
@@ -80,7 +80,7 @@ fn exec(db: &str, sql: &str) {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         engine_db::testing::exec_sql(&d, sql).await.unwrap();

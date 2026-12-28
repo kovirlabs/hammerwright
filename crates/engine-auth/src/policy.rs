@@ -11,6 +11,7 @@
 //! [`CACHE_SECONDS`] (a change made by another process, such as the CLI,
 //! shows within that time).
 
+use engine_lifecycle::audit::Queued;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use engine_db::Timestamp;
@@ -229,17 +230,17 @@ impl Auth {
         } else {
             "passwords turned off".to_string()
         };
-        engine_lifecycle::audit::write_operator(
-            &mut tx,
+        let entry = Queued::operator(
             actor,
             "update",
             "auth_policy",
             "passwords",
             change,
             Some(&note),
-        )
-        .await?;
+        );
+        crate::outbox::audit(&mut tx, &entry).await?;
         tx.commit().await?;
+        self.relay_now().await;
         self.policy_cache().0.store(-1, Ordering::Relaxed);
         if on && !before.on {
             let by = actor.name.clone().unwrap_or_else(|| "unknown".into());

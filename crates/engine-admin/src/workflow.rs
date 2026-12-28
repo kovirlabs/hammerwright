@@ -37,7 +37,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use engine_auth::notify::Message;
 use engine_auth::web::{FormData, see_other};
-use engine_auth::{Access, Action, Auth, Session};
+use engine_auth::{Access, Action, Auth, People, Session};
 use engine_content::store::{Changes, Item, Key, SaveError, Status, Working};
 use engine_content::types::{FieldKind, TypeDef};
 use minijinja::{Value, context};
@@ -47,7 +47,7 @@ use crate::Admin;
 pub use crate::preview::{BoxFuture, Preview};
 
 fn db(a: &Admin) -> &engine_db::Db {
-    a.auth().db()
+    a.store().db()
 }
 
 /// The job kind of the due-soon and overdue notices.
@@ -61,18 +61,16 @@ const MAX_COMMENTS: i64 = 500;
 /// The `workflow` feature's statements (see `engine_db::sql`).
 pub mod sql {
     engine_db::statements! {
-        WAITING = "SELECT w.submitted_by, coalesce(nullif(u.name, ''), u.email) AS by,
-                w.submitted_at, w.note, w.def_id, w.step, w.assignee,
-                coalesce(nullif(v.name, ''), v.email) AS assignee_name, w.due_at, w.staged, w.version
-            FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
-            LEFT JOIN engine_users v ON v.id = w.assignee
+        WAITING = "SELECT w.submitted_by, w.submitted_at, w.note, w.def_id, w.step, w.assignee,
+                w.due_at, w.staged, w.version
+            FROM engine_workflow w
             WHERE w.item_type = $1 AND w.item_id = $2";
         LOG = "INSERT INTO engine_workflow_log (item_type, item_id, action, user_id, note, at)
             VALUES ($1, $2, $3, $4, $5, $6)";
         CLEAR = "DELETE FROM engine_workflow WHERE item_type = $1 AND item_id = $2";
         CLEAR_APPROVALS = "DELETE FROM engine_workflow_approval WHERE item_type = $1 AND item_id = $2";
-        HISTORY = "SELECT l.action, coalesce(nullif(u.name, ''), u.email) AS by, l.note, l.at
-            FROM engine_workflow_log l LEFT JOIN engine_users u ON u.id = l.user_id
+        HISTORY = "SELECT l.action, l.user_id, l.note, l.at
+            FROM engine_workflow_log l
             WHERE l.item_type = $1 AND l.item_id = $2 ORDER BY l.id DESC LIMIT 20";
         SUBMIT = "INSERT INTO engine_workflow (item_type, item_id, submitted_by, note, submitted_at,
                 def_id, step, assignee, due_at, title, due_soon_sent, overdue_sent,
@@ -108,19 +106,16 @@ pub mod sql {
             WHERE item_type = $1 AND item_id = $2 AND step = $3";
         APPROVED_BY = "SELECT user_id FROM engine_workflow_approval
             WHERE item_type = $1 AND item_id = $2 AND step = $3";
-        QUEUE = "SELECT w.item_type, w.item_id, w.submitted_by,
-                coalesce(nullif(u.name, ''), u.email) AS by, w.submitted_at, w.note,
-                w.def_id, w.step, w.assignee, coalesce(nullif(v.name, ''), v.email) AS assignee_name,
-                w.due_at, w.staged, w.version
-            FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
-            LEFT JOIN engine_users v ON v.id = w.assignee
+        QUEUE = "SELECT w.item_type, w.item_id, w.submitted_by, w.submitted_at, w.note,
+                w.def_id, w.step, w.assignee, w.due_at, w.staged, w.version
+            FROM engine_workflow w
             ORDER BY w.due_at NULLS LAST, w.submitted_at";
         DEFS = "SELECT id, item_type, section, name, quality FROM engine_workflow_def
             ORDER BY item_type, section, id";
         STEPS = "SELECT def_id, position, name, role, user_id, quorum, due_hours
             FROM engine_workflow_step ORDER BY def_id, position";
-        COMMENTS = "SELECT c.id, c.parent_id, coalesce(nullif(u.name, ''), u.email) AS by, c.body, c.at
-            FROM engine_workflow_comment c LEFT JOIN engine_users u ON u.id = c.user_id
+        COMMENTS = "SELECT c.id, c.parent_id, c.user_id, c.body, c.at
+            FROM engine_workflow_comment c
             WHERE c.item_type = $1 AND c.item_id = $2 ORDER BY c.id LIMIT $3";
         COMMENT_PARENT = "SELECT 1 FROM engine_workflow_comment
             WHERE id = $1 AND item_type = $2 AND item_id = $3";
@@ -148,7 +143,8 @@ pub struct Step {
     pub due_hours: i32,
     /// The named user holds no content role (an admin, super-admin or
     /// developer account, D052): the step has no people of its own and
-    /// waits for a new user, like one whose user was deleted.
+    /// waits for a new user, like one whose user was deleted. Set by
+    /// [`fit_definitions`] only.
     #[sqlx(skip)]
     pub unfit: bool,
 }
@@ -167,30 +163,11 @@ pub struct Def {
     pub steps: Vec<Step>,
 }
 
-#[cfg(feature = "roles")]
-mod roles_sql {
-    engine_db::statements! {
-        // Users named by a step who hold no content role (D052): none, or
-        // only admin, super-admin or developer.
-        UNFIT_USERS = "SELECT DISTINCT s.user_id FROM engine_workflow_step s
-            WHERE s.user_id IS NOT NULL AND NOT EXISTS (SELECT 1
-                FROM engine_user_roles ur JOIN engine_roles r ON r.name = ur.role
-                WHERE ur.user_id = s.user_id AND NOT r.is_admin AND r.privilege IS NULL)";
-    }
-}
-
-/// Every definition with its steps (a handful of rows).
+/// Every definition with its steps (a handful of rows), as stored: for the
+/// quality rules. Who may act on a step needs [`fit_definitions`].
 pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
     let defs: Vec<(i64, String, String, String, String)> = sql::DEFS.q().fetch_all(db).await?;
-    #[allow(unused_mut)]
-    let mut steps: Vec<Step> = sql::STEPS.q().fetch_all(db).await?;
-    #[cfg(feature = "roles")]
-    if steps.iter().any(|s| s.user_id.is_some()) {
-        let unfit: Vec<(i64,)> = roles_sql::UNFIT_USERS.q().fetch_all(db).await?;
-        for st in &mut steps {
-            st.unfit = st.user_id.is_some_and(|u| unfit.iter().any(|(x,)| *x == u));
-        }
-    }
+    let steps: Vec<Step> = sql::STEPS.q().fetch_all(db).await?;
     Ok(defs
         .into_iter()
         .map(|(id, item_type, section, name, quality)| Def {
@@ -202,6 +179,28 @@ pub async fn definitions(db: &engine_db::Db) -> anyhow::Result<Vec<Def>> {
             steps: steps.iter().filter(|s| s.def_id == id).cloned().collect(),
         })
         .collect())
+}
+
+/// [`definitions`], with each step whose user holds no content role marked
+/// [`Step::unfit`] (D052). Accounts are looked up in one query.
+pub async fn fit_definitions(auth: &Auth) -> anyhow::Result<Vec<Def>> {
+    #[allow(unused_mut)]
+    let mut defs = definitions(auth.site()).await?;
+    #[cfg(feature = "roles")]
+    {
+        let named: Vec<i64> = named_users(&defs).collect();
+        let fit = auth.content_users(&named).await?;
+        for st in defs.iter_mut().flat_map(|d| &mut d.steps) {
+            st.unfit = st.user_id.is_some_and(|u| !fit.contains(&u));
+        }
+    }
+    Ok(defs)
+}
+
+/// The accounts steps name.
+pub(crate) fn named_users(defs: &[Def]) -> impl Iterator<Item = i64> + '_ {
+    defs.iter()
+        .flat_map(|d| d.steps.iter().filter_map(|st| st.user_id))
 }
 
 impl Step {
@@ -255,13 +254,11 @@ pub fn definition_for<'d>(defs: &'d [Def], t: &TypeDef, item: &Item) -> Option<&
 #[derive(sqlx::FromRow)]
 struct Row {
     submitted_by: Option<i64>,
-    by: Option<String>,
     submitted_at: engine_db::Timestamp,
     note: String,
     def_id: Option<i64>,
     step: Option<i32>,
     assignee: Option<i64>,
-    assignee_name: Option<String>,
     due_at: Option<engine_db::Timestamp>,
     /// The review is about a draft staged over the live version (D053),
     /// not about the item's own row.
@@ -381,7 +378,7 @@ pub(crate) async fn edited(a: &Admin, ty: &str, id: i64) -> anyhow::Result<()> {
         return Ok(());
     };
     if let Some(w) = waiting(a, ty, &item).await? {
-        settled(a, &definitions(db(a)).await?, ty, &item, w).await?;
+        settled(a, &fit_definitions(a.auth()).await?, ty, &item, w).await?;
     }
     Ok(())
 }
@@ -535,31 +532,30 @@ async fn reviewers(auth: &Auth, ty: &str, except: i64) -> anyhow::Result<Vec<eng
 
 /// The comments of an item as a tree (replies under what they answer).
 async fn comments(a: &Admin, ty: &str, id: i64) -> anyhow::Result<Vec<Value>> {
-    type C = (
-        i64,
-        Option<i64>,
-        Option<String>,
-        String,
-        engine_db::Timestamp,
-    );
+    type C = (i64, Option<i64>, Option<i64>, String, engine_db::Timestamp);
     let rows: Vec<C> = sql::COMMENTS
         .bind(ty)
         .bind(id)
         .bind(MAX_COMMENTS)
         .fetch_all(db(a))
         .await?;
-    fn tree(rows: &[C], parent: Option<i64>, depth: u8) -> Vec<Value> {
+    let people = a
+        .auth()
+        .people(rows.iter().filter_map(|r| r.2).collect())
+        .await?;
+    fn tree(rows: &[C], people: &People, parent: Option<i64>, depth: u8) -> Vec<Value> {
         rows.iter()
             .filter(|r| r.1 == parent || (depth == 0 && r.1.is_some_and(|p| !rows.iter().any(|x| x.0 == p))))
             .map(|(cid, _, by, body, at)| {
+                let by = people.name(*by);
                 context! {
                     id => cid, by, body, at => at.iso(),
-                    replies => if depth < 8 { tree(rows, Some(*cid), depth + 1) } else { Vec::new() },
+                    replies => if depth < 8 { tree(rows, people, Some(*cid), depth + 1) } else { Vec::new() },
                 }
             })
             .collect()
     }
-    Ok(tree(&rows, None, 0))
+    Ok(tree(&rows, &people, None, 0))
 }
 
 /// The workflow box of the edit page.
@@ -581,7 +577,7 @@ pub(crate) async fn item_state(
         // the review is over.
         end_review(a, ty, item.id).await?;
     }
-    let defs = definitions(db(a)).await?;
+    let defs = fit_definitions(a.auth()).await?;
     let w = match w.filter(|w| under_review(w, working)) {
         Some(w) => settled(a, &defs, ty, working, w).await?,
         None => None,
@@ -591,11 +587,16 @@ pub(crate) async fn item_state(
     let can_edit = s.access.can(ty, Action::Edit);
     let me = s.user.id;
     let now = engine_db::Timestamp::now();
-    let rows: Vec<(String, Option<String>, String, engine_db::Timestamp)> =
+    let rows: Vec<(String, Option<i64>, String, engine_db::Timestamp)> =
         sql::HISTORY.bind(ty).bind(item.id).fetch_all(db(a)).await?;
+    let shown = w.iter().flat_map(|w| [w.submitted_by, w.assignee]);
+    let people = a
+        .auth()
+        .people(rows.iter().map(|r| r.1).chain(shown).flatten().collect())
+        .await?;
     let history = rows
         .into_iter()
-        .map(|(action, by, note, at)| context! { action, by, note, at => at.iso() })
+        .map(|(action, by, note, at)| context! { action, by => people.name(by), note, at => at.iso() })
         .collect::<Vec<_>>();
     let stepped = w.as_ref().and_then(|w| at(&defs, w));
     // The steps an item would go through, before it is sent.
@@ -689,10 +690,10 @@ pub(crate) async fn item_state(
     };
     Ok(context! {
         state => if published { "published" } else if w.is_some() { "review" } else { "draft" },
-        by => w.as_ref().and_then(|w| w.by.clone()),
+        by => w.as_ref().map(|w| people.name(w.submitted_by)),
         at => w.as_ref().map(|w| w.submitted_at.iso()),
         note => w.as_ref().map(|w| w.note.clone()),
-        assignee => w.as_ref().and_then(|w| w.assignee_name.clone()),
+        assignee => w.as_ref().and_then(|w| w.assignee).map(|u| people.name(Some(u))),
         due => w.as_ref().and_then(|w| w.due_at.as_ref()).filter(|_| stepped.is_some()).map(|d| d.iso()),
         overdue => w.as_ref().and_then(|w| w.due_at.as_ref()).filter(|_| stepped.is_some()).is_some_and(|d| d.unix() <= now.unix()),
         workflow_name, steps,
@@ -842,7 +843,7 @@ pub(crate) async fn review(
     let base = a.auth().public_url().to_string();
     let edit_url = format!("{base}/admin/content/{ty}/{id}/");
     let here = format!("/admin/content/{ty}/{id}/");
-    let (w, defs) = match tokio::try_join!(waiting(&a, &ty, &working), definitions(db(&a))) {
+    let (w, defs) = match tokio::try_join!(waiting(&a, &ty, &working), fit_definitions(a.auth())) {
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
@@ -1441,9 +1442,19 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
     };
     let (rows, defs) = match tokio::try_join!(
         async { Ok::<Vec<QueueRow>, anyhow::Error>(sql::QUEUE.q().fetch_all(db(&a)).await?) },
-        definitions(db(&a))
+        fit_definitions(a.auth())
     ) {
         Ok(v) => v,
+        Err(e) => return a.error(&s, e),
+    };
+    // A review that starts again below is its first step's user's.
+    let shown = rows.iter().flat_map(|r| [r.w.submitted_by, r.w.assignee]);
+    let people = match a
+        .auth()
+        .people(shown.flatten().chain(named_users(&defs)).collect())
+        .await
+    {
+        Ok(p) => p,
         Err(e) => return a.error(&s, e),
     };
     let me = s.user.id;
@@ -1492,11 +1503,11 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
             ty => t.name, type_label => t.label, id => item.id,
             title => crate::content::title_of(&t, item),
             staged => working.is_staged(),
-            by => r.w.by, at => r.w.submitted_at.iso(), note => r.w.note, mine,
+            by => people.name(r.w.submitted_by), at => r.w.submitted_at.iso(), note => r.w.note, mine,
             step => stepped.as_ref().map(|at| at.step.name.clone()),
             step_n => stepped.as_ref().map(|at| at.n),
             steps => stepped.as_ref().map(|at| at.def.steps.len()),
-            assignee => r.w.assignee_name,
+            assignee => r.w.assignee.map(|u| people.name(Some(u))),
             due => r.w.due_at.as_ref().filter(|_| stepped.is_some()).map(|d| d.iso()),
             overdue => late,
         };
@@ -1535,7 +1546,7 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
         engine_db::Timestamp,
     );
     let now = engine_db::Timestamp::now();
-    let db = auth.db();
+    let db = auth.site();
     let soon: Vec<Due> = sql::DUE_SOON
         .bind(now)
         .bind(now.plus_seconds(DUE_SOON_SECONDS))
@@ -1545,18 +1556,16 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
     if soon.is_empty() && late.is_empty() {
         return Ok((0, 0));
     }
-    let defs = definitions(db).await?;
+    let defs = fit_definitions(auth).await?;
     for (overdue, list) in [(false, &soon), (true, &late)] {
         for (ty, id, def_id, step, assignee, submitter, title, due) in list {
             let w = Row {
                 submitted_by: *submitter,
-                by: None,
                 submitted_at: now,
                 note: String::new(),
                 def_id: *def_id,
                 step: *step,
                 assignee: *assignee,
-                assignee_name: None,
                 due_at: Some(*due),
                 staged: false,
                 version: None,

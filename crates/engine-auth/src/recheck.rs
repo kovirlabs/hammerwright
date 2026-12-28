@@ -7,6 +7,7 @@
 //! changes need one within [`CHANGE_MINUTES`] whatever the policy says.
 
 use engine_db::Timestamp;
+use engine_lifecycle::audit::Queued;
 
 use crate::passkeys::recovery_hash;
 use crate::{Auth, AuthError, Session, sql};
@@ -133,17 +134,17 @@ impl Auth {
             "recheck_minutes".into(),
             serde_json::json!({ "from": before, "to": minutes }),
         );
-        engine_lifecycle::audit::write_operator(
-            &mut tx,
+        let entry = Queued::operator(
             actor,
             "update",
             "auth_policy",
             "recheck_minutes",
             change,
             None,
-        )
-        .await?;
+        );
+        crate::outbox::audit(&mut tx, &entry).await?;
         tx.commit().await?;
+        self.relay_now().await;
         Ok(())
     }
 }

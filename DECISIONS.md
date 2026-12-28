@@ -9981,3 +9981,56 @@ keys": the plumbing. No table has moved.
   could then reach accounts); a second connection limit (twice the
   connections by default, and one more thing to size); a separate migrations
   folder for users (it would break the site folder's single numbering).
+
+### Accounts in the users database
+
+Chunk 2 of the split. A new site with `users_url` has its accounts there;
+nothing copies an existing site's yet (chunk 3).
+
+- **Placement.** Users database: accounts, sessions, passkeys, recovery codes,
+  setup links, TOTP, resets, verifications, sign-in rows, holds and events,
+  the auth policy, door links and devices, notices, preferences, alerts, OIDC
+  states and identities, roles, role requests, organisations, members,
+  invitations, API tokens, `engine_outbox`. Site database: everything else,
+  `engine_object_grants` included, because the content lists filter by it in
+  SQL. Alerts are with the accounts because they share a shipped migration
+  with the notices and only `Auth` reads them.
+- **One code path.** One-database sites lose the foreign keys to accounts too
+  and use the same outbox. Rejected: keeping the keys where they still work,
+  which would leave the clean-up untested on most sites.
+- **Shipped migrations edited, checksums kept.** A `REFERENCES engine_users`
+  can't run in a database without that table, so those lines are gone from
+  the shipped files, and `Migration::revised` carries the checksum they
+  shipped with. Sites that applied them get the same schema from the new
+  `*_user_refs` migrations. Rejected: accepting several checksums, because an
+  older binary would then refuse a new site's database.
+- **`Target::Both`** for `records/0001_cell`: organisations are records and
+  need its functions. The two databases are one cell, so `engine migrate`
+  gives the users database the site's id. Each has its own clock.
+- **What a foreign key's ON DELETE did** is declared on the column with
+  `engine_user_ref(table, column, 'set null' | 'delete')`, stored as the
+  column's comment. `engine_user_gone(id)` runs them. It is `SECURITY
+  DEFINER`, as a foreign key's action is in effect, so it reaches rows under
+  row-level security; it acts only on tables its owner owns, so a comment on
+  the request role's temporary table does nothing. Rejected: a registry
+  table (the request role can write rows, and the function runs as the
+  owner); a list in Rust (a process built without a feature would skip that
+  feature's tables).
+- **The outbox.** `engine_outbox` in the users database takes audit entries in
+  the change's transaction, and a trigger adds a notice when an account or a
+  role is deleted, whoever deletes it. `Auth::relay_outbox` does each in the
+  site's database, then removes the row. Audit rows carry the outbox row's
+  random key under a unique index (`engine_audit.outbox_key`), so repeats and
+  parallel relays add nothing; the clean-ups are idempotent. It runs after
+  each change, at start and in the hourly clean-up. Rejected: a job in
+  `engine_jobs` (it is in the other database, so queuing it has the same
+  gap); a table of relayed ids (one more to prune, and serial ids repeat
+  after a restore).
+- **Organisations.** Row-level security holds in both databases:
+  `organisations/0004_site_rows` makes the key functions and
+  `engine_org_rows` in the site's. `Auth::in_organisation` checks membership
+  in the users database and returns a transaction on the site's. The key
+  from subscriptions to organisations is gone; nothing deletes an
+  organisation, and what would must end its subscriptions first.
+- **Tests in both modes.** `ENGINE_TEST_USERS_DATABASE=1` gives every `TestDb`
+  a users database, so the same tests cover either kind of site.

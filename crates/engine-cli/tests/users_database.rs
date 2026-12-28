@@ -45,6 +45,17 @@ async fn has(db: &Db, table: &str) -> bool {
         == 1
 }
 
+/// The tables of `db`.
+async fn tables(db: &Db) -> Vec<String> {
+    let rows: Vec<(String,)> = engine_db::query(
+        "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    rows.into_iter().map(|(t,)| t).collect()
+}
+
 /// A copy of the cms example with the fixture migration, and the two
 /// databases it runs on.
 struct Fixture {
@@ -122,13 +133,9 @@ async fn the_commands_know_both_databases() {
     assert!(has(site_db, "engine_audit").await);
     assert!(!has(site_db, "fixture_people").await);
     assert!(has(users_db, "fixture_people").await);
-    assert_eq!(
-        query_i64(users_db, "SELECT count(*) FROM engine_migrations")
-            .await
-            .unwrap(),
-        1,
-        "the users database has its own set only"
-    );
+    // The accounts are in the users database, the log in the site's.
+    assert!(has(users_db, "engine_users").await && !has(site_db, "engine_users").await);
+    assert!(!has(users_db, "engine_audit").await);
     exec_sql(users_db, "INSERT INTO fixture_people (email) VALUES ('x')")
         .await
         .unwrap();
@@ -262,4 +269,107 @@ fn the_lint_knows_the_target() {
     );
     let (ok, out) = lint("0003_typo.sql", "-- migrate:target user\nSELECT 1;\n");
     assert!(!ok && out.contains("takes site or users"), "{out}");
+}
+
+/// Every account table is in the users database only, and the site's login
+/// reads none of them: not in its own database, not by opening the other.
+/// The site works: an account signs in and what it does is in the site's
+/// audit log.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_site_login_reads_no_account_table() {
+    let Some(f) = Fixture::new("the_site_login_reads_no_account_table").await else {
+        return;
+    };
+    let (server, mut b) = f.serve();
+    let (site_db, users_db) = (&f.t.pools.site, f.t.pools.split().unwrap());
+    // What each has for itself: the runner's tables and the records' cell.
+    const BOTH: [&str; 3] = [
+        "engine_cell",
+        "engine_migration_progress",
+        "engine_migrations",
+    ];
+    let (of_site, of_users) = (tables(site_db).await, tables(users_db).await);
+    let shared: Vec<_> = of_users.iter().filter(|t| of_site.contains(t)).collect();
+    assert_eq!(shared, BOTH, "{of_users:?}");
+    for t in [
+        "engine_users",
+        "engine_sessions",
+        "engine_password_resets",
+        "engine_email_verifications",
+        "engine_email_signins",
+        "engine_passkeys",
+        "engine_recovery_codes",
+        "engine_setup_links",
+        "engine_auth_events",
+        "engine_user_roles",
+        "engine_role_requests",
+        "engine_oidc_identities",
+        "engine_organisations",
+        "engine_org_members",
+        "engine_org_invitations",
+        "engine_api_tokens",
+        "engine_outbox",
+    ] {
+        assert!(of_users.iter().any(|x| x == t), "{t}: {of_users:?}");
+    }
+    for t in of_users.iter().filter(|t| !BOTH.contains(&t.as_str())) {
+        let read = query_i64(site_db, &format!("SELECT count(*) FROM {t}")).await;
+        assert!(read.is_err(), "the site's login read {t}");
+    }
+    assert!(of_site.iter().any(|t| t == "engine_object_grants"));
+    // The site's login at the users database.
+    let app = engine_db::roles::url_user(&f.t.config.site.url).unwrap();
+    let there = f.users().connect_options().unwrap();
+    let mut other = engine_db::DbConfig::new(engine_db::testing::with_login(
+        &f.users().url,
+        &app,
+        &format!("pw-{app}"),
+    ));
+    other.max_connections = 1;
+    let refused = match Db::connect(&other).await {
+        Ok(db) => query_i64(&db, "SELECT count(*) FROM engine_users")
+            .await
+            .is_err(),
+        Err(_) => true,
+    };
+    assert!(refused, "{app} opened {:?}", there.get_database());
+    // One cell in both.
+    let cell = "SELECT id::text FROM engine_cell";
+    assert_eq!(
+        engine_db::testing::query_text(site_db, cell).await.unwrap(),
+        engine_db::testing::query_text(users_db, cell)
+            .await
+            .unwrap()
+    );
+
+    // An account made by a command, its role change audited in the site's.
+    f.run(&[
+        "user",
+        "create",
+        "--email",
+        "ann@example.org",
+        "--role",
+        "editor",
+    ]);
+    assert!(f.run(&["user", "list"]).contains("ann@example.org"));
+    f.run(&[
+        "user",
+        "set",
+        "--email",
+        "ann@example.org",
+        "--role",
+        "contributor",
+    ]);
+    assert_eq!(
+        query_i64(
+            site_db,
+            "SELECT count(*) FROM engine_audit WHERE object_type = 'user_roles'"
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(b.get("/_engine/ready").status, 200, "{}", server.log());
+    drop(server);
+    f.t.cleanup().await;
 }

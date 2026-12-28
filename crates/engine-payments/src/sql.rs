@@ -63,7 +63,6 @@ engine_db::statements! {
             WHERE id = $1 AND version = $2";
     ORDER_NOTE = "UPDATE engine_orders SET note = $3, version = version + 1, updated_at = now()
             WHERE id = $1 AND version = $2";
-    USER_EMAIL = "SELECT email FROM engine_users WHERE id = $1";
 
     EVENT_INSERT = "INSERT INTO engine_payment_events
                 (provider, event_id, kind, provider_type, order_ref, session, payment, amount,

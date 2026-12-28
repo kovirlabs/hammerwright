@@ -17,7 +17,7 @@ use engine_core::flash::Flash;
 use minijinja::context;
 
 use crate::Admin;
-use crate::workflow::{Def, definitions};
+use crate::workflow::{Def, fit_definitions, named_users};
 
 /// Most steps a definition can have (the table's limit).
 const MAX_STEPS: usize = 20;
@@ -40,7 +40,6 @@ mod sql {
             (def_id, position, name, role, user_id, quorum, due_hours)
             VALUES ($1, $2, $3, $4, $5, $6, $7)";
         CLAMP = "UPDATE engine_workflow SET step = LEAST(step, $2) WHERE def_id = $1";
-        USER_EMAILS = "SELECT id, email FROM engine_users WHERE id = ANY($1)";
     }
 }
 
@@ -88,8 +87,7 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let db = a.auth().db();
-    let (defs, roles) = match tokio::try_join!(definitions(db), step_roles(&a)) {
+    let (defs, roles) = match tokio::try_join!(fit_definitions(a.auth()), step_roles(&a)) {
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
@@ -97,17 +95,9 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
         .into_iter()
         .map(|(name, label)| context! { name, label })
         .collect();
-    let ids: Vec<i64> = defs
-        .iter()
-        .flat_map(|d| d.steps.iter().filter_map(|st| st.user_id))
-        .collect();
-    let emails: Vec<(i64, String)> = if ids.is_empty() {
-        Vec::new()
-    } else {
-        match sql::USER_EMAILS.bind(ids.as_slice()).fetch_all(db).await {
-            Ok(r) => r,
-            Err(e) => return a.error(&s, e),
-        }
+    let people = match a.auth().people(named_users(&defs).collect()).await {
+        Ok(p) => p,
+        Err(e) => return a.error(&s, e),
     };
     let reg = a.store().registry();
     let label = |ty: &str| {
@@ -123,7 +113,7 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
                 Some(st) => context! {
                     n => i + 1, name => st.name, role => st.role, quorum => st.quorum,
                     due_hours => st.due_hours,
-                    user => st.user_id.and_then(|u| emails.iter().find(|(id, _)| *id == u)).map(|(_, e)| e.clone()),
+                    user => st.user_id.and_then(|u| people.get(u)).map(|p| p.email.clone()),
                     unfit => st.unfit,
                 },
                 None => context! { n => i + 1, quorum => 1, due_hours => 72 },
@@ -236,7 +226,7 @@ pub(crate) async fn save(
         return a.forbidden(&s, &engine_core::i18n::t("admin-wf-forbidden-defs", &[]));
     }
     let here = "/admin/workflows/";
-    let db = a.auth().db();
+    let db = a.store().db();
     let id = form.get("id").and_then(|v| v.parse::<i64>().ok());
     if form.get("action") == Some("delete") {
         let Some(id) = id else {
@@ -385,7 +375,7 @@ async fn audit(
         sensitive: Vec::new(),
     };
     let r = async {
-        let mut tx = a.auth().db().begin().await?;
+        let mut tx = a.store().db().begin().await?;
         engine_content::lifecycle::audit::write(&mut tx, &ev).await?;
         tx.commit().await?;
         anyhow::Ok(())

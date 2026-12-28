@@ -10,7 +10,6 @@ use engine_auth::notify::MemoryNotifier;
 use engine_auth::policy::TurnOn;
 use engine_auth::webauthn::softkey::SoftKey;
 use engine_auth::{Auth, AuthConfig, AuthError, LoginResult, Registered, Registration, Stage};
-use engine_db::migrate;
 use engine_db::testing::{TestDb, query_i64, query_text};
 use engine_lifecycle::Actor;
 
@@ -35,13 +34,9 @@ async fn passwords_are_off_until_acknowledged_and_never_for_admins() {
     let Some(mut t) = TestDb::create("auth_policy").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_lifecycle::migrations())
-        .await
-        .unwrap();
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_lifecycle::migrations()).await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let list = dir.path().join("breached.bin");
     let lines = format!("{}:42\n", engine_auth::breached::sha1_hex(BREACHED));
@@ -211,13 +206,9 @@ async fn turning_passwords_on_takes_the_ceremony_and_the_host_wins() {
     let Some(mut t) = TestDb::create("auth_policy_ceremony").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_lifecycle::migrations())
-        .await
-        .unwrap();
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_lifecycle::migrations()).await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let make = |forbid: bool| {
         let mut cfg = AuthConfig {
             admin_passkeys: 0,

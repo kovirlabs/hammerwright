@@ -13,7 +13,7 @@ use std::time::Instant;
 use engine_auth::orgs::sql::MEMBER_ROLE;
 use engine_db::sql::raw;
 use engine_db::testing::TestDb;
-use engine_db::{Db, Exec, Scope, migrate, query};
+use engine_db::{Db, Exec, Scope, query};
 
 const TABLES: [&str; 3] = ["engine_org_members", "engine_org_invitations", "projects"];
 
@@ -39,16 +39,21 @@ async fn rows_of_other_organisations_are_never_seen() {
     let Some(mut t) = TestDb::create("org_rows").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    // A site's own organisation-owned table, made as its migration would.
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    // A site's own organisation-owned table, made as its migration would:
+    // in the site's database, wherever the organisations are.
     raw(
         &t.db,
         "CREATE TABLE projects (id bigserial PRIMARY KEY,
-             org_id bigint NOT NULL REFERENCES engine_organisations (id), name text NOT NULL);
+             org_id bigint NOT NULL, name text NOT NULL);
          SELECT engine_org_rows('projects');
-         INSERT INTO engine_users (email, name, password_hash, created_at, updated_at)
+         INSERT INTO projects (org_id, name) VALUES (1, 'a1'), (1, 'a2'), (2, 'b1');",
+    )
+    .await
+    .unwrap();
+    raw(
+        t.users(),
+        "INSERT INTO engine_users (email, name, password_hash, created_at, updated_at)
              VALUES ('a@example.org', '', '', now(), now()), ('b@example.org', '', '', now(), now());
          INSERT INTO engine_organisations (id, name, created_at, updated_at)
              VALUES (1, 'A', now(), now()), (2, 'B', now(), now());
@@ -56,27 +61,35 @@ async fn rows_of_other_organisations_are_never_seen() {
              (1, 1, 'owner', now()), (2, 2, 'owner', now()), (2, 1, 'member', now());
          INSERT INTO engine_org_invitations (token_hash, org_id, email, role, created_at, expires_at)
              VALUES (decode(repeat('aa', 32), 'hex'), 1, 'x@example.org', 'member', now(), now() + interval '1 day'),
-                    (decode(repeat('bb', 32), 'hex'), 2, 'y@example.org', 'member', now(), now() + interval '1 day');
-         INSERT INTO projects (org_id, name) VALUES (1, 'a1'), (1, 'a2'), (2, 'b1');",
+                    (decode(repeat('bb', 32), 'hex'), 2, 'y@example.org', 'member', now(), now() + interval '1 day');",
     )
     .await
     .unwrap();
-    let app = t.request_role().await.unwrap();
+    let pools = t.request_pools().await.unwrap();
+    let (site, app) = (pools.site.clone(), pools.users().clone());
+    // Each table in its own database, under the same keys.
+    let of = |table: &str| if table == "projects" { &site } else { &app };
 
     for table in TABLES {
+        let app = of(table);
+        let owner = if table == "projects" {
+            &t.db
+        } else {
+            t.users()
+        };
         // No key: nothing, with or without a transaction.
-        assert_eq!(seen(&app, table, 1).await, (0, 0), "{table} unkeyed");
-        assert_eq!(count_in(&app, Scope::default(), table, 1).await, (0, 0));
+        assert_eq!(seen(app, table, 1).await, (0, 0), "{table} unkeyed");
+        assert_eq!(count_in(app, Scope::default(), table, 1).await, (0, 0));
         // A wrong key: nothing.
-        assert_eq!(count_in(&app, Scope::org(3), table, 3).await, (0, 0));
-        assert_eq!(count_in(&app, Scope::org(-1), table, 1).await, (0, 0));
+        assert_eq!(count_in(app, Scope::org(3), table, 3).await, (0, 0));
+        assert_eq!(count_in(app, Scope::org(-1), table, 1).await, (0, 0));
         // The right key: that organisation's rows, only.
         for org in [1, 2] {
-            let (all, own) = count_in(&app, Scope::org(org), table, org).await;
+            let (all, own) = count_in(app, Scope::org(org), table, org).await;
             assert!(all > 0 && all == own, "{table} keyed {org}: {all} {own}");
         }
         // The owner is not filtered.
-        assert!(seen(&t.db, table, 1).await.0 > seen(&t.db, table, 1).await.1);
+        assert!(seen(owner, table, 1).await.0 > seen(owner, table, 1).await.1);
     }
 
     // An account's own memberships, everywhere; nothing else.
@@ -87,8 +100,8 @@ async fn rows_of_other_organisations_are_never_seen() {
         .unwrap();
     assert_eq!(mine, vec![(1, 1), (2, 1)]);
     assert_eq!(seen(&mut tx, "engine_org_invitations", 1).await, (0, 0));
-    assert_eq!(seen(&mut tx, "projects", 1).await, (0, 0));
     drop(tx);
+    assert_eq!(count_in(&site, Scope::user(1), "projects", 1).await, (0, 0));
     // A link's own invitation; nothing else.
     let mut tx = app.begin_scoped(Scope::token([0xbb; 32])).await.unwrap();
     assert_eq!(seen(&mut tx, "engine_org_invitations", 2).await, (1, 1));
@@ -97,7 +110,7 @@ async fn rows_of_other_organisations_are_never_seen() {
 
     // Writes can't cross: inserting or moving a row into another
     // organisation fails; updates and deletes don't reach its rows.
-    let mut tx = app.begin_scoped(Scope::org(1)).await.unwrap();
+    let mut tx = site.begin_scoped(Scope::org(1)).await.unwrap();
     assert!(
         query("INSERT INTO projects (org_id, name) VALUES (2, 'sneak')")
             .execute(&mut tx)
@@ -105,7 +118,7 @@ async fn rows_of_other_organisations_are_never_seen() {
             .is_err()
     );
     drop(tx);
-    let mut tx = app.begin_scoped(Scope::org(1)).await.unwrap();
+    let mut tx = site.begin_scoped(Scope::org(1)).await.unwrap();
     assert!(
         query("UPDATE projects SET org_id = 2 WHERE org_id = 1")
             .execute(&mut tx)
@@ -115,6 +128,7 @@ async fn rows_of_other_organisations_are_never_seen() {
     drop(tx);
     let mut tx = app.begin_scoped(Scope::org(1)).await.unwrap();
     for table in TABLES {
+        let mut tx = of(table).begin_scoped(Scope::org(1)).await.unwrap();
         let sql = format!("DELETE FROM {table} WHERE org_id = 2");
         assert_eq!(query(sql).execute(&mut tx).await.unwrap(), 0, "{table}");
     }
@@ -131,18 +145,23 @@ async fn rows_of_other_organisations_are_never_seen() {
     // The key ends with its transaction: a pooled connection used for
     // one organisation shows nothing to the next unkeyed query.
     for _ in 0..10 {
-        let mut tx = app.begin_scoped(Scope::org(1)).await.unwrap();
+        let mut tx = site.begin_scoped(Scope::org(1)).await.unwrap();
         assert_eq!(seen(&mut tx, "projects", 1).await, (2, 2));
         tx.commit().await.unwrap();
-        assert_eq!(seen(&app, "projects", 1).await, (0, 0));
+        assert_eq!(seen(&site, "projects", 1).await, (0, 0));
         assert_eq!(
-            count_in(&app, Scope::default(), "projects", 1).await,
+            count_in(&site, Scope::default(), "projects", 1).await,
             (0, 0)
         );
     }
     // Only the owner makes tables organisation-owned.
     assert!(
         raw(&app, "SELECT engine_org_rows('engine_users')")
+            .await
+            .is_err()
+    );
+    assert!(
+        raw(&site, "SELECT engine_org_rows('projects')")
             .await
             .is_err()
     );
@@ -174,6 +193,6 @@ async fn rows_of_other_organisations_are_never_seen() {
     let keyed = started.elapsed() / N;
     eprintln!("org_rows: one read alone {alone:?}, in a transaction {plain:?}, keyed {keyed:?}");
 
-    app.close().await;
+    pools.close().await;
     t.cleanup().await;
 }

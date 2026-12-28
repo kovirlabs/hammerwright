@@ -30,7 +30,7 @@ CREATE TABLE engine_workflow_step (
     name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
     role text CHECK (role ~ '^[a-z][a-z0-9_]{0,39}$'
         AND role NOT IN ('developer', 'admin', 'super_admin')),
-    user_id bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    user_id bigint,
     quorum int NOT NULL DEFAULT 1 CHECK (quorum BETWEEN 1 AND 20),
     due_hours int NOT NULL DEFAULT 72 CHECK (due_hours BETWEEN 1 AND 8760),
     PRIMARY KEY (def_id, position),
@@ -44,7 +44,7 @@ CREATE TABLE engine_workflow_step (
 ALTER TABLE engine_workflow
     ADD COLUMN def_id bigint REFERENCES engine_workflow_def (id) ON DELETE SET NULL,
     ADD COLUMN step int,
-    ADD COLUMN assignee bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    ADD COLUMN assignee bigint,
     ADD COLUMN due_at timestamptz,
     ADD COLUMN title text NOT NULL DEFAULT '',
     ADD COLUMN due_soon_sent boolean NOT NULL DEFAULT false,
@@ -57,7 +57,7 @@ CREATE TABLE engine_workflow_approval (
     item_type text NOT NULL,
     item_id bigint NOT NULL,
     step int NOT NULL,
-    user_id bigint NOT NULL REFERENCES engine_users (id) ON DELETE CASCADE,
+    user_id bigint NOT NULL,
     at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (item_type, item_id, step, user_id)
 );
@@ -68,7 +68,7 @@ CREATE TABLE engine_workflow_comment (
     item_type text NOT NULL,
     item_id bigint NOT NULL,
     parent_id bigint REFERENCES engine_workflow_comment (id) ON DELETE CASCADE,
-    user_id bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    user_id bigint,
     body text NOT NULL CHECK (length(body) BETWEEN 1 AND 4000),
     at timestamptz NOT NULL DEFAULT now()
 );

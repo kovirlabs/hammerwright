@@ -95,9 +95,17 @@ A site can keep accounts in a second database, `<site>_users`, with a login
 pair of its own. The engine then holds two pools, and an SQL injection
 through a content query reaches a login that can't open the users database.
 
-This release has the connections, logins and migrations only. The engine's
-own account tables are still in the site's database; they move in a later
-release. Leave the settings out for one database, which works as before.
+The users database holds accounts, sessions, passkeys and recovery codes,
+two-factor secrets, linked sign-in identities, sign-in and verification
+rows, notices and alerts, roles and role requests, organisations with their
+members and invitations, and API tokens. Everything else is in the site's
+database: content, media, jobs, the audit log, orders and donations, and the
+rights given on single items. Leave the settings out for one database, which
+works the same way.
+
+Set it up on a new site. Nothing copies the accounts of a site that already
+has them yet: if you add `users_url` to one, `engine migrate` makes empty
+account tables there.
 
 | Setting | Variable | Meaning |
 | --- | --- | --- |
@@ -121,8 +129,19 @@ release. Leave the settings out for one database, which works as before.
   the newest first across both. With one database, both sets run there.
 - **No joins.** PostgreSQL has no query across databases. `engine migrate lint`
   fails on a migration that names a table of the other database.
+- **Naming an account.** A table in the site's database keeps the account's id
+  without a foreign key. Its migration says what happens to the rows when the
+  account is deleted: `SELECT engine_user_ref('notes', 'author_id', 'set
+  null');`, or `'delete'` to delete them. This works with one database too.
+  `auth.people(ids)` looks up names and emails in one query.
+- **After an account change.** The audit entry of a role or sign-in setting
+  change, and the clean-up after a deleted account, are queued in the users
+  database with the change and carried to the site's database right after it.
+  If the engine stops in between, the next start or the hourly clean-up job
+  carries them over, once.
 - **Backups.** `engine backup` copies the site's database only. Until it
-  covers both, back up `<site>_users` with `pg_dump` if you put tables there.
+  covers both, back up `<site>_users` with `pg_dump` as well, or a restored
+  site has no accounts.
 
 `engine doctor` reports each database and its login. The health detail has
 `users_database` beside `database`, and `/_engine/ready` checks both.

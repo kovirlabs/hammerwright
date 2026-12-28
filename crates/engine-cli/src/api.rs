@@ -71,7 +71,7 @@ pub fn api_cmd(cmd: ApiCmd) -> Result<()> {
                     .map(|s| Scope::parse(s).with_context(|| format!("`{s}` is not a scope")))
                     .collect::<Result<_>>()?
             };
-            let store = TokenStore::new(c.db.clone());
+            let store = TokenStore::new(c.pools.users().clone());
             let n = match c.rt.block_on(store.create(user.id, &name, &scopes, days)) {
                 Ok(n) => n,
                 Err(e) => bail!("{e}"),
@@ -92,7 +92,7 @@ pub fn api_cmd(cmd: ApiCmd) -> Result<()> {
         TokenCmd::List { site } => {
             let c = connect(&site.site)?;
             c.ensure_migrated()?;
-            let store = TokenStore::new(c.db.clone());
+            let store = TokenStore::new(c.pools.users().clone());
             for t in c.rt.block_on(store.all(1000))? {
                 println!(
                     "#{:<4} {:<24} {}…  user {:<4} {:<30} {}",
@@ -116,7 +116,7 @@ pub fn api_cmd(cmd: ApiCmd) -> Result<()> {
         TokenCmd::Revoke { site, id } => {
             let c = connect(&site.site)?;
             c.ensure_migrated()?;
-            let store = TokenStore::new(c.db.clone());
+            let store = TokenStore::new(c.pools.users().clone());
             if c.rt.block_on(store.revoke(id))? {
                 println!("Revoked token #{id}.");
             } else {

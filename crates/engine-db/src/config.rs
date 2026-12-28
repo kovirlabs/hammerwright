@@ -450,7 +450,7 @@ impl DbConfig {
             })
         };
         let (url, direct) = match self.target {
-            Target::Site => ("url", "direct_url"),
+            Target::Site | Target::Both => ("url", "direct_url"),
             Target::Users => ("users_url", "users_direct_url"),
         };
         let mut w = Vec::new();

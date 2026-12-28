@@ -309,12 +309,12 @@ pub(crate) struct ActingAs {
 impl ActingAs {
     /// The active account `email`'s rights.
     pub(crate) fn load(
-        db: &engine_db::Db,
+        auth: &engine_auth::Auth,
         rt: &tokio::runtime::Runtime,
         email: &str,
     ) -> Result<ActingAs> {
         let access = rt
-            .block_on(engine_auth::objects::access_of(db, email))?
+            .block_on(engine_auth::objects::access_of(auth, email))?
             .with_context(|| format!("there is no active account `{email}`"))?;
         Ok(ActingAs {
             email: engine_auth::normalize_email(email),

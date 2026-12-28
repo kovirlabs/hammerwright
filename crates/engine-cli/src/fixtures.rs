@@ -249,7 +249,7 @@ impl FixtureDb {
             .unwrap_or_else(|e| panic!("the lifecycle of {}: {e:#}", site.display()));
         let migrations = crate::db::migrations_for(site)
             .unwrap_or_else(|e| panic!("the migrations of {}: {e:#}", site.display()));
-        engine_db::migrate::apply(&test.db, &migrations)
+        test.migrate(&migrations)
             .await
             .unwrap_or_else(|e| panic!("migrating the test database: {e:#}"));
         Some(FixtureDb {

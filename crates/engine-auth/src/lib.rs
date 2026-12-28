@@ -49,6 +49,7 @@ pub mod objects;
 pub mod oidc;
 #[cfg(feature = "organisations")]
 pub mod orgs;
+pub mod outbox;
 mod passkeys;
 pub mod password;
 pub mod policy;
@@ -67,21 +68,32 @@ pub mod webauthn;
 use std::future::Future;
 use std::sync::Arc;
 
-use engine_db::{Db, Migration};
+use engine_db::migrate::Target;
+use engine_db::{Db, Migration, Pools};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 pub use access::{Access, Action, FieldAccess, Grants, Privilege, TypeGrant};
-pub use accounts::{LoginResult, Registered, Session, Stage, User, UserChanges};
+pub use accounts::{LoginResult, People, Person, Registered, Session, Stage, User, UserChanges};
 pub use notify::{AccountNotifier, LogNotifier, Message};
 pub use passkeys::Passkey;
 pub use recheck::Proof;
 
-/// The `auth` (and `roles`) features' own schema.
+/// The `auth` (and `roles`) features' own schema: the users database,
+/// except the grants on single content items, which the content lists read
+/// (DECISIONS.md, "Accounts in the users database").
 pub fn migrations() -> Vec<Migration> {
     macro_rules! m {
         ($id:literal, $file:literal) => {
             Migration::new($id, include_str!(concat!("../migrations/postgres/", $file)))
+                .for_target(Target::Users)
+        };
+    }
+    /// One in the site's database.
+    #[cfg(feature = "roles")]
+    macro_rules! site {
+        ($id:literal, $file:literal) => {
+            m!($id, $file).for_target(Target::Site)
         };
     }
     #[allow(unused_mut)]
@@ -105,10 +117,10 @@ pub fn migrations() -> Vec<Migration> {
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
-    v.push(m!(
-        "roles/0002_object_grants",
-        "roles_0002_object_grants.sql"
-    ));
+    v.push(
+        site!("roles/0002_object_grants", "roles_0002_object_grants.sql")
+            .revised("c15c999ab5cb704570a624906c7e3b0dc90a0474669e32bd7268a9471b8e778f"),
+    );
     #[cfg(feature = "organisations")]
     v.push(m!(
         "organisations/0001_organisations",
@@ -125,13 +137,24 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("roles/0004_one_role", "roles_0004_one_role.sql"));
     #[cfg(feature = "roles")]
     v.push(m!("roles/0005_host_code", "roles_0005_host_code.sql"));
-    // Organisations are site data: records tables (D004, D036), after the
+    // Organisations are federated data: records tables (D004, D036), after the
     // shared records schema (listed once by the runner however many
     // features bring it).
     #[cfg(feature = "organisations")]
     {
         v.extend(engine_db::records::migrations());
         v.push(m!("organisations/0003_records", "orgs_0003_records.sql"));
+        v.push(site!(
+            "organisations/0004_site_rows",
+            "orgs_0004_site_rows.sql"
+        ));
+    }
+    v.push(m!("auth/0013_outbox", "0013_outbox.sql"));
+    #[cfg(feature = "roles")]
+    {
+        v.push(m!("roles/0006_outbox", "roles_0006_outbox.sql"));
+        v.extend(engine_db::refs::migrations());
+        v.push(site!("roles/0007_grant_refs", "roles_0007_grant_refs.sql"));
     }
     v
 }
@@ -419,6 +442,7 @@ pub struct Auth {
 
 struct Inner {
     db: Db,
+    site: Db,
     cfg: AuthConfig,
     site_name: String,
     public_url: String,
@@ -443,12 +467,13 @@ impl Auth {
     /// `public_url`: where links in messages point (see
     /// [`AuthConfig::public_url`], which wins over this).
     pub fn new(
-        db: Db,
+        pools: impl Into<Pools>,
         cfg: AuthConfig,
         site_name: &str,
         public_url: &str,
         notifier: Arc<dyn AccountNotifier>,
     ) -> Self {
+        let pools: Pools = pools.into();
         let public_url = cfg
             .public_url
             .clone()
@@ -468,7 +493,8 @@ impl Auth {
         Auth {
             inner: Arc::new(Inner {
                 door,
-                db,
+                db: pools.users().clone(),
+                site: pools.site,
                 cfg,
                 site_name: site_name.to_string(),
                 public_url,
@@ -489,8 +515,15 @@ impl Auth {
         self.inner.cfg.anon_csrf()
     }
 
+    /// The database accounts are in: the users database, else the site's.
     pub fn db(&self) -> &Db {
         &self.inner.db
+    }
+
+    /// The site's own database: content, the audit log, the grants on
+    /// single items. No join or transaction covers it and [`Auth::db`].
+    pub fn site(&self) -> &Db {
+        &self.inner.site
     }
 
     pub(crate) fn policy_cache(&self) -> &policy::Cache {

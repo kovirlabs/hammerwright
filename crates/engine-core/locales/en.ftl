@@ -66,6 +66,7 @@ value = Value
 ## Account pages
 
 account-admin = Admin
+account-deleted-person = deleted account
 account-profile = Profile
 ask-new-link = Ask for a new link
 back-to-sign-in = Back to sign in

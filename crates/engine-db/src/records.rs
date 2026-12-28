@@ -17,17 +17,22 @@ use std::fmt;
 
 use anyhow::{Context, Result};
 
+use crate::migrate::Target;
 use crate::{Db, Migration};
 
 /// The shared part, before any feature's records tables: the cell, the
 /// UUIDv7 and clock functions, the stamp trigger and the adopt/drop
 /// helpers. Every feature with a records table puts it first in its list;
-/// a migration list may name it more than once (it runs once).
+/// a migration list may name it more than once (it runs once). Both of a
+/// site's databases have it: organisations are records too.
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "records/0001_cell",
-        include_str!("../migrations/records_0001_cell.sql"),
-    )]
+    vec![
+        Migration::new(
+            "records/0001_cell",
+            include_str!("../migrations/records_0001_cell.sql"),
+        )
+        .for_target(Target::Both),
+    ]
 }
 
 /// The SQL that makes `table` a records table (in a migration), with its
@@ -133,6 +138,30 @@ pub async fn cell(db: &Db) -> Result<Cell> {
         id: CellId::parse(&row.0).context("the cell id is not a UUID")?,
         owner: row.1,
     })
+}
+
+/// Gives the users database the site's cell: the two are one cell (run by
+/// `engine migrate`, as the owners; [`crate::Pools::apply`]). Records
+/// already there keep the origin they were stamped with.
+pub(crate) async fn share_cell(site: &Db, users: &Db) -> Result<()> {
+    const HAS: &str = "SELECT to_regclass('engine_cell') IS NOT NULL";
+    for db in [site, users] {
+        let (has,): (bool,) = crate::query(HAS).fetch_one(db).await?;
+        if !has {
+            return Ok(());
+        }
+    }
+    let c = cell(site).await?;
+    crate::query(
+        "UPDATE engine_cell SET id = $1::text::uuid, owner = $2
+         WHERE id <> $1::text::uuid OR owner IS DISTINCT FROM $2",
+    )
+    .bind(c.id.to_string())
+    .bind(c.owner)
+    .execute(users)
+    .await
+    .context("giving the users database the site's cell")?;
+    Ok(())
 }
 
 /// The next timestamp of this cell's clock.

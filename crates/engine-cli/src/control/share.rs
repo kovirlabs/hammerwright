@@ -53,7 +53,7 @@ impl ControlRoom {
     /// The database sleeps or is down: the room comes back later, and
     /// never wakes it.
     fn resting(&self) -> bool {
-        self.db.health().is_asleep() || self.db.health().is_down()
+        self.pools.site.health().is_asleep() || self.pools.site.health().is_down()
     }
 }
 

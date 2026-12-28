@@ -8,17 +8,14 @@ use std::sync::Arc;
 use engine_auth::notify::MemoryNotifier;
 use engine_auth::webauthn::softkey::SoftKey;
 use engine_auth::{Auth, AuthConfig, AuthError, LoginResult, User};
-use engine_db::migrate;
 use engine_db::testing::TestDb;
 
 const ORIGIN: &str = "http://localhost:4400";
 
 async fn setup(name: &str, admin_passkeys: i64) -> Option<(TestDb, Auth, Arc<MemoryNotifier>)> {
     let mut t = TestDb::create(name).await?;
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let mail = Arc::new(MemoryNotifier::default());
     let cfg = AuthConfig {
         admin_passkeys,

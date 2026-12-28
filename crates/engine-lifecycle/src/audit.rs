@@ -184,6 +184,68 @@ pub async fn record_operator(
     Ok(())
 }
 
+/// An operator's lever pulled in the users database, on its way to the log
+/// in the site's: made ([`Queued::operator`]) and stored in the change's own
+/// transaction, then written here once ([`Queued::write_once`]). The
+/// outbox is `engine_auth::outbox`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    actor_kind: String,
+    actor: Option<String>,
+    request_id: Option<String>,
+    batch: Option<String>,
+    action: String,
+    object_type: String,
+    object_id: String,
+    changes: Map<String, Json>,
+    note: Option<String>,
+}
+
+impl Queued {
+    /// What [`write_operator`] would record.
+    pub fn operator(
+        actor: &crate::Actor,
+        action: &str,
+        object_type: &str,
+        object_id: &str,
+        changes: Map<String, Json>,
+        note: Option<&str>,
+    ) -> Queued {
+        Queued {
+            actor_kind: actor.kind.as_str().into(),
+            actor: actor.name.clone(),
+            request_id: actor.request_id.clone(),
+            batch: actor.batch.clone(),
+            action: action.into(),
+            object_type: object_type.into(),
+            object_id: object_id.into(),
+            changes,
+            note: note.map(|n| n.chars().take(MAX_VALUE_CHARS).collect()),
+        }
+    }
+
+    /// Write it to the log as of `at`, unless the row `key` (a UUID) is
+    /// there already. Whether it was written now.
+    pub async fn write_once(self, db: &Db, key: &str, at: Timestamp) -> anyhow::Result<bool> {
+        let n = sql::INSERT_AUDIT_ONCE
+            .bind(self.actor_kind)
+            .bind(self.actor)
+            .bind(self.request_id)
+            .bind(self.action)
+            .bind("control")
+            .bind(self.object_type)
+            .bind(self.object_id)
+            .bind(Json::Object(self.changes))
+            .bind(self.note)
+            .bind(self.batch)
+            .bind(at)
+            .bind(key)
+            .execute(db)
+            .await?;
+        Ok(n > 0)
+    }
+}
+
 /// [`record_operator`] (now) in the caller's transaction, with the change
 /// it records: `source` `control`.
 pub async fn write_operator(

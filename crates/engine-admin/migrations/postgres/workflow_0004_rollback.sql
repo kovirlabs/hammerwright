@@ -36,7 +36,7 @@ CREATE TABLE engine_item_unpublish (
     item_type text NOT NULL CHECK (length(item_type) BETWEEN 1 AND 64),
     item_id bigint NOT NULL,
     unpublish_at timestamptz NOT NULL,
-    set_by bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    set_by bigint,
     PRIMARY KEY (item_type, item_id)
 );
 CREATE INDEX engine_item_unpublish_due ON engine_item_unpublish (unpublish_at);

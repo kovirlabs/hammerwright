@@ -11,7 +11,6 @@ use std::sync::Arc;
 use engine_auth::notify::{MemoryNotifier, Message};
 use engine_auth::signin::{LinkResult, reason};
 use engine_auth::{Auth, AuthConfig, LoginResult};
-use engine_db::migrate;
 use engine_db::testing::{TestDb, exec_sql, query_i64, query_text};
 
 const ORIGIN: &str = "http://localhost:4400";
@@ -37,10 +36,8 @@ async fn emailed_codes_throttles_and_holds() {
     let Some(mut t) = TestDb::create("auth_signin").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let mail = Arc::new(MemoryNotifier::default());
     let cfg = AuthConfig {
         admin_passkeys: 0,
@@ -48,9 +45,7 @@ async fn emailed_codes_throttles_and_holds() {
     };
     let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
     // Password holds are part of what this checks: turn passwords on.
-    migrate::apply(&t.db, &engine_lifecycle::migrations())
-        .await
-        .unwrap();
+    t.migrate(&engine_lifecycle::migrations()).await.unwrap();
     auth.set_passwords(
         true,
         true,
@@ -176,17 +171,17 @@ async fn emailed_codes_throttles_and_holds() {
     assert_eq!(sent[0].template, "sign_in_hold");
     assert_eq!(sent[0].data["reason"], reason::ACCOUNT_REQUESTS);
     let held = query_i64(
-        &t.db,
+        t.users(),
         "SELECT count(*) FROM engine_auth_holds WHERE key = 'email:ada@example.org'
          AND reason = 'account_requests'",
     )
     .await
     .unwrap();
     assert_eq!(held, 1);
-    exec_sql(&t.db, "DELETE FROM engine_auth_holds")
+    exec_sql(t.users(), "DELETE FROM engine_auth_holds")
         .await
         .unwrap();
-    exec_sql(&t.db, "DELETE FROM engine_auth_events")
+    exec_sql(t.users(), "DELETE FROM engine_auth_events")
         .await
         .unwrap();
 
@@ -242,7 +237,7 @@ async fn emailed_codes_throttles_and_holds() {
     // (a "use your passkey" message instead), no passwords.
     for _ in 0..2 {
         exec_sql(
-            &t.db,
+            t.users(),
             "UPDATE engine_auth_holds SET until = now() - interval '1 minute'",
         )
         .await
@@ -272,7 +267,7 @@ async fn emailed_codes_throttles_and_holds() {
     assert!(sent[0].data.get("code").is_none());
 
     // A network over its failure limit is held for every account.
-    exec_sql(&t.db, "DELETE FROM engine_auth_holds")
+    exec_sql(t.users(), "DELETE FROM engine_auth_holds")
         .await
         .unwrap();
     for i in 0..30 {
@@ -287,7 +282,7 @@ async fn emailed_codes_throttles_and_holds() {
         LoginResult::Limited
     );
     let net = query_text(
-        &t.db,
+        t.users(),
         "SELECT reason FROM engine_auth_holds WHERE key = 'ip:2001:db8::'",
     )
     .await
@@ -305,10 +300,8 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
     let Some(mut t) = TestDb::create("auth_signin_race").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let mail = Arc::new(MemoryNotifier::default());
     let cfg = AuthConfig {
         admin_passkeys: 0,
@@ -328,7 +321,7 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
     // Every try already taken by guesses still in flight (their wrong
     // answers not yet counted back): the right code is now one try too many.
     exec_sql(
-        &t.db,
+        t.users(),
         &format!("UPDATE engine_email_signins SET attempts = {CODE_TRIES}"),
     )
     .await
@@ -339,7 +332,7 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
             .unwrap(),
         LoginResult::Invalid
     );
-    let left = query_i64(&t.db, "SELECT count(*) FROM engine_email_signins")
+    let left = query_i64(t.users(), "SELECT count(*) FROM engine_email_signins")
         .await
         .unwrap();
     assert_eq!(left, 0, "the spent sign-in is void");
@@ -354,10 +347,8 @@ async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
     let Some(mut t) = TestDb::create("auth_signin_rearm").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let mail = Arc::new(MemoryNotifier::default());
     let cfg = AuthConfig {
         admin_passkeys: 0,
@@ -386,13 +377,13 @@ async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
         );
     }
     let armed = query_i64(
-        &t.db,
+        t.users(),
         "SELECT count(*) FROM engine_email_signins WHERE user_id IS NOT NULL",
     )
     .await
     .unwrap();
     assert_eq!(armed, 0, "the browser now asks for another address");
-    let email = query_text(&t.db, "SELECT email FROM engine_email_signins")
+    let email = query_text(t.users(), "SELECT email FROM engine_email_signins")
         .await
         .unwrap();
     assert_eq!(email, "nobody@example.org");

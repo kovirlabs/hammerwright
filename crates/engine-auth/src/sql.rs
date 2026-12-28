@@ -13,6 +13,7 @@ engine_db::statements! {
                 AND NOT r.pending AND r.confirmed_at IS NOT NULL AND r.used_at IS NULL)
                 AS backup_codes
         FROM engine_users WHERE id = $1";
+    PEOPLE = "SELECT id, name, email FROM engine_users WHERE id = ANY($1)";
     USER_ID_BY_EMAIL = "SELECT id FROM engine_users WHERE email = $1";
     USERS = "SELECT id, email, name, active, totp_secret, version, created_at,
             last_login_at, email_verified_at,
@@ -40,6 +41,13 @@ engine_db::statements! {
     VOID_RESETS = "UPDATE engine_password_resets SET used_at = $2
         WHERE user_id = $1 AND used_at IS NULL";
     PASSWORD_HASH = "SELECT password_hash FROM engine_users WHERE id = $1";
+    // ----- the outbox (outbox.rs) ----------------------------------------------
+    INSERT_OUTBOX_AUDIT = "INSERT INTO engine_outbox (kind, body) VALUES ('audit', $1)";
+    OUTBOX = "SELECT id, key::text, at, kind, body FROM engine_outbox
+        WHERE id > $1 ORDER BY id LIMIT $2";
+    DELETE_OUTBOX = "DELETE FROM engine_outbox WHERE id = ANY($1)";
+    // In the site's database, like every statement on engine_object_grants.
+    DELETE_ROLE_GRANTS = "DELETE FROM engine_object_grants WHERE role = $1 AND created_at <= $2";
     // ----- password policy -----------------------------------------------------
     PASSWORD_POLICY = "SELECT passwords, disclosure, changed_by, changed_at
         FROM engine_auth_policy WHERE id";
@@ -173,11 +181,16 @@ engine_db::statements! {
         WHERE content_type = $1 AND item_id = ANY($2::bigint[])
           AND (user_id = $3 OR role = ANY($4::text[]))
         GROUP BY item_id";
-    OBJECT_GRANTS_ON = "SELECT g.id, g.role, g.user_id, u.email, g.can_view, g.can_edit,
+    OBJECT_GRANTS_ON = "SELECT g.id, g.role, g.user_id, g.can_view, g.can_edit,
             g.can_publish, g.can_delete, g.created_by, g.created_at
-        FROM engine_object_grants g LEFT JOIN engine_users u ON u.id = g.user_id
+        FROM engine_object_grants g
         WHERE g.content_type = $1 AND g.item_id = $2
-        ORDER BY g.role NULLS LAST, u.email, g.id";
+        ORDER BY g.role NULLS LAST, g.id";
+    // Of the accounts in $1, those with a role that does content work (D052).
+    CONTENT_USERS = "SELECT DISTINCT ur.user_id
+        FROM engine_user_roles ur JOIN engine_roles r ON r.name = ur.role
+        WHERE ur.user_id = ANY($1) AND NOT r.is_admin AND r.privilege IS NULL";
+    ROLE_EXISTS = "SELECT EXISTS (SELECT 1 FROM engine_roles WHERE name = $1)";
     UPSERT_ROLE_GRANT = "INSERT INTO engine_object_grants
             (content_type, item_id, role, can_view, can_edit, can_publish, can_delete, created_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

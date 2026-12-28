@@ -71,6 +71,14 @@ impl Pools {
         self.each().any(|d| d.health().is_down())
     }
 
+    /// A pool of `n` connections of its own for each ([`Db::reserved`]).
+    pub fn reserved(&self, n: u32) -> Pools {
+        Pools {
+            site: self.site.reserved(n),
+            users: self.users.as_ref().map(|d| d.reserved(n)),
+        }
+    }
+
     pub async fn close(&self) {
         for d in self.each() {
             d.close().await;
@@ -124,6 +132,9 @@ impl Pools {
         for (db, set) in self.sets(all) {
             out.extend(migrate::apply(db, &set).await?);
         }
+        if let Some(users) = &self.users {
+            crate::records::share_cell(&self.site, users).await?;
+        }
         Ok(out)
     }
 
@@ -151,6 +162,13 @@ pub async fn reachable(cfg: &Databases) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+impl From<Db> for Pools {
+    /// One database.
+    fn from(site: Db) -> Pools {
+        Pools::one(site)
+    }
 }
 
 impl From<DbConfig> for Databases {

@@ -32,6 +32,43 @@ pub struct User {
     pub roles: Vec<String>,
 }
 
+/// Who an account is to others: what lists and histories show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub name: String,
+    pub email: String,
+}
+
+impl Person {
+    /// The name, else the email address.
+    pub fn display_name(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.email
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// The accounts behind the ids in a list of rows ([`Auth::people`]).
+#[derive(Debug, Clone, Default)]
+pub struct People(std::collections::HashMap<i64, Person>);
+
+impl People {
+    pub fn get(&self, id: i64) -> Option<&Person> {
+        self.0.get(&id)
+    }
+
+    /// The name to show for a row an account wrote. "deleted account" when
+    /// it is gone, whether the row still has the id or was cleaned up.
+    pub fn name(&self, id: Option<i64>) -> String {
+        match id.and_then(|id| self.0.get(&id)) {
+            Some(p) => p.display_name().to_string(),
+            None => engine_core::i18n::t("account-deleted-person", &[]),
+        }
+    }
+}
+
 impl User {
     /// Name to show: the name, else the email address.
     pub fn display_name(&self) -> &str {
@@ -236,6 +273,26 @@ impl Auth {
             out.push(r.into_user(roles));
         }
         Ok(out)
+    }
+
+    /// Who the accounts `ids` are, in one query: for rows of the site's
+    /// database, which has the ids only. Repeats and ids of deleted
+    /// accounts are fine.
+    pub async fn people(&self, mut ids: Vec<i64>) -> anyhow::Result<People> {
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(People::default());
+        }
+        let rows: Vec<(i64, String, String)> = sql::PEOPLE
+            .bind(ids.as_slice())
+            .fetch_all(self.db())
+            .await?;
+        Ok(People(
+            rows.into_iter()
+                .map(|(id, name, email)| (id, Person { name, email }))
+                .collect(),
+        ))
     }
 
     pub async fn user_count(&self) -> anyhow::Result<i64> {
@@ -687,7 +744,7 @@ impl Auth {
         }
         #[cfg(feature = "roles")]
         {
-            crate::roles::access_for(self.db(), user.id).await
+            crate::roles::access_for(self, user.id).await
         }
         #[cfg(not(feature = "roles"))]
         {

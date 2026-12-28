@@ -43,7 +43,7 @@ async fn past_the_floor_sites_read_but_do_not_write() {
 fn query(db: &str, sql: &str) -> i64 {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         let n = engine_db::testing::query_i64(&d, sql).await.unwrap();

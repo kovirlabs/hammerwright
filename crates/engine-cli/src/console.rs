@@ -95,7 +95,11 @@ pub fn run(site: &Path, o: ConsoleOptions) -> Result<ExitCode> {
         .context("connecting to the site's database")?;
     #[cfg(all(feature = "roles", feature = "content"))]
     let acting = match &o.as_user {
-        Some(email) => Some(crate::contrib::ActingAs::load(&conn.db, &conn.rt, email)?),
+        Some(email) => Some(crate::contrib::ActingAs::load(
+            &crate::user::auth_for(site, &conn.pools)?,
+            &conn.rt,
+            email,
+        )?),
         None => None,
     };
     #[cfg(not(all(feature = "roles", feature = "content")))]

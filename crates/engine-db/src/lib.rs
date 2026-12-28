@@ -18,6 +18,7 @@ pub mod migrate;
 pub mod pooler;
 pub mod pools;
 pub mod records;
+pub mod refs;
 pub mod roles;
 pub mod scope;
 #[doc(hidden)]

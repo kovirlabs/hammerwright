@@ -8,6 +8,11 @@ engine_db::statements! {
     INSERT_AUDIT_AT = "INSERT INTO engine_audit
             (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note, at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+    INSERT_AUDIT_ONCE = "INSERT INTO engine_audit
+            (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note,
+             batch, at, outbox_key)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text::uuid)
+        ON CONFLICT (outbox_key) WHERE outbox_key IS NOT NULL DO NOTHING";
     COUNT_AUDIT = "SELECT count(*) FROM engine_audit
         WHERE ($1::text IS NULL OR actor_kind = $1)
           AND ($2::text IS NULL OR lower(actor) LIKE $2 ESCAPE '\\')

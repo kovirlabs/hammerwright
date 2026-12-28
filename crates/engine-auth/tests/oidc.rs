@@ -11,8 +11,8 @@ use std::sync::Arc;
 use engine_auth::oidc::jwt::IdClaims;
 use engine_auth::oidc::{LinkOutcome, Purpose, SignInOutcome, UnlinkOutcome};
 use engine_auth::{Auth, AuthConfig, UserChanges, notify::MemoryNotifier};
+use engine_db::Timestamp;
 use engine_db::testing::TestDb;
-use engine_db::{Timestamp, migrate};
 
 const CORP: &str = "https://corp.example";
 const PARTNER: &str = "https://partner.example";
@@ -53,11 +53,9 @@ async fn identities_never_take_over_accounts() {
     let Some(t) = TestDb::create("oidc_accounts").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
     let auth = Auth::new(
-        t.db.clone(),
+        t.pools(),
         config(),
         "Test",
         "http://localhost",
@@ -215,9 +213,7 @@ async fn identities_never_take_over_accounts() {
 
     // An account on hold after failed passwords from many networks still
     // signs in through its provider (a step up, like a passkey).
-    migrate::apply(&t.db, &engine_lifecycle::migrations())
-        .await
-        .unwrap();
+    t.migrate(&engine_lifecycle::migrations()).await.unwrap();
     auth.set_passwords(
         true,
         true,
@@ -258,11 +254,9 @@ async fn sign_in_attempts_are_single_use_and_expire() {
     let Some(t) = TestDb::create("oidc_states").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
     let auth = Auth::new(
-        t.db.clone(),
+        t.pools(),
         config(),
         "Test",
         "http://localhost",
@@ -296,7 +290,7 @@ async fn sign_in_attempts_are_single_use_and_expire() {
         .unwrap();
     engine_db::sql::query("UPDATE engine_oidc_states SET expires_at = $1")
         .bind(Timestamp::now().minus_minutes(1))
-        .execute(&t.db)
+        .execute(t.users())
         .await
         .unwrap();
     assert!(auth.oidc_claim(&s.cookie).await.unwrap().is_none());

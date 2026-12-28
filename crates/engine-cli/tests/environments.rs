@@ -26,7 +26,7 @@ fn sql_text(db: &str, sql: &str) -> String {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         let s = engine_db::testing::query_text(&d, &format!("SELECT ({sql})::text"))
@@ -43,7 +43,7 @@ fn sql_exec(db: &str, sql: &str) {
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(url_of(db, sql));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         engine_db::query(sql).execute(&d).await.unwrap();
@@ -702,10 +702,13 @@ fn web_scenario(db_a: &str, db_b: &str) {
     assert_eq!(kept(), "1", "and it is still the admin's to apply");
     // Even kept under the developer's name (their role changed since the
     // check), apply asks again what they may do.
+    let dev_id = sql_text(
+        db_b,
+        "SELECT id FROM engine_users WHERE email = 'dev@example.org'",
+    );
     sql_exec(
         db_b,
-        "UPDATE engine_bundle_imports SET user_id =
-         (SELECT id FROM engine_users WHERE email = 'dev@example.org')",
+        &format!("UPDATE engine_bundle_imports SET user_id = {dev_id}"),
     );
     let r = dev.post(APPLY, &[("_csrf", &csrf), ("token", &token)]);
     assert_eq!(r.status, 403, "{}", r.body);

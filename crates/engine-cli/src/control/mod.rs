@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use engine_core::compartments::{Compartment, Pressure, Registry, Status};
 use engine_core::control::{Counts, Gate, Mode, Net};
-use engine_db::Db;
+use engine_db::{Db, Pools};
 use engine_lifecycle::{Actor, ActorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
@@ -338,7 +338,7 @@ pub struct Parts {
     pub public_url: String,
     pub cfg: Option<toml::Table>,
     pub reg: Arc<Registry>,
-    pub db: Db,
+    pub pools: Pools,
     pub secure_cookie: bool,
     pub behind_proxy: bool,
     #[cfg(feature = "auth")]
@@ -358,9 +358,9 @@ pub struct ControlRoom {
     pub(crate) cfg: ControlConfig,
     pub(crate) reg: Arc<Registry>,
     pub(crate) gate: Arc<Gate>,
-    db: Db,
+    pools: Pools,
     pub(crate) flags: engine_lifecycle::flags::Flags,
-    reserved: OnceLock<Db>,
+    reserved: OnceLock<Pools>,
     #[cfg(feature = "auth")]
     auth_cfg: engine_auth::AuthConfig,
     #[cfg(feature = "auth")]
@@ -427,7 +427,7 @@ impl ControlRoom {
             cfg,
             reg: p.reg,
             gate,
-            db: p.db,
+            pools: p.pools,
             flags: p.flags,
             reserved: OnceLock::new(),
             #[cfg(feature = "auth")]
@@ -498,8 +498,13 @@ impl ControlRoom {
     /// runtime that uses it first: the control room's own thread under
     /// `engine serve`).
     pub fn reserved(&self) -> &Db {
+        &self.reserved_pools().site
+    }
+
+    /// Of each of the site's databases.
+    fn reserved_pools(&self) -> &Pools {
         self.reserved
-            .get_or_init(|| self.db.reserved(self.cfg.reserved_connections))
+            .get_or_init(|| self.pools.reserved(self.cfg.reserved_connections))
     }
 
     /// Accounts on the reserved pool (operator sign-in and re-checks).
@@ -507,7 +512,7 @@ impl ControlRoom {
     pub fn auth(&self) -> &engine_auth::Auth {
         self.auth.get_or_init(|| {
             engine_auth::Auth::new(
-                self.reserved().clone(),
+                self.reserved_pools().clone(),
                 self.auth_cfg.clone(),
                 &self.site_name,
                 &self.public_url,
@@ -910,7 +915,7 @@ impl ControlRoom {
             let mut msg = format!("{n} session(s) ended");
             #[cfg(feature = "api")]
             {
-                let t = engine_api::TokenStore::new(self.reserved().clone())
+                let t = engine_api::TokenStore::new(self.reserved_pools().users().clone())
                     .revoke_all()
                     .await
                     .map_err(|e| format!("{msg}; revoking API tokens failed: {e:#}"))?;
@@ -959,7 +964,7 @@ impl ControlRoom {
         changes: Map<String, Json>,
         note: Option<&str>,
     ) {
-        if !self.db.health().is_down() {
+        if !self.pools.site.health().is_down() {
             let t0 = Instant::now();
             let r = tokio::time::timeout(
                 Duration::from_secs(3),
@@ -1006,7 +1011,7 @@ impl ControlRoom {
     /// Write what the host's local log holds into the audit log (the
     /// database answers again). Returns how many entries.
     pub async fn replay(&self) -> Result<usize> {
-        if self.db.health().is_down() {
+        if self.pools.site.health().is_down() {
             return Ok(0);
         }
         let p = spool_path(&self.site);
@@ -1074,7 +1079,7 @@ impl ControlRoom {
                 },
                 max_ms: c.latency_max_us as f64 / 1000.0,
                 shed: self.reg.shed_level(),
-                db_in_use: self.db.connections().1,
+                db_in_use: self.pools.site.connections().1,
             };
             let mut v = lock(&self.samples);
             if v.len() >= SAMPLES {
@@ -1090,7 +1095,7 @@ impl ControlRoom {
     pub async fn read_jobs(&self) {
         #[cfg(feature = "jobs")]
         {
-            if self.db.health().is_down() || !self.reg.present(Compartment::Jobs) {
+            if self.pools.site.health().is_down() || !self.reg.present(Compartment::Jobs) {
                 return;
             }
             let r = tokio::time::timeout(
@@ -1116,15 +1121,15 @@ impl ControlRoom {
 
     /// Every reading, structured.
     pub fn readings(&self) -> Readings {
-        let st = self.db.health().status();
-        let (open, in_use) = self.db.connections();
+        let st = self.pools.site.health().status();
+        let (open, in_use) = self.pools.site.connections();
         let shares = self
             .reg
             .snapshot()
             .iter()
             .map(|s| ShareReading {
                 name: s.name,
-                available: self.db.share_available(s.compartment),
+                available: self.pools.site.share_available(s.compartment),
                 share: s.pool_share,
             })
             .collect();
@@ -1142,7 +1147,7 @@ impl ControlRoom {
                 up: st.up,
                 asleep: st.asleep,
                 down_for_s: st.down_for.map(|d| d.as_secs_f64()),
-                max: self.db.max_connections(),
+                max: self.pools.site.max_connections(),
                 open,
                 in_use,
                 reserved: self.cfg.reserved_connections,

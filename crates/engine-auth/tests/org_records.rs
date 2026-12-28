@@ -52,7 +52,7 @@ async fn organisations_are_records_and_row_security_holds() {
     let mut all = engine_lifecycle::migrations();
     all.extend(engine_auth::migrations());
     assert!(all.iter().any(|m| m.id == "records/0001_cell"));
-    // A v0.0.9a database: everything up to the organisations' records.
+    // A v0.0.9a database: everything but the organisations' records.
     let before: Vec<_> = all.iter().filter(|m| m.id != RECORDS).cloned().collect();
     migrate::apply(&t.db, &before).await.unwrap();
     raw(

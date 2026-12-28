@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use engine_auth::webauthn::softkey::SoftKey;
 use engine_auth::{Auth, AuthConfig, AuthError, LogNotifier, LoginResult};
-use engine_db::migrate;
 use engine_db::testing::TestDb;
 
 const ORIGIN: &str = "http://localhost:4400";
@@ -20,10 +19,8 @@ async fn passkeys_recovery_codes_and_setup_links() {
     let Some(mut t) = TestDb::create("auth_passkeys").await else {
         return;
     };
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let auth = Auth::new(
         app.clone(),
         AuthConfig::default(),

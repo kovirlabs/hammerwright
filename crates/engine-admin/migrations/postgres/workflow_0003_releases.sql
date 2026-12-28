@@ -17,9 +17,9 @@ CREATE TABLE engine_releases (
     state text NOT NULL DEFAULT 'draft'
         CHECK (state IN ('draft', 'scheduled', 'published', 'rolled_back', 'failed')),
     publish_at timestamptz,
-    created_by bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    created_by bigint,
     created_at timestamptz NOT NULL DEFAULT now(),
-    scheduled_by bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    scheduled_by bigint,
     published_at timestamptz,
     last_error text NOT NULL DEFAULT '' CHECK (length(last_error) <= 2000),
     CHECK (state <> 'scheduled' OR publish_at IS NOT NULL)
@@ -42,7 +42,7 @@ CREATE TABLE engine_release_items (
     live_version integer,
     approved_version integer,
     open boolean NOT NULL DEFAULT true,
-    added_by bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+    added_by bigint,
     added_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (release_id, item_type, item_id)
 );

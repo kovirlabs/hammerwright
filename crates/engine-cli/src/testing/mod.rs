@@ -232,11 +232,11 @@ impl TestApp {
             None => crate::fixtures::FixtureDb::fresh(&site).await?,
         };
         let test_db = f.into_test();
-        let db = test_db.db.clone();
+        let pools = test_db.pools();
         let dir = temp_folder();
         let started = tokio::task::spawn_blocking({
-            let (db, dir) = (db.clone(), dir.clone());
-            move || wire(&site, &dir, db)
+            let dir = dir.clone();
+            move || wire(&site, &dir, pools)
         })
         .await
         .expect("the test app's start panicked");
@@ -459,15 +459,16 @@ impl TestApp {
     }
 }
 
-/// Wire the server for a copy of `site` in `dir` on `db` (blocking: off the
+/// Wire the server for a copy of `site` in `dir` on `pools` (blocking: off the
 /// runtime's threads).
 #[allow(clippy::type_complexity)]
 fn wire(
     site: &Path,
     dir: &Path,
-    db: Db,
+    pools: engine_db::Pools,
 ) -> Result<(Arc<Shared>, Vec<tokio::task::JoinHandle<()>>)> {
     let rt = tokio::runtime::Handle::current();
+    let db = pools.site.clone();
     let (cfg, _) = builder::load_config(site)?;
     let copy = dir.join("site");
     // The output folder, when it is a folder of the site's (not copied).
@@ -506,7 +507,7 @@ fn wire(
     let w = crate::server::wire(crate::server::Wire {
         site: &copy,
         cfg: &cfg,
-        pools: engine_db::Pools::one(db.clone()),
+        pools,
         rt: &rt,
         output: output.clone(),
         public_url: origin.clone(),

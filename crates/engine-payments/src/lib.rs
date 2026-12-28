@@ -69,11 +69,13 @@ pub const FAKE_ENV: &str = "ENGINE_PAYMENTS_FAKE";
 
 /// The `payments` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    vec![
+    let mut all = engine_db::refs::migrations();
+    all.extend([
         Migration::new(
             "payments/0001_payments",
             include_str!("../migrations/postgres/0001_payments.sql"),
-        ),
+        )
+        .revised("231ebc6fba611dd6c51c57d2776c46b46d40cb4439843afacf4c94fa3ae122ec"),
         Migration::new(
             "payments/0002_settlement",
             include_str!("../migrations/postgres/0002_settlement.sql"),
@@ -81,19 +83,27 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "payments/0003_donations",
             include_str!("../migrations/postgres/0003_donations.sql"),
-        ),
+        )
+        .revised("61960073054492684727dd5e5deacd5c4bcd686a0458bbb894a353aca7c44b0f"),
         Migration::new(
             "payments/0004_subscriptions",
             include_str!("../migrations/postgres/0004_subscriptions.sql"),
-        ),
+        )
+        .revised("0c39fc7534f4d0ab513e8cac4c7347a853782662e4799bfe62ffc2d54b6f108d"),
         // Organisation-owned subscriptions under row-level security: only
         // with the `organisations` feature (it needs its tables and keys).
         #[cfg(feature = "organisations")]
         Migration::new(
             "payments/0005_subscription_rows",
             include_str!("../migrations/postgres/0005_subscription_rows.sql"),
+        )
+        .revised("bedbf4cf9ec92bba8c1a172fe5717ab2b12d394c141baeb4cfa4aaedbeb0e369"),
+        Migration::new(
+            "payments/0006_user_refs",
+            include_str!("../migrations/postgres/0006_user_refs.sql"),
         ),
-    ]
+    ]);
+    all
 }
 
 /// A plan in `[payments.plans.<id>]`.

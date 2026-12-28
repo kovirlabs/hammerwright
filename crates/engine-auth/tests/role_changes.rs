@@ -9,7 +9,6 @@ use engine_auth::notify::MemoryNotifier;
 use engine_auth::roles::RoleChange;
 use engine_auth::webauthn::softkey::SoftKey;
 use engine_auth::{Action, Auth, AuthConfig, AuthError, LoginResult, Proof, Session, Stage, User};
-use engine_db::migrate;
 use engine_db::testing::TestDb;
 use engine_lifecycle::Actor;
 
@@ -17,13 +16,9 @@ const ORIGIN: &str = "http://localhost:4400";
 
 async fn setup(name: &str) -> Option<(TestDb, Auth)> {
     let mut t = TestDb::create(name).await?;
-    migrate::apply(&t.db, &engine_lifecycle::migrations())
-        .await
-        .unwrap();
-    migrate::apply(&t.db, &engine_auth::migrations())
-        .await
-        .unwrap();
-    let app = t.request_role().await.unwrap();
+    t.migrate(&engine_lifecycle::migrations()).await.unwrap();
+    t.migrate(&engine_auth::migrations()).await.unwrap();
+    let app = t.request_pools().await.unwrap();
     let auth = Auth::new(
         app,
         AuthConfig::default(),
@@ -303,13 +298,13 @@ async fn one_role_per_account() {
     let old = user(&auth, "old@example.org", &["editor"]).await;
     engine_db::sql::query("INSERT INTO engine_user_roles (user_id, role) VALUES ($1, 'developer')")
         .bind(old.id)
-        .execute(&t.db)
+        .execute(t.users())
         .await
         .unwrap();
     engine_db::sql::query(include_str!(
         "../migrations/postgres/roles_0004_one_role.sql"
     ))
-    .execute(&t.db)
+    .execute(t.users())
     .await
     .unwrap();
     let mut ko = key(&auth, &old).await;
@@ -352,12 +347,27 @@ async fn one_role_per_account() {
     t.cleanup().await;
 }
 
+/// The database of the table `sql` names: the audit log is the site's.
+fn holds<'a>(t: &'a TestDb, sql: &str) -> &'a engine_db::Db {
+    if sql.contains("engine_audit") {
+        &t.db
+    } else {
+        t.users()
+    }
+}
+
 async fn count(t: &TestDb, sql: &'static str) -> i64 {
-    engine_db::sql::query(sql).scalar(&t.db).await.unwrap()
+    engine_db::sql::query(sql)
+        .scalar(holds(t, sql))
+        .await
+        .unwrap()
 }
 
 async fn exec(t: &TestDb, sql: &'static str) {
-    engine_db::sql::query(sql).execute(&t.db).await.unwrap();
+    engine_db::sql::query(sql)
+        .execute(holds(t, sql))
+        .await
+        .unwrap();
 }
 
 /// The session of `u`, re-checked just now with its passkey `k`.
@@ -416,7 +426,7 @@ async fn host_code_confirms_one_change() {
     let h = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap();
     assert_eq!((h.from, h.roles), (vec!["editor".to_string()], dev()));
     let stored: Vec<u8> = engine_db::sql::query("SELECT host_code_hash FROM engine_role_requests")
-        .scalar(&t.db)
+        .scalar(t.users())
         .await
         .unwrap();
     assert_eq!(stored.len(), 32);
@@ -583,7 +593,7 @@ async fn host_code_needs_a_passkey_and_a_single_administrator() {
     );
     engine_db::sql::query("UPDATE engine_users SET active = false WHERE id = $1")
         .bind(sup2.id)
-        .execute(&t.db)
+        .execute(t.users())
         .await
         .unwrap();
 

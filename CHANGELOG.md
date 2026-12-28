@@ -12,13 +12,29 @@ change are in [DECISIONS.md](DECISIONS.md).
 - **An optional users database with logins of its own** (docs: "Databases").
   `[database] users_url` (`ENGINE_DATABASE_USERS_URL`), with owner, direct
   and replica URLs, opens a second pool that takes its part of
-  `max_connections`. This is the plumbing: no engine table has moved yet,
-  and a site without the setting keeps one database as before.
+  `max_connections`. A new site with it keeps accounts, sessions,
+  credentials, roles, organisations and API tokens there, where the site's
+  login can't read them. A site without it keeps one database as before.
+  Moving an existing site's accounts is not covered yet.
 - **Migrations have a target.** `-- migrate:target users` puts a migration in
   the users database. `engine migrate`, `--status`, `rollback`, `lint`,
   `engine doctor`, the health detail and readiness cover both databases.
 
+- **`engine_user_ref`** for a site's own tables that name accounts, and
+  `Auth::people` to look up many accounts in one query (docs: "Databases").
+
 ### Changed
+- **Tables that name accounts have no foreign key to them**, with one
+  database or two: workflow, releases, grants on single items, carts, orders,
+  donations and subscriptions. When an account is deleted, a clean-up queued
+  with the deletion does what the keys did. A site's own migrations can
+  still reference `engine_users`, but only with one database.
+- Audit entries of account changes go through an outbox in the accounts'
+  database and reach the audit log once, even if the engine stops between.
+- `Auth::new` takes the site's `Pools` (one `Db` still works), and
+  `Auth::db()` is the accounts' database; `Auth::site()` is the site's.
+- A name that belonged to a deleted account shows as "deleted account" in
+  reviews, comments and releases (it was "Someone").
 - `engine migrate roles` prints the SQL for two databases, `<site>` and
   `<site>_users`, each with its owner and request login. The second stays
   empty until its URLs are set.

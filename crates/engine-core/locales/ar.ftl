@@ -40,6 +40,7 @@ password = كلمة المرور
 forgot-password = هل نسيت كلمة المرور؟
 create-account = إنشاء حساب
 account-admin = الإدارة
+account-deleted-person = حساب محذوف
 
 ## Errors
 

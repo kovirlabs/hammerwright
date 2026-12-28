@@ -526,10 +526,6 @@ impl OrderStore {
         Ok(sql::ORDER_COUNTS.q().fetch_all(&self.db).await?)
     }
 
-    pub async fn user_email(&self, user: i64) -> Result<Option<String>> {
-        Ok(sql::USER_EMAIL.bind(user).scalar_opt(&self.db).await?)
-    }
-
     /// The events recorded for an order.
     pub async fn events_of(&self, order: i64) -> Result<Vec<StoredEvent>> {
         let rows: Vec<EventRow> = sql::EVENTS_OF_ORDER.bind(order).fetch_all(&self.db).await?;
