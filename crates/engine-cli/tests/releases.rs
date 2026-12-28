@@ -420,8 +420,9 @@ fn scenario(db: &str) {
 /// Quality checks before publish (spec v1.2): a release whose draft links
 /// to a page that does not exist is refused (marked failed, the link
 /// named, the results panel on the release page) and nothing is
-/// published; a link to another draft of the same release counts as
-/// resolved. Fixed and taken again, the release publishes.
+/// published; a link to another draft of the same release, or to a path
+/// with a redirect, counts as resolved, and one to a `410 Gone` path does
+/// not. Fixed and taken again, the release publishes.
 #[tokio::test(flavor = "multi_thread")]
 async fn release_with_a_dead_internal_link_is_refused_then_published() {
     let Some(t) = TestDb::create("release_quality").await else {
@@ -487,7 +488,14 @@ fn quality_scenario(db: &str) {
     // does not exist.
     article(
         "Quality plan",
-        "See [the notes](/articles/quality-notes/) and [the gone page](/articles/no-such-page/).",
+        "See [the notes](/articles/quality-notes/), [the gone page](/articles/no-such-page/), \
+         [the moved page](/old-notes/) and [the removed page](/removed-notes/).",
+    );
+    // The first is stored without its trailing slash, as an import may.
+    db_exec(
+        db,
+        "INSERT INTO engine_redirects (from_path, to_url, status) VALUES
+         ('/old-notes', '/articles/', 301), ('/removed-notes/', '', 410)",
     );
     article("Quality notes", "Notes.");
     let plan = db_i64(
@@ -551,11 +559,13 @@ fn quality_scenario(db: &str) {
             &format!(
                 "SELECT count(*) FROM engine_releases WHERE id = {rid} AND state = 'failed'
                  AND last_error LIKE '%/articles/no-such-page/%'
-                 AND last_error NOT LIKE '%quality-notes%'"
+                 AND last_error LIKE '%/removed-notes/%'
+                 AND last_error NOT LIKE '%quality-notes%'
+                 AND last_error NOT LIKE '%old-notes%'"
             )
         ),
         1,
-        "failed, naming the dead link only: the link to the other draft resolves"
+        "failed, naming the dead links only: the other draft and the redirect resolve"
     );
     assert_eq!(
         db_i64(
@@ -585,7 +595,7 @@ fn quality_scenario(db: &str) {
             "article",
             &plan.to_string(),
             "--set",
-            "body=See [the notes](/articles/quality-notes/).",
+            "body=See [the notes](/articles/quality-notes/) and [the moved page](/old-notes/).",
         ],
         None,
     );

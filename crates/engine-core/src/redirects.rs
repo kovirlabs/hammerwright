@@ -163,7 +163,7 @@ fn local_path(to: &str) -> Option<&str> {
 }
 
 /// Both spellings of a path: with and without its trailing slash.
-fn twins(path: &str) -> [String; 2] {
+pub fn twins(path: &str) -> [String; 2] {
     match path.strip_suffix('/') {
         Some(p) if !p.is_empty() => [path.to_string(), p.to_string()],
         _ => [path.to_string(), format!("{path}/")],

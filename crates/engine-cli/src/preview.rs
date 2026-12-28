@@ -7,6 +7,7 @@ use axum::http::HeaderMap;
 use engine_admin::preview::BoxFuture;
 use engine_content::ContentSite;
 use engine_content::quality::{self, Report, Rules};
+use engine_content::redirects::Redirects;
 use engine_content::render::Overlay;
 use engine_content::store::Item;
 use minijinja::context;
@@ -110,6 +111,8 @@ impl engine_admin::preview::Preview for Preview {
             let content = self.content.clone();
             let public_url = self.public_url.clone();
             let whole = key.is_some();
+            let redirects = Redirects::new(self.content.store().db().clone());
+            let rt = tokio::runtime::Handle::current();
             let (overlay, reports) = tokio::task::spawn_blocking(move || {
                 let overlay = match (cached, whole) {
                     (Some(o), _) => Some(o),
@@ -136,9 +139,21 @@ impl engine_admin::preview::Preview for Preview {
                         };
                         let html = r.render_dynamic(index, page, &ctx)?.0;
                         let scan = quality::scan(&html);
-                        out.push(Some(quality::check(&scan, &base, &public_url, rules, |p| {
+                        // A path without a page may still have a redirect
+                        // (asked only then). A database error is an error,
+                        // not a broken link.
+                        let mut failed = None;
+                        let report = quality::check(&scan, &base, &public_url, rules, |p| {
                             matches!(r.resolve_path(p), Ok(Some(_)))
-                        })));
+                                || rt.block_on(redirects.leads_on(p)).unwrap_or_else(|e| {
+                                    failed = Some(e);
+                                    true
+                                })
+                        });
+                        if let Some(e) = failed {
+                            return Err(e);
+                        }
+                        out.push(Some(report));
                     }
                     Ok(out)
                 };

@@ -69,7 +69,7 @@ theme's to fix) and its `<title>`, description and `lang`:
 
 | Check | Fails when | Default |
 | --- | --- | --- |
-| Broken internal link | a link to a page of the site that is neither published nor a draft of the same release | blocks |
+| Broken internal link | a link to a page of the site that is neither published nor a draft of the same release, and has no redirect to another address (`410 Gone` counts as broken) | blocks |
 | Image without alt text | an `<img>` with no or empty `alt` | blocks |
 | Heading level skipped | a heading more than one level below the one before (h2, then h4) | warns |
 | Title missing or too long | no `<title>`, or more than 60 characters | warns |

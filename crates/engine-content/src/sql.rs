@@ -91,6 +91,8 @@ engine_db::statements! {
         FROM engine_redirects WHERE id = $1";
     LOCK_REDIRECT = "SELECT id, from_path, to_url, status, note, auto, version, updated_at
         FROM engine_redirects WHERE id = $1 FOR UPDATE";
+    REDIRECT_LEADS_ON = "SELECT EXISTS (SELECT 1 FROM engine_redirects
+        WHERE from_path = ANY($1) AND status <> 410)";
     REDIRECT_ID_OF = "SELECT id FROM engine_redirects WHERE from_path = $1";
     INSERT_REDIRECT = "INSERT INTO engine_redirects
             (from_path, to_url, status, note, auto, created_at, updated_at)

@@ -469,8 +469,9 @@ pub fn target(href: &str, base: &str, public_url: &str) -> Target {
 }
 
 /// Check a scanned page. `resolves` says whether a page path exists on the
-/// site the page is checked against (published pages, and with a release
-/// its own drafts); it is asked once per distinct path.
+/// site the page is checked against (published pages, paths with a
+/// redirect, and with a release its own drafts); it is asked once per
+/// distinct path.
 pub fn check(
     page: &Scan,
     base: &str,
