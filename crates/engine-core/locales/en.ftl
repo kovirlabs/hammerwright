@@ -600,6 +600,72 @@ admin-conflict-same-status = Your version and the current version have the same 
 admin-conflict-versions = You started from version { $expected }; it is now version { $current }. Nothing was overwritten, and your changes are still in the form below.
 admin-content = Content
 admin-control-room = Control room
+admin-media-all-matching = { $count ->
+    [one] The one file that matches
+   *[other] All { $count } files that match
+}
+admin-media-change = Change
+admin-media-changed = { $of ->
+    [one] Changed { $count } of 1 file.
+   *[other] Changed { $count } of { $of } files.
+}
+admin-media-choose = Choose
+admin-media-choose-folder = Choose the folder to move the files to.
+admin-media-ends-by = Rights end on or before
+admin-media-ends-on = End on this day
+admin-media-files = { $count ->
+    [one] 1 file
+   *[other] { $count } files
+}
+admin-media-find = Find files
+admin-media-folder = Folder
+admin-media-folder-change = Change
+admin-media-folder-change-named = Change the folder { $name }
+admin-media-folder-create = Create the folder
+admin-media-folder-delete = Delete this folder
+admin-media-folder-delete-help = Only an empty folder can be deleted. Move its files and folders first.
+admin-media-folder-in = Inside
+admin-media-folder-move-help = What is in the folder moves with it. No file’s address changes.
+admin-media-folder-name = Folder name
+admin-media-folder-new = New folder
+admin-media-folder-saved = Saved.
+admin-media-folder-top = No other folder (at the top)
+admin-media-folders = Folders
+admin-media-folders-none = There are no folders yet.
+admin-media-give-day = Give the day the rights end.
+admin-media-keyword = Keyword
+admin-media-leave = Leave as it is
+admin-media-leave-help = A note or credit left empty stays as it is.
+admin-media-more-details = Folder, keywords and rights
+admin-media-more-details-help = When you choose several files, every one gets this and the description.
+admin-media-more-filters = More filters
+admin-media-move = Move
+admin-media-move-to = Move to
+admin-media-no-folder = No folder
+admin-media-none-found = No file matches.
+admin-media-not-changed = Nothing was changed:
+admin-media-one-keyword = One keyword
+admin-media-renditions = Renditions
+admin-media-renditions-help = This site’s named sizes. They follow the focal point and are made when first needed.
+admin-media-rights-due = Ended or ending soon
+admin-media-rights-end = End of the rights
+admin-media-rights-ended = Ended
+admin-media-rights-ending = End in the next { $days } days
+admin-media-rights-open = No end
+admin-media-search = Search files
+admin-media-search-help = Name, title, description, keywords, caption or credit.
+admin-media-select = Select files
+admin-media-set-rights = Set the rights
+admin-media-tag-add = Add
+admin-media-tag-remove = Remove
+admin-media-tick = Select #{ $id }
+admin-media-ticked-files = The ticked files
+admin-media-up-to = up to { $width } px wide
+admin-media-uploaded-count = { $count ->
+    [one] 1 file uploaded.
+   *[other] { $count } files uploaded.
+}
+admin-media-whole = whole picture
 admin-readings = Readings
 admin-readings-refresh = Refresh
 admin-readings-levers-note = This page only reads. Levers that change the site (modes, blocks, compartments, shedding, flags) are in the control room on the host.
@@ -760,6 +826,41 @@ admin-manage-accounts-and-roles = Manage accounts and roles
 admin-manage-forms-and-read-their = Manage forms and read their submissions
 admin-markdown-html-is-cleaned-when-the = Markdown. HTML is cleaned when the page is published.
 admin-media = Media
+admin-media-caption = Caption
+admin-media-credit = Credit
+admin-media-delete-ask = Content still uses this file. Tick the box to delete it all the same.
+admin-media-delete-used = Delete it although content uses it
+admin-media-details = Details
+admin-media-expiring = Expiring
+admin-media-expiring-none = No file’s rights have ended or end in the next { $days } days.
+admin-media-file = The file
+admin-media-file-name = File name
+admin-media-focal = Focal point
+admin-media-focal-both = Give both numbers of the focal point, or neither.
+admin-media-focal-help = The part that stays in view when the picture is cropped. Leave both empty for the centre.
+admin-media-focal-tap = Tap the picture to set its focal point: the part that stays in view when it is cropped.
+admin-media-focal-x = From the left, in percent
+admin-media-focal-y = From the top, in percent
+admin-media-image = image
+admin-media-keywords = Keywords
+admin-media-keywords-help = Separated by commas.
+admin-media-rights = Rights
+admin-media-rights-expired = Rights ended on { $date }
+admin-media-rights-note = Licence or rights note
+admin-media-rights-note-help = For editors only: never shown on the site.
+admin-media-rights-soon = Rights end on { $date }
+admin-media-rights-until = May be used until
+admin-media-rights-until-help = The last day, UTC. Leave it empty when the rights don’t end.
+admin-media-title = Title
+admin-media-used = Where it is used
+admin-media-used-count = { $count ->
+        [one] { $count } content item uses this file.
+       *[other] { $count } content items use this file.
+    }
+admin-media-used-more = { $count } more, not listed here
+admin-media-used-none = No content item uses this file. Templates that name it themselves are not counted.
+admin-media-withdrawn = Withdrawn from the site
+admin-media-withdrawn-help = Its rights have ended, so its address answers “gone”. A later date puts it back.
 admin-message-after-sending = Message after sending
 admin-mode-request = mode = "request"
 admin-model = (model)
@@ -1033,13 +1134,17 @@ admin-type = Type
 admin-unpublish = Unpublish
 admin-updated = Updated
 admin-upload = Upload
+admin-upload-already = These files were uploaded before the page was closed. They are in the library.
 admin-upload-busy = The server can't take the file right now. Trying again soon.
 admin-upload-cancel = Cancel
 admin-upload-cancelled = Upload cancelled.
+admin-upload-cancelled-rest = Upload cancelled. Files already uploaded, which stay in the library: { $done }.
 admin-upload-continue = Continue
 admin-upload-detail = { $percent }%: { $sent } of { $total } sent
+admin-upload-details = The server can’t accept one of the fields. Correct it and press Continue.
 admin-upload-expired = The part that was already sent is gone: unfinished uploads are kept for 24 hours. Press Continue to send the file from the start.
 admin-upload-failed = The upload didn't work. Press Continue to try again. What was sent so far is kept.
+admin-upload-file-of = File { $at } of { $total }:
 admin-upload-finishing = All sent. The server is checking the file.
 admin-upload-full = The server has no room for this file right now. Tell the person who runs the site. What was sent so far is kept for 24 hours: press Continue to try again.
 admin-upload-large = This file is too large. The limit is { $max } MB.
@@ -1058,6 +1163,8 @@ admin-upload-session = Your session has ended. Sign in again and choose the same
 admin-upload-shrinking = Making the photo smaller.
 admin-upload-signin = Sign in again
 admin-upload-smaller = Photo made smaller: { $after } instead of { $before }.
+admin-upload-some = { $done } of { $total } files are in the library. Not uploaded:
+admin-upload-too-many-files = Choose at most { $max } files at once.
 admin-upload-unreadable = This file could not be read. Choose it again.
 admin-upload-waiting = An upload isn't finished: { $percent }% has arrived. Choose the same file again to continue. Another file starts a new upload.
 admin-uploaded = Uploaded.

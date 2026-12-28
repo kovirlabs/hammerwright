@@ -304,6 +304,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine backup restore --to <time\|latest> --into <dir> [--engine path]` | a data folder set for point-in-time recovery, the media and the published output, checked against the manifest |
 | `engine media add <file> [--alt text]` | add a file to the media library (checked and cleaned like an upload); prints its number |
 | `engine media list [--limit n]` | list the media library |
+| `engine media reindex` | read every content item again for [where files are used](/docs/media/#where-a-file-is-used); only needed after changing items directly in SQL |
 | `engine search reindex` | rebuild the full-text index from the published content |
 | `engine search query <words> [--type t] [--limit n]` | try a search |
 | `engine api token create --email e --name n [--scope s]... [--days n]` | make an API token for an account (printed once) |

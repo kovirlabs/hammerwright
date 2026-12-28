@@ -36,6 +36,8 @@ pub mod jobs;
 pub mod maintenance;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "media")]
+mod media_library;
 #[cfg(feature = "forms")]
 mod moderation;
 #[cfg(feature = "payments")]
@@ -100,9 +102,22 @@ const HTMX_LICENSE: UiAsset = UiAsset {
 /// Uploads that continue (`templates/admin/media.html`): the module is
 /// loaded by the media page only.
 const UPLOAD_JS: UiAsset = UiAsset {
-    name: "upload-1.mjs",
+    name: "upload-2.mjs",
     body: include_bytes!("../assets/upload.mjs"),
     content_type: "text/javascript; charset=utf-8",
+};
+
+/// One file's page (`templates/admin/media_item.html`): choosing the focal
+/// point by tapping the picture. The style is the whole media library's.
+const FOCAL_JS: UiAsset = UiAsset {
+    name: "focal-1.mjs",
+    body: include_bytes!("../assets/focal.mjs"),
+    content_type: "text/javascript; charset=utf-8",
+};
+const MEDIA_CSS: UiAsset = UiAsset {
+    name: "media-1.css",
+    body: include_bytes!("../assets/media.css"),
+    content_type: "text/css; charset=utf-8",
 };
 
 /// The readings page's style (`templates/admin/readings.html`, D032):
@@ -121,7 +136,14 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE, UPLOAD_JS, READINGS_CSS];
+    let mut assets = vec![
+        HTMX,
+        HTMX_LICENSE,
+        UPLOAD_JS,
+        FOCAL_JS,
+        MEDIA_CSS,
+        READINGS_CSS,
+    ];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]

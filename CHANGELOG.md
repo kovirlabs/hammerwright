@@ -138,6 +138,27 @@ change are in [DECISIONS.md](DECISIONS.md).
 - **Engine migrations need a down step**: a test fails, naming the file,
   when one has no `-- migrate:down` part. Migrations released without one
   are listed in the test.
+- **Asset library, part 1** (spec v1.2; docs: "Media"). Files have a title,
+  caption, credit, keywords, a rights note and a last day of use.
+  - **Focal point**: tap the picture or type two numbers;
+    `media(id, ratio="16:9")` gives copies cropped around it.
+  - **Rights that end**: expired and soon-to-expire files are marked in the
+    library and the picker, and listed under "Expiring". They stay on the
+    site by default; `[media] withdraw_expired = true` answers 410 for them.
+  - **Where a file is used**: each file's page lists the content items that
+    use it, kept current by every save; deleting a used file asks first.
+    `engine media reindex` rebuilds the list after direct SQL changes.
+- **Asset library, part 2** (docs: "Media").
+  - **Renditions**: name a site's sizes and crops in `[media.renditions]` and
+    use them with `media(id, rendition="card")`. Made when first asked for,
+    kept by content hash, listed on each picture's page.
+  - **Several files in one upload**, up to 100, one after the other over the
+    resumable uploads, with one folder, credit, rights and set of keywords.
+  - **Folders** with move and rename, and a **search** by name, description,
+    keyword, folder, rights and their last day.
+  - **Select files** moves, tags or sets the rights of the ticked files or of
+    everything that matches.
+  - `finish/` of the upload API takes the new details too.
 
 ### Changed
 - **Breaking: saving a published item no longer changes the live page**
@@ -177,6 +198,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   RUSTSEC-2026-0194 and RUSTSEC-2026-0195. The migration
   `content/0006_translation_imports` gained its down step, so
   `engine migrate rollback` can undo the content records again.
+- A change of a file's folder, keywords or rights note no longer writes the
+  pages that show it again: none of them is on a page.
+- Deleting a media file that content uses needs the page's new box ticked;
+  a script posting the old form gets a 409.
 
 ### Fixed
 - `engine-cli` builds again without warnings when `roles` is off.

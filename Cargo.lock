@@ -1168,6 +1168,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "engine-core",
  "engine-db",
  "futures-core",
@@ -1182,6 +1183,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "tower",
 ]
 
 [[package]]

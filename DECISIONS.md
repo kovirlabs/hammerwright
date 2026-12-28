@@ -9717,3 +9717,71 @@ The translation workflow's second half (`engine_content::xliff`,
   in until the overshoot is paid back, and the total then equals one
   door's. The test passes its own instants and hands the datagrams over
   directly: no sleeps, no sockets.
+
+## v0.1.2 asset library (roadmap item 15)
+
+### Asset library: details, focal point, rights, usage (v0.1.2, 2026-12-27)
+
+- **Sync format unchanged:** the new columns are part of the media record.
+  The envelope carries a row's payload as JSON, so its version stays 1.
+  `withdrawn_at`, the crops and the usage index are this cell's own.
+- **Crops are made when a render first asks** for a ratio, not at upload:
+  only the template knows the ratio, and most files are never cropped. The
+  focal point is part of the file name, so a file still never changes and
+  stays cacheable for a year; crops of an older point go a day after the
+  move. Crops have their own table: writing one is no change of the record
+  and re-renders nothing. One crop is decoded at a time, and 24 ratios per
+  file bound a template that passes on a visitor's value.
+- **Rejected:** CSS `object-position` (sends the pixels it hides; needs
+  inline styles the policy forbids); cropping per request.
+- **Expired rights are only flagged by default** (reversible): a wrong date
+  must not take a picture off a site. `[media] withdraw_expired` moves the
+  public folder to `withdrawn/`, so serving still asks no database, 410
+  costs one look for a file that is missing anyway, and a front server that
+  serves the folder itself stops too. Days are UTC.
+- **Usage is written by a lifecycle sink** in the save's transaction, from
+  the item's values before and after: every save path is covered, and a save
+  that leaves its files alone costs no statement. A hash of the content
+  types' fields says when to rebuild; the rebuild locks the index so no save
+  falls between. **Rejected:** a trigger per content table (needs the field
+  kinds in SQL, and a migration for each change of a type); reading the
+  revisions (they would count old uses).
+- **No foreign key** from usage to media: an item naming a deleted file must
+  still save.
+
+### Asset library: renditions, folders, search, bulk (v0.1.2, 2026-12-28)
+
+- **One kind of crop:** a named rendition and `ratio="16:9"` are the same
+  `Shape` in the same table and code. The key is a hash of the file's own
+  SHA-256, the shape, the focal point, `widths` and `jpeg_quality`, and part
+  of the file name (it replaces the focal point there; no release had that).
+  So a changed setting gives new files too, and an address stays cacheable
+  for a year. Migration 0007 empties the crops table: they are derived.
+- **Copies of older settings are kept** until the file is deleted. Published
+  pages may still name them, and nothing says when the last one is rewritten.
+- **The file's page makes missing renditions** as the browser loads their
+  pictures, in a section that starts closed: an editor sees what a focal
+  point does, and the page stays within its 100 KB otherwise.
+- **The library has its own `tsvector`,** in the table, as the site search
+  has. **Rejected:** rows in `engine_search`, which visitors query and which
+  needs the `search` feature. Text search configuration `simple`: file names
+  and credits are in no language; every word matches as a beginning.
+- **Keywords are the tags:** a generated `tags` array beside the text an
+  editor types, so there is one truth. **Rejected:** the taxonomy's terms,
+  which are public and belong to content types.
+- **Folders are places, not addresses:** no URL, page or right depends on one.
+  They are records (D004). Changes of the tree take one advisory lock, so two
+  moves can't make a circle; the tree (at most 1,000) is read whole.
+- **Editors' notes write no page:** the change log now fires only for columns
+  a page can show. Moving 5,000 files would have rendered every page using
+  one of them.
+- **"All that match" carries the number the editor saw.** The server matches
+  again with the rows locked and refuses if the number differs. **Rejected:**
+  a confirmation page as for jobs: the count is on the button's own form, and
+  nothing here deletes.
+- **Several files are a queue in the browser** over the same uploads, one at
+  a time: the server holds one file in memory, and the checks, limits and
+  origin are those of a single upload. The cookie also keeps a 40-bit hash
+  per finished file (of name, size and date) so a reload doesn't send them
+  twice. Without the script the form takes one file: several in one request
+  would be held in memory together.

@@ -346,11 +346,15 @@ submission are downloaded from it.
 
 ## Media
 
-With `media`, **Media** lists the library (images and PDFs, with filters and
-pages) and takes uploads with a description (alt text). A file's page shows
-its copies, its address, a template snippet, and lets you change the
-description or delete it. Anyone who may create or edit some content type
-can use it. Form attachments are listed apart and only people who may read
+With `media`, **Media** lists the library (images and PDFs) and takes uploads,
+up to 100 files in one go with the same folder, keywords and rights. Its search
+covers names, descriptions and keywords, with filters for folder, keyword,
+type and rights. **Select files** changes the ticked files, or everything that
+matches, at once: folder, keyword, rights. **Folders** is the tree to make, rename
+and move folders in. A file's page has its details, focal point, the site's
+renditions, its copies, address and a template snippet, where it is used, and
+deletes it. Anyone who may create or edit some content type
+can use it; administrators can't, as they hold no content rights. Form attachments are listed apart and only people who may read
 submissions can download them. See [media](/docs/media/).
 
 ## Jobs

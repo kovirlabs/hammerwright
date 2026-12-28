@@ -31,6 +31,30 @@ pub(crate) fn attach(site: &Path, cfg: &SiteConfig, db: &Db) -> Result<()> {
         if !routes.is_empty() {
             life.sink(engine_content::redirects::slug_sink(routes));
         }
+        // Which items use which file of the media library.
+        #[cfg(feature = "media")]
+        {
+            let layout = std::sync::Arc::new(crate::media::layout(&reg, cfg));
+            life.sink(std::sync::Arc::new(move |tx, ev| {
+                let layout = layout.clone();
+                Box::pin(async move {
+                    match (ev.source, ev.object_id.parse()) {
+                        ("content", Ok(id)) => {
+                            engine_media::usage::record(
+                                &layout,
+                                tx,
+                                &ev.object_type,
+                                id,
+                                ev.before.as_ref(),
+                                ev.after.as_ref(),
+                            )
+                            .await
+                        }
+                        _ => Ok(()),
+                    }
+                })
+            }));
+        }
     }
     #[cfg(not(feature = "content"))]
     engine_lifecycle::model::check_models(&life, &[]).map_err(anyhow::Error::msg)?;

@@ -269,6 +269,8 @@ handle_path /media/* {
 ```
 
 Never serve `data/media/private/`: form attachments are only for the admin.
+Nor `data/media/withdrawn/`: [files whose rights ended](/docs/media/#when-the-rights-end)
+(Caddy answers 404 for them where `engine serve` answers 410).
 Nor `data/media/partial/`: [unfinished uploads](/docs/media/#uploads-that-continue),
 not yet checked. With a proxy of your own in front, let request bodies of
 `[media] max_mb` through, unbuffered if it can (Caddy does both by default).

@@ -74,7 +74,7 @@ const VIEWS = [
   { name: "phone light", viewport: { width: 390, height: 844 }, colorScheme: "light" },
 ];
 // Never follow these while crawling: they change state or are not pages.
-const SKIP = [/\/logout\//, /\/delete\//, /\.csv$/, /\/file$/, /\/retry\//, /\/revoke\//, /\/restore\//, /\/preview\//];
+const SKIP = [/\/logout\//, /\/delete\//, /\.csv$/, /\/file$/, /\/rendition\//, /\/retry\//, /\/revoke\//, /\/restore\//, /\/preview\//];
 
 const browser = await chromium.launch();
 const context = await browser.newContext();

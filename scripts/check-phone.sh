@@ -113,6 +113,7 @@ printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&s
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
   /admin/content/article/2/ /admin/content/article/2/staged/ /admin/sharing/author/1/ /admin/content/author/1/ \
+  '/admin/media/?q=a&rights=open&select=1' /admin/media/1/ /admin/media/folders/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
 if [ -z "$ONLY" ]; then

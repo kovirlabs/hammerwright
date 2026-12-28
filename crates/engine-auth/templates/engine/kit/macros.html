@@ -21,8 +21,8 @@
 
 {#- Select mode: a 44 px checkbox for one row, submitted with the bulk form
     `form_id` (it sits outside it, so row forms stay valid HTML). -#}
-{% macro row_check(form_id, value, label) %}
-<label class="kit-check kit-row-check"><input type="checkbox" name="id" value="{{ value }}" form="{{ form_id }}"> <span>{{ label }}</span></label>
+{% macro row_check(form_id, value, label, checked=false) %}
+<label class="kit-check kit-row-check"><input type="checkbox" name="id" value="{{ value }}" form="{{ form_id }}"{% if checked %} checked{% endif %}> <span>{{ label }}</span></label>
 {% endmacro %}
 
 {#- The bulk-action bar: sticky at the bottom of the screen in select mode.
