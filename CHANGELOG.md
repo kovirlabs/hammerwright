@@ -163,6 +163,14 @@ change are in [DECISIONS.md](DECISIONS.md).
   staged draft uses counts as used (its page says "staged, not live yet",
   and deleting it asks first). Environment and share bundles carry a file's
   title, caption, credit, keywords, rights and focal point.
+- **The v0.1.2 acceptance** (docs: "Content releases"):
+  `scripts/check-acceptance-v012.sh` runs a step per v1.2 deliverable, side
+  by side, and lists every failure at the end (host job `acceptance-v012`).
+  `scripts/check-campaign.sh` gains a scenario that crosses the features:
+  edits staged over live pages go through a two-role workflow and the
+  quality checks, a whole-site preview, a set publish time and one
+  rollback, with only the live version public until their time. The admin's
+  environments page has an HTTP test.
 
 ### Changed
 - **Breaking: saving a published item no longer changes the live page**
@@ -208,6 +216,8 @@ change are in [DECISIONS.md](DECISIONS.md).
   a script posting the old form gets a 409.
 
 ### Fixed
+- The broken-link check no longer reports a link to a path that has a
+  redirect. A `410 Gone` path still counts as broken.
 - `engine-cli` builds again without warnings when `roles` is off.
 - The load generator's editors and the benchmark's edit timing publish
   their edits instead of only staging them (D053). The generator's editors

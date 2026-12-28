@@ -163,3 +163,24 @@ would publish an item. `workflow/0006_staged` marks the members and
 reviews that are about a staged draft; the drafts themselves are in
 `engine_staged_drafts` (`content/0008_staged_drafts`). All are
 expand-only.
+
+## Checking it
+
+```sh
+scripts/check-campaign.sh
+scripts/check-acceptance-v012.sh
+```
+
+The first runs a twenty-page campaign in two languages, embargoes and
+scheduled unpublish, and a release of edits staged over live pages that
+crosses the review workflow and the quality checks. At each stage it reads
+the published pages, feed and sitemap, and for embargoes and staged edits
+the search too.
+
+The second runs that and the tests of every other editorial feature:
+approvals, drafts over live pages, translation, the asset library, shared
+content, environments and the quality checks. The steps run side by side
+(`HAMMERWRIGHT_ACCEPTANCE_LANES` at once), and every failure is listed at
+the end. The accessibility and phone checks follow, which take much longer;
+in the host workflow, `acceptance-v012` runs it with `--in-host` and waits
+for the jobs that run those. Both need Docker.

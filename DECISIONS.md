@@ -9826,3 +9826,36 @@ The translation workflow's second half (`engine_content::xliff`,
   that answers a file, such as a bundle's diff.
 - `/admin/schedule/<type>/<id>/` is in the editor's list only: an
   administrator without content rights gets a 403 there (D039).
+
+## v0.1.2 acceptance (roadmap item 15)
+
+### One acceptance run for v0.1.2 (2026-12-28)
+
+- **Decision:** `scripts/check-acceptance-v012.sh` has a step per v1.2
+  deliverable, made of the tests that already prove it, and
+  `check-campaign.sh`. It keeps `check-acceptance-v011.sh`'s rules (D015,
+  `--in-host`, every failure listed at the end) and adds one: a step that
+  names tests fails when any of them is gone, not only when all are.
+- **Side by side:** the test binaries are built first, then up to four steps
+  run at once, each on databases of its own. Between the two the script runs
+  `sync -f target`. A fresh build left 4.5 GB to write back, and the engines'
+  fsyncs waited behind it for over a minute, so tests timed out on an
+  otherwise idle machine. With the flush the same run passes.
+- **The scenario that crosses features** is in `tests/campaign.rs`, so ci
+  runs it too. While it waits for the set time it reads the public output
+  first and the release's state second: output read before a "not published
+  yet" must be the live version, whatever the machine's speed. No time bound
+  is involved.
+- **In the host workflow:** `acceptance-v012` `needs:` `browser-checks` and
+  `containment`, whose scripts are printed as covered.
+
+### A link to a redirected path is not broken
+
+- **Decision:** the renderer, which tells the quality checks what resolves,
+  asks the redirects table about a path that has no page. The checks
+  themselves are unchanged. `301` and `302` resolve; `410 Gone` doesn't,
+  since its visitor arrives nowhere. A database error fails the check as an
+  error and is never reported as a broken link.
+- **From the table, not the published file:** the file is written a moment
+  after a redirect is saved. It is one indexed lookup, only for a link that
+  has no page.

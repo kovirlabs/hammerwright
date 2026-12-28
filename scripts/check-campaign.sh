@@ -4,7 +4,9 @@
 # workflow, previewed whole, published at a set time and rolled back in one
 # action, with the published output (pages, feed, sitemap) checked at each
 # stage; and embargoes (nothing reaches the pages, feed, sitemap, search or
-# webhooks early) with scheduled unpublish. Runs
+# webhooks early) with scheduled unpublish; and a release of edits staged
+# over live pages, from the two-role workflow and its quality checks to the
+# rollback, with only the live version public until its time. Runs
 # crates/engine-cli/tests/campaign.rs against a real PostgreSQL; it fails,
 # never skips, when there is none.
 #

@@ -127,7 +127,8 @@ then import content of that type.
 
 **Environments** (`/admin/environments/`) does the same from a phone:
 upload a bundle, read the diff (one card per change, its kind in words),
-and apply it. The page asks for a fresh passkey check first. Which parts
+and apply it. The page, the upload and the apply each ask for a fresh
+passkey check when the last one is more than a few minutes old. Which parts
 you may apply follows your role, as in the table above. A bundle with a
 part your role does not cover shows the diff and says which part, but
 cannot be applied by you. The checked bundle is kept for your account for

@@ -586,3 +586,22 @@ jobs:
         with:
           cache-key: host-test-all
       - run: scripts/check-acceptance-v011.sh --in-host
+
+  # v0.1.2 acceptance (roadmap item 15, spec v1.2): approvals, releases and
+  # the campaign, drafts over live pages, translation, the asset library,
+  # shared content, environments and the quality checks in one run
+  # (scripts/check-acceptance-v012.sh --in-host). The checks that already
+  # have a job here run there once; this job waits for them, so it is green
+  # only when they are.
+  acceptance-v012:
+    name: v0.1.2 acceptance (roadmap item 15)
+    needs: [browser-checks, containment]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-acceptance-v012.sh --in-host

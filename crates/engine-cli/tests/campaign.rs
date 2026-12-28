@@ -13,6 +13,12 @@
 //!   job), and nothing of it reaches the pages, feed, sitemap, search or
 //!   webhooks until the embargo ends; then the same checks see it. Scheduled
 //!   unpublish of one item and of a release, through the due job.
+//! * `staged_edits_across_features`: a release of edits staged over live
+//!   pages (D053) goes through a two-role workflow whose quality checks
+//!   refuse a dead link first, is previewed whole, publishes at a set time
+//!   and rolls back in one action. Until it is published, and again after
+//!   the rollback, the pages, feed, sitemap and search have only the live
+//!   version.
 //!
 //! Needs the `app` features (`--all-features`) and
 //! ENGINE_TEST_DATABASE_URL; skipped otherwise (the check script sets
@@ -889,4 +895,394 @@ fn embargo_scenario(db: &str) {
     });
     assert_eq!(status_of(sale), 0, "its items are drafts again");
     assert_eq!(status_of(news), 1, "other releases stay published");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn staged_edits_across_features() {
+    require_db();
+    let Some(t) = TestDb::create("campaign_staged").await else {
+        return;
+    };
+    let url = t.url.clone();
+    tokio::task::spawn_blocking(move || staged_edits_scenario(&url))
+        .await
+        .unwrap();
+    t.cleanup().await;
+}
+
+/// Which version each public output shows: `(output, live, staged)`.
+type Shown = Vec<(&'static str, bool, bool)>;
+
+const LIVE: (bool, bool) = (true, false);
+const STAGED: (bool, bool) = (false, true);
+
+fn all_show(shown: &Shown, want: (bool, bool)) -> bool {
+    shown.iter().all(|(_, live, new)| (*live, *new) == want)
+}
+
+/// [`wait_until`] every output shows `want`; names the ones that don't.
+fn wait_shown(what: &str, shown: &dyn Fn() -> Shown, want: (bool, bool)) {
+    let end = Instant::now() + Duration::from_secs(90);
+    loop {
+        let now = shown();
+        if all_show(&now, want) {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "timed out waiting for {what}: {now:?}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn staged_edits_scenario(db: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let site = site(dir.path(), false);
+    let s = site.to_str().unwrap();
+    engine(db, &["migrate", "--site", s], None);
+    engine(db, &["content", "seed", "--site", s], None);
+    db_exec(
+        db,
+        r#"INSERT INTO engine_roles (name, label, is_admin, grants) VALUES
+           ('legal', 'Legal', false, '{"types": {"*": {"view": true, "edit": true}}}')"#,
+    );
+    user(db, s, "admin", None, ADMIN_PW);
+    user(db, s, "ed1", Some("editor"), PW);
+    user(db, s, "ed2", Some("editor"), PW);
+    user(db, s, "l1", Some("legal"), PW);
+    passwords_on(db, &site);
+    // Two published pages.
+    let ids: Vec<i64> = with_store(db, &site, async |st: &Store| {
+        let actor = Actor::cli(Some("campaign".into()));
+        let mut ids = Vec::new();
+        for (title, body) in [
+            ("Harbour guide", "Zebra text."),
+            ("Forge guide", "Quagga text."),
+        ] {
+            let mut c = Changes::default()
+                .set("title", title)
+                .set("summary", "A guide.")
+                .set("body", body);
+            c.status = Some(Status::Published);
+            ids.push(st.create("article", &c, &actor).await.unwrap().id);
+        }
+        ids
+    });
+    engine(db, &["build", "--site", s], None);
+
+    // Everything the public reads, each as (live version, staged version).
+    // The staged edit of the first page moves it to a new address too.
+    let shown = |port: u16| -> Shown {
+        let mut anon = Browser::new(port);
+        let mut hits = |q: &str, path: &str| {
+            let r = anon.get(&format!("/search/?q={q}"));
+            assert_eq!(r.status, 200, "{}", r.body);
+            r.body.contains(path)
+        };
+        let search = (
+            hits("zebra", "/articles/harbour-guide/") && hits("quagga", "/articles/forge-guide/"),
+            hits("walrus", "/articles/harbour-handbook/")
+                || hits("okapi", "/articles/forge-guide/"),
+        );
+        let old = public(&site, "articles/harbour-guide/index.html");
+        let new = public(&site, "articles/harbour-handbook/index.html");
+        let forge = public(&site, "articles/forge-guide/index.html");
+        let list = public(&site, "articles/index.html");
+        let feed = public(&site, "articles/feed.xml");
+        let map = public(&site, "sitemap.xml");
+        vec![
+            (
+                "moved page",
+                old.contains("Zebra text."),
+                new.contains("Walrus text."),
+            ),
+            (
+                "page kept in place",
+                forge.contains("Quagga text."),
+                forge.contains("Okapi text."),
+            ),
+            (
+                "list",
+                list.contains("Harbour guide"),
+                list.contains("Harbour handbook"),
+            ),
+            (
+                "feed",
+                feed.contains("Harbour guide"),
+                feed.contains("Harbour handbook"),
+            ),
+            (
+                "sitemap",
+                map.contains("/articles/harbour-guide/"),
+                map.contains("/articles/harbour-handbook/"),
+            ),
+            ("search", search.0, search.1),
+        ]
+    };
+
+    let (server, port) = serve(db, &site, &dir.path().join("serve-a.log"), ENV);
+    let mut admin = Browser::new(port);
+    wait_for("the sign-in page", || {
+        admin.get("/account/login/").status == 200
+    });
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
+    let acsrf = hidden(&admin.get("/admin/workflows/").body, "_csrf");
+    let r = admin.post(
+        "/admin/workflows/",
+        &[
+            ("_csrf", &acsrf),
+            ("action", "save"),
+            ("type", "article"),
+            ("section", ""),
+            ("name", "Two roles"),
+            ("step_name_1", "Legal check"),
+            ("step_role_1", "legal"),
+            ("step_user_1", ""),
+            ("step_quorum_1", "1"),
+            ("step_due_1", "24"),
+            ("step_name_2", "Editor sign-off"),
+            ("step_role_2", "editor"),
+            ("step_user_2", ""),
+            ("step_quorum_2", "1"),
+            ("step_due_2", "24"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    wait_shown("the live version everywhere", &|| shown(port), LIVE);
+
+    // --- An editor stages an edit over each live page ---------------------
+    let mut ed1 = Browser::new(port);
+    assert_eq!(ed1.login("ed1@example.org", PW).status, 303);
+    let csrf = hidden(&ed1.get("/admin/releases/").body, "_csrf");
+    let edit = |id: i64| format!("/admin/content/article/{id}/");
+    let staged_version = |id: i64| {
+        db_i64(
+            db,
+            &format!(
+                "SELECT coalesce(max(version), 0)::bigint FROM engine_staged_drafts WHERE item_id = {id}"
+            ),
+        )
+    };
+    let live_version = |id: i64| {
+        db_i64(
+            db,
+            &format!("SELECT version::bigint FROM content_article WHERE id = {id}"),
+        )
+    };
+    let (moved, kept) = (ids[0], ids[1]);
+    for (id, slug, title, body) in [
+        (
+            moved,
+            "harbour-handbook",
+            "Harbour handbook",
+            "Walrus text. See [the forge](/articles/forge-guide/).",
+        ),
+        // The link to the other draft's new address resolves only on the
+        // release's whole site; the other link is dead.
+        (
+            kept,
+            "forge-guide",
+            "Forge guide",
+            "Okapi text. See [the harbour](/articles/harbour-handbook/) and [this](/articles/no-such-page/).",
+        ),
+    ] {
+        let page = ed1.get(&edit(id));
+        let r = ed1.post(
+            &edit(id),
+            &[
+                ("_csrf", &csrf),
+                ("_version", &hidden(&page.body, "_version")),
+                ("_action", "save"),
+                ("_status", "published"),
+                ("_slug", slug),
+                ("title", title),
+                ("summary", "A guide."),
+                ("body", body),
+            ],
+        );
+        assert_eq!(r.status, 303, "{}", r.body);
+        assert_ne!(
+            staged_version(id),
+            0,
+            "staged, not saved over the live page"
+        );
+    }
+
+    // --- The release, through two roles and the quality checks -------------
+    let r = ed1.post(
+        "/admin/releases/",
+        &[("_csrf", &csrf), ("name", "New guides")],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let rid = db_i64(
+        db,
+        "SELECT id FROM engine_releases WHERE name = 'New guides'",
+    );
+    let here = format!("/admin/releases/{rid}/");
+    let add = |ed1: &mut Browser, id: i64| {
+        let r = ed1.post(
+            &here,
+            &[
+                ("_csrf", &csrf),
+                ("action", "add"),
+                ("type", "article"),
+                ("item", &id.to_string()),
+            ],
+        );
+        assert_eq!(r.status, 303, "adding #{id}: {}", r.body);
+    };
+    add(&mut ed1, moved);
+    add(&mut ed1, kept);
+    let approved = || {
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_release_items WHERE release_id = {rid} AND approved_version = draft_version"
+            ),
+        )
+    };
+    let mut l1 = Browser::new(port);
+    assert_eq!(l1.login("l1@example.org", PW).status, 303);
+    let mut ed2 = Browser::new(port);
+    assert_eq!(ed2.login("ed2@example.org", PW).status, 303);
+    let act = |b: &mut Browser, id: i64, action: &str| {
+        let c = hidden(&b.get(&edit(id)).body, "_csrf");
+        let r = b.post(
+            &format!("{}review/", edit(id)),
+            &[
+                ("_csrf", &c),
+                ("_version", &staged_version(id).to_string()),
+                ("action", action),
+                ("note", ""),
+            ],
+        );
+        assert_eq!(r.status, 303, "{action} #{id}: {}", r.body);
+        r.location().to_string()
+    };
+    for id in [moved, kept] {
+        act(&mut ed1, id, "submit");
+        act(&mut l1, id, "approve");
+    }
+    act(&mut ed2, moved, "approve");
+    assert_eq!(approved(), 1, "one page is through both steps");
+    let to = act(&mut ed2, kept, "approve");
+    assert!(
+        to.contains("quality-blocked"),
+        "the dead link blocks it: {to}"
+    );
+    assert_eq!(approved(), 1);
+    let r = ed1.post(
+        &format!("{}staged/", edit(kept)),
+        &[
+            ("_csrf", &csrf),
+            ("_version", &staged_version(kept).to_string()),
+            ("_base", &live_version(kept).to_string()),
+            ("_action", "save"),
+            (
+                "body",
+                "Okapi text. See [the harbour](/articles/harbour-handbook/).",
+            ),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let to = act(&mut ed2, kept, "approve");
+    assert!(!to.contains("quality-"), "{to}");
+    assert_eq!(approved(), 2, "both pages are cleared for the release");
+    for id in [moved, kept] {
+        assert_ne!(staged_version(id), 0, "cleared, not published");
+    }
+    assert!(all_show(&shown(port), LIVE), "{:?}", shown(port));
+
+    // --- Previewed whole ----------------------------------------------------
+    for (path, text) in [
+        ("articles/harbour-handbook/", "Walrus text."),
+        ("articles/forge-guide/", "Okapi text."),
+        ("articles/", "Harbour handbook"),
+    ] {
+        let r = admin.get(&format!("{here}preview/{path}"));
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert!(r.body.contains(text), "{path}: {}", r.body);
+    }
+
+    // --- Published at a set time ----------------------------------------------
+    let r = admin.post(
+        &here,
+        &[
+            ("_csrf", &acsrf),
+            ("action", "schedule"),
+            ("publish_at", "2099-04-01T09:00"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(all_show(&shown(port), LIVE), "{:?}", shown(port));
+    drop(server);
+    db_exec(
+        db,
+        &format!(
+            "UPDATE engine_releases SET publish_at = now() + interval '4 seconds' WHERE id = {rid}"
+        ),
+    );
+    // The due job runs every minute: make it run when the set time comes,
+    // not up to a minute later (`campaign` has it run too early as well).
+    db_exec(
+        db,
+        &format!(
+            "UPDATE engine_job_schedules SET next_run_at =
+             (SELECT publish_at FROM engine_releases WHERE id = {rid})
+             WHERE name = 'engine.releases.due'"
+        ),
+    );
+    let (server, port) = serve(db, &site, &dir.path().join("serve-b.log"), ENV);
+    let published = || {
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_releases WHERE id = {rid} AND state = 'published'"
+            ),
+        ) == 1
+    };
+    wait_until("the release to be published", || {
+        // Read before asking: when it still isn't published afterwards,
+        // what was read is from before, however slow this machine is.
+        let seen = shown(port);
+        let done = published();
+        assert!(done || all_show(&seen, LIVE), "shown early: {seen:?}");
+        done
+    });
+    assert_eq!(
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_releases WHERE id = {rid} AND published_at >= publish_at"
+            )
+        ),
+        1,
+        "published at its time, not before"
+    );
+    wait_shown("the new version everywhere", &|| shown(port), STAGED);
+
+    // --- Rolled back in one action ------------------------------------------
+    let mut admin = Browser::new(port);
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
+    let acsrf = hidden(&admin.get(&here).body, "_csrf");
+    let r = admin.post(&here, &[("_csrf", &acsrf), ("action", "rollback")]);
+    assert_eq!(
+        r.location(),
+        format!("{here}?notice=rolled-back"),
+        "{}",
+        r.body
+    );
+    wait_shown("the replaced version everywhere", &|| shown(port), LIVE);
+    assert_eq!(
+        db_i64(
+            db,
+            &format!(
+                "SELECT count(*) FROM content_article WHERE id IN ({moved}, {kept}) AND status = 'published'"
+            )
+        ),
+        2,
+        "the pages stay live, as they were"
+    );
+    drop(server);
 }

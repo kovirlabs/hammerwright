@@ -4,6 +4,11 @@
 //! drafts, with its media and relations, and the configuration; a second
 //! dry run finds nothing to do; an edit made on the target afterwards wins
 //! unless --overwrite; and a field the target marks sensitive is refused.
+//!
+//! The same over HTTP (`/admin/environments/`): a stale credential check
+//! goes to the re-check first, a developer applies the build parts and
+//! nothing else, an admin applies the rest, and a checked bundle is
+//! applied once, by the account that checked it.
 
 #![cfg(all(feature = "app", feature = "media"))]
 
@@ -448,4 +453,181 @@ fn scenario(db_a: &str, db_b: &str) {
         ),
         "3"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_page_rechecks_and_applies_only_what_a_role_permits() {
+    let Some(a) = TestDb::create("environments_web_a").await else {
+        return;
+    };
+    let Some(b) = TestDb::create("environments_web_b").await else {
+        a.cleanup().await;
+        return;
+    };
+    let (ua, ub) = (a.url.clone(), b.url.clone());
+    tokio::task::spawn_blocking(move || web_scenario(&ua, &ub))
+        .await
+        .unwrap();
+    a.cleanup().await;
+    b.cleanup().await;
+}
+
+fn web_scenario(db_a: &str, db_b: &str) {
+    const PAGE: &str = "/admin/environments/";
+    const APPLY: &str = "/admin/environments/apply/";
+    let root = tempfile::tempdir().unwrap();
+    let site_a = make_site(root.path(), "a", db_a, false);
+    let site_b = make_site(root.path(), "b", db_b, false);
+    let (sa, sb) = (site_a.to_str().unwrap(), site_b.to_str().unwrap());
+    std::fs::write(site_a.join("templates/env-note.html"), "<p>note</p>\n").unwrap();
+    sql_exec(
+        db_a,
+        "INSERT INTO engine_flags (name, enabled) VALUES ('beta', true)",
+    );
+    let bundle = |part: &str| {
+        let out = root.path().join(format!("{part}.zip"));
+        engine(
+            db_a,
+            &[
+                "env",
+                "export",
+                "--site",
+                sa,
+                &format!("--config={part}"),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            None,
+        );
+        std::fs::read(out).unwrap()
+    };
+    let (build, operate) = (bundle("build"), bundle("operate"));
+
+    for (who, role) in [("admin", None), ("dev", Some("developer"))] {
+        let email = format!("{who}@example.org");
+        let mut args = vec![
+            "user", "create", "--site", sb, "--email", &email, "--name", who,
+        ];
+        if let Some(r) = role {
+            args.extend(["--role", r]);
+        }
+        args.push("--password-stdin");
+        engine(db_b, &args, Some("a password, long enough\n"));
+    }
+    engine(db_b, &["build", "--site", sb], None);
+    let (_server, port) = serve(db_b, &site_b, &root.path().join("serve.log"), &[]);
+    let mut dev = Browser::new(port);
+    wait_for("the sign-in page", || {
+        dev.get("/account/login/").status == 200
+    });
+    assert_eq!(dev.sign_in("dev@example.org").status, 303);
+    let mut admin = Browser::new(port);
+    assert_eq!(admin.sign_in("admin@example.org").status, 303);
+
+    let upload = |b: &mut Browser, csrf: &str, body: &[u8]| {
+        b.multipart(PAGE, &[("_csrf", csrf)], &[("file", "bundle.zip", body)])
+    };
+    let kept = || sql_text(db_b, "SELECT count(*) FROM engine_bundle_imports");
+    let flags = || sql_text(db_b, "SELECT count(*) FROM engine_flags");
+    let audited = || {
+        sql_text(
+            db_b,
+            "SELECT count(*) FROM engine_audit WHERE object_type = 'bundle_import'",
+        )
+    };
+    let note = site_b.join("templates/env-note.html");
+    let checked = |ago: &str| {
+        sql_exec(
+            db_b,
+            &format!("UPDATE engine_sessions SET checked_at = now() - interval '{ago}'"),
+        )
+    };
+    let to_recheck = |r: &Resp, what: &str| {
+        assert_eq!(r.status, 303, "{what}: {}", r.body);
+        assert!(
+            r.location().starts_with("/account/recheck/?next=")
+                && r.location().contains("environments"),
+            "{what}: {}",
+            r.location()
+        );
+    };
+
+    // --- Signed out, then with a stale credential check --------------------
+    let r = Browser::new(port).get(PAGE);
+    assert!(
+        r.status == 303 && r.location().starts_with("/account/login/"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    let page = dev.get(PAGE);
+    assert_eq!(page.status, 200, "{}", page.body);
+    let csrf = hidden(&page.body, "_csrf");
+    let acsrf = hidden(&admin.get(PAGE).body, "_csrf");
+    checked("1 hour");
+    to_recheck(&dev.get(PAGE), "the page");
+    to_recheck(&upload(&mut dev, &csrf, &build), "the upload");
+    assert_eq!(kept(), "0", "nothing is kept before the re-check");
+    checked("0 seconds");
+    assert_eq!(dev.get(PAGE).status, 200);
+
+    // --- A developer: the build parts, not the operating ones ---------------
+    let r = upload(&mut dev, &csrf, &operate);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        r.body.contains("Your roles do not cover these parts"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains(APPLY), "no way to apply it is offered");
+    assert_eq!(kept(), "0", "a refused bundle is not kept");
+
+    assert_eq!(upload(&mut dev, "wrong", &build).status, 403);
+    let r = upload(&mut dev, &csrf, &build);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("templates/env-note.html"), "the diff");
+    assert!(!note.exists(), "checking changes nothing");
+    let token = hidden(&r.body, "token");
+    let form = [("_csrf", csrf.as_str()), ("token", token.as_str())];
+    checked("1 hour");
+    to_recheck(&dev.post(APPLY, &form), "the apply");
+    assert!(!note.exists());
+    assert_eq!(kept(), "1", "still there after the re-check");
+    checked("0 seconds");
+    let r = dev.post(APPLY, &form);
+    assert_eq!((r.status, r.location()), (303, PAGE), "{}", r.body);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "<p>note</p>\n");
+    assert_eq!((kept(), audited()), ("0".into(), "1".into()));
+    let r = dev.post(APPLY, &form);
+    assert_eq!(r.status, 422, "applied once: {}", r.body);
+
+    // --- An admin's operating parts, out of the developer's reach ----------
+    let check = |admin: &mut Browser| {
+        let r = upload(admin, &acsrf, &operate);
+        assert_eq!(r.status, 200, "{}", r.body);
+        hidden(&r.body, "token")
+    };
+    let token = check(&mut admin);
+    let r = dev.post(APPLY, &[("_csrf", &csrf), ("token", &token)]);
+    assert_eq!(r.status, 422, "another account's upload: {}", r.body);
+    assert_eq!(kept(), "1", "and it is still the admin's to apply");
+    // Even kept under the developer's name (their role changed since the
+    // check), apply asks again what they may do.
+    sql_exec(
+        db_b,
+        "UPDATE engine_bundle_imports SET user_id =
+         (SELECT id FROM engine_users WHERE email = 'dev@example.org')",
+    );
+    let r = dev.post(APPLY, &[("_csrf", &csrf), ("token", &token)]);
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!((flags(), audited()), ("0".into(), "1".into()));
+
+    let token = check(&mut admin);
+    let r = admin.post(APPLY, &[("_csrf", &acsrf), ("token", &token)]);
+    assert_eq!((r.status, r.location()), (303, PAGE), "{}", r.body);
+    assert_eq!(
+        sql_text(db_b, "SELECT enabled FROM engine_flags WHERE name = 'beta'"),
+        "true"
+    );
+    assert_eq!(audited(), "2");
 }
