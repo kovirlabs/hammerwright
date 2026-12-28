@@ -1,4 +1,5 @@
-//! The two database logins of a site: an owner and a request role.
+//! The database logins of a site: an owner and a request role for each of
+//! its databases.
 //!
 //! * The **owner** (`<site>_owner`) owns the site's database, its `public`
 //!   schema and every table in it. Only `engine migrate` uses it
@@ -12,8 +13,16 @@
 //!   the schema or reach the shell (`COPY ... TO PROGRAM` needs a
 //!   superuser).
 //!
-//! Neither login can connect to another site's database: `CONNECT` is
-//! revoked from `PUBLIC` and granted to the site's two roles only.
+//! The site's accounts have a database of their own, `<site>_users`, with
+//! an owner and a request role of its own (`<site>_users_owner`,
+//! `<site>_users_app`): the engine opens it as a second pool when
+//! `ENGINE_DATABASE_USERS_URL` is set (`config::Databases`). An injection
+//! through a content query reaches a login that can't open it.
+//!
+//! No login can connect to any database but its own (the site's
+//! other one, or another site's): `CONNECT` is revoked from `PUBLIC` and
+//! granted to that database's request role only; its owner has it by
+//! owning the database.
 //!
 //! [`setup_script`] is the SQL a PostgreSQL superuser runs once per site
 //! (`engine migrate roles --name <site>` prints it). [`grant`] is run by
@@ -47,31 +56,46 @@ fn ident(name: &str) -> Result<String> {
     Ok(format!("\"{name}\""))
 }
 
-/// The statements a superuser runs for one site, in two parts: on any
+/// The statements a superuser runs for one database, in two parts: on any
 /// database of the server (`cluster`), then connected to the new database
 /// (`in_database`).
 pub struct Setup {
+    pub database: String,
+    pub owner: String,
+    pub app: String,
     pub cluster: Vec<String>,
     pub in_database: Vec<String>,
 }
 
-/// The owner and request roles of the site `name` (`<name>_owner`,
-/// `<name>_app`), and its database (`<name>`).
+/// The owner and request roles of the database `name` (`<name>_owner`,
+/// `<name>_app`): the site's, or its [`users_database`].
 pub fn names(name: &str) -> (String, String) {
     (format!("{name}_owner"), format!("{name}_app"))
 }
 
-/// What a superuser runs to give the site `database` an owner and a
-/// request role (no passwords: set them with `\password`).
-pub fn setup(database: &str, owner: &str, app: &str) -> Result<Setup> {
-    let (d, o, a) = (ident(database)?, ident(owner)?, ident(app)?);
+/// The users database of the site `name`.
+pub fn users_database(name: &str) -> String {
+    format!("{name}_users")
+}
+
+/// What a superuser runs to give the site `name` its two databases, the
+/// site's (`<name>`) and the users' (`<name>_users`), each with an owner
+/// and a request role (no passwords: set them with `\password`).
+pub fn setup(name: &str) -> Result<[Setup; 2]> {
+    Ok([setup_one(name)?, setup_one(&users_database(name))?])
+}
+
+fn setup_one(database: &str) -> Result<Setup> {
+    let (owner, app) = names(database);
+    let (d, o, a) = (ident(database)?, ident(&owner)?, ident(&app)?);
     let attrs = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS";
     Ok(Setup {
         cluster: vec![
             format!("CREATE ROLE {o} {attrs}"),
             format!("CREATE ROLE {a} {attrs}"),
             format!("CREATE DATABASE {d} OWNER {o}"),
-            // No other login (another site's) may connect.
+            // No other login (the site's other database's, another
+            // site's) may connect.
             format!("REVOKE ALL ON DATABASE {d} FROM PUBLIC"),
             format!("GRANT CONNECT, TEMPORARY ON DATABASE {d} TO {a}"),
         ],
@@ -81,30 +105,47 @@ pub fn setup(database: &str, owner: &str, app: &str) -> Result<Setup> {
             "REVOKE ALL ON SCHEMA public FROM PUBLIC".into(),
             format!("GRANT USAGE ON SCHEMA public TO {a}"),
         ],
+        database: database.to_string(),
+        owner,
+        app,
     })
 }
 
 /// [`setup`] as a `psql` script.
 pub fn setup_script(name: &str) -> Result<String> {
-    let (owner, app) = names(name);
-    let s = setup(name, &owner, &app)?;
+    let both = setup(name)?;
+    let [site, users] = &both;
     let mut out = format!(
-        "-- Hammerwright site `{name}`: an owner role for migrations and a request\n\
-         -- role for everything else. Run as a PostgreSQL superuser:\n\
+        "-- Hammerwright site `{name}`: its database and a second one for its\n\
+         -- accounts, each with an owner role for migrations and a request role\n\
+         -- for everything else. Run as a PostgreSQL superuser:\n\
          --   psql -v ON_ERROR_STOP=1 -f this.sql\n\
-         -- then set both passwords (\\password {owner}, \\password {app}), put\n\
-         --   ENGINE_DATABASE_URL=postgres://{app}:...@host/{name}\n\
-         --   ENGINE_DATABASE_OWNER_URL=postgres://{owner}:...@host/{name}\n\
-         -- in the site's environment and run `engine migrate`.\n"
+         -- then set the passwords (\\password {so}, \\password {sa},\n\
+         -- \\password {uo}, \\password {ua}), put\n\
+         --   ENGINE_DATABASE_URL=postgres://{sa}:...@host/{sd}\n\
+         --   ENGINE_DATABASE_OWNER_URL=postgres://{so}:...@host/{sd}\n\
+         --   ENGINE_DATABASE_USERS_URL=postgres://{ua}:...@host/{ud}\n\
+         --   ENGINE_DATABASE_USERS_OWNER_URL=postgres://{uo}:...@host/{ud}\n\
+         -- in the site's environment and run `engine migrate`. Without the two\n\
+         -- USERS lines the site keeps everything in {sd}, and {ud} stays empty.\n",
+        so = site.owner,
+        sa = site.app,
+        sd = site.database,
+        uo = users.owner,
+        ua = users.app,
+        ud = users.database,
     );
-    for st in &s.cluster {
+    // Every role and database first: `\connect` stays for what follows.
+    for st in both.iter().flat_map(|s| &s.cluster) {
         out.push_str(st);
         out.push_str(";\n");
     }
-    out.push_str(&format!("\\connect {name}\n"));
-    for st in &s.in_database {
-        out.push_str(st);
-        out.push_str(";\n");
+    for s in &both {
+        out.push_str(&format!("\\connect {}\n", s.database));
+        for st in &s.in_database {
+            out.push_str(st);
+            out.push_str(";\n");
+        }
     }
     Ok(out)
 }
@@ -246,11 +287,19 @@ mod tests {
         assert!(!valid_name("Blog"));
         assert!(!valid_name("a\"; DROP"));
         assert!(!valid_name(""));
-        assert!(setup("x;", "o", "a").is_err());
+        assert!(setup("x;").is_err());
+        // `<name>_users_owner` must fit in 63 characters too.
+        assert!(setup(&"x".repeat(52)).is_err() && setup(&"x".repeat(51)).is_ok());
         let s = setup_script("blog").unwrap();
         assert!(s.contains("CREATE DATABASE \"blog\" OWNER \"blog_owner\";"));
         assert!(s.contains("REVOKE ALL ON DATABASE \"blog\" FROM PUBLIC;"));
         assert!(s.contains("\\connect blog\n"));
+        assert!(s.contains("CREATE DATABASE \"blog_users\" OWNER \"blog_users_owner\";"));
+        assert!(s.contains("REVOKE ALL ON DATABASE \"blog_users\" FROM PUBLIC;"));
+        assert!(s.contains(
+            "GRANT CONNECT, TEMPORARY ON DATABASE \"blog_users\" TO \"blog_users_app\";"
+        ));
+        assert!(s.contains("\\connect blog_users\n"));
     }
 
     #[test]

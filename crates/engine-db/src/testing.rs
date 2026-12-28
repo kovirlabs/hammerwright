@@ -162,12 +162,7 @@ impl TestDb {
         for st in crate::roles::grant_statements(&role)? {
             exec(&self.db, &st).await?;
         }
-        let (scheme, rest) = self
-            .url
-            .split_once("://")
-            .unwrap_or(("postgres", &self.url));
-        let host = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
-        let url = format!("{scheme}://{role}:{password}@{host}");
+        let url = with_login(&self.url, &role, &password);
         Db::connect(&small(url, POOL_SIZE)).await
     }
 
@@ -225,6 +220,138 @@ impl TestDb {
         .join();
         drop(_permit);
     }
+}
+
+/// Two databases set up like a production site's (`crate::roles::setup`):
+/// the site's and its users database, each with its owner and its request
+/// role, and pools opened as those real logins.
+///
+/// It takes one permit of the connection budget: two pools of 1 as the
+/// owners and two of [`POOL_SIZE`] as the request roles.
+pub struct SplitDb {
+    /// The request roles' logins, as the engine would be configured.
+    pub config: crate::Databases,
+    /// The owners' logins, for migrations.
+    pub owner_config: crate::Databases,
+    /// Pools of the request roles.
+    pub pools: crate::Pools,
+    /// Pools of the owners.
+    pub owners: crate::Pools,
+    admin_url: String,
+    /// Databases, then roles, to drop.
+    databases: Vec<String>,
+    roles: Vec<String>,
+    _permit: SemaphorePermit<'static>,
+}
+
+impl SplitDb {
+    /// Two fresh, empty databases, or `None` (after printing why) when no
+    /// test database is configured.
+    pub async fn create(test: &str) -> Option<SplitDb> {
+        let Ok(admin_url) = std::env::var(TEST_URL_ENV) else {
+            eprintln!("skipping {test}: set {TEST_URL_ENV} to run tests that need PostgreSQL");
+            return None;
+        };
+        let permit = permits().acquire().await.expect("test database semaphore");
+        static N: AtomicU32 = AtomicU32::new(0);
+        let name = server_name(&format!("split{}", N.fetch_add(1, Ordering::SeqCst)));
+        let admin = Db::connect(&small(admin_url.clone(), 1))
+            .await
+            .unwrap_or_else(|e| panic!("{TEST_URL_ENV} is set but unusable: {e:#}"));
+        SWEPT.get_or_init(|| sweep_stale(&admin)).await;
+        let both = crate::roles::setup(&name).expect("a usable name");
+        let mut urls = Vec::new();
+        for s in &both {
+            for st in &s.cluster {
+                exec(&admin, st).await.expect("making the test databases");
+            }
+            let url = with_database(&admin_url, &s.database);
+            let inside = Db::connect(&small(url.clone(), 1))
+                .await
+                .expect("connecting to the new database");
+            for st in &s.in_database {
+                exec(&inside, st).await.expect("setting up the schema");
+            }
+            inside.close().await;
+            for role in [&s.owner, &s.app] {
+                exec(
+                    &admin,
+                    &format!("ALTER ROLE \"{role}\" PASSWORD 'pw-{role}'"),
+                )
+                .await
+                .expect("setting a test password");
+            }
+            urls.push((
+                with_login(&url, &s.owner, &format!("pw-{}", s.owner)),
+                with_login(&url, &s.app, &format!("pw-{}", s.app)),
+            ));
+        }
+        admin.close().await;
+        let config = |site: &str, users: &str, n: u32| {
+            let mut u = small(users.to_string(), n);
+            u.target = crate::migrate::Target::Users;
+            crate::Databases {
+                site: small(site.to_string(), n),
+                users: Some(u),
+            }
+        };
+        let owner_config = config(&urls[0].0, &urls[1].0, 1);
+        let config = config(&urls[0].1, &urls[1].1, POOL_SIZE);
+        Some(SplitDb {
+            pools: crate::Pools::connect(&config)
+                .await
+                .expect("connecting as the request roles"),
+            owners: crate::Pools::connect(&owner_config)
+                .await
+                .expect("connecting as the owners"),
+            config,
+            owner_config,
+            admin_url,
+            databases: both.iter().map(|s| s.database.clone()).collect(),
+            roles: both
+                .iter()
+                .flat_map(|s| [s.app.clone(), s.owner.clone()])
+                .collect(),
+            _permit: permit,
+        })
+    }
+
+    /// What `engine migrate` does: apply each set as its database's owner,
+    /// then give each request role its rows. Returns the ids applied.
+    pub async fn migrate(&self, all: &[crate::Migration]) -> Result<Vec<String>> {
+        let ran = self.owners.apply(all).await?;
+        for (owner, app) in self.owners.each().zip(self.config.each()) {
+            let role = crate::roles::url_user(&app.url).expect("a login in the URL");
+            crate::roles::grant(owner, &role).await?;
+        }
+        Ok(ran)
+    }
+
+    /// Drop both databases and their four roles.
+    pub async fn cleanup(self) {
+        self.pools.close().await;
+        self.owners.close().await;
+        if let Ok(admin) = Db::connect(&small(self.admin_url.clone(), 1)).await {
+            for d in &self.databases {
+                let _ = exec(
+                    &admin,
+                    &format!("DROP DATABASE IF EXISTS \"{d}\" WITH (FORCE)"),
+                )
+                .await;
+            }
+            for r in &self.roles {
+                let _ = exec(&admin, &format!("DROP ROLE IF EXISTS \"{r}\"")).await;
+            }
+            admin.close().await;
+        }
+    }
+}
+
+/// `url` with another login.
+pub fn with_login(url: &str, user: &str, password: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("postgres", url));
+    let host = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
+    format!("{scheme}://{user}:{password}@{host}")
 }
 
 /// Prefix of every database and role tests make on the server.

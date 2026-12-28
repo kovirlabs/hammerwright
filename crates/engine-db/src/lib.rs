@@ -16,6 +16,7 @@ pub mod health;
 pub mod leader;
 pub mod migrate;
 pub mod pooler;
+pub mod pools;
 pub mod records;
 pub mod roles;
 pub mod scope;
@@ -31,9 +32,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
-pub use config::DbConfig;
+pub use config::{Databases, DbConfig};
 pub use health::Health;
 pub use migrate::Migration;
+pub use pools::Pools;
 pub use scope::Scope;
 pub use sql::{Arg, Col, Conn, Exec, FromRow, Query, Row, Sql, Tx, query};
 pub use time::Timestamp;

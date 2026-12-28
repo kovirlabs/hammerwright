@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::Db;
+use crate::Pools;
 
 /// What a [`Hook`] returns.
 pub type HookFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -202,15 +202,37 @@ pub fn command(argv: Vec<String>, timeout: Duration, what: &'static str) -> Hook
     })
 }
 
-/// Turn sleeping on for `db` (PostgreSQL): demands wake it from now on.
-pub fn enable(db: &Db, s: &Sleeper) {
-    db.health().enable_sleep(s.wake.clone(), s.wake_timeout);
+/// Turn sleeping on for the site's server: demands wake it from now on.
+///
+/// A users database sleeps with the site's: they are on one server
+/// (DECISIONS.md, "Two pools and migration targets"). Its pool has its own
+/// reachability, so a demand on it asks the site's pool to wake the server
+/// (one wake command, whichever was asked first), then waits until the
+/// users database answers too.
+pub fn enable(db: &Pools, s: &Sleeper) {
+    db.site
+        .health()
+        .enable_sleep(s.wake.clone(), s.wake_timeout);
+    if let Some(users) = db.split() {
+        let (site, max) = (db.site.health().clone(), s.wake_timeout);
+        let wake: Hook = Arc::new(move || {
+            let site = site.clone();
+            Box::pin(async move {
+                if site.wait_awake(max).await {
+                    Ok(())
+                } else {
+                    anyhow::bail!("the server did not wake (see the site's database)")
+                }
+            })
+        });
+        users.health().enable_sleep(wake, s.wake_timeout);
+    }
 }
 
 /// Put the database to sleep now if nothing needs it (the engine's idle
 /// exit: it is the database's only user). `Ok(true)` if it was.
-pub async fn sleep_now(db: &Db, s: &Sleeper) -> Result<bool> {
-    if db.health().is_down() {
+pub async fn sleep_now(db: &Pools, s: &Sleeper) -> Result<bool> {
+    if db.site.health().is_down() {
         return Ok(false);
     }
     Ok(try_sleep(db, s).await?.is_some())
@@ -218,9 +240,9 @@ pub async fn sleep_now(db: &Db, s: &Sleeper) -> Result<bool> {
 
 /// Sleep if nothing needs the database: `Some(next due)` if it was put to
 /// sleep, `None` if not now.
-async fn try_sleep(db: &Db, s: &Sleeper) -> Result<Option<Option<i64>>> {
-    let h = db.health();
-    if h.holds() > 0 || (s.busy)() {
+async fn try_sleep(db: &Pools, s: &Sleeper) -> Result<Option<Option<i64>>> {
+    let h = db.site.health();
+    if holds(db) > 0 || (s.busy)() {
         return Ok(None);
     }
     let due = quietly((s.next_due)()).await?;
@@ -232,6 +254,16 @@ async fn try_sleep(db: &Db, s: &Sleeper) -> Result<Option<Option<i64>>> {
     if !h.begin_sleep() {
         return Ok(None);
     }
+    // The users pool too. One still marked asleep (nothing has asked for it
+    // since the last wake) stays so; one that is down is no user of the
+    // server.
+    let users = db.split().map(|u| u.health()).filter(|u| u.begin_sleep());
+    let end = |asleep: bool| {
+        h.end_sleep(asleep);
+        if let Some(u) = users {
+            u.end_sleep(asleep);
+        }
+    };
     let r: Result<bool> = async {
         // Nobody else on the server, and none of this process's sessions
         // in a query or a transaction (a request that started a moment
@@ -260,7 +292,7 @@ async fn try_sleep(db: &Db, s: &Sleeper) -> Result<Option<Option<i64>>> {
     .await;
     match r {
         Ok(true) => {
-            h.end_sleep(true);
+            end(true);
             let next = match due {
                 Some(d) => format!("; the next job is due in {} s", d - now),
                 None => String::new(),
@@ -272,7 +304,7 @@ async fn try_sleep(db: &Db, s: &Sleeper) -> Result<Option<Option<i64>>> {
             Ok(Some(due))
         }
         Ok(false) => {
-            h.end_sleep(false);
+            end(false);
             Ok(None)
         }
         Err(e) => {
@@ -282,19 +314,29 @@ async fn try_sleep(db: &Db, s: &Sleeper) -> Result<Option<Option<i64>>> {
             if !gone {
                 remove_state(&s.state_file);
             }
-            h.end_sleep(gone);
+            end(gone);
             h.note_sleep_error(&format!("{e:#}"));
             Err(e.context("putting the database to sleep"))
         }
     }
 }
 
+/// Checkouts of every pool so far.
+fn uses(db: &Pools) -> u64 {
+    db.each().map(|d| d.health().uses()).sum()
+}
+
+/// Guards keeping the server awake.
+fn holds(db: &Pools) -> usize {
+    db.each().map(|d| d.health().holds()).sum()
+}
+
 /// The watchdog: until `shutdown`, put the database to sleep after the
 /// idle period, keep the state file, and wake it when a job is due.
-pub async fn watch(db: Db, s: Arc<Sleeper>, shutdown: impl Future<Output = ()>) {
-    let h = db.health().clone();
+pub async fn watch(db: Pools, s: Arc<Sleeper>, shutdown: impl Future<Output = ()>) {
+    let h = db.site.health().clone();
     let step = (s.idle / 10).clamp(Duration::from_millis(100), Duration::from_secs(5));
-    let mut seen = h.uses();
+    let mut seen = uses(&db);
     let mut since = Instant::now();
     let mut due: Option<i64> = read_state(&s.state_file).and_then(|st| st.next_due);
     let mut failures = h.sleep_status().wake_failures;
@@ -324,7 +366,7 @@ pub async fn watch(db: Db, s: Arc<Sleeper>, shutdown: impl Future<Output = ()>) 
             if !h.is_asleep() {
                 remove_state(&s.state_file);
                 due = None;
-                seen = h.uses();
+                seen = uses(&db);
                 since = Instant::now();
             }
             continue;
@@ -333,8 +375,8 @@ pub async fn watch(db: Db, s: Arc<Sleeper>, shutdown: impl Future<Output = ()>) 
             _ = &mut shutdown => return,
             _ = tokio::time::sleep(step) => {}
         }
-        let u = h.uses();
-        if u != seen || h.is_down() || h.holds() > 0 || (s.busy)() {
+        let u = uses(&db);
+        if u != seen || h.is_down() || holds(&db) > 0 || (s.busy)() {
             seen = u;
             since = Instant::now();
             continue;
@@ -345,7 +387,7 @@ pub async fn watch(db: Db, s: Arc<Sleeper>, shutdown: impl Future<Output = ()>) 
                 Ok(None) => {}
                 Err(e) => eprintln!("database: {e:#}"),
             }
-            seen = h.uses();
+            seen = uses(&db);
             since = Instant::now();
         }
     }

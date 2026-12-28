@@ -18,6 +18,13 @@
 //! second database had a folder of its own, so existing sites need no
 //! change.
 //!
+//! A migration has a [`Target`]: the site's database (the default) or its
+//! users database (`-- migrate:target users` in a file,
+//! [`Migration::for_target`] for one a feature embeds). On a site with one
+//! database both sets run there, in the order listed; with two, each set
+//! runs in its own, with a history of its own ([`crate::Pools`] has the
+//! runner's functions for either). Ids and checksums are the same both ways.
+//!
 //! The runner is our own rather than `sqlx::migrate::Migrator` because it
 //! combines embedded per-feature migrations with a site folder chosen at run
 //! time, and keeps one ordered history across both.
@@ -47,6 +54,28 @@ impl Kind {
         }
     }
 }
+
+/// The database a migration belongs in: the site's own (content, media,
+/// jobs, audit), or the users database (accounts, sessions). One database
+/// holds both unless `[database] users_url` is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Target {
+    #[default]
+    Site,
+    Users,
+}
+
+impl Target {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Target::Site => "site",
+            Target::Users => "users",
+        }
+    }
+}
+
+/// The line that names a migration's [`Target`]: `-- migrate:target users`.
+pub const TARGET_MARKER: &str = "-- migrate:target";
 
 /// A future returned by a Rust migration step.
 pub type BoxFuture<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
@@ -100,6 +129,7 @@ pub struct Migration {
     /// How to undo it (`engine migrate rollback`), if it can be undone.
     pub down: Option<Step>,
     pub batch: Option<Batch>,
+    pub target: Target,
 }
 
 impl std::fmt::Debug for Migration {
@@ -111,6 +141,7 @@ impl std::fmt::Debug for Migration {
             .field("rust", &self.rust.is_some())
             .field("down", &self.down)
             .field("batch", &self.batch)
+            .field("target", &self.target)
             .finish()
     }
 }
@@ -130,6 +161,7 @@ impl Migration {
     /// A SQL migration. The text may carry, each on a line of its own:
     /// `-- migrate:data` (a data migration), `-- migrate:batch table=<t>
     /// key=<column> size=<n>` (a batched data migration, see [`Batch`]),
+    /// `-- migrate:target users` (it belongs in the users database),
     /// and `-- migrate:down`, after which comes the SQL that undoes it.
     /// Malformed markers are kept as comments; [`Migration::parse`]
     /// reports them.
@@ -144,6 +176,7 @@ impl Migration {
             rust: None,
             down: None,
             batch: None,
+            target: Target::Site,
         })
     }
 
@@ -152,6 +185,7 @@ impl Migration {
         let (up, down) = split_down(text);
         let mut kind = Kind::Schema;
         let mut batch = None;
+        let mut target = Target::Site;
         for line in up.lines() {
             let l = line.trim();
             if l == "-- migrate:data" {
@@ -159,11 +193,19 @@ impl Migration {
             } else if let Some(rest) = l.strip_prefix("-- migrate:batch") {
                 kind = Kind::Data;
                 batch = Some(parse_batch(rest).with_context(|| format!("migration {id}"))?);
+            } else if let Some(rest) = l.strip_prefix(TARGET_MARKER) {
+                target = match rest.trim() {
+                    "site" => Target::Site,
+                    "users" => Target::Users,
+                    other => bail!(
+                        "migration {id}: -- migrate:target takes site or users, got `{other}`"
+                    ),
+                };
             } else if l == CONTRACT_MARKER {
                 // Read by [`lint`] only.
             } else if l.starts_with("-- migrate:") {
                 bail!(
-                    "migration {id}: unknown marker `{l}` (expected -- migrate:data, -- migrate:batch, -- migrate:contract or -- migrate:down)"
+                    "migration {id}: unknown marker `{l}` (expected -- migrate:data, -- migrate:batch, -- migrate:target, -- migrate:contract or -- migrate:down)"
                 );
             }
         }
@@ -177,6 +219,7 @@ impl Migration {
                 .filter(|d| !d.trim().is_empty())
                 .map(|d| Step::Sql(d.to_string())),
             batch,
+            target,
         })
     }
 
@@ -191,16 +234,24 @@ impl Migration {
             rust: Some(up),
             down: None,
             batch: None,
+            target: Target::Site,
         }
     }
 
-    /// With a down step (for [`Migration::rust`]).
+    /// The same migration in `target`'s database. Its id and checksum don't
+    /// change, so one already applied stays applied.
+    pub fn for_target(mut self, target: Target) -> Self {
+        self.target = target;
+        self
+    }
+
     /// Whether it carries `-- migrate:contract`: it removes or reshapes
     /// what the previous release's binary uses.
     pub fn is_contract(&self) -> bool {
         self.sql.lines().any(|l| l.trim() == CONTRACT_MARKER)
     }
 
+    /// With a down step (for [`Migration::rust`]).
     pub fn with_down(mut self, down: Step) -> Self {
         self.down = Some(down);
         self
@@ -272,19 +323,106 @@ pub fn lint(text: &str) -> Vec<Finding> {
             None
         };
         if let Some(why) = why {
-            let mut statement = stmt.split_whitespace().collect::<Vec<_>>().join(" ");
-            if statement.len() > 120 {
-                let mut cut = 117;
-                while !statement.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                statement.truncate(cut);
-                statement.push_str("...");
-            }
+            let statement = shown(&stmt);
             out.push(Finding { statement, why });
         }
     }
     out
+}
+
+/// Statements that would only run while both sets share one database: a
+/// migration that names a table made by a migration of the other
+/// [`Target`] (a foreign key, an `ALTER TABLE`, a backfill). PostgreSQL has
+/// no query across databases, so it fails on a site with `users_url`, and
+/// passes unseen on one without. Pairs of the migration's id and the
+/// statement; function bodies (quoted) are not read, nor are Rust steps.
+pub fn lint_targets(migrations: &[Migration]) -> Vec<(String, Finding)> {
+    let parsed: Vec<(&Migration, Vec<String>)> =
+        migrations.iter().map(|m| (m, statements(&m.sql))).collect();
+    let mut made: std::collections::HashMap<String, Vec<Target>> = Default::default();
+    for (m, list) in &parsed {
+        for t in list.iter().filter_map(|s| created_table(s)) {
+            made.entry(t).or_default().push(m.target);
+        }
+    }
+    let mut out = Vec::new();
+    for (m, list) in &parsed {
+        for s in list {
+            let elsewhere = named_tables(s)
+                .iter()
+                .any(|t| made.get(t).is_some_and(|by| !by.contains(&m.target)));
+            if elsewhere {
+                let why = match m.target {
+                    Target::Site => "names a table of the users database from the site's",
+                    Target::Users => "names a table of the site's database from the users'",
+                };
+                let statement = shown(s);
+                out.push((m.id.clone(), Finding { statement, why }));
+            }
+        }
+    }
+    out
+}
+
+/// The words of a statement, lower-case, without a `public.` in front.
+fn words(stmt: &str) -> Vec<String> {
+    stmt.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let w = w.to_ascii_lowercase();
+            w.strip_prefix("public.").map(str::to_string).unwrap_or(w)
+        })
+        .collect()
+}
+
+/// The table a `CREATE TABLE` makes.
+fn created_table(stmt: &str) -> Option<String> {
+    let w = words(stmt);
+    if w.first()? != "create" {
+        return None;
+    }
+    // CREATE [UNLOGGED] TABLE [IF NOT EXISTS] name
+    let at = w.iter().take(3).position(|x| x == "table")?;
+    w[at + 1..]
+        .iter()
+        .find(|x| !matches!(x.as_str(), "if" | "not" | "exists"))
+        .cloned()
+}
+
+/// The names of a statement in the places a table's name goes.
+fn named_tables(stmt: &str) -> Vec<String> {
+    let w = words(stmt);
+    let mut out = Vec::new();
+    let mut expect = false;
+    for x in w {
+        match x.as_str() {
+            "references" | "from" | "join" | "into" | "update" | "table" | "on" | "using" => {
+                expect = true;
+            }
+            "if" | "not" | "exists" | "only" => {}
+            _ => {
+                if expect {
+                    out.push(x);
+                }
+                expect = false;
+            }
+        }
+    }
+    out
+}
+
+/// A statement for a message: whitespace collapsed, cut at 120 characters.
+fn shown(stmt: &str) -> String {
+    let mut s = stmt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.len() > 120 {
+        let mut cut = 117;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s.push_str("...");
+    }
+    s
 }
 
 /// `words` in `upper` with word boundaries on both sides.
@@ -653,6 +791,17 @@ pub struct Status {
     pub batched: bool,
     /// Rows done by a batched migration that has not finished.
     pub progress: Option<i64>,
+    /// The database it belongs in.
+    pub target: Target,
+}
+
+/// The migrations of one target.
+pub fn of_target(migrations: &[Migration], target: Target) -> Vec<Migration> {
+    migrations
+        .iter()
+        .filter(|m| m.target == target)
+        .cloned()
+        .collect()
 }
 
 /// Which of `migrations` are applied. Errors if an applied one changed.
@@ -681,6 +830,7 @@ pub async fn status(db: &Db, migrations: &[Migration]) -> Result<Vec<Status>> {
                     .iter()
                     .find(|(id, _)| id == &m.id)
                     .map(|(_, rows)| *rows),
+                target: m.target,
             })
         })
         .collect()
@@ -841,18 +991,46 @@ pub async fn rollback_with(
     to: Option<&str>,
     quiet: bool,
 ) -> Result<Vec<String>> {
-    bootstrap(db).await?;
+    rollback_on(&[(db, None)], migrations, to, quiet).await
+}
+
+/// [`rollback_with`] over a site's databases, each with the target it holds
+/// (`None`: both), as one history: the newest migration is undone first
+/// whichever database it is in, and nothing changes in either when one step
+/// is refused.
+pub(crate) async fn rollback_on(
+    dbs: &[(&Db, Option<Target>)],
+    migrations: &[Migration],
+    to: Option<&str>,
+    quiet: bool,
+) -> Result<Vec<String>> {
     // Applied, newest first (each was applied in a transaction of its
     // own, stamped with `clock_timestamp()`).
-    let order: Vec<(String, Option<String>)> = sql::APPLIED_NEWEST.q().fetch_all(db).await?;
+    let mut order: Vec<(i64, &Db, String, Option<String>)> = Vec::new();
+    for (db, holds) in dbs {
+        bootstrap(db).await?;
+        let rows: Vec<(String, Option<String>, i64)> =
+            sql::APPLIED_NEWEST.q().fetch_all(*db).await?;
+        for (id, down, at) in rows {
+            // What a site's database recorded of the other set before the
+            // split is that database's history now.
+            let foreign =
+                holds.is_some_and(|t| migrations.iter().any(|m| m.id == id && m.target != t));
+            if !foreign {
+                order.push((at, *db, id, down));
+            }
+        }
+    }
+    // Stable: one database's own order holds where times are equal.
+    order.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     if order.is_empty() {
         bail!("no migration is applied");
     }
-    let targets: Vec<(String, Option<String>)> = match to {
+    let targets: Vec<(i64, &Db, String, Option<String>)> = match to {
         None => order.into_iter().take(1).collect(),
         Some(name) => {
             let matches = |id: &str| id == name || id.rsplit('/').next() == Some(name);
-            let Some(at) = order.iter().position(|(id, _)| matches(id)) else {
+            let Some(at) = order.iter().position(|(_, _, id, _)| matches(id)) else {
                 bail!("`{name}` is not an applied migration (see `engine migrate --status`)");
             };
             order.into_iter().take(at).collect()
@@ -869,12 +1047,12 @@ pub async fn rollback_with(
     }
     let mut steps = Vec::new();
     let mut refused = Vec::new();
-    for (id, recorded) in &targets {
+    for (_, db, id, recorded) in &targets {
         let known = migrations.iter().find(|m| &m.id == id);
         match (known.and_then(|m| m.down.clone()), recorded) {
-            (Some(step), _) => steps.push((id.clone(), step)),
+            (Some(step), _) => steps.push((*db, id.clone(), step)),
             (None, Some(sql)) if known.is_none() => {
-                steps.push((id.clone(), Step::Sql(sql.clone())))
+                steps.push((*db, id.clone(), Step::Sql(sql.clone())))
             }
             _ => refused.push(id.clone()),
         }
@@ -896,7 +1074,7 @@ pub async fn rollback_with(
         );
     }
     let mut undone = Vec::new();
-    for (id, step) in steps {
+    for (db, id, step) in steps {
         let mut tx = db.begin().await?;
         sql::LOCK.bind(LOCK_KEY).execute(&mut tx).await?;
         if sql::CHECKSUM
@@ -988,7 +1166,8 @@ pub mod sql {
         TABLE_EXISTS = "SELECT to_regclass('engine_migrations') IS NOT NULL";
         PROGRESS_EXISTS = "SELECT to_regclass('engine_migration_progress') IS NOT NULL";
         APPLIED = "SELECT id, checksum FROM engine_migrations ORDER BY id";
-        APPLIED_NEWEST = "SELECT id, down FROM engine_migrations ORDER BY applied_at DESC, id DESC";
+        APPLIED_NEWEST = "SELECT id, down, (extract(epoch FROM applied_at) * 1000000)::bigint
+            FROM engine_migrations ORDER BY applied_at DESC, id DESC";
         CHECKSUM = "SELECT checksum FROM engine_migrations WHERE id = $1";
         RECORD = "INSERT INTO engine_migrations (id, checksum, kind, down, contract, applied_at)
             VALUES ($1, $2, $3, $4, $5, clock_timestamp())";
@@ -1050,6 +1229,62 @@ mod tests {
         let contract = "-- migrate:contract\nALTER TABLE t DROP COLUMN a;\n";
         assert!(lint(contract).is_empty());
         Migration::parse("x/0002_contract".into(), contract).unwrap();
+    }
+
+    #[test]
+    fn a_target_is_read_from_the_file_and_never_changes_the_checksum() {
+        let plain = Migration::new("auth/0001_a", "CREATE TABLE a (x int);\n");
+        assert_eq!(plain.target, Target::Site);
+        let moved = plain.clone().for_target(Target::Users);
+        assert_eq!(moved.target, Target::Users);
+        assert_eq!((&moved.id, &moved.checksum), (&plain.id, &plain.checksum));
+        let m = Migration::parse(
+            "site/0002_b".into(),
+            "-- migrate:target users\nCREATE TABLE b (x int);\n",
+        )
+        .unwrap();
+        assert_eq!(m.target, Target::Users);
+        for bad in ["-- migrate:target", "-- migrate:target user"] {
+            let e = Migration::parse("site/0003_c".into(), bad).unwrap_err();
+            assert!(e.to_string().contains("takes site or users"), "{e}");
+        }
+        assert_eq!(of_target(&[plain, moved, m], Target::Users).len(), 2);
+    }
+
+    #[test]
+    fn the_lint_finds_statements_across_the_two_databases() {
+        let site = |sql: &str| Migration::new("site/0001_s", sql);
+        let users = |sql: &str| Migration::new("site/0002_u", sql).for_target(Target::Users);
+        let s = site("CREATE TABLE posts (id bigint PRIMARY KEY, author bigint);");
+        let ok = users(
+            "CREATE TABLE IF NOT EXISTS people (id bigint PRIMARY KEY);\n\
+             CREATE TABLE keys (person bigint REFERENCES people(id));\n\
+             -- REFERENCES posts\n\
+             COMMENT ON TABLE people IS 'not from posts';",
+        );
+        assert!(lint_targets(&[s.clone(), ok.clone()]).is_empty());
+        for (m, why) in [
+            (
+                users("CREATE TABLE stars (post bigint REFERENCES public.posts(id));"),
+                "of the site's database",
+            ),
+            (
+                users("UPDATE people SET n = (SELECT count(*) FROM posts);"),
+                "of the site's database",
+            ),
+            (
+                site("ALTER TABLE posts ADD FOREIGN KEY (author) REFERENCES people (id);"),
+                "of the users database",
+            ),
+            (
+                site("CREATE INDEX i ON \"people\" (id);"),
+                "of the users database",
+            ),
+        ] {
+            let found = lint_targets(&[s.clone(), ok.clone(), m]);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].1.why.contains(why), "{found:?}");
+        }
     }
 
     #[test]

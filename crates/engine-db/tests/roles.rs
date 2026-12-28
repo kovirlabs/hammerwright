@@ -33,7 +33,7 @@ struct Site {
 
 async fn make_site(admin_url: &str, admin: &Db, name: &str) -> Site {
     let (owner, app) = roles::names(name);
-    let s = roles::setup(name, &owner, &app).unwrap();
+    let [s, _] = roles::setup(name).unwrap();
     for st in &s.cluster {
         raw(admin, st).await.unwrap();
     }
