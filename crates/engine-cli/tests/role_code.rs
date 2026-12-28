@@ -31,7 +31,11 @@ fn copy(from: &Path, to: &Path) {
 
 /// `engine user role-code ARGS` on the site: (success, stdout, stderr).
 fn role_code(site: &Path, db: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_engine"))
+    let mut c = Command::new(env!("CARGO_BIN_EXE_engine"));
+    if engine_cli::engine_db::testing::split() {
+        c.env("ENGINE_DATABASE_USERS_URL", format!("{db}_users"));
+    }
+    let out = c
         .args(["user", "role-code", "--site"])
         .arg(site)
         .args(args)
@@ -84,7 +88,7 @@ async fn a_host_code_confirms_the_waiting_role_change() {
 
     // The change waits; the session was re-checked with a passkey.
     exec_sql(
-        app.db(),
+        app.users_db(),
         &format!(
             "INSERT INTO engine_role_requests (user_id, roles, requested_by, created_at, \
              expires_at) VALUES ({}, '{{developer}}', {}, now(), now() + interval '1 day')",
@@ -94,7 +98,7 @@ async fn a_host_code_confirms_the_waiting_role_change() {
     .await
     .unwrap();
     exec_sql(
-        app.db(),
+        app.users_db(),
         &format!(
             "UPDATE engine_sessions SET checked_at = now(), checked_with = 'passkey:1' \
              WHERE user_id = {}",
@@ -146,7 +150,7 @@ async fn a_host_code_confirms_the_waiting_role_change() {
     );
     let role: String = query("SELECT role FROM engine_user_roles WHERE user_id = $1")
         .bind(ed.id)
-        .scalar(app.db())
+        .scalar(app.users_db())
         .await
         .unwrap();
     assert_eq!(role, "developer");

@@ -633,7 +633,7 @@ async fn xliff_export_and_import() {
     assert_eq!(doc.units.len(), 4, "{doc:?}");
     // A role gets the fields its edit form shows, no hidden one.
     engine_db::testing::exec_sql(
-        app.db(),
+        app.users_db(),
         r#"INSERT INTO engine_roles (name, label, grants) VALUES ('desk', 'Desk',
            '{"types": {"article": {"view": true, "edit": true, "fields": {"body": "none"}}}}')"#,
     )

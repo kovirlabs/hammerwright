@@ -375,11 +375,9 @@ struct Organisations {
 impl Organisations {
     async fn new() -> Option<Organisations> {
         let mut db = TestDb::create("layer_orgs").await?;
-        engine_db::migrate::apply(&db.db, &engine_auth::migrations())
-            .await
-            .unwrap();
+        db.migrate(&engine_auth::migrations()).await.unwrap();
         engine_db::sql::raw(
-            &db.db,
+            db.users(),
             &format!(
                 "INSERT INTO engine_users (email, name, password_hash, created_at, updated_at)
                      SELECT 'm' || g || '@example.org', '', '', now(), now()
@@ -395,7 +393,7 @@ impl Organisations {
         )
         .await
         .unwrap();
-        let role = db.request_role().await.unwrap();
+        let role = db.request_pools().await.unwrap();
         let auth = Auth::new(
             role,
             AuthConfig::default(),

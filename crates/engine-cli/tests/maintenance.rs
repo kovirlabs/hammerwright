@@ -170,7 +170,7 @@ async fn maintenance_actions_and_their_guards() {
     app.compartments().set_shed_floor(0);
 
     // --- Heavy actions: a fresh check, then a confirmation.
-    exec_sql(&db, &stale).await.unwrap();
+    exec_sql(app.users_db(), &stale).await.unwrap();
     goes_to_recheck(
         &admin
             .get("/admin/maintenance/rerender-all/")
@@ -183,7 +183,7 @@ async fn maintenance_actions_and_their_guards() {
         &post(&admin, "rerender-all", &[("confirm", "yes")]).await,
         "re-render all",
     );
-    exec_sql(&db, &fresh).await.unwrap();
+    exec_sql(app.users_db(), &fresh).await.unwrap();
     admin
         .get("/admin/maintenance/rerender-all/")
         .await
@@ -312,7 +312,7 @@ async fn retry_dead_jobs_of_a_kind() {
     let admin = app.client();
     let me = admin.login_as(&["admin"]).await;
     exec_sql(
-        &db,
+        app.users_db(),
         &format!(
             "UPDATE engine_sessions SET checked_at = now() WHERE user_id = {}",
             me.id

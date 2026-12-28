@@ -233,10 +233,14 @@ impl TestApp {
         };
         let test_db = f.into_test();
         let pools = test_db.pools();
+        let urls = test_db
+            .users
+            .as_ref()
+            .map(|(users, _)| (test_db.url.clone(), users.clone()));
         let dir = temp_folder();
         let started = tokio::task::spawn_blocking({
             let dir = dir.clone();
-            move || wire(&site, &dir, pools)
+            move || wire(&site, &dir, pools, urls)
         })
         .await
         .expect("the test app's start panicked");
@@ -321,7 +325,6 @@ impl TestApp {
         &self.s.compartments
     }
 
-    /// The test database (migrations applied, fixture loaded).
     /// The site's content store (`content` feature): for tests that save
     /// as the admin does (translations, revisions).
     #[cfg(feature = "content")]
@@ -329,8 +332,16 @@ impl TestApp {
         self.s.store.as_ref()
     }
 
+    /// The test database (migrations applied, fixture loaded).
     pub fn db(&self) -> &Db {
         &self.s.db
+    }
+
+    /// The database accounts are in: [`TestApp::db`], unless the test has a
+    /// users database (`ENGINE_TEST_USERS_DATABASE`).
+    #[cfg(feature = "auth")]
+    pub fn users_db(&self) -> &Db {
+        self.s.cx.auth().db()
     }
 
     /// What the site's handlers get (`render`, `enqueue`, `notify`...).
@@ -466,6 +477,7 @@ fn wire(
     site: &Path,
     dir: &Path,
     pools: engine_db::Pools,
+    urls: Option<(String, String)>,
 ) -> Result<(Arc<Shared>, Vec<tokio::task::JoinHandle<()>>)> {
     let rt = tokio::runtime::Handle::current();
     let db = pools.site.clone();
@@ -474,6 +486,19 @@ fn wire(
     // The output folder, when it is a folder of the site's (not copied).
     let output_name = cfg.site.output.to_string_lossy().into_owned();
     copy_tree(site, &copy, &output_name)?;
+    // With a users database, the copy says so, as such a site's file does.
+    if let Some((url, users)) = urls {
+        let file = copy.join("site.toml");
+        let mut t: toml::Table = std::fs::read_to_string(&file)?.parse()?;
+        let db = t
+            .entry("database")
+            .or_insert_with(|| toml::Table::new().into())
+            .as_table_mut()
+            .context("[database] is not a table")?;
+        db.insert("url".into(), url.into());
+        db.insert("users_url".into(), users.into());
+        std::fs::write(&file, toml::to_string(&t)?)?;
+    }
     let (cfg, _) = builder::load_config(&copy)?;
     let opts = BuildOptions::default();
     crate::build_any_on(&copy, &opts, &db, &rt).context("building the site")?;

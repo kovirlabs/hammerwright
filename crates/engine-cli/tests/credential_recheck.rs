@@ -71,7 +71,7 @@ async fn own_credentials_change_only_after_a_fresh_check() {
         "UPDATE engine_sessions SET checked_at = now() - interval '1 hour' WHERE user_id = {}",
         me.id
     );
-    exec_sql(app.db(), &stale).await.unwrap();
+    exec_sql(app.users_db(), &stale).await.unwrap();
 
     let codes = post(&admin, "/account/passkeys/", &[("action", "codes")]).await;
     goes_to_recheck(&codes, "a new recovery code set");
@@ -92,7 +92,7 @@ async fn own_credentials_change_only_after_a_fresh_check() {
     let backup = post(&admin, "/account/backup/", &[("action", "codes")]).await;
     goes_to_recheck(&backup, "recovery codes from the backup step");
     let left = engine_cli::engine_db::testing::query_i64(
-        app.db(),
+        app.users_db(),
         &format!(
             "SELECT count(*) FROM engine_passkeys WHERE user_id = {}",
             me.id
@@ -107,7 +107,7 @@ async fn own_credentials_change_only_after_a_fresh_check() {
         "UPDATE engine_sessions SET checked_at = now() WHERE user_id = {}",
         me.id
     );
-    exec_sql(app.db(), &fresh).await.unwrap();
+    exec_sql(app.users_db(), &fresh).await.unwrap();
     let codes = post(&admin, "/account/passkeys/", &[("action", "codes")]).await;
     codes.assert_status(200);
 }

@@ -367,7 +367,7 @@ async fn contrib_set_and_seo() {
     // Publishing in bulk needs the same fresh credential check as one
     // item (R17): with the last check older than the policy, it sends the
     // editor to the re-check and publishes nothing.
-    let db = app.db();
+    let db = app.users_db();
     let age = "UPDATE engine_sessions SET checked_at = now() - interval '13 hours'";
     engine_cli::engine_db::testing::exec_sql(db, age)
         .await
@@ -386,7 +386,7 @@ async fn contrib_set_and_seo() {
         due.header("location")
     );
     let published = engine_cli::engine_db::testing::query_i64(
-        db,
+        app.db(),
         "SELECT count(*) FROM engine_audit WHERE action = 'publish' AND batch IS NOT NULL",
     )
     .await
@@ -663,7 +663,7 @@ async fn contrib_set_and_seo() {
         .await;
     gpub.assert_status(403);
     // The API: the token sees the granted item only.
-    let token = engine_api::TokenStore::new(app.db().clone())
+    let token = engine_api::TokenStore::new(app.users_db().clone())
         .create(
             guest_user.id,
             "test",
@@ -789,7 +789,7 @@ async fn contrib_set_and_seo() {
         .assert_status(200)
         .assert_contains("Draft two")
         .assert_not_contains("Clear the filter");
-    let ptok = engine_api::TokenStore::new(app.db().clone())
+    let ptok = engine_api::TokenStore::new(app.users_db().clone())
         .create(
             puser.id,
             "p",

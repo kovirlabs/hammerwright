@@ -342,33 +342,29 @@ async fn the_site_login_reads_no_account_table() {
             .unwrap()
     );
 
-    // An account made by a command, its role change audited in the site's.
+    // An account made by a command is there; a change to the sign-in rules
+    // is audited in the site's database.
     f.run(&[
         "user",
         "create",
         "--email",
         "ann@example.org",
         "--role",
-        "editor",
+        "admin",
     ]);
     assert!(f.run(&["user", "list"]).contains("ann@example.org"));
-    f.run(&[
-        "user",
-        "set",
-        "--email",
-        "ann@example.org",
-        "--role",
-        "contributor",
-    ]);
+    f.run(&["user", "passwords", "on", "--accept-risk"]);
     assert_eq!(
         query_i64(
             site_db,
-            "SELECT count(*) FROM engine_audit WHERE object_type = 'user_roles'"
+            "SELECT count(*) FROM engine_audit WHERE object_type = 'auth_policy'"
         )
         .await
         .unwrap(),
         1
     );
+    let waiting = query_i64(users_db, "SELECT count(*) FROM engine_outbox").await;
+    assert_eq!(waiting.unwrap(), 0);
     assert_eq!(b.get("/_engine/ready").status, 200, "{}", server.log());
     drop(server);
     f.t.cleanup().await;
