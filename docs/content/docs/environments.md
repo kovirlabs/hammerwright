@@ -61,7 +61,9 @@ engine env export --content release:12 --out release.zip
 ```
 
 Content items carry their translations (the whole language group) and
-their media files, which are matched by SHA-256 on the target. A relation
+their media files, which are matched by SHA-256 on the target. A file that is
+new there brings its description, title, caption, credit, keywords, rights and
+focal point, but not its folder; one the target already has keeps its own. A relation
 to another item is carried by that item's slug. Export the related type
 too (`--content author`), or make sure it already exists on the target.
 

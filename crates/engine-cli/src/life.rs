@@ -35,6 +35,15 @@ pub(crate) fn attach(site: &Path, cfg: &SiteConfig, db: &Db) -> Result<()> {
         #[cfg(feature = "media")]
         {
             let layout = std::sync::Arc::new(crate::media::layout(&reg, cfg));
+            let drafts = layout.clone();
+            life.draft_sink(std::sync::Arc::new(move |tx, ch| {
+                let layout = drafts.clone();
+                Box::pin(async move {
+                    let (ty, id) = (ch.object_type, ch.object_id);
+                    engine_media::usage::record(&layout, tx, ty, id, true, ch.before, ch.after)
+                        .await
+                })
+            }));
             life.sink(std::sync::Arc::new(move |tx, ev| {
                 let layout = layout.clone();
                 Box::pin(async move {
@@ -45,6 +54,7 @@ pub(crate) fn attach(site: &Path, cfg: &SiteConfig, db: &Db) -> Result<()> {
                                 tx,
                                 &ev.object_type,
                                 id,
+                                false,
                                 ev.before.as_ref(),
                                 ev.after.as_ref(),
                             )

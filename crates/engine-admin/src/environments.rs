@@ -167,6 +167,21 @@ pub struct MediaRecord {
     pub ext: String,
     #[serde(default)]
     pub alt: String,
+    /// What the library says about the file; its folder is the site's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub credit: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rights_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rights_expires: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keywords: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -581,6 +596,13 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
                     name: m.name.clone(),
                     ext: m.ext.clone(),
                     alt: m.alt.clone(),
+                    title: m.title.clone(),
+                    caption: m.caption.clone(),
+                    credit: m.credit.clone(),
+                    rights_note: m.rights_note.clone(),
+                    rights_expires: m.rights_expires.clone(),
+                    keywords: m.keywords.clone(),
+                    focal: m.focal(),
                 });
             }
         }
@@ -1306,8 +1328,19 @@ pub async fn apply(
                     uploaded_by: None,
                     upload_id: Some(&upload_id),
                 };
+                let details = engine_media::Details {
+                    alt: m.alt.clone(),
+                    title: m.title.clone(),
+                    caption: m.caption.clone(),
+                    credit: m.credit.clone(),
+                    rights_note: m.rights_note.clone(),
+                    rights_expires: m.rights_expires.clone(),
+                    keywords: m.keywords.clone(),
+                    focal: m.focal,
+                    folder: None,
+                };
                 let made = ms
-                    .upload(up)
+                    .upload_with(up, &details)
                     .await
                     .map_err(|e| anyhow::anyhow!("media {}: {e}", m.name))?;
                 media_ids.insert(m.sha256.clone(), made.id);

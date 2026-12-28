@@ -9785,3 +9785,42 @@ The translation workflow's second half (`engine_content::xliff`,
   per finished file (of name, size and date) so a reload doesn't send them
   twice. Without the script the form takes one file: several in one request
   would be held in memory together.
+
+## v0.1.2 on one branch (2026-12-28)
+
+### Asset usage follows staged drafts through a draft sink
+
+- **Context:** the usage index hears of saves through the lifecycle's sinks,
+  and a draft staged over a live page (D053) reaches no sink until it is
+  published. A file only such a draft used looked unused and could be deleted.
+- **Decision:** the lifecycle has a second, separate list, `draft_sink`,
+  called in the transaction that stages, publishes, discards or deletes a
+  staged draft. The index keeps those uses as rows of their own
+  (`staged`), so publishing or discarding a draft never touches the live
+  version's. Webhooks, search and rebuilds still hear nothing of a draft.
+- **Existing sites:** the layout now names the drafts' table, so its
+  signature changes and the next start builds the index anew.
+- **Rejected:** telling the normal sinks about drafts (each would have to
+  tell them apart, and one that forgets leaks unpublished text); searching the
+  drafts' JSON whenever a file's page opens.
+
+### Bundles carry what the library says about a file
+
+- **Decision:** `content/media.json` has the title, caption, credit,
+  keywords, rights and focal point, all optional, so older bundles import as
+  before. They are set on files that are new to the target; a file it already
+  has keeps its own. Folders stay behind: they are each site's own order.
+- **Why:** without them a picture lost the last day of its rights on the way
+  to production, and its crops moved to the centre.
+
+### The browser checks open the editorial pages with something on them
+
+- **Decision:** `editorial_config` and `editorial_seed` in `scripts/lib.sh`
+  prepare the cms example once for `check-a11y.sh` and `check-phone.sh`: a
+  second language (Arabic), a workflow with an item at its last step, a draft
+  and a published release, a staged draft, an XLIFF file and two bundles.
+  Both checks read the same two page lists, one per account.
+- **Uploads:** a paths line `PATH >> upload:FILE >> SELECTOR` checks the page
+  that answers a file, such as a bundle's diff.
+- `/admin/schedule/<type>/<id>/` is in the editor's list only: an
+  administrator without content rights gets a 403 there (D039).

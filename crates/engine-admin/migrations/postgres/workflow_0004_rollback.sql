@@ -40,3 +40,16 @@ CREATE TABLE engine_item_unpublish (
     PRIMARY KEY (item_type, item_id)
 );
 CREATE INDEX engine_item_unpublish_due ON engine_item_unpublish (unpublish_at);
+-- migrate:down
+DROP TABLE engine_item_unpublish;
+ALTER TABLE engine_release_items DROP COLUMN published_version;
+ALTER TABLE engine_releases
+    DROP COLUMN copied_from,
+    DROP COLUMN ended_at,
+    DROP COLUMN embargo_until,
+    DROP COLUMN unpublish_at;
+-- Both states mean the release's pages are off the site again.
+UPDATE engine_releases SET state = 'rolled_back' WHERE state = 'unpublished';
+ALTER TABLE engine_releases DROP CONSTRAINT engine_releases_state_check;
+ALTER TABLE engine_releases ADD CONSTRAINT engine_releases_state_check
+    CHECK (state IN ('draft', 'scheduled', 'published', 'rolled_back', 'failed'));

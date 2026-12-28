@@ -197,10 +197,11 @@ async fn used(a: &Admin, s: &Session, m: &Media) -> anyhow::Result<Option<miniji
             ..Default::default()
         };
         for i in a.store().list(ty, &q).await? {
-            let fields = group.iter().find(|u| u.item_id == i.id).map(|u| &u.fields);
+            let used = group.iter().find(|u| u.item_id == i.id);
             items.push(context! {
                 url => crate::content::edit_url(ty, i.id), title => crate::content::title_of(t, &i),
-                type => t.label, draft => i.status == Status::Draft, fields,
+                type => t.label, draft => i.status == Status::Draft,
+                fields => used.map(|u| &u.fields), staged => used.is_some_and(|u| u.staged),
             });
         }
     }

@@ -124,6 +124,13 @@ fn scenario(db_a: &str, db_b: &str) {
         db_a,
         "INSERT INTO engine_redirects (from_path, to_url, status) VALUES ('/old-a/', '/articles/', 301)",
     );
+    // What the library says about a file travels with it.
+    sql_exec(
+        db_a,
+        "UPDATE engine_media SET credit = 'A. Painter', rights_note = 'Web only',
+             rights_expires = '2099-01-31', keywords = 'sea, dusk', focal_x = 0.1, focal_y = 0.2
+         WHERE id = 1",
+    );
     let bundle = root.path().join("bundle.zip");
     let bs = bundle.to_str().unwrap();
     let out = engine(
@@ -214,6 +221,14 @@ fn scenario(db_a: &str, db_b: &str) {
         ),
         "1"
     );
+    let details = "SELECT string_agg(concat_ws('|', credit, rights_note, rights_expires, keywords,
+             focal_x, focal_y), ';') FROM engine_media WHERE credit <> ''";
+    let there = sql_text(db_b, details);
+    assert!(
+        there.starts_with("A. Painter|Web only|2099-01-31|sea, dusk|0.1"),
+        "{there}"
+    );
+    assert_eq!(there, sql_text(db_a, details));
     // No account, session or secret crossed over.
     assert_eq!(sql_text(db_b, "SELECT count(*) FROM engine_users"), "0");
 

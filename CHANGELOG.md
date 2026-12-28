@@ -159,6 +159,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   - **Select files** moves, tags or sets the rights of the ticked files or of
     everything that matches.
   - `finish/` of the upload API takes the new details too.
+- **Asset library with drafts over live pages and bundles**: a file only a
+  staged draft uses counts as used (its page says "staged, not live yet",
+  and deleting it asks first). Environment and share bundles carry a file's
+  title, caption, credit, keywords, rights and focal point.
 
 ### Changed
 - **Breaking: saving a published item no longer changes the live page**
@@ -215,6 +219,8 @@ change are in [DECISIONS.md](DECISIONS.md).
 - Phones: the bulk-action bar on `/admin/jobs/` no longer covers job cards
   before a job is ticked. It stays at the end of the list until then, and
   follows the screen once one is.
+- Phones: the item links on `/admin/translations/` are 44 px tall.
+- The workflow and release migrations of v0.1.2 have down steps.
 
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 

@@ -122,9 +122,10 @@ engine_db::statements! {
           AND c.focal <> to_char(round(COALESCE(m.focal_x, 0.5) * 100), 'FM000')
                       || to_char(round(COALESCE(m.focal_y, 0.5) * 100), 'FM000')";
     CROP_DELETE = "DELETE FROM engine_media_crops WHERE media_id = $1 AND key = $2";
-    USAGE_CLEAR = "DELETE FROM engine_media_usage WHERE content_type = $1 AND item_id = $2";
-    USAGE_INSERT = "INSERT INTO engine_media_usage (content_type, item_id, media_id, field)
-        SELECT $1, u.item, u.media, u.field
+    USAGE_CLEAR = "DELETE FROM engine_media_usage
+        WHERE content_type = $1 AND item_id = $2 AND staged = $3";
+    USAGE_INSERT = "INSERT INTO engine_media_usage (content_type, item_id, media_id, field, staged)
+        SELECT $1, u.item, u.media, u.field, $5
         FROM unnest($2::bigint[], $3::bigint[], $4::text[]) AS u (item, media, field)
         ON CONFLICT DO NOTHING";
     USAGE_STATE = "SELECT layout FROM engine_media_usage_state";
@@ -135,7 +136,8 @@ engine_db::statements! {
     USAGE_EMPTY = "DELETE FROM engine_media_usage";
     USAGE_BUILT = "INSERT INTO engine_media_usage_state (layout) VALUES ($1)
         ON CONFLICT (one) DO UPDATE SET layout = EXCLUDED.layout, built_at = now()";
-    USED_BY = "SELECT content_type, item_id, string_agg(field, ', ' ORDER BY field)
+    USED_BY = "SELECT content_type, item_id, string_agg(DISTINCT field, ', ' ORDER BY field),
+            bool_and(staged)
         FROM engine_media_usage WHERE media_id = $1
         GROUP BY content_type, item_id ORDER BY content_type, item_id DESC";
     VERSION = "SELECT version FROM engine_media WHERE id = $1";

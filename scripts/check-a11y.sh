@@ -185,6 +185,7 @@ check_site() {
       check_db "a11y_$name"
       ENGINE_DATABASE_URL=$CHECK_DB_URL
       export ENGINE_DATABASE_URL
+      if [ "$name" = cms-site ]; then editorial_config "$site"; fi
       "$E" migrate --site "$site" >/dev/null
       if [ -d "$site/media-samples" ]; then
         for f in "$site"/media-samples/*.jpg; do
@@ -192,6 +193,7 @@ check_site() {
         done
       fi
       if [ -d "$site/seed" ]; then "$E" content seed --site "$site" >/dev/null; fi
+      if [ "$name" = cms-site ]; then editorial_seed "$site" "$WORK/editorial"; fi
       if [ "${src#gen:}" != "$src" ]; then
         "$E" content create event --site "$site" --set "title=Forge night" \
           --set starts=2026-12-04 --set format=talk --set "summary=Bring *iron*." \
@@ -307,12 +309,9 @@ check_site() {
         SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2);
         $SHARE_SQL"
       echo /admin/sharing/ >> "$site/admin-paths.txt"
-      printf '/admin/sharing/author/1/\n/admin/content/author/1/\n' >> "$site/editor-paths.txt"
-      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
-        psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
-      else
-        psql_c -d "${CHECK_DB_URL##*/}" -c "$JOBS_SQL" >/dev/null </dev/null
-      fi
+      cat "$WORK/editorial/admin-paths.txt" >> "$site/admin-paths.txt"
+      cat "$WORK/editorial/editor-paths.txt" >> "$site/editor-paths.txt"
+      check_sql "$JOBS_SQL" >/dev/null
       printf '%s\n' '/admin/jobs/?status=dead&select=1 >> button[value="retry-all"]' \
         '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' >> "$site/admin-paths.txt"
       # A role change waiting for a second credential (D039): the list and
@@ -324,11 +323,7 @@ check_site() {
         FROM engine_users d, engine_users a
         WHERE d.email = 'a11y-dev@example.org' AND a.email = 'a11y@example.org'
         RETURNING user_id"
-      if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
-        DEV_ID=$(psql "$CHECK_DB_URL" -qtA -v ON_ERROR_STOP=1 -c "$ROLE_SQL" </dev/null)
-      else
-        DEV_ID=$(psql_c -d "${CHECK_DB_URL##*/}" -tA -c "$ROLE_SQL" </dev/null)
-      fi
+      DEV_ID=$(check_sql "$ROLE_SQL")
       [ -n "$DEV_ID" ] || fail "$name: no waiting role change"
       printf '/admin/role-requests/\n/admin/role-requests/%s/confirm/\n' "$DEV_ID" >> "$site/admin-paths.txt"
     fi

@@ -2,10 +2,11 @@
 //!
 //! An item refers to a file in a `media` field (its own or a block's), or
 //! with the file's address (`/media/<id>/...`) in any text: Markdown, a
-//! link, a block's text. [`sink`] keeps the index current inside every
+//! link, a block's text. [`record`] keeps the index current inside every
 //! save's transaction; [`MediaStore::ensure_usage`] builds it once, and
-//! again when the content types change. Revisions are not counted, nor are
-//! templates that name a file themselves.
+//! again when the content types change. A draft staged over a published item
+//! counts beside the live version ([`record`]). Revisions are
+//! not counted, nor are templates that name a file themselves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,6 +27,9 @@ pub struct Layout {
     /// The site's own address: `https://example.org/media/3/a.jpg` counts
     /// like `/media/3/a.jpg`, another site's address doesn't.
     pub base_url: String,
+    /// The table of the drafts staged over published items (`item_type`,
+    /// `item_id`, `fields`); empty: there are none.
+    pub staged: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -47,6 +51,8 @@ pub struct UsedBy {
     pub item_id: i64,
     /// Comma-separated.
     pub fields: String,
+    /// Only the draft staged over the item uses it, not the live version.
+    pub staged: bool,
 }
 
 fn number(v: &Json) -> Option<i64> {
@@ -128,6 +134,7 @@ impl Layout {
 async fn insert(
     tx: &mut Tx,
     ty: &str,
+    staged: bool,
     rows: impl Iterator<Item = (i64, Use)>,
 ) -> Result<(), sqlx::Error> {
     let (mut items, mut media, mut fields) = (Vec::new(), Vec::new(), Vec::new());
@@ -142,6 +149,7 @@ async fn insert(
             .bind(items)
             .bind(media)
             .bind(fields)
+            .bind(staged)
             .execute(tx)
             .await?;
     }
@@ -149,13 +157,15 @@ async fn insert(
 }
 
 /// Write what an item refers to now, `before` and `after` a save (none:
-/// created or deleted), in the save's transaction. A save that leaves its
-/// files alone costs no statement.
+/// created or deleted), in the save's transaction; with `staged`, what the
+/// draft staged over it refers to. A save that leaves its files alone costs
+/// no statement.
 pub async fn record(
     layout: &Layout,
     tx: &mut Tx,
     ty: &str,
     item: i64,
+    staged: bool,
     before: Option<&Map<String, Json>>,
     after: Option<&Map<String, Json>>,
 ) -> anyhow::Result<()> {
@@ -169,10 +179,11 @@ pub async fn record(
         sql::USAGE_CLEAR
             .bind(ty)
             .bind(item)
+            .bind(staged)
             .execute(&mut *tx)
             .await?;
     }
-    insert(tx, ty, new.into_iter().map(|u| (item, u))).await?;
+    insert(tx, ty, staged, new.into_iter().map(|u| (item, u))).await?;
     Ok(())
 }
 
@@ -213,19 +224,35 @@ impl MediaStore {
         sql::USAGE_LOCK.q().execute(&mut tx).await?;
         sql::USAGE_EMPTY.q().execute(&mut tx).await?;
         let mut n = 0;
+        // The live rows of each type, then the drafts staged over them. The
+        // table names come from the type registry (checked identifiers),
+        // never from a request.
+        let mut from: Vec<(&str, bool, String)> = Vec::new();
         for (ty, t) in &layout.types {
+            let live = format!(
+                "SELECT id, to_jsonb(c) FROM {} c WHERE id > $1 AND $2 <> ''
+                 ORDER BY id LIMIT 500",
+                t.table
+            );
+            from.push((ty, false, live));
+            if !layout.staged.is_empty() {
+                let staged = format!(
+                    "SELECT item_id, fields FROM {} WHERE item_id > $1 AND item_type = $2
+                     ORDER BY item_id LIMIT 500",
+                    layout.staged
+                );
+                from.push((ty, true, staged));
+            }
+        }
+        for (ty, staged, rows_after) in from {
             let mut last = 0i64;
             loop {
-                // The table name comes from the type registry (checked
-                // identifiers), never from a request.
                 let rows: Vec<(i64, sqlx::types::Json<Map<String, Json>>)> =
-                    engine_db::query(format!(
-                        "SELECT id, to_jsonb(c) FROM {} c WHERE id > $1 ORDER BY id LIMIT 500",
-                        t.table
-                    ))
-                    .bind(last)
-                    .fetch_all(&mut tx)
-                    .await?;
+                    engine_db::query(rows_after.as_str())
+                        .bind(last)
+                        .bind(ty)
+                        .fetch_all(&mut tx)
+                        .await?;
                 let Some(end) = rows.last().map(|r| r.0) else {
                     break;
                 };
@@ -235,7 +262,7 @@ impl MediaStore {
                     .flat_map(|(id, row)| layout.uses(ty, &row.0).into_iter().map(|u| (*id, u)))
                     .collect();
                 n += uses.len();
-                insert(&mut tx, ty, uses.into_iter()).await?;
+                insert(&mut tx, ty, staged, uses.into_iter()).await?;
             }
         }
         sql::USAGE_BUILT
@@ -248,13 +275,15 @@ impl MediaStore {
 
     /// The items that use file `id`, by type and number.
     pub async fn used_by(&self, id: i64) -> anyhow::Result<Vec<UsedBy>> {
-        let rows: Vec<(String, i64, String)> = sql::USED_BY.bind(id).fetch_all(&self.db).await?;
+        let rows: Vec<(String, i64, String, bool)> =
+            sql::USED_BY.bind(id).fetch_all(&self.db).await?;
         Ok(rows
             .into_iter()
-            .map(|(content_type, item_id, fields)| UsedBy {
+            .map(|(content_type, item_id, fields, staged)| UsedBy {
                 content_type,
                 item_id,
                 fields,
+                staged,
             })
             .collect())
     }
@@ -278,6 +307,7 @@ mod tests {
             )]),
             blocks: BTreeMap::from([("hero".to_string(), set(&["image"]))]),
             base_url: "https://example.org/".into(),
+            ..Default::default()
         }
     }
 

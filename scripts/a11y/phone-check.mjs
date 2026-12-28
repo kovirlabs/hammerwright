@@ -159,12 +159,16 @@ async function follow(page, paths) {
   }
 }
 
-// Open a paths line. With `measure`, as a first visit (empty cache) whose
+// Open a paths line (`PATH`, `PATH >> SELECTOR` or `PATH >> upload:FILE >>
+// SELECTOR`, as in axe-check.mjs). With `measure`, as a first visit (empty cache) whose
 // transferred bytes are added up; scripts that load more after the page is
 // up count too.
 async function open({ page, cdp }, path, measure) {
-  const [from, click] = path.split(" >> ");
+  const [from, ...steps] = path.split(" >> ");
+  const click = steps.at(-1);
+  const upload = steps.length > 1 ? steps[0].replace(/^upload:/, "") : undefined;
   if (click) await page.goto(new URL(from, base).href, { waitUntil: "load" });
+  if (upload) await page.setInputFiles('main input[type="file"]', upload);
   const requests = [];
   const onFinished = (r) => requests.push(r);
   if (measure) {
@@ -175,8 +179,8 @@ async function open({ page, cdp }, path, measure) {
   if (click) {
     // A DOM click: it submits the form without waiting for animation
     // frames, which headless Chromium may not run while hidden.
-    await page.$eval(click, (b) => b.click());
-    await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+    // The answer may be at the form's own address.
+    await Promise.all([page.waitForNavigation({ waitUntil: "load" }), page.$eval(click, (b) => b.click())]);
   } else {
     status = (await page.goto(new URL(from, base).href, { waitUntil: "load" }))?.status() ?? 200;
   }
@@ -269,7 +273,7 @@ for (const visitor of visitors) {
       const limit = budget(path);
       if (size.kb > limit.kb) problem(`${at}: ${size.kb} KB transferred, over ${limit.kb}`);
       if (size.js_kb > limit.js_kb) problem(`${at}: ${size.js_kb} KB of JavaScript, over ${limit.js_kb}`);
-      const name = `${visitor.name}-${path.replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "") || "root"}-${width}-${dir}.png`;
+      const name = `${visitor.name}-${path.replace(/upload:.*\//, "").replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "") || "root"}-${width}-${dir}.png`;
       // The whole page: the viewport grown to the page's height (a
       // `fullPage` capture stalls on some admin pages in headless Chromium).
       const h = await page.evaluate(() => document.documentElement.scrollHeight);

@@ -47,8 +47,10 @@ main th[scope="row"] > a:first-child {
 nav a { padding-inline: 0.5rem; min-inline-size: var(--kit-tap); justify-content: center; }
 main th[scope="row"] > a:first-child { min-inline-size: var(--kit-tap); }
 /* Links that stand alone (a paragraph, cell or description holding just the
-   link, the skip link) are tap targets too; links inside a sentence are not. */
-a[href="#main"], main :is(p, td, dd) > a:only-child {
+   link, a card's heading, the skip link) are tap targets too; links inside a
+   sentence and a heading's own "#" are not. */
+a[href="#main"], main :is(p, td, dd) > a:only-child,
+main :is(h2, h3) > a:only-child:not([href^="#"]) {
   display: inline-flex; align-items: center;
   min-inline-size: var(--kit-tap); min-block-size: var(--kit-tap);
 }

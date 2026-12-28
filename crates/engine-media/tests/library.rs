@@ -355,20 +355,20 @@ async fn the_usage_index_follows_the_items() {
     let two = json!({"cover": 8, "body": "/media/8/x.jpg"});
     let (one, two) = (one.as_object().unwrap(), two.as_object().unwrap());
     let mut tx = t.db.begin().await.unwrap();
-    usage::record(&layout, &mut tx, "post", 1, Some(one), Some(two))
+    usage::record(&layout, &mut tx, "post", 1, false, Some(one), Some(two))
         .await
         .unwrap();
     drop(tx);
     assert_eq!(used(&store, 8).await, [], "rolled back with the save");
     let mut tx = t.db.begin().await.unwrap();
-    usage::record(&layout, &mut tx, "post", 1, Some(one), Some(two))
+    usage::record(&layout, &mut tx, "post", 1, false, Some(one), Some(two))
         .await
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(used(&store, 7).await, [(2, "body".into())]);
     assert_eq!(used(&store, 8).await, [(1, "body, cover".into())]);
     let mut tx = t.db.begin().await.unwrap();
-    usage::record(&layout, &mut tx, "post", 1, Some(two), None)
+    usage::record(&layout, &mut tx, "post", 1, false, Some(two), None)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -382,7 +382,7 @@ async fn the_usage_index_follows_the_items() {
         .await
         .unwrap();
     let nine = json!({"cover": 9});
-    usage::record(&layout, &mut tx, "post", 3, None, nine.as_object())
+    usage::record(&layout, &mut tx, "post", 3, false, None, nine.as_object())
         .await
         .unwrap();
     let rebuild = tokio::spawn({
@@ -394,6 +394,35 @@ async fn the_usage_index_follows_the_items() {
     tx.commit().await.unwrap();
     assert_eq!(rebuild.await.unwrap(), 3);
     assert_eq!(used(&store, 9).await, [(3, "cover".into())]);
+
+    // A staged draft counts beside the live version, in saves and rebuilds.
+    for sql in [
+        "CREATE TABLE drafts (item_type text, item_id bigint, fields jsonb)",
+        "INSERT INTO drafts VALUES ('post', 1, '{\"cover\": 10, \"body\": \"/media/7/x.jpg\"}')",
+    ] {
+        engine_db::testing::exec_sql(&t.db, sql).await.unwrap();
+    }
+    layout.staged = "drafts".into();
+    let store = base.clone().with_usage(layout.clone());
+    assert_eq!(store.ensure_usage().await.unwrap(), Some(5));
+    let staged = async |id| -> Vec<(i64, bool)> {
+        let v = store.used_by(id).await.unwrap();
+        v.into_iter().map(|u| (u.item_id, u.staged)).collect()
+    };
+    assert_eq!(staged(10).await, [(1, true)], "only the draft uses it");
+    assert_eq!(staged(7).await, [(2, false), (1, false)]);
+    let draft = json!({"cover": 10, "body": "/media/7/x.jpg"});
+    let mut tx = t.db.begin().await.unwrap();
+    usage::record(&layout, &mut tx, "post", 1, true, draft.as_object(), None)
+        .await
+        .unwrap();
+    engine_db::query("DELETE FROM drafts")
+        .execute(&mut tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(staged(10).await, []);
+    assert_eq!(used(&store, 7).await.len(), 2, "the live uses stay");
 
     // Changed content types: built again.
     layout.types.get_mut("post").unwrap().text.clear();

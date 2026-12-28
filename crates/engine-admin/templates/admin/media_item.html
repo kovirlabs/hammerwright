@@ -87,7 +87,7 @@
 <p>{{ t("admin-media-used-count", count=used.total) }}</p>
 <ul>
 {% for u in used.items %}
-<li><a href="{{ u.url }}">{{ u.title }}</a> <small>{{ u.type }}{% if u.draft %}, {{ t("admin-draft") }}{% endif %}, {{ u.fields }}</small></li>
+<li><a href="{{ u.url }}">{{ u.title }}</a> <small>{{ u.type }}{% if u.draft %}, {{ t("admin-draft") }}{% elif u.staged %}, {{ t("admin-staged-cell") }}{% endif %}, {{ u.fields }}</small></li>
 {% endfor %}
 {% if used.more %}<li>{{ t("admin-media-used-more", count=used.more) }}</li>{% endif %}
 </ul>

@@ -109,6 +109,10 @@ pub fn migrations() -> Vec<Migration> {
             "media/0007_folders_search",
             include_str!("../migrations/postgres/0007_folders_search.sql"),
         ),
+        Migration::new(
+            "media/0008_staged_usage",
+            include_str!("../migrations/postgres/0008_staged_usage.sql"),
+        ),
     ]);
     all
 }

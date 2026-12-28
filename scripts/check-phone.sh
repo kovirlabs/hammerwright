@@ -56,11 +56,13 @@ mkdir -p "$site"
 check_db phone
 ENGINE_DATABASE_URL=$CHECK_DB_URL
 export ENGINE_DATABASE_URL
+editorial_config "$site"
 "$E" migrate --site "$site" >/dev/null
 for f in "$site"/media-samples/*.jpg; do
   "$E" media add --site "$site" "$f" --alt "Sample picture" >/dev/null
 done
 "$E" content seed --site "$site" >/dev/null
+editorial_seed "$site" "$WORK/editorial"
 "$E" build --site "$site" >/dev/null
 # The administrator signs in with a passkey (scripts/a11y/passkey.mjs), which
 # needs a host name: the server's public address is localhost.
@@ -90,11 +92,7 @@ JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_staged_drafts (item_type, item_id, base_version, slug, fields, author)
   SELECT 'article', id, version - 1, slug, '{}', 'phone-editor@example.org' FROM content_article WHERE id = 2;
   $SHARE_SQL"
-if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
-  psql "$CHECK_DB_URL" -q -v ON_ERROR_STOP=1 -c "$JOBS_SQL" >/dev/null </dev/null
-else
-  psql_c -d "${CHECK_DB_URL##*/}" -c "$JOBS_SQL" >/dev/null </dev/null
-fi
+check_sql "$JOBS_SQL" >/dev/null
 "$E" serve --site "$site" --port "$PORT" --no-workers >"$site/serve.log" 2>&1 &
 SERVER=$!
 i=0
@@ -110,11 +108,12 @@ echo /account/login/ > "$WORK/public-paths.txt"
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
   /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
+cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
-printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ /admin/media/ \
-  /admin/content/article/2/ /admin/content/article/2/staged/ /admin/sharing/author/1/ /admin/content/author/1/ \
-  '/admin/media/?q=a&rights=open&select=1' /admin/media/1/ /admin/media/folders/ \
+printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ \
+  /admin/content/article/2/ /admin/content/article/2/staged/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
+cat "$WORK/editorial/editor-paths.txt" >> "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
 if [ -z "$ONLY" ]; then
   node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \

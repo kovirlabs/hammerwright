@@ -30,6 +30,7 @@
 // A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
 // button) and checks the page that leads to: a page only a POST shows,
 // such as a confirmation page. It is not crawled from.
+// `PATH >> upload:FILE >> SELECTOR` gives FILE to the page's file field first.
 
 import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
@@ -127,7 +128,9 @@ while (queue.length && checked < maxPages) {
   const path = queue.shift();
   if (seen.has(path)) continue;
   seen.add(path);
-  const [from, click] = path.split(" >> ");
+  const [from, ...steps] = path.split(" >> ");
+  const click = steps.at(-1);
+  const upload = steps.length > 1 ? steps[0].replace(/^upload:/, "") : undefined;
   const url = new URL(from, base).href;
   // The server's HTML for `--save`: a GET, or the page the click leads to.
   let html;
@@ -151,8 +154,9 @@ while (queue.length && checked < maxPages) {
         if (r.request().method() === "POST" && r.frame() === page.mainFrame()) res = r;
       };
       page.on("response", onResponse);
-      await page.$eval(click, (b) => b.click());
-      await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+      if (upload) await page.setInputFiles('main input[type="file"]', upload);
+      // The answer may be at the form's own address.
+      await Promise.all([page.waitForNavigation({ waitUntil: "load" }), page.$eval(click, (b) => b.click())]);
       page.off("response", onResponse);
       html ??= res ? await res.text() : await page.content();
     }

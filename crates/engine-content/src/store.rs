@@ -663,12 +663,9 @@ impl Batch<'_> {
             staged: publish,
         };
         let item = self.update_target(t, target, &all, actor).await?;
-        if staged.is_some() {
-            crate::sql::STAGED_DELETE
-                .bind(t.name.as_str())
-                .bind(live.id)
-                .execute(self.tx()?)
-                .await?;
+        if let Some(s) = &staged {
+            let life = engine_lifecycle::of(&self.store.db);
+            imp::drop_staged(self.tx()?, life, t, s).await?;
         }
         Ok(item)
     }
@@ -865,7 +862,10 @@ impl Batch<'_> {
         actor: &Actor,
     ) -> Result<(), SaveError> {
         let t = self.store.reg.require(type_name)?;
-        imp::discard_staged(self.tx()?, t, id, expected, actor).await
+        {
+            let life = engine_lifecycle::of(&self.store.db);
+            imp::discard_staged(self.tx()?, life, t, id, expected, actor).await
+        }
     }
 
     /// [`Store::publish_staged`], in the batch. After an error the batch is
@@ -3161,6 +3161,14 @@ mod imp {
                 None => Saved::Row(live),
             });
         }
+        let was = old.as_ref().map(|_| &before);
+        let change = engine_lifecycle::DraftChange {
+            object_type: &t.name,
+            object_id: id,
+            before: was,
+            after: Some(&record),
+        };
+        life.run_draft_sinks(tx, change).await?;
         sql::STAGED_SAVE
             .bind(t.name.as_str())
             .bind(id)
@@ -3183,9 +3191,31 @@ mod imp {
         Ok(Saved::Staged(s))
     }
 
+    /// Remove the staged draft `s`: it was published, discarded or deleted.
+    pub async fn drop_staged(
+        tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
+        t: &TypeDef,
+        s: &Staged,
+    ) -> Result<()> {
+        sql::STAGED_DELETE
+            .bind(t.name.as_str())
+            .bind(s.item.id)
+            .execute(&mut *tx)
+            .await?;
+        let gone = engine_lifecycle::DraftChange {
+            object_type: &t.name,
+            object_id: s.item.id,
+            before: Some(&as_record(t, &s.item)),
+            after: None,
+        };
+        life.run_draft_sinks(tx, gone).await
+    }
+
     /// See [`Batch::discard_staged`].
     pub async fn discard_staged(
         tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
         t: &TypeDef,
         id: i64,
         expected: i32,
@@ -3201,11 +3231,9 @@ mod imp {
                 current: current.unwrap_or(w.live.version),
             });
         }
-        sql::STAGED_DELETE
-            .bind(t.name.as_str())
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        if let Some(s) = &w.staged {
+            drop_staged(tx, life, t, s).await?;
+        }
         if w.live.status == Status::Published {
             // The item's own embargo was about this draft.
             super::holds::set(tx, &t.name, id, super::holds::ITEM, None).await?;
@@ -3417,11 +3445,9 @@ mod imp {
             .bind(id)
             .execute(&mut tx)
             .await?;
-        sql::STAGED_DELETE
-            .bind(t.name.as_str())
-            .bind(id)
-            .execute(&mut tx)
-            .await?;
+        if let Some(s) = &w.staged {
+            drop_staged(&mut tx, life, t, s).await?;
+        }
         query(format!("DELETE FROM {} WHERE id = $1", t.table()))
             .bind(id)
             .execute(&mut tx)

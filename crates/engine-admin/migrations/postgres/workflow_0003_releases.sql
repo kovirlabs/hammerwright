@@ -48,3 +48,6 @@ CREATE TABLE engine_release_items (
 );
 CREATE UNIQUE INDEX engine_release_items_one_open
     ON engine_release_items (item_type, item_id) WHERE open;
+-- migrate:down
+DROP TABLE engine_release_items;
+DROP TABLE engine_releases;

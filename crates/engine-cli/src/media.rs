@@ -77,6 +77,7 @@ pub(crate) fn layout(
             .map(|b| (b.name.clone(), names(&b.fields, &[FieldKind::Media])))
             .collect(),
         base_url: cfg.site.base_url.clone(),
+        staged: "engine_staged_drafts".into(),
     }
 }
 

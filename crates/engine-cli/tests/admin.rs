@@ -1546,6 +1546,40 @@ fn media_scenario(db: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
+    // Saved as a staged draft: the live page still shows the picture.
+    let r = ed.post("/admin/media/2/delete/", &del);
+    assert_eq!(r.status, 409, "in use on the live page: {}", r.body);
+    let staged_action = |ed: &mut Browser, action: &str| {
+        let v = hidden(&ed.get(&edit).body, "_version");
+        let form = [
+            ("_csrf", csrf.as_str()),
+            ("_version", &v),
+            ("_action", action),
+        ];
+        let r = ed.post(&format!("{edit}staged/"), &form);
+        assert_eq!(r.status, 303, "{action}: {}", r.body);
+    };
+    staged_action(&mut ed, "publish");
+    let page = ed.get("/admin/media/2/").body;
+    assert!(page.contains("No content item uses this file."), "{page}");
+    // A file only a staged draft names is in use too, until it is discarded.
+    let v_item = hidden(&ed.get(&edit).body, "_version");
+    let r = ed.post(
+        &edit,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &v_item),
+            ("title", "Uses both files"),
+            ("body", other),
+            ("cover", "1"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let page = ed.get("/admin/media/2/").body;
+    assert!(page.contains("staged, not live yet"), "{page}");
+    let r = ed.post("/admin/media/2/delete/", &del);
+    assert_eq!(r.status, 409, "in use by the staged draft: {}", r.body);
+    staged_action(&mut ed, "discard");
     let page = ed.get("/admin/media/2/").body;
     assert!(page.contains("No content item uses this file."), "{page}");
     let r = ed.post("/admin/media/2/delete/", &del);

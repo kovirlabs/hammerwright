@@ -108,8 +108,9 @@ already have, since files are cached for a year.
 
 A file's page lists the content items that use it: in a `media` field (the
 item's own or a block's), or by its address (`/media/<id>/...`) in any text.
-Drafts count; older revisions don't, and neither do templates that name a file
-themselves. Deleting a file that is in use asks first.
+Drafts count, also one staged over a published page (the list then says
+"staged, not live yet"); older revisions don't, and neither do templates that
+name a file themselves. Deleting a file that is in use asks first.
 
 The list is updated with every save, in the same transaction, and built by
 `engine serve` the first time and when the content types change. After

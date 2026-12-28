@@ -79,3 +79,20 @@ ALTER TABLE engine_workflow_log DROP CONSTRAINT engine_workflow_log_action_check
 ALTER TABLE engine_workflow_log ADD CONSTRAINT engine_workflow_log_action_check
     CHECK (action IN ('submit', 'approve', 'reject', 'withdraw',
         'approve-step', 'reassign', 'comment'));
+-- migrate:down
+-- The log keeps its rows: the narrower check holds for new ones only.
+ALTER TABLE engine_workflow_log DROP CONSTRAINT engine_workflow_log_action_check;
+ALTER TABLE engine_workflow_log ADD CONSTRAINT engine_workflow_log_action_check
+    CHECK (action IN ('submit', 'approve', 'reject', 'withdraw')) NOT VALID;
+DROP TABLE engine_workflow_comment;
+DROP TABLE engine_workflow_approval;
+ALTER TABLE engine_workflow
+    DROP COLUMN overdue_sent,
+    DROP COLUMN due_soon_sent,
+    DROP COLUMN title,
+    DROP COLUMN due_at,
+    DROP COLUMN assignee,
+    DROP COLUMN step,
+    DROP COLUMN def_id;
+DROP TABLE engine_workflow_step;
+DROP TABLE engine_workflow_def;
