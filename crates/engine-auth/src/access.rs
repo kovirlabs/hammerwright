@@ -295,6 +295,9 @@ pub struct Access {
     /// items (`roles` feature; see `engine_auth::objects`): which types
     /// the admin shows them, and whether a list must be filtered.
     pub objects: BTreeMap<String, ObjectActions>,
+    /// Fields of the one item at hand that nobody may change here,
+    /// whatever their role: a library's, in a local copy (D055).
+    held: Option<(String, Vec<String>)>,
 }
 
 impl Access {
@@ -308,6 +311,7 @@ impl Access {
             roles: vec!["admin".into()],
             user_id: None,
             objects: BTreeMap::new(),
+            held: None,
             role_choice_due: false,
             role_choices: Vec::new(),
         }
@@ -473,9 +477,31 @@ impl Access {
         self.all_content || self.grant(type_name).is_some_and(|g| g.view && g.allows(a))
     }
 
+    /// These rights with `fields` of the item at hand read-only.
+    pub fn holding(mut self, type_name: &str, fields: Vec<String>) -> Access {
+        self.held = Some((type_name.to_string(), fields));
+        self
+    }
+
     /// Access to a field when doing `a` (`Create` or `Edit`; anything else
     /// is read-only at most).
     pub fn field(&self, type_name: &str, field: &str, a: Action) -> FieldAccess {
+        let level = self.role_field(type_name, field, a);
+        match &self.held {
+            Some((t, f)) if t == type_name && f.iter().any(|x| x == field) => {
+                level.min(FieldAccess::Read)
+            }
+            _ => level,
+        }
+    }
+
+    /// Whether the roles alone would let it edit the field, held or not.
+    pub fn role_may_write(&self, type_name: &str, field: &str) -> bool {
+        self.role_field(type_name, field, Action::Edit) == FieldAccess::Write
+    }
+
+    /// What the roles alone say, whatever is held.
+    fn role_field(&self, type_name: &str, field: &str, a: Action) -> FieldAccess {
         if self.all_content {
             return FieldAccess::Write;
         }

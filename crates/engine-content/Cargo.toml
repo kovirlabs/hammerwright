@@ -12,6 +12,9 @@ engine-core = { workspace = true, features = ["content"] }
 engine-db.workspace = true
 engine-lifecycle.workspace = true
 ammonia.workspace = true
+quick-xml.workspace = true
+flate2 = "1.1"
+crc32fast = "1.5"
 include_dir.workspace = true
 anyhow.workspace = true
 minijinja.workspace = true

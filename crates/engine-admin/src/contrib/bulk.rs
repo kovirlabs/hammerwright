@@ -155,6 +155,17 @@ pub(crate) async fn run(
     };
     let (permitted, refused) =
         split_permitted(&s.access, &t.name, op.right(), &ids, &items, &grants);
+    // The drafts staged over them: what the action is done to.
+    let staged = match a.store().staged_versions(&t.name, &ids).await {
+        Ok(v) => v,
+        Err(e) => return a.error(&s, e),
+    };
+    let staged_over = |i: &engine_content::store::Item| {
+        staged
+            .get(&i.id)
+            .copied()
+            .filter(|_| i.status == Status::Published)
+    };
     let refused_rows: Vec<_> = refused
         .iter()
         .map(|id| context! { title => format!("#{id}"), why => NOT_PERMITTED })
@@ -163,7 +174,10 @@ pub(crate) async fn run(
     if op == Op::Delete && form.get("confirm") != Some("yes") {
         let rows: Vec<_> = permitted
             .iter()
-            .map(|(i, _)| context! { id => i.id, title => title_of(&t, i), status => i.status.as_str() })
+            .map(|(i, _)| {
+                context! { id => i.id, title => title_of(&t, i), status => i.status.as_str(),
+                staged => staged.contains_key(&i.id) }
+            })
             .collect();
         return a.page(
             StatusCode::OK,
@@ -178,11 +192,14 @@ pub(crate) async fn run(
     let batch = engine_content::lifecycle::new_batch();
     let actor = Admin::actor(&s, &headers).with_batch(batch.clone());
     let mut done = Vec::new();
+    let mut n_staged = 0usize;
     let mut skipped = Vec::new();
     let mut failed = refused_rows;
     for (item, acc) in &permitted {
         let item = *item;
         let title = title_of(&t, item);
+        let over = staged_over(item);
+        let version = over.unwrap_or(item.version);
         let r = match op {
             Op::Publish | Op::Unpublish => {
                 let want = if op == Op::Publish {
@@ -190,32 +207,32 @@ pub(crate) async fn run(
                 } else {
                     Status::Draft
                 };
-                if item.status == want {
+                if item.status == want && !(op == Op::Publish && over.is_some()) {
                     skipped.push(
                         context! { title, why => format!("It was already {}.", want.as_str()) },
                     );
                     continue;
                 }
                 a.store()
-                    .update(
+                    .save(
                         &t.name,
                         item.id,
-                        item.version,
+                        version,
                         &Changes::default().status(want),
                         &actor,
                     )
                     .await
-                    .map(|_| ())
+                    .map(|_| false)
             }
             Op::Delete => {
                 let r = a
                     .store()
-                    .delete(&t.name, item.id, Some(item.version), &actor)
+                    .delete(&t.name, item.id, Some(version), &actor)
                     .await;
                 if r.is_ok() {
                     super::forget_grants(&a, &t.name, item.id).await;
                 }
-                r
+                r.map(|()| false)
             }
             Op::Set => {
                 let (field, value) = set.clone().expect("set has its field");
@@ -224,19 +241,22 @@ pub(crate) async fn run(
                     continue;
                 }
                 a.store()
-                    .update(
+                    .save(
                         &t.name,
                         item.id,
-                        item.version,
+                        version,
                         &Changes::default().set(&field, Json::String(value)),
                         &actor,
                     )
                     .await
-                    .map(|_| ())
+                    .map(|d| d.is_staged())
             }
         };
         match r {
-            Ok(()) => done.push(context! { title }),
+            Ok(staged) => {
+                n_staged += usize::from(staged);
+                done.push(context! { title, staged });
+            }
             Err(e) => failed.push(context! { title, why => why(e) }),
         }
     }
@@ -267,7 +287,7 @@ pub(crate) async fn run(
         a.base(&s, "Bulk action"),
         context! {
             ty => context! { name => t.name, label => t.label },
-            summary, done, skipped, failed, batch,
+            summary, n_staged, done, skipped, failed, batch,
             audit => format!("/admin/audit/?batch={batch}"),
             back => list_url,
         },

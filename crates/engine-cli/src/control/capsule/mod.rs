@@ -13,6 +13,7 @@ pub mod door;
 mod panel;
 pub mod privilege;
 pub mod scan;
+pub mod share;
 pub mod sites;
 pub mod store;
 mod web;
@@ -74,6 +75,17 @@ impl CapsuleConfig {
         if let Some(s) = c.sites.iter().find(|s| !sites::name_ok(&s.name)) {
             bail!(
                 "{}: site {:?}: a site's name is 1 to 40 letters, digits, - or _",
+                p.display(),
+                s.name
+            );
+        }
+        if let Some(s) = c.sites.iter().find(|s| {
+            s.organisation
+                .as_deref()
+                .is_some_and(|o| !sites::organisation_ok(o))
+        }) {
+            bail!(
+                "{}: site {}: an organisation's name is 1 to 100 printable characters",
                 p.display(),
                 s.name
             );
@@ -159,6 +171,7 @@ fn add_site(c: &mut CapsuleConfig, name: &str, path: &Path) -> Result<()> {
     c.sites.push(SiteEntry {
         name: name.to_string(),
         path,
+        organisation: None,
     });
     Ok(())
 }
@@ -236,6 +249,7 @@ pub fn serve(state: &Path) -> Result<()> {
                 }
             });
         }
+        share::spawn(room.clone());
         let stop = async {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -331,6 +345,10 @@ pub enum RoomCmd {
         #[command(subcommand)]
         cmd: SiteCmd,
     },
+    /// Move shared content between the sites of an organisation now,
+    /// instead of at the room's next round (every minute). Run it as the
+    /// room's user.
+    Share,
     /// Operators and their passkeys.
     Operator {
         #[command(subcommand)]
@@ -360,8 +378,33 @@ pub enum RoomCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum SiteCmd {
-    Add { name: String, path: PathBuf },
-    Remove { name: String },
+    Add {
+        name: String,
+        path: PathBuf,
+        /// The organisation it belongs to: sites share content only
+        /// within one.
+        #[arg(long)]
+        organisation: Option<String>,
+    },
+    Remove {
+        name: String,
+    },
+    /// Record which organisation a site belongs to, or `--none`. Its
+    /// admins can then share content with that organisation's other
+    /// sites; nothing is shared until both sides choose to.
+    Organisation {
+        name: String,
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        organisation: Option<String>,
+        #[arg(long)]
+        none: bool,
+    },
+    /// Forget a site's cell and its signing key, after its database was
+    /// replaced by another cell's: the next share makes a new key, and the
+    /// sites subscribed to it must subscribe again.
+    ForgetCell {
+        name: String,
+    },
     List,
 }
 
@@ -489,8 +532,21 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
         RoomCmd::Site { cmd } => {
             let mut c = CapsuleConfig::load(state)?;
             match cmd {
-                SiteCmd::Add { name, path } => {
+                SiteCmd::Add {
+                    name,
+                    path,
+                    organisation,
+                } => {
+                    if organisation
+                        .as_deref()
+                        .is_some_and(|o| !sites::organisation_ok(o))
+                    {
+                        bail!("an organisation's name is 1 to 100 printable characters");
+                    }
                     add_site(&mut c, &name, &path)?;
+                    if let Some(s) = c.sites.last_mut() {
+                        s.organisation = organisation;
+                    }
                     c.save(state)?;
                     println!("Added {name}.");
                     privilege::sites_changed(c.sites.last(), None, &c.sites)?;
@@ -504,11 +560,54 @@ pub fn room_cmd(state: &Path, cmd: RoomCmd) -> Result<()> {
                     println!("Removed {name}.");
                     privilege::sites_changed(None, Some(&gone), &c.sites)?;
                 }
+                SiteCmd::Organisation {
+                    name, organisation, ..
+                } => {
+                    if organisation
+                        .as_deref()
+                        .is_some_and(|o| !sites::organisation_ok(o))
+                    {
+                        bail!("an organisation's name is 1 to 100 printable characters");
+                    }
+                    let Some(s) = c.sites.iter_mut().find(|s| s.name == name) else {
+                        bail!("no site named {name}");
+                    };
+                    s.organisation = organisation.clone();
+                    c.save(state)?;
+                    let what = organisation.as_deref().unwrap_or("none");
+                    Store::open(state)?.audit_or_alert(
+                        &format!("{} (shell)", crate::control::socket::local_user()),
+                        "site organisation",
+                        &format!("{name}: {what}"),
+                    );
+                    println!("{name}: organisation {what}.");
+                }
+                SiteCmd::ForgetCell { name } => {
+                    share::forget_cell(state, &name)?;
+                    Store::open(state)?.audit_or_alert(
+                        &format!("{} (shell)", crate::control::socket::local_user()),
+                        "cell key forgotten",
+                        &name,
+                    );
+                    println!("Forgot {name}'s cell and its signing key.");
+                }
                 SiteCmd::List => {
                     for s in &c.sites {
-                        println!("{}\t{}", s.name, s.path.display());
+                        println!(
+                            "{}\t{}\t{}",
+                            s.name,
+                            s.path.display(),
+                            s.organisation.as_deref().unwrap_or("-")
+                        );
                     }
                 }
+            }
+        }
+        RoomCmd::Share => {
+            let c = CapsuleConfig::load(state)?;
+            let s = Store::open(state)?;
+            for line in share::round(&s, &c.sites)? {
+                println!("{line}");
             }
         }
         RoomCmd::Operator { cmd } => {
@@ -615,6 +714,7 @@ mod tests {
         c.sites.push(SiteEntry {
             name: "blog".into(),
             path: t.path().to_path_buf(),
+            organisation: None,
         });
         c.save(&d).unwrap();
         assert!(CapsuleConfig::load(&d).is_ok());

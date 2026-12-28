@@ -8803,6 +8803,18 @@ poolers"). Code: `engine_db::failover`.
   path is the same. One script, not a second one beside it: the database
   half needs the nodes' state the first half leaves (a restarted leader, a
   drained follower), and one wrk run must span both kills.
+- **A demand asks again while down** (2026-12-17, the drill red on
+  v0.1.2-editorial): after the kill a node is marked down and only the
+  background watcher probed (every 0.25–2 s), while `/_engine/ready` stays
+  200 on the published copy. An editor's page that arrived after the lock
+  was retaken but before that node's next probe got 503 ("reading session:
+  the database is unavailable"), a race the check lost on host CI and in
+  one of two local runs. Now `sql::usable` lets a demand (never `quietly`
+  background work) ask itself (`Health::ask_again`): one caller per 250 ms
+  probes, waiting at most 250 ms for a probe already running; every other
+  caller still fails at once, so an outage costs no queueing. The up path
+  is unchanged (one atomic load). Test:
+  `health::tests::a_demand_finds_the_database_back_while_marked_down`.
 - **Not done:** replica reads for the JSON API's anonymous GETs and the
   search page; read-your-writes across requests (a cookie with the last
   write's LSN). Doctor asks PgBouncer's admin console for its version and
@@ -9156,3 +9168,733 @@ test run.
   generations or the media folder is refused when the backup opens.
 - **Rejected:** relying on `pg_basebackup`'s own file modes, which
   leave the manifests and copied media at the umask.
+
+## v0.1.2 editorial at scale
+
+### Configurable approvals grow the one-step workflow (spec v1.2, 2026-12-16)
+
+- **Context:** the `workflow` feature had one step (draft, review,
+  published). v1.2 asks for multi-step approvals per content type and
+  section, with assignments, due dates, comments and notifications.
+- **Decision:** the same feature and tables grow; there is no second
+  implementation. `workflow/0002_steps` is expand-only (new tables,
+  nullable or defaulted columns, a wider CHECK on the log's actions), so
+  the previous release runs against it during a rolling deploy. A
+  definition is per type and optional section (`''`, `path:<prefix>`,
+  `term:<name>`; a section wins over the whole type). Items no definition
+  covers, and items sent before one existed (`def_id` null), keep the
+  one-step review unchanged. Quorum counts distinct approvers at the
+  current step; the submitter never approves their own item. Moving on is
+  guarded by `WHERE step = <current>`, so two approvals at once advance
+  it once. The last step publishes through the versioned save and keeps
+  the publish re-check (D020).
+- **Decision:** steps name a role by exact name or one user. Only roles
+  that do content work can be named: `editor` and roles made in the
+  admin. The spec's list (editor, admin, super_admin) is narrowed because
+  privileged roles hold no content rights (R14, D039): an admin or
+  super-admin step could never be acted on. The CHECK refuses developer,
+  admin and super_admin. Asked of the owner; reversible by widening the
+  CHECK if privileged review is ever wanted.
+- **Decision:** due-soon (24 hours before) and overdue notices come from
+  the built-in schedule `engine.workflow.due` (every 15 minutes). The
+  schedule row is locked by the node that enqueues it, and each notice's
+  flag is set by the same `UPDATE … RETURNING` that picks it, so a notice
+  goes out once per step even if two nodes run the job.
+- **Decision:** workflow tables (definitions, steps, per-item state,
+  approvals, comments, log) are cell-local editorial state, not federated
+  site data (D040): they are not shared between sites or carried by
+  content exchange.
+- **Rejected:** a separate "approvals" feature beside `workflow` (two code
+  paths); role ranks where a higher role meets a lower step (privileged
+  roles have no content to review); a table of sent notices (two flags on
+  the item's row do it without another table).
+
+### Content releases: drafts published in one transaction (spec v1.2, 2026-12-17)
+
+- **Context:** v1.2 asks for a set of changes across items, previewed as
+  a whole site and published together at a set time.
+- **Decision:** releases are part of the `workflow` feature (they need its
+  approvals), not a feature of their own. `workflow/0003_releases` adds
+  two tables (expand-only). A member records the draft version it
+  publishes, the published version it replaces (from the revisions; for
+  the rollback still to come) and the approved version. An item is in at
+  most one open release: a unique index on members `WHERE open`, cleared
+  when the release is published.
+- **Replaced** by "Draft-over-live revisions" (D053) below: published
+  items with a staged draft are members too. As first built:
+- **Decision:** members are drafts. The content model keeps one row per
+  item (draft or published), so a published page has no separate draft to
+  stage; staging an edit to a live page needs a draft-over-live revision,
+  which is not built yet (asked of the owner).
+- **Decision:** "cleared its approval" means the member's draft is the one
+  approved. The workflow's last approval of an item in an open release
+  marks it approved for the release instead of publishing it. Items no
+  workflow covers are cleared when someone who may publish their type
+  adds them (the same right that would let them publish directly).
+  "Changed since approval" is computed (the item's version moved past the
+  member's), not stored, so no save path needs a hook.
+- **Decision:** publishing uses the content store's new `Batch`: the same
+  versioned save as `Store::update` (one code path; `update` now runs
+  `update_in` in its own transaction), several in one transaction, with
+  the after-hooks run once it commits. The release's row is claimed by an
+  `UPDATE … WHERE state = ANY(…)` in that transaction, so a second
+  publisher waits and then finds nothing to do: once across nodes even
+  without the schedule's row lock. Any member failing (a version conflict
+  when it was edited after approval) rolls everything back; the release is
+  then marked `failed` with the reason, and stays open.
+- **Decision:** one rebuild through the publish leader lock comes for
+  free: the members' change rows commit together, and the leader's
+  listener processes them as one batch. No extra trigger path.
+- **Decision:** scheduling is the built-in schedule `engine.releases.due`
+  every minute (precision one minute), not a job enqueued per release at
+  its time: rescheduling and unscheduling are then a column update, and a
+  time missed while every node was down is simply due at the next start
+  (logged when more than two minutes late).
+- **Decision:** the whole-site preview renders on request through the site
+  renderer with a thread-local overlay snapshot in `ContentSite` (every
+  item as stored, the members shown as published), the same in-memory
+  snapshot a full build uses. Other renders on other threads never see it;
+  the last two overlays are kept by key (release, member versions, newest
+  change id) so following links does not re-read the site. Links to pages
+  (`href` paths ending in `/`, on the origin or the public URL) are
+  rewritten into the preview; assets, the admin and accounts are not.
+  Queries the snapshot cannot answer (search) read published content.
+- **Decision:** admins and super-admins see release items' titles and the
+  preview, since they schedule and publish them; they still cannot edit
+  content (D039). Editors build releases and cannot publish them.
+- **Rejected:** copying drafts into release-owned rows (a second content
+  path); publishing members one by one (not all or nothing); a per-release
+  delayed job (rescheduling would need cancelling queued jobs); writing
+  preview pages to a separate output directory (it could leak to a CDN or
+  deploy and goes stale).
+
+### Release rollback, scheduled unpublish and embargoes (spec v1.2, 2026-12-17)
+
+- **Context:** v1.2 asks for releases rolled back together, scheduled
+  unpublish and embargo, the embargo enforced below the UI.
+- **Decision:** rollback is one `Batch` transaction (the same versioned
+  save as every other path), claimed by `UPDATE … WHERE state =
+  'published'`, so one rebuild and once only. A member with a recorded
+  `live_version` gets that revision's fields back, published (the new
+  `Batch::restore`, the same code as `Store::restore`); one without goes
+  back to draft. "Edited since publishing" compares the item's version
+  with the version the publish wrote (`published_version`, recorded from
+  now on; draft version plus one for older releases). Edited members are
+  listed and need an explicit confirmation. `rolled_back` is final: the
+  publish claim never accepts it; "copy" makes a new draft release.
+- **Decision:** embargoes are rows in a core content table,
+  `engine_publish_holds` (item, source, until), checked by
+  `update_in` whenever a save turns a draft into published. That is the
+  one place every publish path passes (admin, API, CLI, workflow,
+  releases, apps), so no lifecycle hook is needed (a hook can be missing
+  when no lifecycle is attached). An embargoed release holds each member
+  (`source = release:<id>`), kept in step by add, remove, delete and the
+  embargo action in their transactions; the release's own publish claim
+  also refuses before `embargo_until`. The check is one primary-key read,
+  only on publishing saves.
+- **Decision:** feeds, the sitemap and search follow published content,
+  so refusing the publish covers them. Webhook events of a held item are
+  still written in the save's transaction but their delivery job is
+  delayed until the hold ends (the queue's delay), so nothing leaves
+  early and nothing is lost. Lifting an embargo early does not hurry the
+  events already held.
+- **Decision:** scheduled unpublish (release `unpublish_at`, and
+  `engine_item_unpublish` per item) runs in `engine.releases.due` after
+  publishing, each claimed in its own transaction. A failed release
+  unpublish clears the time and records why rather than retrying every
+  minute. The state check gains `unpublished` (widening it is
+  expand-only: older binaries never write it).
+- **Decision:** per-item embargo and unpublish are set by whoever may
+  publish the type (the right an embargo restricts); release embargo and
+  unpublish by admins, like scheduling (D039); all after the publish
+  re-check (D020) and audited.
+- **Rejected:** a lifecycle before-hook for embargoes (optional, so not a
+  guarantee); copying release embargoes into each item's own row (lifting
+  one would lose the other); dropping held webhook events (an integration
+  would miss them for good).
+
+
+### Edge check: two doors held to a derived bound at a steady pace (v0.1.2 ci fix, 2026-12-17)
+- **Context:** `scripts/check-edge.sh` flaked on the host runner in the
+  two-door check (28 and 30 passed against `limit × 1.25 + 2`, about 27).
+  The client sent 200 requests in about 0.1 s, so each door saw about ten
+  requests per 20 ms sync round: the "burst at every door within one
+  interval passes once per door" case the shared-counts decision already
+  allows. The engine was right (debits go below zero, nothing reported is
+  lost); the constant ignored sync lag.
+- **Decision:** the client sends one request every `interval_ms` (a sleep
+  after each request, so it never speeds up to catch up) and the check
+  asserts `ok <= burst + per_second × elapsed + u`, where `u` is what one
+  door can admit in `peer_timeout_ms + interval_ms` (the latest a peer
+  still counted as up can report) at that pace: 9. It also asserts no peer
+  was lost during the run (else the bound does not apply) and that two
+  unshared doors (`2 × limit`) would exceed the bound by more than 10.
+  Measured: shared 46 to 52 within one limit (excess -1 to 0, 64 runs idle
+  and loaded); unshared 86 against a bound of 52.
+- **Rejected:** widening the constant (no derivation holds at flood pace,
+  where the bound reaches two bursts, about what unshared doors allow);
+  retries.
+
+### A step's one user holds a content role; a step naming one that does not falls to publishers (D052, v0.1.2, 2026-12-17)
+- **Context:** owner answer to Q51 (D052): workflow steps never name
+  admin, super-admin or developer, which hold no content rights (D039).
+  Roles were already filtered; a step naming one user by email was not,
+  so an admin's account could be saved. `may_act` never lets that account
+  act (it cannot view content) and the reassign list was empty for a
+  one-user step, so items stalled there.
+- **Decision:** saving a definition refuses a step whose user holds none of
+  the roles offered for steps (privilege none and not `is_admin`), with
+  `admin-wf-error-user`; the form is the only writer of steps, so every
+  saved or changed step passes the check. Builds without `roles` accept
+  any active account (every account has every right there). Steps saved
+  before the rule are flagged when definitions load (`Step::unfit`, one
+  query that runs only when some step names a user, `roles` builds only):
+  such a step has no people of its own, like one whose user was deleted,
+  so it falls to those who may publish the type, its reassign list is
+  theirs, and `/admin/workflows/` lists it as needing a new user. Admins
+  keep the reassign right as built, without content rights.
+- **Rejected:** a migration that clears such users (it would hide the
+  admin's mistake instead of showing it, and a later role change can make
+  an account unfit again, so the load-time flag is needed anyway); a
+  database CHECK (a step cannot see the account's role).
+
+### Translation status and language fallbacks (spec v1.2, 2026-12-17)
+The translation workflow's first half, on top of v0.9's translation
+groups (`engine-admin/src/translations.rs`, `engine_core::i18n::Locales`,
+`engine-content/src/render.rs`).
+- **One out-of-date rule, in Rust and in SQL.** `out_of_date` moved to
+  `engine_content::store` (the edit panel and side-by-side page use it);
+  the status page's counts use `TRANSLATION_STATE_SQL`, the same rule as a
+  `CASE`, with a draft counted as draft before it is out of date. The
+  default language's items are the sources; each is joined to its group's
+  translation in every language in one statement per type (`unnest` of
+  the languages, `GROUP BY` language and state), and the list is a second,
+  filtered and paged one. No query per item or per language.
+- **Content roles only (D039).** A type is on the page for an account
+  that may view the whole type; types seen only through object grants
+  are left out rather than filtered row by row (a later step can add the
+  grant filter `ListQuery::granted` uses).
+- **Fallback chains are followed through the languages they name**, depth
+  first, the default language appended; a language met again on the way
+  is a cycle. Unknown languages, the default language given a fallback,
+  and a language naming itself are refused with the rest of `[i18n]`
+  (the site is then served in its default language alone, as for any bad
+  `[i18n]`). Unlisted languages fall back to the default language
+  (reversible default).
+- **Fallback pages are off by default** (`fallback_pages = false`: a
+  missing translation stays `404`). On, a page in language L with slug s
+  is the first chain language's published item with slug s, if L has no
+  slug s of its own and the item's group has no published version nearer
+  in L's chain (`Locales::shown_for`). The page keeps L's layout and
+  `lang`, puts the content's language on `<main>`, sets `canonical` to the
+  item's own page and has no versions, so no `hreflang` is printed on it
+  or names it. It carries the `s:_fallback` tag, which both sitemaps
+  (the build's and the publisher's, `SITEMAP_PAGES`) skip.
+- **Fallback pages are real pages.** A build writes them from the
+  published list (a set of each language's slugs, no extra query), a
+  request route resolves them (one `get_in` per chain language on a
+  miss, only when on), and a change to a group asks again every address
+  its versions' slugs could have in the other languages
+  (`fallback_paths`): each is a fallback page or no page, so a new
+  translation removes the fallback it replaces. With fallbacks off none
+  of this runs, so single-fallback-off sites read nothing more.
+
+### XLIFF for translation vendors (spec v1.2, 2026-12-17)
+The translation workflow's second half (`engine_content::xliff`,
+`engine-admin/src/translation_files.rs`).
+- **Ids, not extension attributes.** A `<file>` per item with id
+  `<type>.<id>.v<source version>`, a `<unit>` per text or Markdown field
+  with the field as its id. Every translation tool keeps ids; custom
+  attributes are dropped by some. An existing translation is sent as the
+  target. Blocks fields are not exported yet.
+- **A pull parser with nothing expanded.** `quick-xml` (no DTD support at
+  all): a `<!DOCTYPE>` or processing instruction refuses the file, only
+  XML's five entities and character references are resolved, nesting,
+  bytes and units are bounded (the machine's CSV import limits), inline
+  codes the export never writes refuse it. Zips are read by a small
+  reader of our own (stored or deflated, no zip64, bounded inflation and
+  CRC-checked) rather than a zip crate, as export writes them.
+- **Checked whole, then all or nothing.** The preview checks every unit
+  against the site (unknown types, items, fields, rights refuse the
+  file) and keeps the checked file in `engine_translation_imports` for
+  that account, for a day, so a phone applies it without a second
+  upload. The apply takes the row and saves everything in one content
+  store `Batch`: `imp::create` became `create_in` (as `update` did) so
+  `Batch::create` and `Batch::create_translation` share the one save
+  path, and `Store::create_translation` is now that batch of one.
+- **Stale units are flagged, not applied.** A unit whose recorded version
+  is not the source's current version is left out unless the user ticks
+  to include it; an item is marked up to date only when every unit of it
+  in the file is translated and current.
+- **"As a draft" means as the editor saves.** A missing translation is
+  made as a draft. An existing published translation gets the new text
+  in place and stays published, as an editor's save does: the content
+  model has one row per item and no draft over a live page (see "Content
+  releases"). Staging imports over live translations waits on that.
+- **Markdown is not cleaned at import.** It is stored as the editor
+  stores it, through the same validation, and every Markdown field is
+  rendered through the same `ammonia` sanitiser (`sanitize`), so there is
+  one cleaning path, at render.
+- **Content roles only (D039, D052).** Role rights on the type and fields;
+  object grants are not consulted (as the status page). One audit row per
+  import (`source = translations`), and the items' own rows share its
+  batch id.
+
+
+### Quality checks before publish: the rendered page, through the renderer (spec v1.2, 2026-12-17)
+- **Context:** v1.2 asks for broken-link, alt-text, accessibility and SEO
+  checks as gates in the workflow and on releases.
+- **Decision:** one module, `engine_content::quality`, checks one page's
+  HTML in a single pass (no tree, no new dependency): links, images and
+  headings inside `<main>` (the editor's content; the theme's chrome is
+  covered by `check-a11y`), title, description and `lang` from the whole
+  page. The page is the draft rendered by the site's own templates as an
+  anonymous visitor gets it, and each distinct internal path is resolved
+  by the renderer's own router (`resolve_path`), so "exists" means what
+  the site would serve, not a second routing rule. The renderer does it
+  through `Preview::quality` (the CLI owns the renderer, as for the
+  previews). An item alone is checked against the published site, no
+  snapshot read; a release, or an item in an open release, against the
+  release's whole-site overlay, keyed and kept as the preview's, so links
+  between its drafts resolve and a check after a preview reads nothing.
+- **Decision:** severities (block, warn) per check, stored on the workflow
+  definition as `check=severity` pairs that differ from the defaults
+  (`workflow/0005_quality`, a defaulted column; an unknown pair is
+  ignored, so a newer definition read by an older release keeps
+  defaults). Reversible default: broken internal links and missing alt
+  text block, the rest warn. Types without a definition use the
+  defaults. Setting a definition is the admins' as before; it is policy
+  for a type, not a waiver of an item's block, and it is audited.
+- **Decision:** gates. The workflow's last-step approval checks the item
+  (a block refuses it; warnings need the approver's reason, and the last
+  step already needs the right to publish; the reason and findings go to
+  the audit log). Release publish checks the whole site before claiming
+  the release: a block marks it failed with the findings (`last_error`),
+  and a due release so held is not retried every minute and its owners
+  (creator, scheduler) get `release_held`. Warnings do not stop a
+  release: admins publish releases and hold no content rights (D039,
+  D052), and each member's warnings were accepted with a reason at its
+  last approval; they are noted in the publish's audit row. Nobody
+  waives a block.
+- **Decision:** a job worker checks due releases through the server's
+  renderer, handed to it once built (`preview::Slot`). `engine jobs work`
+  has no renderer, so it leaves due releases (logged) for a server's
+  worker rather than publishing unchecked.
+- **Rejected:** checking the stored fields instead of the page (would
+  miss what templates add and need a second routing rule for links);
+  fetching external links (an outside call on every publish, slow and
+  flaky); warnings that hold scheduled releases (nobody who may override
+  is there at the time); a renderer built in `engine jobs work` for now
+  (a follow-up).
+
+### Environment bundles: configuration and content between a site's copies (spec v1.2, 2026-12-17)
+
+- **Context:** v1.2 asks for content and configuration moved between
+  development, staging and production in a controlled way, without one
+  copy reading another's database (D012) and without secrets leaving a
+  site (D001).
+- **Decision:** one versioned bundle format (`hammerwright-bundle`,
+  version 1): a zip with `manifest.json` naming the source's applied
+  migrations and a SHA-256 per entry. Three parts with D039's split:
+  build (types, components, templates, forms and `static/css` files, the
+  `[ui]` tables of `site.toml`, forms made in the admin; developer, admin,
+  super-admin), configuration (flags, hand-made redirects, workflow
+  definitions; admin, super-admin) and content (chosen items or a
+  release's, with translations; create and edit rights on each type). The
+  same code serves `engine env export|import` and `/admin/environments/`
+  (`engine_admin::environments`); no second path.
+- **Decision:** never carried, refused on import: names such as secrets,
+  users, sessions, audit, submissions, key and certificate files,
+  secret-like keys in configuration JSON, and values for fields the
+  target's type marks `sensitive` (those are also left out of exports).
+  A workflow step naming one account is carried as "one account"; the
+  target keeps its own account at that step.
+- **Decision:** an import refuses a target missing any of the source's
+  migrations, then applies the whole diff in one content-store Batch.
+  Site files are staged next to their place and renamed in after the
+  commit (files are not transactional; a failed commit removes them).
+  Media files are added through the library before the transaction; one
+  left behind by a failed import is swept as an orphan. Content lands as
+  drafts (a release bundle as a new draft release), never published, so
+  the quality gates and workflow apply. An item edited on the target after
+  the bundle's copy wins unless `--overwrite`; a published target item is
+  never changed (the engine has no draft over a published item, and
+  making it a draft would take it offline): it is listed as conflicting.
+  Workflow definitions only on the target are kept, not removed (items
+  may be in review under them).
+- **Decision:** relations travel by slug; media by hash. The library
+  re-encodes what it takes, so its own hash differs between sites: an
+  imported file records the source's hash as its `upload_id`
+  (`bundle:<sha256>`), which is its identity in later diffs and imports.
+- **Decision:** the zip reader and writer are ours (deflate through
+  `flate2`, checksums through `crc32fast`, both already in the tree): a
+  bundle is a handful of in-memory entries, and the reader refuses
+  encryption, zip64, unsafe paths, repeated paths, and entries that
+  inflate past their stated size, within limits sized from the machine's
+  CSV import limit. Checked bundles wait for the admin's apply in
+  `engine_bundle_imports` (`content/0007_bundle_imports`, expand-only, a
+  day, the uploading account only, once).
+- **Reversible:** the format is versioned; a later version can add parts
+  (terms, media without items) and the reader refuses versions it does
+  not know.
+- **The bulk bar is sticky only once a row is ticked** (`kit.css`, changes
+  the phone-first kit's always-sticky bar): on a phone it is about 255 px
+  tall and covered the controls of the cards under it on arrival, so whether
+  axe's `target-size` passed depended on the fonts and on how many lines the
+  menu takes (one more menu entry failed it). A 24 px checkbox was tried and
+  only moved the overlap to other controls. CSS `:has()`, no script; without
+  `:has()` the bar stays at the end of the list. `phone-check.mjs` holds both
+  states.
+
+### Draft-over-live revisions, part 1: the model, preview, releases (D053, v0.1.2, 2026-12-18)
+
+- **Context:** releases and reviews could only stage items that were not
+  live; an edit to a published page went live when saved.
+- **Decision:** a published item's draft is one row in its own table,
+  `engine_staged_drafts` (`content/0008_staged_drafts`), not a second
+  content row or a status. The `content_<type>` row stays the only thing
+  public reads see, so they gain no query and no condition, and no reader
+  can forget to filter. Cell-local, never synced (D040).
+- **Decision:** it holds every field as save input, so it stands alone if
+  the live row changes. Its version comes from a sequence and is never
+  reused: an approval of a discarded draft cannot match a later one.
+  Versions of drafts and rows count separately, so release members and
+  reviews record which they are about (`workflow/0006_staged`).
+- **Decision:** publishing is `update_in` with the fields that differ,
+  then the staged row is deleted, in one transaction. It is an `update`
+  to hooks and webhooks (the page was live already), but runs the embargo
+  check, which an ordinary edit of a live page does not. Staging and
+  discarding write an audit row and run no sinks and no hooks (hooks run
+  at publish); fields, checks, relations, uniqueness and slug are already
+  checked when staging, so the author sees the errors.
+- **Decision:** the draft records the live version it was made from. If
+  that moved, publishing is a conflict until the draft is saved again
+  naming the new version. No automatic merge.
+- **Decision:** `Working::draft()` names the one draft that counts (the
+  staged one over a live page, else the row); review, quality checks,
+  preview and releases all use it. An item unpublished meanwhile keeps
+  its staged draft, which the edit page offers; releases and reviews then
+  see the row.
+- **Decision:** a release rollback restores the slug as well as the
+  fields (a staged draft may move a live page; before, the old content
+  came back at the new address). It fails as a whole if the old slug was
+  taken since. Copying a rolled-back release stages what it had published
+  over the pages it replaced, unless a newer staged draft is there.
+- **Rejected:** a draft flag or extra rows in the content tables (every
+  public query would need a filter); drafts as unpublished revisions
+  (revisions are append-only history, one per live version).
+- **Part 2** (below) moved every other save path onto it.
+
+### Draft-over-live revisions, part 2: every save stages (D053, D054, v0.1.2, 2026-12-18)
+
+- **Decision:** one rule in one place, `Store::save` (`Batch::save`): a
+  draft is saved in place; over a published item the change is staged;
+  only a status in the change reaches the live page. `published` publishes
+  it with the draft staged already as one versioned save (one revision,
+  one audit row, embargo check); `draft` unpublishes. The admin, API, CLI
+  and imports all call it and decide only who may publish.
+- **`Store::update` stays, in place,** for workflow approval, releases and
+  rollback, and for a site's own Rust code, whose meaning does not change
+  under it. It is documented as such.
+- **Decision:** the versions of staged drafts start above 1,000,000,000
+  (`content/0009_staged_versions`), so one number says which of the two a
+  writer read. Before, both counted from 1: a save based on live version 3
+  could have replaced a staged draft numbered 3 unseen. People are shown
+  the small number. **Rejected:** a second version field in every form, API
+  body and `If-Match`.
+- **Default, reversible (API and CLI):** an update of a published item
+  stages. `"status": "published"` in the API, or `--publish`, publishes in
+  the same transaction, with the publish right. Answers say `staged`.
+  Reversing it means passing `published` for callers that name no status.
+- **Default, reversible (CSV):** `published` in a row's status column is
+  not a publish request over a live item, because every export writes it;
+  publish in bulk afterwards, or `content import --publish`.
+- **Decision:** a save that changes nothing stages nothing, so importing
+  an unedited export does not leave a draft over every page.
+- **Decision:** unpublishing through a save makes the staged draft the
+  item's own; the version that was live is in the history. A scheduled or
+  release unpublish, where no one is asked, keeps the two apart as in
+  part 1. Deleting names the staged draft's version, so one staged since
+  the confirmation was opened is not lost unseen.
+- **Decision:** lists show live values and say "with staged changes"; the
+  edit forms open the staged draft. A translation's out-of-date state
+  stays that of its live version.
+- **Decision:** an environment import may stage over a published item
+  under the rule it has for drafts: a newer edit here wins unless
+  `--overwrite`. Its release takes the staged draft as the member.
+
+### Content shared between sites: signed bundles through the control room (spec v1.2, D055, v0.1.2, 2026-12-27)
+
+- **Context:** v1.2 asks for content shared between the sites of one
+  install with local overrides. Each site has its own database, and no
+  site may read another's (D012). The owner approved the model (Q54).
+- **Decision:** the control room's process is the only thing that moves a
+  bundle, and only over each site's own control socket. The library keeps
+  its current bundle in its own database; the room fetches it, signs it
+  into its spool (`share/` in its 0700 state folder) and hands it to each
+  subscriber. The room never opens a file in a site's folder for this: a
+  site could swap such a file for a link to another site's, which the room
+  can read. Bytes are raw beside the JSON line and the room streams them,
+  so its memory does not grow with a bundle.
+- **Decision:** the cell keys of D017 are made here, by the room, on
+  first use (`cells/<site>.json`, 0600). The path did not exist in code
+  before. A site is held to the first cell id it reports and a cell to
+  one site, or a site could have bundles signed as another's library.
+- **Decision:** the signature covers a small envelope (library cell,
+  organisation, sequence, SHA-256, length), with a kind so no other signed
+  document of a cell passes as a share, not the zip. The subscriber checks
+  it before it reads the bundle's bytes. The key and the organisation are
+  pinned when an admin subscribes; a change of either needs an admin again.
+- **Decision:** a bundle holds everything the library offers, not a
+  delta. One missed is made good by the next, a withdrawn item is seen by
+  its absence, and the spool keeps one file per library. It is made again
+  only when the published versions of the offered types changed; a round
+  on an unchanged library reads one index entry, and never wakes a
+  sleeping database.
+- **Decision:** the environments format and its one apply path
+  (`environments::apply`, one transaction), with a planner of its own:
+  the environments' rule "the newer edit wins" is about whole items, this
+  one merges by field.
+- **Decision:** a copy is an ordinary content row with a marker
+  (`engine_share_items`: the library's values, the overridden fields, the
+  conflicts), not a second kind of item. Public reads, search and feeds
+  gain no query. "Read-only" is enforced in `Batch::save`, the one path of
+  the admin, API, CLI and imports, by comparing the saved values (one
+  index lookup a save), and shown in the forms through the account's field
+  rights. `Store::update` stays free, as for D053: releases, rollback and
+  a site's own code use it.
+- **Decision:** an override is explicit. A difference nobody declared (a
+  rolled-back release, a discarded draft) is not one, and the next update
+  offers the library's value again, as a draft.
+- **Default, reversible:** offering is to the whole organisation; the
+  library does not approve each subscriber.
+- **Default, reversible:** one item that is not valid on the subscriber
+  refuses the whole bundle, as an environment import does. What can be
+  told beforehand (no such type, field, language or related item) is left
+  out with a note instead.
+- **Rejected:** a spool folder the sites write to and read from (shared
+  permissions between site users, and the link attack above); a
+  read-only database role on the library (D012); sharing by cache or HTTP
+  between sites (nothing to review, and a page would depend on another
+  site being up).
+- **Next:** shared components and themes; unsubscribe and detach.
+
+## v0.1.2 backlog checks (2026-12-18)
+
+### A "primary reachable" signal in the health detail, not in readiness
+
+- **Context:** `/_engine/ready` stays 200 on the published copy while the
+  database is down (D049), so a failover drill can't wait on it to learn
+  that a node has found the new primary.
+- **Decision:** `failover::Target` remembers what connecting last found:
+  reached when a connection passes its `pg_is_in_recovery()` check, lost
+  when no host does, a query's connection breaks or the publish lock's
+  session fails. `/_engine/health`'s detail shows it as
+  `database.primary_reachable` with `database.primary_losses`, under the
+  detail's access rule. Reading it is two atomic loads; no check was added
+  to any path. The counter is there because a failover can finish before
+  the node notices the loss: the flag alone would read `true` on both
+  sides of it.
+- **`null` without `target_session_attrs=read-write`:** such a node never
+  checks that its server takes writes, so it doesn't claim to know. When
+  only `direct_url` asks for it (a pooler in front), that target answers.
+- **Rejected:** changing readiness; a public endpoint; a write or a
+  recovery check on each health request.
+
+### Engine migrations without a down step fail a test
+
+- **Decision:** `crates/engine-db/tests/migration_downs.rs` reads every
+  `crates/*/migrations/**/*.sql` with the runner's parser and fails on one
+  whose down step is missing or only comments. It runs with the workspace
+  tests (ci job `test-postgres`) and needs no database. The migrations
+  already released without one are a closed list in the test, which also
+  fails when a listed file gains a down step or goes away.
+
+### The edge's flood bound is a unit test
+
+- **Decision:** a burst at two doors inside one sync round passes once per
+  door and no more; after the doors exchange counts, neither lets anything
+  in until the overshoot is paid back, and the total then equals one
+  door's. The test passes its own instants and hands the datagrams over
+  directly: no sleeps, no sockets.
+
+## v0.1.2 asset library (roadmap item 15)
+
+### Asset library: details, focal point, rights, usage (v0.1.2, 2026-12-27)
+
+- **Sync format unchanged:** the new columns are part of the media record.
+  The envelope carries a row's payload as JSON, so its version stays 1.
+  `withdrawn_at`, the crops and the usage index are this cell's own.
+- **Crops are made when a render first asks** for a ratio, not at upload:
+  only the template knows the ratio, and most files are never cropped. The
+  focal point is part of the file name, so a file still never changes and
+  stays cacheable for a year; crops of an older point go a day after the
+  move. Crops have their own table: writing one is no change of the record
+  and re-renders nothing. One crop is decoded at a time, and 24 ratios per
+  file bound a template that passes on a visitor's value.
+- **Rejected:** CSS `object-position` (sends the pixels it hides; needs
+  inline styles the policy forbids); cropping per request.
+- **Expired rights are only flagged by default** (reversible): a wrong date
+  must not take a picture off a site. `[media] withdraw_expired` moves the
+  public folder to `withdrawn/`, so serving still asks no database, 410
+  costs one look for a file that is missing anyway, and a front server that
+  serves the folder itself stops too. Days are UTC.
+- **Usage is written by a lifecycle sink** in the save's transaction, from
+  the item's values before and after: every save path is covered, and a save
+  that leaves its files alone costs no statement. A hash of the content
+  types' fields says when to rebuild; the rebuild locks the index so no save
+  falls between. **Rejected:** a trigger per content table (needs the field
+  kinds in SQL, and a migration for each change of a type); reading the
+  revisions (they would count old uses).
+- **No foreign key** from usage to media: an item naming a deleted file must
+  still save.
+
+### Asset library: renditions, folders, search, bulk (v0.1.2, 2026-12-28)
+
+- **One kind of crop:** a named rendition and `ratio="16:9"` are the same
+  `Shape` in the same table and code. The key is a hash of the file's own
+  SHA-256, the shape, the focal point, `widths` and `jpeg_quality`, and part
+  of the file name (it replaces the focal point there; no release had that).
+  So a changed setting gives new files too, and an address stays cacheable
+  for a year. The crops table is created once, in `media/0006_library`, in
+  its final shape: 0006 and 0007 are both unreleased, and a release's
+  migrations may only add (see "Expand and contract").
+- **Copies of older settings are kept** until the file is deleted. Published
+  pages may still name them, and nothing says when the last one is rewritten.
+- **The file's page makes missing renditions** as the browser loads their
+  pictures, in a section that starts closed: an editor sees what a focal
+  point does, and the page stays within its 100 KB otherwise.
+- **The library has its own `tsvector`,** in the table, as the site search
+  has. **Rejected:** rows in `engine_search`, which visitors query and which
+  needs the `search` feature. Text search configuration `simple`: file names
+  and credits are in no language; every word matches as a beginning.
+- **Keywords are the tags:** a generated `tags` array beside the text an
+  editor types, so there is one truth. **Rejected:** the taxonomy's terms,
+  which are public and belong to content types.
+- **Folders are places, not addresses:** no URL, page or right depends on one.
+  They are records (D004). Changes of the tree take one advisory lock, so two
+  moves can't make a circle; the tree (at most 1,000) is read whole.
+- **Editors' notes write no page:** the change log now fires only for columns
+  a page can show. Moving 5,000 files would have rendered every page using
+  one of them.
+- **"All that match" carries the number the editor saw.** The server matches
+  again with the rows locked and refuses if the number differs. **Rejected:**
+  a confirmation page as for jobs: the count is on the button's own form, and
+  nothing here deletes.
+- **Several files are a queue in the browser** over the same uploads, one at
+  a time: the server holds one file in memory, and the checks, limits and
+  origin are those of a single upload. The cookie also keeps a 40-bit hash
+  per finished file (of name, size and date) so a reload doesn't send them
+  twice. Without the script the form takes one file: several in one request
+  would be held in memory together.
+
+## v0.1.2 on one branch (2026-12-28)
+
+### Asset usage follows staged drafts through a draft sink
+
+- **Context:** the usage index hears of saves through the lifecycle's sinks,
+  and a draft staged over a live page (D053) reaches no sink until it is
+  published. A file only such a draft used looked unused and could be deleted.
+- **Decision:** the lifecycle has a second, separate list, `draft_sink`,
+  called in the transaction that stages, publishes, discards or deletes a
+  staged draft. The index keeps those uses as rows of their own
+  (`staged`), so publishing or discarding a draft never touches the live
+  version's. Webhooks, search and rebuilds still hear nothing of a draft.
+- **Existing sites:** the layout now names the drafts' table, so its
+  signature changes and the next start builds the index anew.
+- **Rejected:** telling the normal sinks about drafts (each would have to
+  tell them apart, and one that forgets leaks unpublished text); searching the
+  drafts' JSON whenever a file's page opens.
+
+### Bundles carry what the library says about a file
+
+- **Decision:** `content/media.json` has the title, caption, credit,
+  keywords, rights and focal point, all optional, so older bundles import as
+  before. They are set on files that are new to the target; a file it already
+  has keeps its own. Folders stay behind: they are each site's own order.
+- **Why:** without them a picture lost the last day of its rights on the way
+  to production, and its crops moved to the centre.
+
+### The browser checks open the editorial pages with something on them
+
+- **Decision:** `editorial_config` and `editorial_seed` in `scripts/lib.sh`
+  prepare the cms example once for `check-a11y.sh` and `check-phone.sh`: a
+  second language (Arabic), a workflow with an item at its last step, a draft
+  and a published release, a staged draft, an XLIFF file and two bundles.
+  Both checks read the same two page lists, one per account.
+- **Uploads:** a paths line `PATH >> upload:FILE >> SELECTOR` checks the page
+  that answers a file, such as a bundle's diff.
+- `/admin/schedule/<type>/<id>/` is in the editor's list only: an
+  administrator without content rights gets a 403 there (D039).
+
+## v0.1.2 acceptance (roadmap item 15)
+
+### One acceptance run for v0.1.2 (2026-12-28)
+
+- **Decision:** `scripts/check-acceptance-v012.sh` has a step per v1.2
+  deliverable, made of the tests that already prove it, and
+  `check-campaign.sh`. It keeps `check-acceptance-v011.sh`'s rules (D015,
+  `--in-host`, every failure listed at the end) and adds one: a step that
+  names tests fails when any of them is gone, not only when all are.
+- **Side by side:** the test binaries are built first, then up to four steps
+  run at once, each on databases of its own. Between the two the script runs
+  `sync -f target`. A fresh build left 4.5 GB to write back, and the engines'
+  fsyncs waited behind it for over a minute, so tests timed out on an
+  otherwise idle machine. With the flush the same run passes.
+- **The scenario that crosses features** is in `tests/campaign.rs`, so ci
+  runs it too. While it waits for the set time it reads the public output
+  first and the release's state second: output read before a "not published
+  yet" must be the live version, whatever the machine's speed. No time bound
+  is involved.
+- **In the host workflow:** `acceptance-v012` `needs:` `browser-checks` and
+  `containment`, whose scripts are printed as covered.
+
+### A link to a redirected path is not broken
+
+- **Decision:** the renderer, which tells the quality checks what resolves,
+  asks the redirects table about a path that has no page. The checks
+  themselves are unchanged. `301` and `302` resolve; `410 Gone` doesn't,
+  since its visitor arrives nowhere. A database error fails the check as an
+  error and is never reported as a broken link.
+- **From the table, not the published file:** the file is written a moment
+  after a redirect is saved. It is one indexed lookup, only for a link that
+  has no page.
+
+## v0.1.2 review gate (2026-12-28)
+
+The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
+
+### An approval is of one version of the draft
+
+- **Context:** a stepped review kept its step and approvals when the draft
+  was edited, so a last approver could publish text the earlier steps had
+  not seen.
+- **Decision:** a review records the draft version it is about
+  (`workflow/0007_version`, expand-only). An edit sends it back to the
+  first step without its approvals. The admin's save does that at once; a
+  save by the API, command line or an import is noticed when the review is
+  next opened, listed or decided, so no save path has to know the
+  workflow. The approval's own statement names the version, so an edit
+  between the page and the click counts for nothing.
+- **Default, reversible:** any edit restarts all steps, also a reviewer's
+  own correction. **Rejected:** keeping approvals for small changes (who
+  says what is small), and freezing the draft during a review.
+
+### A bundle goes through the admin's own checks
+
+- **Decision:** the build part may replace the `[ui]` tables only: the
+  resulting `site.toml` is parsed and must equal the old one in everything
+  else. Redirects and form definitions pass the checks of their admin
+  pages, and content the role's rights field by field. The difference
+  shows an account only the parts it may read.
+- **Decision:** a private file is carried as private. A configuration
+  export with a secret-like key is refused, as its import already was.
+- **Decision:** a share bundle leaves out a relation to an item that is not
+  published: its slug is not another site's to know.
+
+### A release publishes what its checks saw
+
+- **Decision:** each member's version must be the one the quality checks
+  read; one approved at another version meanwhile fails the release, which
+  can be published again. Its drafts' titles, findings and preview are
+  shown to admins and to accounts that may view the types in it.

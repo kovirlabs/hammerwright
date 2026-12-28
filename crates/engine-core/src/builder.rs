@@ -790,7 +790,11 @@ pub fn build_site_with(
             for (rel, xml) in sitemaps(
                 &cfg.site.base_url,
                 &renderer.i18n().locales,
-                rendered.iter().map(|r| r.path.as_str()),
+                // Fallback pages are another language's content: not listed.
+                rendered
+                    .iter()
+                    .filter(|r| !r.tags.iter().any(|t| t == crate::tags::FALLBACK_TAG))
+                    .map(|r| r.path.as_str()),
             ) {
                 write_published(&staging, &output, Path::new(&rel), xml.as_bytes())?;
             }
@@ -1291,6 +1295,9 @@ fn render_route(
                         })
                     })
                     .collect();
+                // A fallback page: the content's own language and
+                // direction, for the layout to put on the content.
+                let content = pl.content.as_deref();
                 merge(
                     ctx,
                     context! {
@@ -1298,6 +1305,9 @@ fn render_route(
                         lang => pl.tag.as_ref(),
                         dir => l.map_or("ltr", |l| l.dir()),
                         translations => translations,
+                        fallback => content.is_some(),
+                        content_lang => content,
+                        content_dir => content.map(|c| if crate::i18n::data::is_rtl(c) { "rtl" } else { "ltr" }),
                     },
                 )
             }

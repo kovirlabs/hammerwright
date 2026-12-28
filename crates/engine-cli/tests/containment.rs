@@ -16,7 +16,11 @@
 //!    id matches: only the credential is foreign);
 //! 6. a user-content (upload) link signed by A, for a file id and name that
 //!    exist on B;
-//! 7. a payment webhook signed with A's secret.
+//! 7. a payment webhook signed with A's secret;
+//! 8. content A shares as a library (D055): nothing reaches B before B's
+//!    admins subscribe, nor from another organisation, and B refuses every
+//!    bundle that is unsigned, signed by another key, altered, replayed or
+//!    for another organisation, whoever brings it to B's socket.
 //!
 //! Each refusal is paired with the same credential working on A (or B's own
 //! working on B), so a refusal can't come from a broken setup. The Unix-user
@@ -268,6 +272,184 @@ fn scenario(db_a: &str, db_b: &str, mail: &Mailpit) {
     emailed_code(&a, &b, &ann, mail);
     upload_link(&a, &b);
     webhook(&a, &b);
+    shared_content(root.path(), &a, &b);
+}
+
+/// A throwaway key that says it is a cell's (never a real one), or the
+/// test room's own key for one.
+struct Signer(engine_db::records::CellId, ring::signature::Ed25519KeyPair);
+
+impl engine_db::sync_format::CellSigner for Signer {
+    fn cell(&self) -> engine_db::records::CellId {
+        self.0
+    }
+    fn sign(&self, m: &[u8]) -> Vec<u8> {
+        self.1.sign(m).as_ref().to_vec()
+    }
+}
+
+/// Content A offers as a library reaches B only after B subscribed, inside
+/// one organisation, with the library's own signature.
+fn shared_content(root: &Path, a: &Site, b: &Site) {
+    use engine_cli::control::socket;
+    use engine_db::records::CellId;
+    use engine_db::share_format::ShareEnvelope;
+    use ring::signature::Ed25519KeyPair;
+
+    let title = "Only for subscribers";
+    engine_env(
+        &a.db,
+        &[
+            "content",
+            "create",
+            "--site",
+            a.s(),
+            "update",
+            "--set",
+            &format!("title={title}"),
+            "--set",
+            "body=Shared.",
+            "--publish",
+        ],
+        None,
+        &[("ENGINE_SECRET_KEY", a.key)],
+    );
+    // What the admins' forms do (tests/shared_content.rs drives those).
+    sql_exec(
+        &a.db,
+        "INSERT INTO engine_share_offers (item_type) VALUES ('update')",
+    );
+    sql_exec(&a.db, "UPDATE engine_share_site SET offering = true");
+    let arrived = || {
+        sql_text(
+            &b.db,
+            &format!("SELECT count(*) FROM content_update WHERE title = '{title}'"),
+        )
+    };
+    let room = TestRoom::new(root);
+    room.add_site("site-a", &a.dir, "Acme");
+    room.add_site("site-b", &b.dir, "Acme");
+
+    // Offered and signed, but B's admins have not subscribed.
+    let out = room.round();
+    assert!(out.contains("site-a: signed bundle"), "{out}");
+    assert_eq!(arrived(), "0", "no subscription, nothing: {out}");
+    let spool = room.0.join("share/site-a");
+    let genuine: ShareEnvelope = serde_json::from_str(&read(&spool.join("envelope.json"))).unwrap();
+    let zip = std::fs::read(spool.join(format!("{}.zip", genuine.seq))).unwrap();
+    // Straight to B's socket with B's own credential, as the room would.
+    let bring = |e: &ShareEnvelope, body: &[u8]| {
+        let wait = Duration::from_secs(60);
+        let a = socket::deliver(&b.dir, e.clone(), &mut &body[..], "test", wait)
+            .unwrap()
+            .expect("site B answers");
+        (a.ok, a.message)
+    };
+    let (ok, why) = bring(&genuine, &zip);
+    assert!(!ok && why.contains("not subscribed"), "{why}");
+
+    // B subscribes: only the genuine bundle is taken.
+    sql_exec(
+        &b.db,
+        "UPDATE engine_share_libraries SET subscribed_at = now(), public_key = offered_key,
+            organisation = 'Acme'",
+    );
+    let cell = CellId::parse(&genuine.library).unwrap();
+    // A fixed seed: a test key, not a cell's.
+    let stranger = Signer(cell, Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap());
+    let own: serde_json::Value =
+        serde_json::from_str(&read(&room.0.join("cells/site-a.json"))).unwrap();
+    let own = engine_auth::webauthn::unb64(own["pkcs8"].as_str().unwrap()).unwrap();
+    let library = Signer(cell, Ed25519KeyPair::from_pkcs8(&own).unwrap());
+    let seal = |org: &str, seq: i64, body: &[u8], by: &Signer| {
+        let sha = engine_admin::environments::sha256_hex(body);
+        ShareEnvelope::seal(org, seq, &sha, body.len() as u64, by)
+    };
+    let state = || {
+        sql_text(
+            &b.db,
+            "SELECT concat((SELECT count(*) FROM content_update), ' ',
+                (SELECT count(*) FROM engine_share_items), ' ',
+                (SELECT string_agg(seq::text || imported_at::text, ',') FROM engine_share_libraries))",
+        )
+    };
+    let before = state();
+    let next = genuine.seq + 1;
+    let mut unsigned = genuine.clone();
+    unsigned.signature = String::new();
+    let mut later = genuine.clone();
+    later.seq = next;
+    let mut other_bytes = zip.clone();
+    let last = other_bytes.len() - 1;
+    other_bytes[last] ^= 1;
+    let mut other_library = genuine.clone();
+    other_library.library = sql_text(&b.db, "SELECT id FROM engine_cell");
+    for (what, e, body, says) in [
+        ("unsigned", unsigned, &zip, "not signed"),
+        (
+            "signed by another key",
+            seal("Acme", next, &zip, &stranger),
+            &zip,
+            "does not match the library's key",
+        ),
+        ("altered", later, &zip, "does not match the library's key"),
+        ("another library", other_library, &zip, "not subscribed"),
+        (
+            "for another organisation",
+            seal("Other", next, &zip, &library),
+            &zip,
+            "another organisation",
+        ),
+        (
+            "other bytes",
+            genuine.clone(),
+            &other_bytes,
+            "does not match its signed envelope",
+        ),
+        (
+            "genuine, but not a bundle",
+            seal("Acme", genuine.seq - 1, b"not a zip", &library),
+            &b"not a zip".to_vec(),
+            "",
+        ),
+    ] {
+        let (ok, why) = bring(&e, body);
+        assert!(!ok && why.contains(says), "{what}: {why}");
+        assert_eq!(state(), before, "{what}: a refused bundle changes nothing");
+    }
+
+    // In another organisation nothing comes either, subscribed or not.
+    room.cmd(&["site", "organisation", "site-b", "Other"]);
+    let out = room.round();
+    assert!(!out.contains("site-b:"), "{out}");
+    assert_eq!(arrived(), "0");
+    let (ok, why) = bring(&genuine, &zip);
+    assert!(!ok && why.contains("another organisation"), "{why}");
+    assert_eq!(arrived(), "0");
+
+    // Back in it, the same subscription works: as a draft.
+    room.cmd(&["site", "organisation", "site-b", "Acme"]);
+    let out = room.round();
+    assert!(out.contains("site-a to site-b: 1 added"), "{out}");
+    assert_eq!(arrived(), "1");
+    assert_eq!(
+        sql_text(
+            &b.db,
+            &format!("SELECT status FROM content_update WHERE title = '{title}'")
+        ),
+        "draft"
+    );
+    // The same bundle again is a replay.
+    let (ok, why) = bring(&genuine, &zip);
+    assert!(!ok && why.contains("not newer"), "{why}");
+
+    // A site that says it is another's cell is not signed for.
+    let id = sql_text(&a.db, "SELECT id FROM engine_cell");
+    let b_id = sql_text(&b.db, "SELECT id FROM engine_cell");
+    sql_exec(&b.db, &format!("UPDATE engine_cell SET id = '{id}'"));
+    let out = room.round();
+    assert!(out.contains("site-b: it says it is cell"), "{out}");
+    sql_exec(&b.db, &format!("UPDATE engine_cell SET id = '{b_id}'"));
 }
 
 /// 1 and 5: A's session cookie, and A's passkey (fresh and replayed).

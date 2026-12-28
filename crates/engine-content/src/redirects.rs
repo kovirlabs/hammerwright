@@ -258,6 +258,15 @@ impl Redirects {
         Ok(rows.into_iter().map(Row::from).collect())
     }
 
+    /// Whether a visitor to `path` (either spelling of a trailing slash)
+    /// is sent on to another address. `410 Gone` sends nobody anywhere.
+    pub async fn leads_on(&self, path: &str) -> anyhow::Result<bool> {
+        Ok(sql::REDIRECT_LEADS_ON
+            .bind(core::twins(path).to_vec())
+            .scalar(&self.db)
+            .await?)
+    }
+
     pub async fn get(&self, id: i64) -> anyhow::Result<Option<Row>> {
         let r: Option<DbRow> = sql::GET_REDIRECT.bind(id).fetch_optional(&self.db).await?;
         Ok(r.map(Row::from))

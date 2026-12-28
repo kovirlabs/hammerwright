@@ -432,3 +432,26 @@ admin-maintenance-did-deleted = Páginas quitadas: { $n }
 admin-maintenance-did-indexed = Documentos indexados para la búsqueda: { $n }
 admin-maintenance-did-retried = Tareas puestas de nuevo en cola: { $n }
 admin-maintenance-did-purged = Etiquetas purgadas: { $n }
+
+## Translation status (/admin/translations/)
+admin-translations = Traducciones
+admin-tr-forbidden = ver el estado de las traducciones: hace falta un sitio en más de un idioma y el permiso para ver un tipo traducible
+admin-tr-intro = Cada cifra es el número de elementos en { $source } en ese estado en el idioma. Elija una para verlos.
+admin-tr-by-language = Por idioma
+admin-tr-list = Elementos y sus traducciones
+admin-tr-language = Idioma
+admin-tr-all-languages = Todos los idiomas
+admin-tr-type = Tipo de contenido
+admin-tr-state = Estado
+admin-tr-all-states = Todos los estados
+admin-tr-filter = Mostrar
+admin-tr-open = Abrir las traducciones de { $title }
+admin-tr-edit-translation = Editar la traducción
+admin-tr-pages = Páginas de la lista
+admin-tr-newer = Más recientes
+admin-tr-older = Más antiguos
+admin-tr-none = Ningún elemento coincide.
+admin-tr-state-missing = sin traducir
+admin-tr-state-draft = borrador
+admin-tr-state-out-of-date = desactualizada
+admin-tr-state-up-to-date = al día

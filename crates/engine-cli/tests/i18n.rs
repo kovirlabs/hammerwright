@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use engine_cli::testing::TestApp;
-use engine_content::store::{Actor, ActorKind, Changes, Status};
+use engine_content::store::{Actor, ActorKind, Changes, Status, TranslationState};
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -43,14 +43,22 @@ fn copy(from: &Path, to: &Path) {
 
 /// The cms example in three languages, articles translatable.
 fn site() -> PathBuf {
+    site_with("i18n", "")
+}
+
+/// The test site, in its own folder `name`, with `i18n` added to its
+/// `[i18n]` table.
+fn site_with(name: &str, i18n: &str) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site");
-    let dir = std::env::temp_dir().join(format!("hammerwright-i18n-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hammerwright-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy(&from, &dir);
     let mut toml = std::fs::read_to_string(dir.join("site.toml")).unwrap();
     toml = toml.replacen(
         "\n[database]\n",
-        "\n[i18n]\nlocales = [\"en\", \"pl\", \"ar\"]\ntime_zone = \"Europe/Warsaw\"\n\n[database]\n",
+        &format!(
+            "\n[i18n]\nlocales = [\"en\", \"pl\", \"ar\"]\ntime_zone = \"Europe/Warsaw\"\n{i18n}\n[database]\n"
+        ),
         1,
     );
     // Polish articles live at /pl/artykuly/{slug}/.
@@ -405,10 +413,416 @@ async fn translated_content_urls_admin_and_search() {
 
 /// The first `<time datetime="…">…</time>` of a page: the attribute and
 /// the text shown (unescaped enough for dates: `&amp;` is all they hold).
+/// Language fallbacks (`[i18n] fallback_pages`) and the translation
+/// status page: a missing Polish translation shows the English item at the
+/// Polish address (its content marked English, canonical to the English
+/// page, no `hreflang`, not in the sitemap) until the Polish one is
+/// published; the counts follow each step; the page is content work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fallback_pages_and_translation_status() {
+    let dir = site_with(
+        "i18n-fallback",
+        "fallback_pages = true\nfallback = { ar = [\"pl\"] }\n",
+    );
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let actor = Actor::new(ActorKind::Cli, Some("fallback test".into()));
+    let langs = ["pl".to_string(), "ar".to_string()];
+    let count = async |locale: &str, st: TranslationState| -> i64 {
+        store
+            .translation_counts("article", &langs)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(l, x, _)| l == locale && *x == st)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+
+    let en = app
+        .factory("article")
+        .set("title", "Quenching oil")
+        .set("body", "Warm the oil first.")
+        .slug("quenching-oil")
+        .create()
+        .await;
+    let en_id = en["id"].as_i64().unwrap();
+    assert_eq!(count("pl", TranslationState::Missing).await, 1);
+    assert_eq!(count("ar", TranslationState::Missing).await, 1);
+
+    let report = app.publish().await.expect("publishes");
+    assert!(report.errors.is_empty(), "{report:?}");
+    // Polish falls back to English (the default), Arabic to Polish, then
+    // English.
+    for (rel, lang, dir) in [
+        ("pl/artykuly/quenching-oil/index.html", "pl", "ltr"),
+        ("ar/articles/quenching-oil/index.html", "ar", "rtl"),
+    ] {
+        let page = read(&app, rel);
+        assert!(page.contains("Quenching oil"), "{rel}: {page}");
+        assert!(
+            page.contains(&format!("<html lang=\"{lang}\" dir=\"{dir}\"")),
+            "{rel}"
+        );
+        assert!(
+            page.contains("<main id=\"main\" lang=\"en\" dir=\"ltr\">"),
+            "{rel}"
+        );
+        assert!(
+            page.contains(
+                "<link rel=\"canonical\" href=\"https://cms.example.org/articles/quenching-oil/\">"
+            ),
+            "{rel}"
+        );
+        assert!(
+            !page.contains("hreflang"),
+            "{rel}: a fallback names no versions"
+        );
+    }
+    let en_page = read(&app, "articles/quenching-oil/index.html");
+    assert!(
+        !en_page.contains("hreflang"),
+        "the source names no fallback"
+    );
+    for f in ["sitemap-pl.xml", "sitemap-ar.xml"] {
+        assert!(
+            !read(&app, f).contains("quenching-oil"),
+            "{f} lists no fallback"
+        );
+    }
+    assert!(read(&app, "sitemap-en.xml").contains("/articles/quenching-oil/"));
+
+    // A Polish draft: still the fallback; then published under its own
+    // slug, the Polish fallback goes and Arabic now falls back to Polish.
+    let pl = store
+        .create_translation("article", en_id, "pl", &actor)
+        .await
+        .unwrap();
+    assert_eq!(count("pl", TranslationState::Draft).await, 1);
+    let pl = store
+        .update(
+            "article",
+            pl.id,
+            pl.version,
+            &Changes {
+                fields: vec![("title".into(), "Olej do hartowania".into())],
+                slug: Some("olej".into()),
+                status: Some(Status::Published),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count("pl", TranslationState::UpToDate).await, 1);
+    let report = app.publish().await.expect("publishes");
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(
+        read(&app, "pl/artykuly/quenching-oil/index.html").is_empty(),
+        "fallback removed"
+    );
+    assert!(read(&app, "pl/artykuly/olej/index.html").contains("Olej do hartowania"));
+    let ar = read(&app, "ar/articles/olej/index.html");
+    assert!(
+        ar.contains("Olej do hartowania") && ar.contains("<main id=\"main\" lang=\"pl\""),
+        "{ar}"
+    );
+    assert!(read(&app, "ar/articles/quenching-oil/index.html").is_empty());
+
+    // The source changes: the Polish translation is out of date.
+    let cur = store
+        .get("article", &engine_content::Key::Id(en_id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .update(
+            "article",
+            en_id,
+            cur.version,
+            &Changes {
+                fields: vec![("body".into(), "Warm the oil to 50 °C first.".into())],
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count("pl", TranslationState::OutOfDate).await, 1);
+    let rows = store
+        .translation_rows("article", &langs, Some(TranslationState::OutOfDate), 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].id, rows[0].translation), (en_id, Some(pl.id)));
+
+    // The page: an editor's (content work), not an admin's (D039).
+    let editor = app.client();
+    editor.login_as(&["editor"]).await;
+    editor
+        .get("/admin/translations/?lang=pl&type=article&state=out_of_date")
+        .await
+        .assert_status(200)
+        .assert_contains(&format!("/admin/content/article/{en_id}/translations/"))
+        .assert_contains("href=\"/admin/translations/\"");
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    admin.get("/admin/translations/").await.assert_status(403);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn first_time(html: &str) -> Option<(String, String)> {
     let rest = &html[html.find("<time datetime=\"")? + 16..];
     let (at, rest) = rest.split_once('"')?;
     let rest = &rest[rest.find('>')? + 1..];
     let (shown, _) = rest.split_once("</time>")?;
     Some((at.to_string(), shown.replace("&amp;", "&")))
+}
+
+/// A multipart upload of one file, with the form's `_csrf`.
+fn upload(csrf: &str, name: &str, file: &[u8]) -> (Vec<u8>, String) {
+    let b = "hwxliffboundary7";
+    let mut body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+         --{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(file);
+    body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+    (body, format!("multipart/form-data; boundary={b}"))
+}
+
+#[tokio::test]
+async fn xliff_export_and_import() {
+    use engine_content::xliff;
+    let dir = site_with("i18n-xliff", "");
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let actor = Actor::new(ActorKind::Cli, Some("xliff test".into()));
+    let mut ids = Vec::new();
+    for (title, slug) in [("Quenching oil", "quenching-oil"), ("Tongs", "tongs")] {
+        let it = app
+            .factory("article")
+            .set("title", title)
+            .set("body", "Warm it *first*.")
+            .slug(slug)
+            .create()
+            .await;
+        ids.push(it["id"].as_i64().unwrap());
+    }
+    let editor = app.client();
+    editor.login_as(&["editor"]).await;
+    let r = editor
+        .get("/admin/translations/export/?lang=pl&select=needs&type=article&format=xlf")
+        .await;
+    r.assert_status(200)
+        .assert_header("content-type", "application/xliff+xml");
+    let limits = xliff::Limits {
+        max_bytes: 1 << 20,
+        max_units: 1000,
+    };
+    let doc = xliff::parse(r.body(), &limits).expect("the export parses");
+    assert_eq!((doc.src_lang.as_str(), doc.trg_lang.as_str()), ("en", "pl"));
+    assert_eq!(doc.units.len(), 4, "{doc:?}");
+    // A role gets the fields its edit form shows, no hidden one.
+    engine_db::testing::exec_sql(
+        app.db(),
+        r#"INSERT INTO engine_roles (name, label, grants) VALUES ('desk', 'Desk',
+           '{"types": {"article": {"view": true, "edit": true, "fields": {"body": "none"}}}}')"#,
+    )
+    .await
+    .unwrap();
+    let desk = app.client();
+    desk.login_as(&["desk"]).await;
+    let r = desk
+        .get("/admin/translations/export/?lang=pl&select=needs&type=article&format=xlf")
+        .await;
+    r.assert_status(200);
+    let theirs = xliff::parse(r.body(), &limits).unwrap();
+    assert!(
+        theirs.units.len() == 2 && theirs.units.iter().all(|u| u.field == "title"),
+        "{theirs:?}"
+    );
+    // The zip holds the same file.
+    let z = editor
+        .get("/admin/translations/export/?lang=pl&select=needs&format=zip")
+        .await;
+    z.assert_status(200);
+    let files = xliff::unzip(z.body(), &limits).unwrap();
+    assert_eq!(files[0].0, "article-pl.xlf");
+
+    // The vendor translates; meanwhile the second item's source changes.
+    let translated: Vec<xliff::ExportItem> = ids
+        .iter()
+        .map(|id| xliff::ExportItem {
+            item_type: "article".into(),
+            id: *id,
+            version: 1,
+            label: String::new(),
+            units: doc
+                .units
+                .iter()
+                .filter(|u| u.item == *id)
+                .map(|u| xliff::ExportUnit {
+                    field: u.field.clone(),
+                    markdown: u.field == "body",
+                    source: u.source.clone(),
+                    target: Some(format!("PL {}", u.source)),
+                })
+                .collect(),
+        })
+        .collect();
+    let file = xliff::write("en", "pl", &translated);
+    store
+        .update(
+            "article",
+            ids[1],
+            1,
+            &Changes {
+                fields: vec![("body".into(), "Hold them firmly.".into())],
+                ..Default::default()
+            },
+            &actor,
+        )
+        .await
+        .unwrap();
+
+    // Preview, then apply.
+    let form = editor.get("/admin/translations/import/").await;
+    form.assert_status(200);
+    let csrf = form.form_with("_csrf").get("_csrf").unwrap().to_string();
+    let (body, ct) = upload(&csrf, "back.xlf", file.as_bytes());
+    let preview = editor
+        .post("/admin/translations/import/")
+        .body(body, &ct)
+        .send()
+        .await;
+    preview
+        .assert_status(200)
+        .assert_contains("PL Quenching oil")
+        .assert_contains("source changed since export");
+    let token = preview.form_with("token").get("token").unwrap().to_string();
+    editor
+        .post("/admin/translations/import/apply/")
+        .form(&[("_csrf", &csrf), ("token", &token)])
+        .no_redirects()
+        .send()
+        .await
+        .assert_status(303);
+    let pairs = store
+        .translation_pairs("article", "pl", &[], None, 10)
+        .await
+        .unwrap();
+    let a = pairs.iter().find(|p| p.id == ids[0]).unwrap();
+    let tr = a.target.as_ref().expect("the translation was made");
+    assert_eq!(tr["title"], "PL Quenching oil");
+    assert_eq!(tr["status"], "draft");
+    assert_eq!(tr["source_version"], 1, "marked up to date");
+    let b = pairs.iter().find(|p| p.id == ids[1]).unwrap();
+    assert!(b.target.is_none(), "stale units are not applied");
+    // Once only.
+    editor
+        .post("/admin/translations/import/apply/")
+        .form(&[("_csrf", &csrf), ("token", &token)])
+        .send()
+        .await
+        .assert_status(422)
+        .assert_contains("expired");
+
+    // Into a published translation: staged over it, the live one stays
+    // (D054); its state follows the live version.
+    let tid = a.translation.unwrap().0;
+    let actor = Actor::console();
+    let live = store
+        .save(
+            "article",
+            tid,
+            a.translation.unwrap().1,
+            &Changes::default().status(Status::Published),
+            &actor,
+        )
+        .await
+        .unwrap()
+        .into_item();
+    let newer = file.replace("PL Quenching oil", "PL Olej hartowniczy");
+    let (body, ct) = upload(&csrf, "newer.xlf", newer.as_bytes());
+    let preview = editor
+        .post("/admin/translations/import/")
+        .body(body, &ct)
+        .send()
+        .await;
+    let token = preview.form_with("token").get("token").unwrap().to_string();
+    editor
+        .post("/admin/translations/import/apply/")
+        .form(&[("_csrf", &csrf), ("token", &token)])
+        .no_redirects()
+        .send()
+        .await
+        .assert_status(303);
+    let w = store
+        .working("article", &engine_content::store::Key::Id(tid))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.live.version, live.version);
+    assert_eq!(w.live.fields["title"], "PL Quenching oil");
+    assert!(w.is_staged());
+    assert_eq!(w.draft().fields["title"], "PL Olej hartowniczy");
+    editor
+        .get("/admin/translations/?lang=pl")
+        .await
+        .assert_contains("live, with staged changes");
+
+    // One waiting file an account: a later upload replaces the earlier.
+    for _ in 0..2 {
+        let (body, ct) = upload(&csrf, "again.xlf", file.as_bytes());
+        editor
+            .post("/admin/translations/import/")
+            .body(body, &ct)
+            .send()
+            .await
+            .assert_status(200);
+    }
+    let waiting =
+        engine_db::testing::query_i64(app.db(), "SELECT count(*) FROM engine_translation_imports");
+    assert_eq!(waiting.await.unwrap(), 1);
+
+    // Untrusted files are refused whole.
+    let refused = async |name: &str, bytes: &[u8], why: &str| {
+        let (body, ct) = upload(&csrf, name, bytes);
+        editor
+            .post("/admin/translations/import/")
+            .body(body, &ct)
+            .send()
+            .await
+            .assert_status(422)
+            .assert_contains(why);
+    };
+    let unknown = file.replace(&format!("article.{}.v1", ids[0]), "article.999999.v1");
+    refused("x.xlf", unknown.as_bytes(), "export again").await;
+    let field = file.replace("<unit id=\"title\">", "<unit id=\"secret\">");
+    refused("x.xlf", field.as_bytes(), "not a translatable field").await;
+    let dtd = format!("<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]>{file}");
+    refused("x.xlf", dtd.as_bytes(), "DOCTYPE").await;
+    refused("x.zip", b"PK\x03\x04garbage", "zip").await;
+
+    // Content roles only (D039).
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    admin
+        .get("/admin/translations/export/?lang=pl")
+        .await
+        .assert_status(403);
+    admin
+        .get("/admin/translations/import/")
+        .await
+        .assert_status(403);
+    let _ = std::fs::remove_dir_all(&dir);
 }

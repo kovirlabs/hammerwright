@@ -4,6 +4,8 @@
 //   - a tap target under 44 CSS px (inline links inside a sentence are
 //     exempt, as in WCAG 2.5.8; a checkbox counts with its label),
 //   - content wider than the screen (sideways scrolling),
+//   - a bulk bar that covers rows before one is ticked, or is off the
+//     screen once one is,
 //   - its size on a first visit (empty cache, every request, as
 //     transferred): over SIZE_LIMIT, or its own line in PAGE_LIMITS.
 // Then the key pages in SLOW_PAGES load on a throttled connection and CPU
@@ -77,7 +79,7 @@ const ROOM_LANGUAGES = [
   { lang: "en", dir: "rtl", forced: true },
 ];
 // Links that are not pages, or that change something.
-const SKIP = [/\/logout\//, /\.csv$/, /\/file$/, /\/preview\//];
+const SKIP = [/\/logout\//, /\.csv$/, /\/file$/, /\/rendition\//, /\/preview\//];
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -157,12 +159,16 @@ async function follow(page, paths) {
   }
 }
 
-// Open a paths line. With `measure`, as a first visit (empty cache) whose
+// Open a paths line (`PATH`, `PATH >> SELECTOR` or `PATH >> upload:FILE >>
+// SELECTOR`, as in axe-check.mjs). With `measure`, as a first visit (empty cache) whose
 // transferred bytes are added up; scripts that load more after the page is
 // up count too.
 async function open({ page, cdp }, path, measure) {
-  const [from, click] = path.split(" >> ");
+  const [from, ...steps] = path.split(" >> ");
+  const click = steps.at(-1);
+  const upload = steps.length > 1 ? steps[0].replace(/^upload:/, "") : undefined;
   if (click) await page.goto(new URL(from, base).href, { waitUntil: "load" });
+  if (upload) await page.setInputFiles('main input[type="file"]', upload);
   const requests = [];
   const onFinished = (r) => requests.push(r);
   if (measure) {
@@ -173,8 +179,8 @@ async function open({ page, cdp }, path, measure) {
   if (click) {
     // A DOM click: it submits the form without waiting for animation
     // frames, which headless Chromium may not run while hidden.
-    await page.$eval(click, (b) => b.click());
-    await page.waitForURL((u) => u.pathname !== new URL(from, base).pathname, { waitUntil: "load" });
+    // The answer may be at the form's own address.
+    await Promise.all([page.waitForNavigation({ waitUntil: "load" }), page.$eval(click, (b) => b.click())]);
   } else {
     status = (await page.goto(new URL(from, base).href, { waitUntil: "load" }))?.status() ?? 200;
   }
@@ -234,7 +240,27 @@ for (const visitor of visitors) {
         }
         const sideways = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
         const { lang, dir } = document.documentElement;
-        return { small, sideways, lang, dir };
+        // Select mode: the bulk bar covers no row until one is ticked, then
+        // it is on the screen with that row.
+        let bar = "";
+        const form = document.querySelector(".kit-bar");
+        const tick = document.querySelector(".kit-row-check input");
+        if (form && tick) {
+          const b = form.getBoundingClientRect();
+          const under = [...document.querySelectorAll("main tbody tr")].filter((tr) => {
+            const r = tr.getBoundingClientRect();
+            return r.top < b.bottom - 1 && r.bottom > b.top + 1;
+          });
+          if (under.length) bar = `the bulk bar covers ${under.length} row(s) with nothing ticked`;
+          // With the ticked row at the top: before that, a long menu can fill
+          // the screen, and the bar never leaves <main>.
+          tick.checked = true;
+          tick.closest("tr").scrollIntoView({ block: "start", behavior: "instant" });
+          if (form.getBoundingClientRect().bottom > innerHeight + 1) bar ||= "the bulk bar is off the screen with a row ticked";
+          tick.checked = false;
+          scrollTo({ top: 0, behavior: "instant" });
+        }
+        return { small, sideways, lang, dir, bar };
       });
       const at = `${visitor.name} ${path} ${width} ${lang}`;
       if (status >= 400 && visitor.listed.has(path)) problem(`${at}: answered ${status}`);
@@ -243,10 +269,11 @@ for (const visitor of visitors) {
       }
       if (found.sideways) problem(`${at}: sideways scroll`);
       if (found.small.length) problem(`${at}: ${found.small.length} small: ${found.small.slice(0, 4).join("; ")}`);
+      if (found.bar) problem(`${at}: ${found.bar}`);
       const limit = budget(path);
       if (size.kb > limit.kb) problem(`${at}: ${size.kb} KB transferred, over ${limit.kb}`);
       if (size.js_kb > limit.js_kb) problem(`${at}: ${size.js_kb} KB of JavaScript, over ${limit.js_kb}`);
-      const name = `${visitor.name}-${path.replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "") || "root"}-${width}-${dir}.png`;
+      const name = `${visitor.name}-${path.replace(/upload:.*\//, "").replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "") || "root"}-${width}-${dir}.png`;
       // The whole page: the viewport grown to the page's height (a
       // `fullPage` capture stalls on some admin pages in headless Chromium).
       const h = await page.evaluate(() => document.documentElement.scrollHeight);

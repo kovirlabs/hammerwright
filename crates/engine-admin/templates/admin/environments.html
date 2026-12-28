@@ -1,0 +1,48 @@
+{% extends "admin/base.html" %}
+{#- Environments (DECISIONS.md, "Environment bundles"): upload a bundle,
+    see its diff, apply it. One column at 360 px; each change says its
+    kind in words, never only by colour or a sign (D005). -#}
+{% block content %}
+<h1>{{ t("admin-env-title") }}</h1>
+<p>{{ t("admin-env-intro") }}</p>
+{% if error %}<div class="card" role="alert"><p><strong>{{ t("admin-env-refused") }}</strong> {{ error }}</p></div>{% endif %}
+{% if form %}
+<form method="post" action="/admin/environments/" enctype="multipart/form-data" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="env-file">{{ t("admin-env-file") }}</label>
+<input type="file" id="env-file" name="file" accept=".zip,application/zip" required aria-describedby="env-file-help"></p>
+<p id="env-file-help">{{ t("admin-env-file-help", mib=max_mib) }}</p>
+<p><button type="submit">{{ t("admin-env-check") }}</button></p>
+</form>
+{% endif %}
+{% if preview %}
+<section aria-labelledby="env-diff">
+<h2 id="env-diff">{{ t("admin-env-diff") }}</h2>
+<p>{{ t("admin-env-from", source=source, made=made, engine=engine) }}</p>
+<p>{{ t("admin-env-summary", added=added, changed=changed, removed=removed, conflicting=conflicting) }}</p>
+<p>{{ t("admin-env-content-drafts") }}</p>
+{% if refused %}
+<div class="card" role="alert"><p>{{ t("admin-env-not-yours", parts=refused) }}</p></div>
+{% elif acts %}
+<form method="post" action="/admin/environments/apply/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="token" value="{{ token }}">
+{% if conflicting %}<p><input type="checkbox" id="env-overwrite" name="overwrite" value="1"> <label for="env-overwrite">{{ t("admin-env-overwrite") }}</label></p>{% endif %}
+<p><button type="submit">{{ t("admin-env-apply") }}</button></p>
+</form>
+{% else %}
+<p>{{ t("admin-env-nothing") }}</p>
+{% endif %}
+{% if changes %}
+<ul class="grid" role="list">
+{% for c in changes %}
+<li class="card"><p><strong>{{ c.kind_label }}</strong> · {{ c.part }}</p>
+<p><code>{{ c.what }}</code></p>
+{% if c.note %}<p>{{ c.note }}</p>{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+<p><a href="/admin/environments/">{{ t("admin-env-check") }}</a></p>
+</section>
+{% endif %}
+{% endblock %}

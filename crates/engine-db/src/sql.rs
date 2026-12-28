@@ -343,14 +343,23 @@ pub(crate) async fn pg_checkout(
     Ok(crate::share::Checked::new(c, share))
 }
 
-/// Whether a query may go ahead: the database is up, or it was asleep and
-/// this demand woke it (bounded by [`crate::sleep::WAKE_WAIT`]). Background
-/// work ([`crate::sleep::quietly`]) never wakes it.
+/// Whether a query may go ahead: the database is up; or it was asleep and
+/// this demand woke it (bounded by [`crate::sleep::WAKE_WAIT`]); or it was
+/// marked down and this demand found it back (`Health::ask_again`: at most
+/// one caller per 250 ms asks, the others fail at once). Background work
+/// ([`crate::sleep::quietly`]) never wakes it or asks.
 pub(crate) async fn usable(health: &std::sync::Arc<crate::Health>) -> bool {
-    !health.is_down()
-        || (health.is_asleep()
-            && !crate::sleep::is_quiet()
-            && health.wait_awake(crate::sleep::WAKE_WAIT).await)
+    if !health.is_down() {
+        return true;
+    }
+    if crate::sleep::is_quiet() {
+        return false;
+    }
+    if health.is_asleep() {
+        health.wait_awake(crate::sleep::WAKE_WAIT).await
+    } else {
+        Box::pin(health.ask_again()).await
+    }
 }
 
 /// [`pg_checkout`] for anything that checks a connection out of `p` first

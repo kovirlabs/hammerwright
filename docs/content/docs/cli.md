@@ -268,17 +268,17 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
-| `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item, or make it a draft again |
+| `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item with the draft staged over it, or make it a draft again (a staged draft becomes the item's) |
 | `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
 | `engine db seed` | run `seed/*.toml`, `seed/*.sql` and the app crate's seed functions (safe to run again) |
 | `engine db fixtures load [name] [--force]` / `list` | migrate and load `fixtures/<name>/` into a fresh database |
 | `engine content list <type> [--all] [--order o] [--limit n]` | list items |
-| `engine content show <type> [<id or slug>]` | print one item as JSON |
+| `engine content show <type> [<id or slug>] [--draft]` | print one item as JSON (`--draft`: the draft staged over it, if any) |
 | `engine content create <type> --set f=v... [--slug s] [--publish]` | create an item |
-| `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item |
+| `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item; over a published one the change is staged as a draft unless `--publish` |
 | `engine content delete <type> <id or slug> [--expect-version n]` | delete an item |
 | `engine content revisions <type> [<id or slug>]` | list revisions |
-| `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version |
+| `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version (staged, over a published item) |
 | `engine content terms <vocabulary>` | list terms |
 | `engine rebuild [--tag <tag>]...` | re-render everything, or the pages carrying a tag; takes the publish lock, and refuses while a serving node leads |
 | `engine user create --email e [--name n] [--role r]... [--password-stdin]` | create an account; the first one is an administrator |
@@ -293,12 +293,18 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |
+| `engine control-room site organisation <site> <name>\|--none` | record which organisation a site belongs to: sites [share content](/docs/shared-content/) only within one (`site add … --organisation <name>` does it for a new site) |
+| `engine control-room share` | move shared content between sites now and print what moved (the running room does it every minute) |
+| `engine control-room site forget-cell <site>` | drop a site's cell and signing key after its database was replaced; subscribers must subscribe again |
+| `engine env export [--config [all\|build\|operate]] [--content <type\|type:slugs\|release:id>]... [--out f]` | write an [environment bundle](/docs/environments/) of this site's configuration and/or content (never secrets, users, sessions, the audit log or submissions) |
+| `engine env import <bundle> --dry-run\|--apply [--overwrite]` | check a bundle against this site and print the diff (added, changed, removed, conflicting), or apply it in one transaction; content lands as drafts ([environments](/docs/environments/)) |
 | `engine backup run [--no-prune]` | back up the database (base backup), media and published output to `[backup] target`, then prune ([backups](/docs/backups/)) |
 | `engine backup wal-push <path>` / `wal-fetch <name> <dest>` | PostgreSQL's `archive_command` / `restore_command` |
 | `engine backup list` / `prune [--dry-run]` | the backups kept / remove those past `keep_daily` and `keep_weekly` |
 | `engine backup restore --to <time\|latest> --into <dir> [--engine path]` | a data folder set for point-in-time recovery, the media and the published output, checked against the manifest |
 | `engine media add <file> [--alt text]` | add a file to the media library (checked and cleaned like an upload); prints its number |
 | `engine media list [--limit n]` | list the media library |
+| `engine media reindex` | read every content item again for [where files are used](/docs/media/#where-a-file-is-used); only needed after changing items directly in SQL |
 | `engine search reindex` | rebuild the full-text index from the published content |
 | `engine search query <words> [--type t] [--limit n]` | try a search |
 | `engine api token create --email e --name n [--scope s]... [--days n]` | make an API token for an account (printed once) |

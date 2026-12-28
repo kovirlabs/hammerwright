@@ -4,12 +4,15 @@
     a page swapped away would leave an upload running unseen. So htmx isn't
     loaded (no super()), which keeps the page within its script budget. -#}
 {% block head %}
-<script type="module" src="/_engine/ui/upload-1.mjs"></script>
+<link rel="stylesheet" href="/_engine/ui/media-1.css">
+<script type="module" src="/_engine/ui/upload-2.mjs"></script>
 {% endblock %}
 {% block body_attrs %}{% endblock %}
 {% block content %}
 <h1>{{ t("admin-media") }}</h1>
-{% if notice == "uploaded" %}<p role="status"><strong>{{ t("admin-uploaded") }}</strong></p>{% endif %}
+<p><a href="/admin/media/folders/">{{ t("admin-media-folders") }}</a></p>
+{% if notice == "uploaded" %}<p role="status"><strong>{% if n %}{{ t("admin-media-uploaded-count", count=n) }}{% else %}{{ t("admin-uploaded") }}{% endif %}</strong></p>{% endif %}
+{% if notice == "changed" %}<p role="status"><strong>{{ t("admin-media-changed", count=n, of=of) }}</strong></p>{% endif %}
 {% if notice == "deleted" %}<p role="status"><strong>{{ t("admin-deleted") }}</strong></p>{% endif %}
 {% if error %}<p role="alert"><strong>Not uploaded: {{ error }}</strong></p>{% endif %}
 <section aria-labelledby="upload-heading">
@@ -28,6 +31,36 @@
 <input id="alt" name="alt" maxlength="500" aria-describedby="alt-help">
 <small id="alt-help">{{ t("admin-what-the-image-shows-for-people-who") }}</small>
 </p>
+<details>
+<summary>{{ t("admin-media-more-details") }}</summary>
+<p data-upload-script hidden>{{ t("admin-media-more-details-help") }}</p>
+<p>
+<label for="up-folder">{{ t("admin-media-folder") }}</label>
+<select id="up-folder" name="folder">
+<option value="">{{ t("admin-media-no-folder") }}</option>
+{% for f in folders %}<option value="{{ f.id }}"{% if folder == f.id %} selected{% endif %}>{{ f.path }}</option>
+{% endfor %}
+</select>
+</p>
+<p>
+<label for="up-keywords">{{ t("admin-media-keywords") }}</label>
+<input id="up-keywords" name="keywords" maxlength="500" aria-describedby="up-keywords-help">
+<small id="up-keywords-help">{{ t("admin-media-keywords-help") }}</small>
+</p>
+<p>
+<label for="up-credit">{{ t("admin-media-credit") }}</label>
+<input id="up-credit" name="credit" maxlength="300">
+</p>
+<p>
+<label for="up-rights-note">{{ t("admin-media-rights-note") }}</label>
+<textarea id="up-rights-note" name="rights_note" rows="2" maxlength="2000"></textarea>
+</p>
+<p>
+<label for="up-until">{{ t("admin-media-rights-until") }}</label>
+<input id="up-until" name="rights_expires" type="date" aria-describedby="up-until-help">
+<small id="up-until-help">{{ t("admin-media-rights-until-help") }}</small>
+</p>
+</details>
 <div data-upload-script hidden>
 <p>
 <label><input type="checkbox" data-upload-original aria-describedby="original-help"> {{ t("admin-upload-original") }}</label>
@@ -39,6 +72,7 @@
 <label for="upload-progress">{{ t("admin-upload-progress") }}</label>
 <progress id="upload-progress" max="100" value="0"></progress>
 <p data-upload-detail></p>
+<p data-upload-queue></p>
 <p data-upload-made></p>
 <div class="kit-actions">
 <button type="button" data-upload-pause>{{ t("admin-upload-pause") }}</button>
@@ -66,34 +100,160 @@ data-m-refused="{{ t("admin-upload-refused", max=max_megapixels) }}"
 data-m-many="{{ t("admin-upload-many") }}"
 data-m-full="{{ t("admin-upload-full") }}"
 data-m-unreadable="{{ t("admin-upload-unreadable") }}"
-data-m-failed="{{ t("admin-upload-failed") }}"></div>
+data-m-failed="{{ t("admin-upload-failed") }}"
+data-m-details="{{ t("admin-upload-details") }}"
+data-m-file-of="{{ t("admin-upload-file-of", at="{at}", total="{total}") }}"
+data-m-too-many-files="{{ t("admin-upload-too-many-files", max="{max}") }}"
+data-m-some="{{ t("admin-upload-some", done="{done}", total="{total}") }}"
+data-m-already="{{ t("admin-upload-already") }}"
+data-m-cancelled-rest="{{ t("admin-upload-cancelled-rest", done="{done}") }}"></div>
 <p data-upload-signin hidden><a href="/admin/media/">{{ t("admin-upload-signin") }}</a></p>
 </form>
 </section>
+<h2 id="library-heading">{{ t("admin-media-find") }}</h2>
 <nav aria-label="{{ t('filter') }}">
 <ul>
-<li><a href="/admin/media/"{% if not kind and not private %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
+<li><a href="/admin/media/"{% if not narrowed %} aria-current="page"{% endif %}>{{ t("all") }}</a></li>
 <li><a href="/admin/media/?kind=image"{% if kind == "image" %} aria-current="page"{% endif %}>{{ t("admin-images") }}</a></li>
 <li><a href="/admin/media/?kind=pdf"{% if kind == "pdf" %} aria-current="page"{% endif %}>{{ t("admin-pdfs") }}</a></li>
+<li><a href="/admin/media/?filter=expiring"{% if rights == "due" %} aria-current="page"{% endif %}><span aria-hidden="true">◷</span>&nbsp;{{ t("admin-media-expiring") }}</a></li>
 <li><a href="/admin/media/?private=1"{% if private %} aria-current="page"{% endif %}>{{ t("admin-form-attachments") }}</a></li>
 </ul>
 </nav>
+{% if not private %}
+<search>
+<form method="get" action="/admin/media/" class="media-find">
+<p>
+<label for="q">{{ t("admin-media-search") }}</label>
+<input id="q" name="q" type="search" value="{{ q }}" maxlength="200" aria-describedby="q-help">
+<small id="q-help">{{ t("admin-media-search-help") }}</small>
+</p>
+<p>
+<label for="folder">{{ t("admin-media-folder") }}</label>
+<select id="folder" name="folder">
+<option value="">{{ t("admin-any") }}</option>
+<option value="none"{% if folder == "none" %} selected{% endif %}>{{ t("admin-media-no-folder") }}</option>
+{% for f in folders %}<option value="{{ f.id }}"{% if folder == f.id %} selected{% endif %}>{{ f.path }}</option>
+{% endfor %}
+</select>
+</p>
+<details{% if detailed %} open{% endif %}>
+<summary>{{ t("admin-media-more-filters") }}</summary>
+<p>
+<label for="tag">{{ t("admin-media-keyword") }}</label>
+<input id="tag" name="tag" value="{{ tag }}" maxlength="100">
+</p>
+<p>
+<label for="kind">{{ t("admin-type") }}</label>
+<select id="kind" name="kind">
+<option value="">{{ t("admin-any") }}</option>
+<option value="image"{% if kind == "image" %} selected{% endif %}>{{ t("admin-images") }}</option>
+<option value="pdf"{% if kind == "pdf" %} selected{% endif %}>{{ t("admin-pdfs") }}</option>
+</select>
+</p>
+<p>
+<label for="rights">{{ t("admin-media-rights") }}</label>
+<select id="rights" name="rights">
+<option value="">{{ t("admin-any") }}</option>
+<option value="due"{% if rights == "due" %} selected{% endif %}>{{ t("admin-media-rights-due") }}</option>
+<option value="expired"{% if rights == "expired" %} selected{% endif %}>{{ t("admin-media-rights-ended") }}</option>
+<option value="soon"{% if rights == "soon" %} selected{% endif %}>{{ t("admin-media-rights-ending", days=soon_days) }}</option>
+<option value="open"{% if rights == "open" %} selected{% endif %}>{{ t("admin-media-rights-open") }}</option>
+</select>
+</p>
+<p>
+<label for="until">{{ t("admin-media-ends-by") }}</label>
+<input id="until" name="until" type="date" value="{{ until }}">
+</p>
+</details>
+<p><button type="submit">{{ t("search") }}</button>{% if narrowed %} <a href="/admin/media/" class="kit-tap">{{ t("admin-clear-the-filter") }}</a>{% endif %}</p>
+</form>
+</search>
+{% if not select and items %}<p><a href="{{ select_href }}" class="kit-tap">{{ t("admin-media-select") }}</a></p>{% endif %}
+{% endif %}
 <table tabindex="0">
 <caption>{{ pager.total }} file{% if pager.total != 1 %}s{% endif %}, page {{ pager.page }} of {{ pager.pages }}</caption>
-<thead><tr><th scope="col">{{ t("mail-preview") }}</th><th scope="col">{{ t("admin-file") }}</th><th scope="col">{{ t("admin-description") }}</th><th scope="col">{{ t("admin-size") }}</th><th scope="col">{{ t("admin-uploaded-2") }}</th></tr></thead>
+<thead><tr><th scope="col">{{ t("mail-preview") }}</th><th scope="col">{{ t("admin-file") }}</th><th scope="col">{{ t("admin-description") }}</th><th scope="col">{{ t("admin-media-rights") }}</th><th scope="col">{{ t("admin-size") }}</th><th scope="col">{{ t("admin-uploaded-2") }}</th></tr></thead>
 <tbody>
 {% for m in items %}
 <tr>
-<td data-label="{{ t('mail-preview') }}">{% if m.is_image and m.thumb %}<img src="{{ m.thumb }}" alt="" width="80" loading="lazy">{% elif m.is_image %}image{% else %}PDF{% endif %}</td>
-<th scope="row"><a href="/admin/media/{{ m.id }}/">{{ m.name }}</a> <small>#{{ m.id }}</small></th>
+<td data-label="{{ t('mail-preview') }}">{% if m.is_image and m.thumb %}<img src="{{ m.thumb }}" alt="" width="80" loading="lazy">{% elif m.is_image %}{{ t("admin-media-image") }}{% else %}PDF{% endif %}</td>
+<th scope="row">{% if select %}{{ kit.row_check("media-bulk", m.id, t("admin-media-tick", id=m.id), m.ticked) }}{% endif %}<a href="/admin/media/{{ m.id }}/">{{ m.title or m.name }}</a> <small>#{{ m.id }}{% if m.folder %}, {{ m.folder }}{% endif %}</small></th>
 <td data-label="{{ t('admin-description') }}">{{ m.alt or "—" }}</td>
+<td data-label="{{ t('admin-media-rights') }}">{% if m.flag %}<strong><span aria-hidden="true">{{ m.flag.icon }}</span> {{ m.flag.text }}</strong>{% else %}—{% endif %}{% if m.credit %} <small>{{ m.credit }}</small>{% endif %}</td>
 <td data-label="{{ t('admin-size') }}">{% if m.width %}{{ m.width }}×{{ m.height }}, {% endif %}{{ m.kb }} KB</td>
 <td data-label="{{ t('admin-uploaded-2') }}">{{ m.created_at | time }}</td>
 </tr>
 {% else %}
-<tr><td colspan="5">{{ t("admin-no-files-yet") }}</td></tr>
+<tr><td colspan="6">{% if rights == "due" and not q and not tag and not folder and not kind and not until %}{{ t("admin-media-expiring-none", days=soon_days) }}{% elif narrowed and not private %}{{ t("admin-media-none-found") }}{% else %}{{ t("admin-no-files-yet") }}{% endif %}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 {{ kit.pager(pager) }}
+{% if select %}
+{% if bulk_error %}<p role="alert"><strong>{{ t("admin-media-not-changed") }} {{ bulk_error }}</strong></p>{% endif %}
+<form id="media-bulk" method="post" action="/admin/media/bulk/" class="kit-bar media-bulk">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="q" value="{{ q }}">
+<input type="hidden" name="in_tag" value="{{ tag }}">
+<input type="hidden" name="in_folder" value="{{ folder }}">
+<input type="hidden" name="kind" value="{{ kind }}">
+<input type="hidden" name="rights" value="{{ rights }}">
+<input type="hidden" name="until" value="{{ until }}">
+<input type="hidden" name="total" value="{{ pager.total }}">
+<fieldset>
+<legend>{{ t("admin-media-change") }}</legend>
+<label><input type="radio" name="scope" value="ticked"{% if bulk.scope != "all" %} checked{% endif %}> {{ t("admin-media-ticked-files") }}</label>
+<label><input type="radio" name="scope" value="all"{% if bulk.scope == "all" %} checked{% endif %}> {{ t("admin-media-all-matching", count=pager.total) }}</label>
+</fieldset>
+<details name="media-bulk"{% if bulk.to %} open{% endif %}>
+<summary>{{ t("admin-media-move") }}</summary>
+<p>
+<label for="to">{{ t("admin-media-move-to") }}</label>
+<select id="to" name="to">
+<option value="">{{ t("admin-media-choose") }}</option>
+<option value="none"{% if bulk.to == "none" %} selected{% endif %}>{{ t("admin-media-no-folder") }}</option>
+{% for f in folders %}<option value="{{ f.id }}"{% if bulk.to == f.id %} selected{% endif %}>{{ f.path }}</option>
+{% endfor %}
+</select>
+</p>
+<p><button type="submit" name="action" value="move">{{ t("admin-media-move") }}</button></p>
+</details>
+<details name="media-bulk"{% if bulk.tag %} open{% endif %}>
+<summary>{{ t("admin-media-keyword") }}</summary>
+<p>
+<label for="bulk-tag">{{ t("admin-media-one-keyword") }}</label>
+<input id="bulk-tag" name="tag" maxlength="100" value="{{ bulk.tag }}">
+</p>
+<p class="kit-actions"><button type="submit" name="action" value="tag">{{ t("admin-media-tag-add") }}</button> <button type="submit" name="action" value="untag" class="outline">{{ t("admin-media-tag-remove") }}</button></p>
+</details>
+<details name="media-bulk"{% if bulk.ends or bulk.rights_note or bulk.credit %} open{% endif %}>
+<summary>{{ t("admin-media-rights") }}</summary>
+<p>
+<label for="ends">{{ t("admin-media-rights-end") }}</label>
+<select id="ends" name="ends">
+<option value="">{{ t("admin-media-leave") }}</option>
+<option value="on"{% if bulk.ends == "on" %} selected{% endif %}>{{ t("admin-media-ends-on") }}</option>
+<option value="never"{% if bulk.ends == "never" %} selected{% endif %}>{{ t("admin-media-rights-open") }}</option>
+</select>
+</p>
+<p>
+<label for="end">{{ t("admin-media-rights-until") }}</label>
+<input id="end" name="end" type="date" value="{{ bulk.end }}" aria-describedby="end-help">
+<small id="end-help">{{ t("admin-media-rights-until-help") }}</small>
+</p>
+<p>
+<label for="bulk-note">{{ t("admin-media-rights-note") }}</label>
+<textarea id="bulk-note" name="rights_note" rows="2" maxlength="2000" aria-describedby="leave-help">{{ bulk.rights_note }}</textarea>
+</p>
+<p>
+<label for="bulk-credit">{{ t("admin-media-credit") }}</label>
+<input id="bulk-credit" name="credit" maxlength="300" value="{{ bulk.credit }}" aria-describedby="leave-help">
+<small id="leave-help">{{ t("admin-media-leave-help") }}</small>
+</p>
+<p><button type="submit" name="action" value="rights">{{ t("admin-media-set-rights") }}</button></p>
+</details>
+<a href="{{ done_href }}" class="kit-tap">{{ t("kit-done-selecting") }}</a>
+</form>
+{% endif %}
 {% endblock %}

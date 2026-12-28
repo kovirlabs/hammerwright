@@ -182,9 +182,9 @@ try {
   }
 
   // Save and publish.
-  const pub = a.getByRole("button", { name: /Save and publish|Save and update the site/ });
+  const pub = a.getByRole("button", { name: "Save and publish" });
   await pub.click();
-  await a.waitForFunction(() => /Published as version|Saved as version/.test(document.querySelector(".live")?.textContent ?? ""), null, { timeout: 15000, polling: 100 });
+  await a.waitForFunction(() => /Published as version/.test(document.querySelector(".live")?.textContent ?? ""), null, { timeout: 15000, polling: 100 });
   ok(`saved: ${await a.textContent(".live")}`);
   const savedOrder = await listOrder(a);
 
@@ -200,7 +200,7 @@ try {
   await b.keyboard.type(" (second editor)");
   await previewSettled(b);
   await b.getByRole("button", { name: /^Save/ }).first().click();
-  await b.waitForFunction(() => /version/.test(document.querySelector(".live")?.textContent ?? ""), null, { timeout: 15000, polling: 100 });
+  await b.waitForFunction(() => /live page has not changed/.test(document.querySelector(".live")?.textContent ?? ""), null, { timeout: 15000, polling: 100 });
   ok(`the second editor saved: ${await b.textContent(".live")}`);
 
   // The first, still on the older version, edits and saves: a conflict.
@@ -227,15 +227,19 @@ try {
   // The published page.
   const url = await a.$eval(".bar a[href]", (x) => x.getAttribute("href")).catch(() => null);
   expect(!!url, `the editor links the published page (${url})`);
+  const published = async () =>
+    (await a.context().request.get(new URL(url, base).href, { headers: { cookie: "" } })).text();
+  expect(!(await published()).includes("(second editor)"), "the second editor's save is staged: the live page has not changed");
+  await a.getByRole("button", { name: "Save and publish" }).click();
+  await a.waitForFunction(() => /Published as version/.test(document.querySelector(".live")?.textContent ?? ""), null, { timeout: 15000, polling: 100 });
   let pageHtml = "";
   for (let i = 0; i < 50; i++) {
-    const r = await a.context().request.get(new URL(url, base).href, { headers: { cookie: "" } });
-    pageHtml = await r.text();
+    pageHtml = await published();
     if (pageHtml.includes("(second editor)")) break;
     await a.waitForTimeout(200);
   }
   expect(/Forged in the editor <strong>with bold<\/strong>/.test(pageHtml), "the published page has the rich text");
-  expect(pageHtml.includes("(second editor)"), "the published page has the second editor's save");
+  expect(pageHtml.includes("(second editor)"), "publishing puts the second editor's save on the page");
   expect(!pageHtml.includes("hammerwright-block:"), "the published page has no editor markers");
 } catch (e) {
   if (!process.exitCode) {

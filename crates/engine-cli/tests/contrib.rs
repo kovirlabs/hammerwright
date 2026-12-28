@@ -220,14 +220,15 @@ async fn contrib_set_and_seo() {
     let saved = edit
         .form_with("_slug")
         .set("_slug", "forging-a-better-hook")
+        .set("_action", "save_publish")
         .submit()
         .await;
     saved.assert_status(200);
     // The flash message: in the polite live region, once.
     saved.assert_contains("<div id=\"flash\" role=\"status\">");
-    saved.assert_contains("Saved. The published pages are rewritten in a moment.");
+    saved.assert_contains("Published. The site’s pages are rewritten in a moment.");
     let again = editor.get(&format!("/admin/content/article/{id}/")).await;
-    again.assert_not_contains("Saved. The published pages are rewritten");
+    again.assert_not_contains("pages are rewritten");
     app.publish().await.unwrap();
     let moved = eventually("the slug-change redirect", || async {
         let r = redirect_of(&visitor, &format!("/articles/{slug}/")).await;
@@ -423,7 +424,35 @@ async fn contrib_set_and_seo() {
             ("ids", &drafts[1].to_string()),
         ])
         .await;
-    set.assert_status(200).assert_contains("2 items changed");
+    set.assert_status(200)
+        .assert_contains("2 items changed")
+        .assert_contains("Changes staged over live pages: 2.");
+    let summaries = async |what: &str| {
+        engine_cli::engine_db::testing::query_i64(
+            app.db(),
+            &format!("SELECT count(*) FROM content_article WHERE summary = '{what}'"),
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(summaries("Set in bulk.").await, 0, "the live pages stay");
+    // Publishing published items publishes what is staged over them.
+    let publish_two = async || {
+        editor
+            .post("/admin/content/article/bulk/")
+            .form(&[
+                ("_csrf", &token),
+                ("action", "publish"),
+                ("ids", &drafts[0].to_string()),
+                ("ids", &drafts[1].to_string()),
+            ])
+            .await
+    };
+    publish_two()
+        .await
+        .assert_status(200)
+        .assert_contains("2 items published");
+    assert_eq!(summaries("Set in bulk.").await, 2);
     // Delete asks first.
     let confirm = editor
         .post("/admin/content/article/bulk/")
@@ -470,7 +499,9 @@ async fn contrib_set_and_seo() {
     inline
         .assert_status(200)
         .assert_contains("Edited in place.")
+        .assert_contains("The live page has not changed.")
         .assert_contains("hx-swap-oob=\"true\"");
+    assert_eq!(summaries("Edited in place.").await, 0);
     // A stale version is a conflict, not an overwrite.
     let stale = editor
         .post(&format!(
@@ -485,6 +516,10 @@ async fn contrib_set_and_seo() {
         ])
         .await;
     stale.assert_status(409);
+    publish_two()
+        .await
+        .assert_status(200)
+        .assert_contains("1 item published, 1 left as they were");
     let filtered = editor
         .get("/admin/content/article/?f.summary=edited+in")
         .await;
@@ -543,6 +578,18 @@ async fn contrib_set_and_seo() {
     .await
     .unwrap();
     assert_eq!(audited, "2 1", "an import is audited per row, in one batch");
+    // A row that changes a live item is staged, also when it carries the
+    // status an export gave it.
+    let csv = format!("id,summary,status\n{},From a CSV.,published\n", drafts[0]);
+    let (body, ct) = multipart(&[("_csrf", &token)], Some(&csv));
+    editor
+        .post("/admin/content/article/import/")
+        .body(body, &ct)
+        .await
+        .assert_status(200)
+        .assert_contains("staged over the live page");
+    assert_eq!(summaries("From a CSV.").await, 0, "the live page stays");
+    assert_eq!(summaries("Edited in place.").await, 1);
 
     // ----- object-level permissions ----------------------------------------
     app.context()

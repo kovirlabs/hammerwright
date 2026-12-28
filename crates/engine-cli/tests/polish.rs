@@ -357,10 +357,39 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     let ifm = format!("\"{v}\"");
     let r = api.api("PATCH", path, &rw, Some(body), &[("If-Match", &ifm)]);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(json(&r)["version"], v + 1);
+    // Over a published item the change is staged: a read still gives the
+    // live version, and a write based on that is a conflict.
+    let staged = json(&r);
+    assert_eq!(staged["staged"], true, "{staged}");
+    let sv = staged["version"].as_i64().unwrap();
+    assert_eq!(r.header("etag"), Some(format!("\"{sv}\"").as_str()));
+    let r = api.api("GET", path, &rw, None, &[]);
+    assert_eq!(json(&r)["version"], v);
+    assert_eq!(json(&r)["fields"]["title"], a["fields"]["title"]);
+    let draft = format!("{path}?draft=true");
+    let r = api.api("GET", &draft, &rw, None, &[]);
+    assert_eq!(json(&r)["version"], sv, "{}", r.body);
+    assert_eq!(json(&r)["fields"]["title"], "Why wrought iron endures");
+    assert_eq!(
+        api.api("GET", &draft, &ro, None, &[]).status,
+        403,
+        "work in progress needs the right to edit"
+    );
     let r = api.api("PATCH", path, &rw, Some(body), &[("If-Match", &ifm)]);
     assert_eq!(r.status, 409, "stale version");
-    assert_eq!(json(&r)["error"]["current_version"], v + 1);
+    assert_eq!(json(&r)["error"]["current_version"], sv);
+    // Published when the request says so.
+    let r = api.api(
+        "PATCH",
+        path,
+        &rw,
+        Some(r#"{"status": "published"}"#),
+        &[("If-Match", &format!("\"{sv}\""))],
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(json(&r)["staged"], false);
+    assert_eq!(json(&r)["version"], v + 1);
+    assert_eq!(json(&r)["fields"]["title"], "Why wrought iron endures");
     let r = api.api("PATCH", path, &ro, Some(body), &[("If-Match", "\"9\"")]);
     assert_eq!(r.status, 403, "a read-only token cannot write: {}", r.body);
     // Per-field access: the writer cannot see the cover, nor write the

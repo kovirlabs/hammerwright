@@ -99,6 +99,34 @@ pub struct I18nConfig {
     /// A language's name in switchers, when not the built-in one.
     #[serde(default)]
     pub names: BTreeMap<String, String>,
+    /// Where a language looks when an item has no published translation
+    /// in it (`de-CH = ["de"]`): an ordered chain, followed through the
+    /// languages it names and always ending at the default language. A
+    /// language not listed falls back to the default language.
+    #[serde(default)]
+    pub fallback: BTreeMap<String, Fallback>,
+    /// Render the fallback's content under the requested language's
+    /// address when a translatable item has no published translation in
+    /// it (`true`), or answer `404` as before (`false`, the default).
+    #[serde(default)]
+    pub fallback_pages: bool,
+}
+
+/// One language's fallback: a language or an ordered list of them.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum Fallback {
+    One(String),
+    Chain(Vec<String>),
+}
+
+impl Fallback {
+    fn tags(&self) -> &[String] {
+        match self {
+            Fallback::One(t) => std::slice::from_ref(t),
+            Fallback::Chain(v) => v,
+        }
+    }
 }
 
 /// `en`, `pt-BR`, `zh-Hant-TW`, normalised (language lower case, script
@@ -160,6 +188,57 @@ pub struct Locales {
     list: Vec<Locale>,
     time_zone_name: String,
     time_zone: jiff::tz::TimeZone,
+    /// Each language's fallback chain, by index into `list` (empty for
+    /// the default language), ending at the default language.
+    fallback: Vec<Arc<[Arc<str>]>>,
+    fallback_pages: bool,
+}
+
+/// Each language's fallback chain: its own list followed through the
+/// languages it names (depth first), the default language last. A
+/// language met again on the way is a cycle and refused.
+fn fallback_chains(
+    tags: &[String],
+    default: usize,
+    given: &BTreeMap<String, Vec<String>>,
+) -> Result<Vec<Vec<String>>, String> {
+    fn walk(
+        tag: &str,
+        given: &BTreeMap<String, Vec<String>>,
+        path: &mut Vec<String>,
+        out: &mut Vec<String>,
+    ) -> Result<(), String> {
+        for next in given.get(tag).map(Vec::as_slice).unwrap_or_default() {
+            if path.iter().any(|p| p == next) {
+                path.push(next.clone());
+                return Err(format!(
+                    "[i18n] fallback: a cycle ({}); each chain must end at the default language",
+                    path.join(" → ")
+                ));
+            }
+            if out.contains(next) {
+                continue;
+            }
+            out.push(next.clone());
+            path.push(next.clone());
+            walk(next, given, path, out)?;
+            path.pop();
+        }
+        Ok(())
+    }
+    let mut chains = Vec::with_capacity(tags.len());
+    for (i, tag) in tags.iter().enumerate() {
+        if i == default {
+            chains.push(Vec::new());
+            continue;
+        }
+        let mut out = Vec::new();
+        walk(tag, given, &mut vec![tag.clone()], &mut out)?;
+        out.retain(|t| *t != tags[default]);
+        out.push(tags[default].clone());
+        chains.push(out);
+    }
+    Ok(chains)
 }
 
 fn valid_prefix(p: &str) -> bool {
@@ -184,6 +263,8 @@ impl Locales {
             }],
             time_zone_name: "UTC".into(),
             time_zone: jiff::tz::TimeZone::UTC,
+            fallback: vec![Arc::from(Vec::new())],
+            fallback_pages: false,
         }
     }
 
@@ -288,12 +369,81 @@ impl Locales {
             .trim()
             .to_string();
         let time_zone = format::zone(&tz_name).map_err(|e| format!("[i18n] time_zone: {e}"))?;
+        let mut given: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (k, v) in &c.fallback {
+            let Some(from) = normalize_tag(k).filter(|n| tags.contains(n)) else {
+                return Err(format!(
+                    "[i18n] fallback: `{k}` is not one of the site's languages"
+                ));
+            };
+            if from == default {
+                return Err(format!(
+                    "[i18n] fallback: `{k}` is the default language, which falls back to nothing"
+                ));
+            }
+            let mut chain = Vec::new();
+            for t in v.tags() {
+                let Some(n) = normalize_tag(t).filter(|n| tags.contains(n)) else {
+                    return Err(format!(
+                        "[i18n] fallback.{k}: `{t}` is not one of the site's languages"
+                    ));
+                };
+                if n == from || chain.contains(&n) {
+                    return Err(format!(
+                        "[i18n] fallback.{k}: `{t}` is listed twice or is the language itself"
+                    ));
+                }
+                chain.push(n);
+            }
+            given.insert(from, chain);
+        }
+        let fallback = fallback_chains(&tags, default_index, &given)?
+            .into_iter()
+            .map(|c| c.into_iter().map(Arc::<str>::from).collect())
+            .collect();
         Ok(Locales {
             default: default_index,
             list,
             time_zone_name: tz_name,
             time_zone,
+            fallback,
+            fallback_pages: c.fallback_pages,
         })
+    }
+
+    /// The languages `tag` falls back to, in order, the default language
+    /// last (empty for the default language or an unknown tag).
+    pub fn fallback_chain(&self, tag: &str) -> &[Arc<str>] {
+        self.list
+            .iter()
+            .position(|l| *l.tag == *tag)
+            .map_or(&[], |i| &self.fallback[i])
+    }
+
+    /// Whether a translatable item missing in a language is shown in its
+    /// fallback's content (`[i18n] fallback_pages`) rather than `404`.
+    pub fn fallback_pages(&self) -> bool {
+        self.fallback_pages && self.is_multilingual()
+    }
+
+    /// The language of a group's version that a page in `want` shows, given
+    /// the languages the group is published in: `want` itself, else the
+    /// first of its fallback chain. `None`: no page in `want`.
+    pub fn shown_for<'a>(
+        &'a self,
+        want: &'a str,
+        published: impl Fn(&str) -> bool,
+    ) -> Option<&'a str> {
+        if published(want) {
+            return Some(want);
+        }
+        if !self.fallback_pages() {
+            return None;
+        }
+        self.fallback_chain(want)
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|t| published(t))
     }
 
     /// More than one language.
@@ -434,6 +584,9 @@ pub struct PageLocale {
     pub tag: Arc<str>,
     /// `(tag, path)` of each language's version, this one included.
     pub versions: Arc<[(Arc<str>, String)]>,
+    /// The language of the content shown, when it is not `tag`: a
+    /// fallback page (`[i18n] fallback_pages`), which names no versions.
+    pub content: Option<Arc<str>>,
 }
 
 /// One language's own messages: the engine's for it with the site's over
@@ -1333,6 +1486,68 @@ mod tests {
         assert!(normalize_tag("english").is_none());
         assert!(normalize_tag("en-").is_none());
         assert!(normalize_tag("../x").is_none());
+    }
+
+    #[test]
+    fn fallback_chains_end_at_the_default_and_refuse_cycles() {
+        let l = Locales::from_config(
+            "en",
+            &cfg("locales = ['en', 'de', 'de-CH', 'pl', 'cs']\n\
+                  fallback_pages = true\n\
+                  [fallback]\n'de-CH' = 'de'\ncs = ['pl']"),
+        )
+        .unwrap();
+        let chain = |t: &str| -> Vec<String> {
+            l.fallback_chain(t)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(chain("de-CH"), ["de", "en"]);
+        assert_eq!(chain("cs"), ["pl", "en"]);
+        // Not listed: the default language.
+        assert_eq!(chain("pl"), ["en"]);
+        assert!(chain("en").is_empty());
+        assert!(l.fallback_pages());
+        // `de-CH` with only English published shows English; with German
+        // published, German; with its own, itself.
+        assert_eq!(l.shown_for("de-CH", |t| t == "en"), Some("en"));
+        assert_eq!(l.shown_for("de-CH", |t| t != "de-CH"), Some("de"));
+        assert_eq!(l.shown_for("de-CH", |_| true), Some("de-CH"));
+        assert_eq!(l.shown_for("de-CH", |_| false), None);
+        // Off (the default): only the language itself.
+        let off = Locales::from_config("en", &cfg("locales = ['en', 'pl']")).unwrap();
+        assert!(!off.fallback_pages());
+        assert_eq!(off.shown_for("pl", |t| t == "en"), None);
+        assert_eq!(off.fallback_chain("pl").len(), 1);
+
+        for (bad, says) in [
+            ("[fallback]\npl = 'cs'\ncs = 'pl'", "a cycle (pl → cs → pl)"),
+            (
+                "[fallback]\npl = ['de', 'cs']\ncs = ['de', 'pl']",
+                "a cycle",
+            ),
+            (
+                "[fallback]\npl = 'pl'",
+                "listed twice or is the language itself",
+            ),
+            (
+                "[fallback]\npl = 'it'",
+                "`it` is not one of the site's languages",
+            ),
+            (
+                "[fallback]\nit = 'pl'",
+                "`it` is not one of the site's languages",
+            ),
+            ("[fallback]\nen = 'pl'", "the default language"),
+        ] {
+            let e = Locales::from_config(
+                "en",
+                &cfg(&format!("locales = ['en', 'pl', 'cs', 'de']\n{bad}")),
+            )
+            .unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
     }
 
     #[test]

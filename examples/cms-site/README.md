@@ -42,7 +42,7 @@ article get a conflict screen instead of overwriting each other.
 The command line edits through the same code path:
 
 ```sh
-$E content set --site $S article why-wrought-iron-lasts --set title="Why wrought iron endures"
+$E content set --publish --site $S article why-wrought-iron-lasts --set title="Why wrought iron endures"
 ```
 
 What's in it:

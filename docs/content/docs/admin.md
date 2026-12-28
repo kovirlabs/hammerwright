@@ -153,6 +153,45 @@ Everything works without JavaScript. With it, the bundled htmx (served from
 your own site, like TagBrush and TagAction) swaps pages without full reloads
 and filters lists as you type.
 
+### A draft over a live page
+
+Saving a published item never changes the live page. The edit waits beside
+it as the item's **staged draft**, and the page keeps serving until someone
+publishes. An item has at most one staged draft. Pages, feeds, the sitemap,
+search, the API's normal reads and webhooks see only the live version.
+
+This holds for every way of saving: the edit form, the visual editor,
+editing in a list, bulk changes, restoring a version, CSV and translation
+imports, environment bundles, the API and the command line.
+
+On the edit page of a published item:
+
+- **Save as draft over the live page** (then **Save the staged draft**)
+  stages the change. From then on the page opens the staged draft, as the
+  visual editor and the list's edit forms do.
+- **Save and publish** saves and publishes in one step, with everything
+  staged so far. It needs the right to publish and asks for the publish
+  re-check.
+- **Publish the staged draft** publishes it as last saved.
+- **Discard the staged draft** deletes it. This cannot be undone.
+- **Unpublish** takes the page off the site. The staged draft is kept: it
+  becomes the item's draft, and the version that was live stays in the
+  history.
+
+Publishing is the item's normal save: hooks, checks, a revision, an audit
+row, and refused while an embargo holds the item. The draft can also be sent
+for review or added to a [release](/docs/content-releases/).
+
+Lists show such an item as *published, with staged changes*, and
+**Translations** as *live, with staged changes*. A list's columns show the
+live values. Deleting an item deletes its staged draft too; the
+confirmation says so.
+
+If the live page changes after the draft was made from it (a release
+rollback, or the site's own code), the draft is not published over changes
+it does not have. Compare the two, tick **I have checked live version N**
+on the form and save it; it can then be published.
+
 ### When two people edit the same item
 
 Each form remembers the version it was opened at. If someone else saved the
@@ -196,6 +235,21 @@ save: if someone changed the item meanwhile, nothing is published) or
 **Send back for changes** with a note. The author is notified either way,
 and can withdraw a request. The item's history of requests and decisions is
 on its edit page.
+
+Admins can give a type (or one section of it) several review steps, each
+for a role or one person, with quorums, due dates, reassignment and
+comments: see [Review workflows](/docs/workflow/).
+
+Drafts of many items can be gathered in a release, previewed as the whole
+site and published together, now or at a set time: see
+[Content releases](/docs/content-releases/).
+
+Before anything is published through the workflow or a release, its page
+goes through the **quality checks**: broken internal links, images
+without alt text, skipped heading levels, a missing or long title or
+description, and a missing language. Broken links and missing alt text
+block publishing; the rest warn. See
+[Quality checks before publish](/docs/workflow/#quality-checks-before-publish).
 
 ### Taxonomy
 
@@ -292,11 +346,15 @@ submission are downloaded from it.
 
 ## Media
 
-With `media`, **Media** lists the library (images and PDFs, with filters and
-pages) and takes uploads with a description (alt text). A file's page shows
-its copies, its address, a template snippet, and lets you change the
-description or delete it. Anyone who may create or edit some content type
-can use it. Form attachments are listed apart and only people who may read
+With `media`, **Media** lists the library (images and PDFs) and takes uploads,
+up to 100 files in one go with the same folder, keywords and rights. Its search
+covers names, descriptions and keywords, with filters for folder, keyword,
+type and rights. **Select files** changes the ticked files, or everything that
+matches, at once: folder, keyword, rights. **Folders** is the tree to make, rename
+and move folders in. A file's page has its details, focal point, the site's
+renditions, its copies, address and a template snippet, where it is used, and
+deletes it. Anyone who may create or edit some content type
+can use it; administrators can't, as they hold no content rights. Form attachments are listed apart and only people who may read
 submissions can download them. See [media](/docs/media/).
 
 ## Jobs

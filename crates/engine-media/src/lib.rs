@@ -32,7 +32,9 @@
 //!   and goes through all of this when it is finished, not before.
 //!
 //! Resized copies (`widths`, default 320 to 1920 px) are written at upload
-//! time next to the original, for `srcset`.
+//! time next to the original, for `srcset`; copies cropped to an aspect ratio
+//! around the file's focal point when a template first asks for one
+//! (`media(id, ratio="16:9")`).
 //!
 //! `[media]` in `site.toml` (all optional, see [`MediaConfig`]):
 //!
@@ -44,19 +46,25 @@
 //! widths = [320, 640, 960, 1280, 1920]
 //! jpeg_quality = 82
 //! clamav = "tcp://127.0.0.1:3310"   # optional malware scan (off by default)
+//! withdraw_expired = false          # true: 410 once a file's rights have ended
 //! ```
 
 pub mod ext;
+pub mod folders;
+pub mod library;
 pub mod partial;
 pub mod process;
 pub mod scan;
+pub mod search;
 pub mod sniff;
 pub mod sql;
 pub mod storage;
 pub mod store;
 pub mod upload;
+pub mod usage;
 pub mod web;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -64,8 +72,11 @@ use engine_db::Migration;
 use serde::Deserialize;
 
 pub use ext::{ImageData, MediaExtension};
+pub use folders::{Folder, Folders};
+pub use library::{Details, Rights};
 pub use partial::{PartialError, Partials, Progress};
 pub use scan::{Scanner, Verdict};
+pub use search::{Applied, Change, Filter, Pick, RightsAre, Within};
 pub use sniff::Kind;
 pub use storage::PublicStorage;
 pub use store::{Media, MediaError, MediaStore, Quarantine, Upload};
@@ -90,6 +101,18 @@ pub fn migrations() -> Vec<Migration> {
             "media/0005_upload_id",
             include_str!("../migrations/postgres/0005_upload_id.sql"),
         ),
+        Migration::new(
+            "media/0006_library",
+            include_str!("../migrations/postgres/0006_library.sql"),
+        ),
+        Migration::new(
+            "media/0007_folders_search",
+            include_str!("../migrations/postgres/0007_folders_search.sql"),
+        ),
+        Migration::new(
+            "media/0008_staged_usage",
+            include_str!("../migrations/postgres/0008_staged_usage.sql"),
+        ),
     ]);
     all
 }
@@ -97,12 +120,42 @@ pub fn migrations() -> Vec<Migration> {
 /// With `content`: media changes feed the change log, so pages showing an
 /// image are re-rendered when its text changes or it is deleted.
 pub fn change_log_migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "media/0002_change_log",
-        "CREATE TRIGGER engine_media_changes
+    vec![
+        Migration::new(
+            "media/0002_change_log",
+            "CREATE TRIGGER engine_media_changes
                 AFTER INSERT OR UPDATE OR DELETE ON engine_media
                 FOR EACH ROW EXECUTE FUNCTION engine_record_change('media');",
-    )]
+        ),
+        // Not for what only editors see (folder, keywords, rights note and
+        // date): moving 1,000 files must not write their pages again.
+        // Taking a file off the site sets `withdrawn_at`, which counts.
+        Migration::new(
+            "media/0008_change_log_shown",
+            "DROP TRIGGER engine_media_changes ON engine_media;
+             CREATE TRIGGER engine_media_changes
+                AFTER INSERT OR DELETE ON engine_media
+                FOR EACH ROW EXECUTE FUNCTION engine_record_change('media');
+             CREATE TRIGGER engine_media_changes_shown
+                AFTER UPDATE ON engine_media
+                FOR EACH ROW WHEN (
+                    (OLD.name, OLD.ext, OLD.mime, OLD.width, OLD.height, OLD.variants, OLD.sha256,
+                     OLD.alt, OLD.title, OLD.caption, OLD.credit, OLD.focal_x, OLD.focal_y,
+                     OLD.private, OLD.quarantine, OLD.withdrawn_at, OLD.deleted)
+                    IS DISTINCT FROM
+                    (NEW.name, NEW.ext, NEW.mime, NEW.width, NEW.height, NEW.variants, NEW.sha256,
+                     NEW.alt, NEW.title, NEW.caption, NEW.credit, NEW.focal_x, NEW.focal_y,
+                     NEW.private, NEW.quarantine, NEW.withdrawn_at, NEW.deleted))
+                EXECUTE FUNCTION engine_record_change('media');
+
+-- migrate:down
+DROP TRIGGER engine_media_changes_shown ON engine_media;
+DROP TRIGGER engine_media_changes ON engine_media;
+CREATE TRIGGER engine_media_changes
+    AFTER INSERT OR UPDATE OR DELETE ON engine_media
+    FOR EACH ROW EXECUTE FUNCTION engine_record_change('media');",
+        ),
+    ]
 }
 
 fn d_dir() -> String {
@@ -150,7 +203,39 @@ pub struct MediaConfig {
     /// admin under the strict headers alone.
     #[serde(default)]
     pub user_content_url: Option<String>,
+    /// Take public files away from `/media/` (410) once their rights have
+    /// ended ([`library`]). Off: they are only marked in the admin.
+    #[serde(default)]
+    pub withdraw_expired: bool,
+    /// The site's named sizes and crops, for `media(id, rendition="card")`.
+    #[serde(default)]
+    pub renditions: BTreeMap<String, Rendition>,
 }
+
+/// One of `[media.renditions]`: `card = { ratio = "4:3", width = 640 }`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rendition {
+    /// The shape to crop to; unset: the whole picture.
+    #[serde(default)]
+    pub ratio: Option<String>,
+    /// The widest copy, in pixels; unset: the widest of `widths`.
+    #[serde(default)]
+    pub width: Option<u32>,
+}
+
+impl Rendition {
+    /// [`MediaConfig::from_site`] has checked the ratio.
+    pub fn shape(&self) -> process::Shape {
+        process::Shape {
+            ratio: self.ratio.as_deref().and_then(process::Ratio::parse),
+            width: self.width,
+        }
+    }
+}
+
+/// Named renditions a site may have.
+const MAX_RENDITIONS: usize = 24;
 
 impl Default for MediaConfig {
     fn default() -> Self {
@@ -178,6 +263,31 @@ impl MediaConfig {
         }
         if !(30..=100).contains(&cfg.jpeg_quality) {
             anyhow::bail!("[media] jpeg_quality must be between 30 and 100");
+        }
+        if cfg.renditions.len() > MAX_RENDITIONS {
+            anyhow::bail!("[media.renditions] has more than {MAX_RENDITIONS} entries");
+        }
+        for (name, r) in &cfg.renditions {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);
+            if name.is_empty() || name.len() > 40 || !name.chars().all(plain) {
+                anyhow::bail!(
+                    "[media.renditions] {name:?}: a name is up to 40 of a-z, 0-9, \"-\" and \"_\""
+                );
+            }
+            if r.ratio.is_none() && r.width.is_none() {
+                anyhow::bail!("[media.renditions] {name}: give a ratio, a width or both");
+            }
+            if r.ratio
+                .as_deref()
+                .is_some_and(|r| process::Ratio::parse(r).is_none())
+            {
+                anyhow::bail!(
+                    "[media.renditions] {name}: a ratio is two numbers from 1 to 100, \"16:9\""
+                );
+            }
+            if r.width.is_some_and(|w| !(16..=8192).contains(&w)) {
+                anyhow::bail!("[media.renditions] {name}: width must be 16 to 8192 pixels");
+            }
         }
         if let Some(u) = &cfg.user_content_url
             && (engine_core::door::authority(u).is_none()

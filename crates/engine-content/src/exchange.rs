@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value as Json;
 
 use crate::csv::{Table, Writer};
-use crate::store::{Changes, Item, Status};
+use crate::store::{Actor, Changes, Item, Key, Saved, Status};
 use crate::types::{FieldKind, TypeDef};
 use crate::{Store, slug};
 
@@ -212,6 +212,39 @@ pub fn check(
         });
     }
     Ok(out)
+}
+
+/// Save a checked row: create its item, or [`Store::save`] it over the
+/// draft as it is now. The status an exported row carries is what its item
+/// is, so `published` on a live item stages like any other change; with
+/// `publish` the change goes live at once.
+pub async fn save_row(
+    store: &Store,
+    type_name: &str,
+    row: &Row,
+    publish: bool,
+    actor: &Actor,
+) -> Result<Saved, crate::SaveError> {
+    let Some(id) = row.id else {
+        let item = store.create(type_name, &row.changes, actor).await?;
+        return Ok(Saved::Row(item));
+    };
+    let Some(w) = store.working(type_name, &Key::Id(id)).await? else {
+        return Err(crate::SaveError::NotFound {
+            content_type: type_name.to_string(),
+            key: format!("#{id}"),
+        });
+    };
+    let mut ch = row.changes.clone();
+    if w.live.status == Status::Published && ch.status == Some(Status::Published) {
+        ch.status = None;
+    }
+    if publish && ch.status.is_none() {
+        ch.status = Some(Status::Published);
+    }
+    store
+        .save(type_name, id, w.draft().version, &ch, actor)
+        .await
 }
 
 #[cfg(test)]

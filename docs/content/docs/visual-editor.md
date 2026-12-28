@@ -26,8 +26,9 @@ the site's own templates, so the preview is exactly what is published.
 - **Click a block in the preview** to select it for editing.
 - **Choose design options** (`token` fields) from the site's design tokens,
   shown as swatches with the site's real values.
-- **Save** (a draft stays a draft; a published item's pages are rewritten),
-  or **Save and publish** for those whose role may publish.
+- **Save draft** (over a published item, as a
+  [staged draft](/docs/admin/#a-draft-over-a-live-page): the live page does
+  not change; the editor opens the staged draft when there is one), or **Save and publish** for those whose role may publish.
 
 Everything is reachable with the keyboard; moves and saves are announced to
 screen readers. Without JavaScript the page points to the ordinary edit

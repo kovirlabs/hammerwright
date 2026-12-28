@@ -7,6 +7,9 @@
 {% else %}
 {{ t("mail-decision-back-text", who=decided_by, kind=type_label | lower, title="\"" ~ item_title ~ "\"") }}
 {% endif %}
+{% if step_name and not approved %}
+{{ t("mail-decision-back-at-step", step=step_name) }}
+{% endif %}
 {% if note %}
 
 {{ t("mail-decision-note", note=note) }}

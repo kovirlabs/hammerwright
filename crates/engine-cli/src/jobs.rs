@@ -51,6 +51,12 @@ pub struct Parts {
     pub cdn: Option<engine_cdn::Purge>,
     #[cfg(feature = "mail")]
     pub mailer: engine_mail::Mailer,
+    /// The renderer that checks due releases' pages before they publish
+    /// (quality checks, spec v1.2): set by a server once it has one. In
+    /// `engine jobs work` it stays empty and due releases wait for a
+    /// server's worker.
+    #[cfg(feature = "workflow")]
+    pub preview: engine_admin::preview::Slot,
 }
 
 /// The engine's own recurring jobs.
@@ -62,6 +68,24 @@ pub fn engine_schedules() -> Vec<Schedule> {
         every: Duration::from_secs(3600),
         payload: serde_json::json!({}),
     }];
+    // Due-soon and overdue review steps (`workflow`): once across nodes,
+    // like every schedule (its row is locked by the node that runs it).
+    #[cfg(feature = "workflow")]
+    v.push(Schedule {
+        name: engine_admin::workflow::DUE_KIND.into(),
+        kind: engine_admin::workflow::DUE_KIND.into(),
+        every: Duration::from_secs(900),
+        payload: serde_json::json!({}),
+    });
+    // Scheduled releases (`workflow`): every minute, once across nodes;
+    // the release's row is claimed by the publishing transaction too.
+    #[cfg(feature = "workflow")]
+    v.push(Schedule {
+        name: engine_admin::releases::DUE_KIND.into(),
+        kind: engine_admin::releases::DUE_KIND.into(),
+        every: Duration::from_secs(60),
+        payload: serde_json::json!({}),
+    });
     v
 }
 
@@ -157,6 +181,56 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
             }
         });
     }
+    // Due-soon and overdue notices of review steps (`workflow`).
+    #[cfg(feature = "workflow")]
+    {
+        let auth = alerts_auth(
+            cfg,
+            db,
+            public_url,
+            // Like the server's: the log while no SMTP server is set up.
+            #[cfg(feature = "mail")]
+            Some(&mailer).filter(|m| m.configured()),
+        )?;
+        handlers.register(engine_admin::workflow::DUE_KIND, move |_ctx| {
+            let auth = auth.clone();
+            async move {
+                let (soon, late) = engine_admin::workflow::due_notices(&auth).await?;
+                if soon + late > 0 {
+                    eprintln!("workflow: {soon} review step(s) due soon, {late} overdue: notified");
+                }
+                Ok(())
+            }
+        });
+    }
+    // Scheduled releases (`workflow`): every member in one transaction;
+    // then scheduled unpublish of releases and items.
+    #[cfg(feature = "workflow")]
+    let preview = engine_admin::preview::Slot::default();
+    #[cfg(feature = "workflow")]
+    {
+        let reg = engine_content::Registry::load(site)?;
+        let store = engine_content::store::Store::new(db.clone(), std::sync::Arc::new(reg));
+        // Held releases' owners are told (the log while no SMTP server
+        // is set up).
+        let auth = alerts_auth(
+            cfg,
+            db,
+            public_url,
+            #[cfg(feature = "mail")]
+            Some(&mailer).filter(|m| m.configured()),
+        )?;
+        let slot = preview.clone();
+        handlers.register(engine_admin::releases::DUE_KIND, move |_ctx| {
+            let store = store.clone();
+            let auth = auth.clone();
+            let checker = slot.get().cloned();
+            async move {
+                engine_admin::releases::run_due(&store, Some(&auth), checker.as_deref()).await?;
+                Ok(())
+            }
+        });
+    }
     // The site crate's (App::job).
     crate::app::register_jobs(
         &mut handlers,
@@ -175,6 +249,8 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
         cdn,
         #[cfg(feature = "mail")]
         mailer,
+        #[cfg(feature = "workflow")]
+        preview,
     })
 }
 

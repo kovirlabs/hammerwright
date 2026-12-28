@@ -456,6 +456,24 @@ pub type AfterFn =
 pub type SinkFn =
     Arc<dyn for<'a> Fn(&'a mut Tx, &'a Event) -> BoxFuture<'a, anyhow::Result<()>> + Send + Sync>;
 
+/// A change to the draft staged over a published item (content only).
+#[derive(Debug, Clone, Copy)]
+pub struct DraftChange<'a> {
+    pub object_type: &'a str,
+    pub object_id: i64,
+    /// The draft as it was; none: it is the first one.
+    pub before: Option<&'a Map<String, Json>>,
+    /// The draft now; none: published, discarded or deleted.
+    pub after: Option<&'a Map<String, Json>>,
+}
+
+/// Called in the transaction that changes a staged draft. Sinks hear of a
+/// draft only once it is published; this is for what the site keeps about
+/// its own working state (the media library's "where it is used").
+pub type DraftSinkFn = Arc<
+    dyn for<'a> Fn(&'a mut Tx, DraftChange<'a>) -> BoxFuture<'a, anyhow::Result<()>> + Send + Sync,
+>;
+
 /// `"*"` matches every type.
 fn type_matches(pattern: &str, ty: &str) -> bool {
     pattern == "*" || pattern == ty
@@ -468,6 +486,7 @@ pub struct Lifecycle {
     before: Vec<(String, Vec<Action>, BeforeFn)>,
     after: Vec<(String, Vec<Action>, AfterFn)>,
     sinks: Vec<SinkFn>,
+    draft_sinks: Vec<DraftSinkFn>,
     models: Vec<Arc<model::Model>>,
 }
 
@@ -498,6 +517,11 @@ impl Lifecycle {
     /// A sink called with every event inside its transaction.
     pub fn sink(&mut self, f: SinkFn) {
         self.sinks.push(f);
+    }
+
+    /// Called with every change to a staged draft, inside its transaction.
+    pub fn draft_sink(&mut self, f: DraftSinkFn) {
+        self.draft_sinks.push(f);
     }
 
     /// An app model ([`model::Model`]).
@@ -550,6 +574,14 @@ impl Lifecycle {
     pub async fn run_sinks(&self, tx: &mut Tx, ev: &Event) -> anyhow::Result<()> {
         for s in &self.sinks {
             s(tx, ev).await?;
+        }
+        Ok(())
+    }
+
+    /// Hand a staged draft's change to the draft sinks (in its transaction).
+    pub async fn run_draft_sinks(&self, tx: &mut Tx, ch: DraftChange<'_>) -> anyhow::Result<()> {
+        for s in &self.draft_sinks {
+            s(tx, ch).await?;
         }
         Ok(())
     }

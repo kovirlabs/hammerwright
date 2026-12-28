@@ -32,9 +32,11 @@ hooks, the audit log and outbound webhooks apply to each item.
 
 Tick items in a list, then choose:
 
-- **Publish** or **unpublish** (needs the right to publish);
+- **Publish** or **unpublish** (needs the right to publish). Publishing a
+  published item publishes the draft staged over it;
 - **Set a field** to one value (a simple field: text, number, yes/no,
-  choice, date, link);
+  choice, date, link). On a published item the change is staged
+  ([a draft over a live page](/docs/admin/#a-draft-over-a-live-page));
 - **Delete** (asks once more, listing the items).
 
 What happens:
@@ -58,6 +60,8 @@ What happens:
   value back in the cell and the message in the page's live region.
   Without JavaScript the link opens a one-field form that saves and goes
   back to the list.
+- On a published item the form opens the staged draft if there is one, and
+  saving stages the change; the cell then says *staged, not live yet*.
 - The save carries the version it was shown with: a change made by
   someone else meanwhile is a conflict, never an overwrite.
 
@@ -72,8 +76,12 @@ What happens:
 - **Import:** *Import from CSV*. A row with an `id` changes that item,
   one without creates one. A column that is there sets its field (an
   empty cell empties it); a column that is not leaves the field alone.
+- **Published items:** a row that changes one is staged as a draft over it,
+  also when its `status` column says `published` (an export writes that
+  for every live item). `status` = `draft` unpublishes it. Publish the
+  staged changes in bulk from the list, or import with `--publish`.
 - **Commands:** `engine content export TYPE [--published] [--out FILE]`
-  and `engine content import TYPE FILE [--dry-run]`.
+  and `engine content import TYPE FILE [--dry-run] [--publish]`.
 
 **App models** (administrators, **App models** in the admin):
 

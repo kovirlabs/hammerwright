@@ -34,6 +34,7 @@ use axum::body::Body;
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 
+use crate::library::Details;
 use crate::store::{Media, MediaError, MediaStore, Upload};
 
 /// Open uploads one account may have.
@@ -529,16 +530,16 @@ impl Partials {
     }
 
     /// Put a complete upload into the library, through
-    /// [`MediaStore::upload`] and all its checks. Asked again (the answer
+    /// [`MediaStore::upload_with`] and all its checks. Asked again (the answer
     /// was lost), it returns the same file. A file the checks refuse is
     /// removed; after any other failure the parts stay for another try.
-    pub async fn finish(&self, owner: i64, id: &str, alt: &str) -> Result<Media> {
-        let (this, id, alt) = (self.clone(), id.to_string(), alt.to_string());
+    pub async fn finish(&self, owner: i64, id: &str, d: &Details) -> Result<Media> {
+        let (this, id, d) = (self.clone(), id.to_string(), d.clone());
         // To its end even if the phone is gone: the next try finds it done.
-        detached(async move { this.finish_now(owner, id, &alt).await }).await
+        detached(async move { this.finish_now(owner, id, &d).await }).await
     }
 
-    async fn finish_now(&self, owner: i64, id: String, alt: &str) -> Result<Media> {
+    async fn finish_now(&self, owner: i64, id: String, d: &Details) -> Result<Media> {
         let upload_id = format!("{owner}:{id}");
         let this = self.clone();
         let (open, bytes, _claim) = blocking(move || {
@@ -569,14 +570,17 @@ impl Partials {
         }
         let stored = self
             .store
-            .upload(Upload {
-                bytes: &bytes,
-                filename: &open.meta.filename,
-                alt,
-                private: false,
-                uploaded_by: Some(owner),
-                upload_id: Some(&upload_id),
-            })
+            .upload_with(
+                Upload {
+                    bytes: &bytes,
+                    filename: &open.meta.filename,
+                    alt: &d.alt,
+                    private: false,
+                    uploaded_by: Some(owner),
+                    upload_id: Some(&upload_id),
+                },
+                d,
+            )
             .await;
         match stored {
             Ok(m) => {
@@ -609,7 +613,9 @@ impl Partials {
     }
 }
 
-/// Remove abandoned uploads now (a restart) and every ten minutes.
+/// The library's upkeep, now (a restart) and every ten minutes: abandoned
+/// uploads, orphaned folders, rights that ended, old crops, and the usage
+/// index when it isn't there yet.
 pub async fn sweep_forever(store: MediaStore) {
     let partials = store.partials();
     loop {
@@ -620,6 +626,17 @@ pub async fn sweep_forever(store: MediaStore) {
             Ok(0) => {}
             Ok(n) => eprintln!("media: removed {n} file folders no library row owns"),
             Err(e) => eprintln!("media: removing orphaned file folders: {e:#}"),
+        }
+        if let Err(e) = store.apply_rights().await {
+            eprintln!("media: looking for expired rights: {e:#}");
+        }
+        if let Err(e) = store.sweep_crops().await {
+            eprintln!("media: removing old crops: {e:#}");
+        }
+        match store.ensure_usage().await {
+            Ok(None) => {}
+            Ok(Some(n)) => println!("Media usage index: {n} use(s)."),
+            Err(e) => eprintln!("media: building the usage index: {e:#}"),
         }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }

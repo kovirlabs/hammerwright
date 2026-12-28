@@ -89,6 +89,85 @@ pub struct Translation {
     pub updated_at: String,
 }
 
+/// Whether a translation is behind its source: it was last marked up to
+/// date with an older version of the default language's item (`own`, its
+/// `source_version`), or never. The default language's item is never
+/// behind. [`TRANSLATION_STATE_SQL`] is the same rule in SQL.
+pub fn out_of_date(locale: &str, default: &str, own: Option<i32>, source: Option<i32>) -> bool {
+    locale != default && source.is_some_and(|s| own.is_none_or(|o| o < s))
+}
+
+/// A source item's state in one language (the translations page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationState {
+    /// No translation in the language.
+    Missing,
+    /// A translation not published yet.
+    Draft,
+    /// Published, but its source changed since it was marked up to date.
+    OutOfDate,
+    /// Published and up to date with its source.
+    UpToDate,
+}
+
+impl TranslationState {
+    pub const ALL: [TranslationState; 4] = [
+        TranslationState::Missing,
+        TranslationState::Draft,
+        TranslationState::OutOfDate,
+        TranslationState::UpToDate,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TranslationState::Missing => "missing",
+            TranslationState::Draft => "draft",
+            TranslationState::OutOfDate => "out_of_date",
+            TranslationState::UpToDate => "up_to_date",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+}
+
+/// [`TranslationState`] of translation `tr` of source `s` in SQL: a draft
+/// first, then [`out_of_date`]'s rule.
+pub const TRANSLATION_STATE_SQL: &str = "CASE WHEN tr.id IS NULL THEN 'missing' \
+     WHEN tr.status <> 'published' THEN 'draft' \
+     WHEN tr.source_version IS NULL OR tr.source_version < s.version THEN 'out_of_date' \
+     ELSE 'up_to_date' END";
+
+/// One source item and its state in one language (the translations page).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TranslationRow {
+    /// The default language's item.
+    pub id: i64,
+    pub slug: String,
+    pub title: Option<String>,
+    pub locale: String,
+    pub state: TranslationState,
+    /// The translation, when there is one.
+    pub translation: Option<i64>,
+}
+
+/// A default-language item and its translation in one language
+/// ([`Store::translation_pairs`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranslationPair {
+    pub id: i64,
+    pub version: i32,
+    /// The source's row (column name to value).
+    pub source: Json,
+    /// The translation's id and version (of the draft staged over it, when
+    /// there is one: the version a save names).
+    pub translation: Option<(i64, i32)>,
+    /// The translation's row, with the staged draft's values over it. The
+    /// state is the live version's.
+    pub target: Option<Json>,
+    pub state: TranslationState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Term {
     pub id: i64,
@@ -106,6 +185,97 @@ pub struct Revision {
     pub author: Option<String>,
     pub created_at: String,
     pub data: Json,
+}
+
+/// The draft staged over a published item's live version (at most one).
+/// Public reads never see it; publishing it is a normal save of the item.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    /// The item as it would be with the draft published: the live row with
+    /// the draft's values and slug over it. Its `status` is draft and its
+    /// `version` is the draft's own, not the live row's.
+    pub item: Item,
+    /// The live version it was made from.
+    pub base: i32,
+    pub author: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// An item with its staged draft, if it has one.
+#[derive(Debug, Clone)]
+pub struct Working {
+    pub live: Item,
+    pub staged: Option<Staged>,
+}
+
+impl Working {
+    /// The draft that stands to be published next: the one staged over a
+    /// published item, else the item's own row (which may be published,
+    /// with no draft at all).
+    pub fn draft(&self) -> &Item {
+        match &self.staged {
+            Some(s) if self.live.status == Status::Published => &s.item,
+            _ => &self.live,
+        }
+    }
+
+    /// Whether [`Self::draft`] is a staged one.
+    pub fn is_staged(&self) -> bool {
+        self.staged.is_some() && self.live.status == Status::Published
+    }
+
+    /// The live version moved on since the staged draft was made from it:
+    /// it cannot be published until it is saved again over the new one.
+    pub fn moved(&self) -> bool {
+        self.staged
+            .as_ref()
+            .is_some_and(|s| s.base != self.live.version)
+    }
+}
+
+/// Versions of staged drafts are above this, those of items below it: one
+/// number says which of the two a writer read (`content/0009`).
+pub const STAGED_VERSIONS: i32 = 1_000_000_000;
+
+/// A version as people see it: a staged draft's own small number.
+pub fn shown_version(v: i32) -> i32 {
+    if v > STAGED_VERSIONS {
+        v - STAGED_VERSIONS
+    } else {
+        v
+    }
+}
+
+/// What [`Store::save`] did.
+#[derive(Debug, Clone)]
+pub enum Saved {
+    /// The item's own row: a draft saved, or a page published, unpublished
+    /// or (when the save changed nothing) left as it was.
+    Row(Item),
+    /// A draft staged over the published item, which serves as before.
+    Staged(Staged),
+}
+
+impl Saved {
+    /// The draft or item as saved, with the version to base the next save
+    /// on.
+    pub fn item(&self) -> &Item {
+        match self {
+            Saved::Row(i) => i,
+            Saved::Staged(s) => &s.item,
+        }
+    }
+    pub fn into_item(self) -> Item {
+        match self {
+            Saved::Row(i) => i,
+            Saved::Staged(s) => s.item,
+        }
+    }
+    /// Whether the live page still waits for a publish to change.
+    pub fn is_staged(&self) -> bool {
+        matches!(self, Saved::Staged(_))
+    }
 }
 
 /// How to find an item.
@@ -148,6 +318,10 @@ pub struct Changes {
     pub group: Option<i64>,
     /// Mark a translation up to date with this version of its source.
     pub source_version: Option<i32>,
+    /// The live version the author has checked a staged draft against,
+    /// when the page moved on since the draft was made ([`Store::save`];
+    /// default: the one it was made from).
+    pub rebase: Option<i32>,
 }
 
 impl Changes {
@@ -309,6 +483,493 @@ impl From<engine_lifecycle::HookError> for SaveError {
 pub struct Store {
     db: Db,
     reg: Arc<Registry>,
+}
+
+/// Saves that are kept together ([`Store::batch`]): each is the same
+/// versioned save as [`Store::update`] (hooks, checks, revision, audit
+/// row, sinks), in one transaction. Nothing is kept unless
+/// [`Batch::commit`] is reached; the after-hooks run once it is.
+pub struct Batch<'s> {
+    store: &'s Store,
+    tx: Option<engine_db::Tx>,
+    events: Vec<engine_lifecycle::Event>,
+    /// The batch brings a library's values ([`Batch::from_library`]).
+    library: bool,
+}
+
+impl Batch<'_> {
+    /// This batch writes what a library shared with this site (D055), so
+    /// its saves may change the fields that come from there. Only the
+    /// share import and "use the library's value" call it.
+    pub fn from_library(mut self) -> Self {
+        self.library = true;
+        self
+    }
+
+    /// [`Store::save`], in the batch. After an error the batch is spent:
+    /// drop it (nothing is kept).
+    pub async fn save(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Saved, SaveError> {
+        self.save_noted(type_name, id, version, ch, None, actor)
+            .await
+    }
+
+    async fn save_noted(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        ch: &Changes,
+        note: Option<String>,
+        actor: &Actor,
+    ) -> Result<Saved, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let w = self.working(type_name, id).await?;
+        let now = w.draft().version;
+        if version != now {
+            return Err(SaveError::Conflict {
+                content_type: type_name.to_string(),
+                id,
+                expected: version,
+                current: now,
+            });
+        }
+        // A local copy of a library's item: the fields not overridden here
+        // are read-only. Checked on the saved values, so a form that sends
+        // every field back unchanged passes; an error drops the batch.
+        let held = match self.library {
+            true => None,
+            false => crate::shared::held(self.tx()?, type_name, id).await?,
+        };
+        let before = held.map(|h| (h, w.draft().input_fields(t)));
+        let saved = self.save_working(t, w, ch, note, actor).await?;
+        if let Some((h, before)) = before {
+            h.check(&before, &saved.item().input_fields(t))?;
+        }
+        Ok(saved)
+    }
+
+    /// Save over `w`, the item as it is now, its row locked.
+    async fn save_working(
+        &mut self,
+        t: &TypeDef,
+        w: Working,
+        ch: &Changes,
+        note: Option<String>,
+        actor: &Actor,
+    ) -> Result<Saved, SaveError> {
+        let st = self.store;
+        if w.live.status != Status::Published {
+            let target = imp::Target {
+                id: w.live.id,
+                expected: w.draft().version,
+                note,
+                staged: false,
+            };
+            return Ok(Saved::Row(self.update_target(t, target, ch, actor).await?));
+        }
+        if ch.status.is_some() {
+            return Ok(Saved::Row(self.settle(t, w, ch, note, actor).await?));
+        }
+        let v = st.validate(t, ch, false)?;
+        let old = w.staged.as_ref();
+        let base = ch
+            .rebase
+            .unwrap_or_else(|| old.map_or(w.live.version, |s| s.base));
+        let expected = old.map(|s| s.item.version);
+        let life = engine_lifecycle::of(&st.db);
+        let s = imp::stage(
+            self.tx()?,
+            life,
+            &st.reg,
+            t,
+            w,
+            base,
+            expected,
+            ch,
+            v,
+            note,
+            true,
+            actor,
+        )
+        .await?;
+        Ok(s)
+    }
+
+    /// Save published item `w` with a status: publish the draft staged over
+    /// it, if any, with `ch` over that, in one versioned save; or unpublish
+    /// the item, which then is that draft. The staged row is gone either
+    /// way. Publishing is refused while an embargo holds the item, and when
+    /// the live version is not the one the draft was made from.
+    async fn settle(
+        &mut self,
+        t: &TypeDef,
+        w: Working,
+        ch: &Changes,
+        note: Option<String>,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let Working { live, staged } = w;
+        let publish = ch.status == Some(Status::Published);
+        let mut all = ch.clone();
+        let mut what = None;
+        if let Some(s) = &staged {
+            let base = ch.rebase.unwrap_or(s.base);
+            if publish && base != live.version {
+                return Err(SaveError::Conflict {
+                    content_type: t.name.clone(),
+                    id: live.id,
+                    expected: base,
+                    current: live.version,
+                });
+            }
+            // What differs from the live version, under the new values.
+            let now = live.input_fields(t);
+            all.fields = s
+                .item
+                .input_fields(t)
+                .into_iter()
+                .filter(|f| !now.contains(f) && !ch.fields.iter().any(|(n, _)| *n == f.0))
+                .collect();
+            all.fields.extend(ch.fields.iter().cloned());
+            all.slug = ch
+                .slug
+                .clone()
+                .or_else(|| Some(s.item.slug.clone()))
+                .filter(|x| *x != live.slug);
+            all.source_version = ch
+                .source_version
+                .or(s.item.source_version)
+                .filter(|v| live.source_version != Some(*v));
+            what = Some(if publish {
+                format!("published the draft staged over version {}", s.base)
+            } else {
+                format!(
+                    "unpublished; the draft staged over version {} is now the item's draft",
+                    s.base
+                )
+            });
+        }
+        let target = imp::Target {
+            id: live.id,
+            expected: live.version,
+            note: note.or(what),
+            staged: publish,
+        };
+        let item = self.update_target(t, target, &all, actor).await?;
+        if let Some(s) = &staged {
+            let life = engine_lifecycle::of(&self.store.db);
+            imp::drop_staged(self.tx()?, life, t, s).await?;
+        }
+        Ok(item)
+    }
+
+    /// The versioned save of an item's own row. An error spends the batch.
+    async fn update_target(
+        &mut self,
+        t: &TypeDef,
+        target: imp::Target,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let v = st.validate(t, ch, false)?;
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        let life = engine_lifecycle::of(&st.db);
+        let (tx, item, ev) = imp::update_in(tx, life, &st.reg, t, target, ch, v, actor).await?;
+        self.tx = Some(tx);
+        self.events.push(ev);
+        Ok(item)
+    }
+
+    /// [`Store::update`], in the batch. After an error the batch is spent.
+    pub async fn update(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        expected_version: i32,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let target = imp::Target {
+            id,
+            expected: expected_version,
+            note: None,
+            staged: false,
+        };
+        self.update_target(t, target, ch, actor).await
+    }
+
+    /// [`Store::create`], in the batch. After an error the batch is spent.
+    pub async fn create(
+        &mut self,
+        type_name: &str,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let v = st.validate(t, ch, true)?;
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        let life = engine_lifecycle::of(&st.db);
+        let (tx, item, ev) = imp::create_in(tx, life, &st.reg, t, ch, v, actor).await?;
+        self.tx = Some(tx);
+        self.events.push(ev);
+        Ok(item)
+    }
+
+    /// [`Store::create_translation`], in the batch, with `fields` in place
+    /// of the source's values for those fields; not marked up to date
+    /// unless `up_to_date`.
+    pub async fn create_translation(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        locale: &str,
+        fields: Vec<(String, Json)>,
+        up_to_date: bool,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let Some(source) = self.get(type_name, id).await? else {
+            return Err(SaveError::NotFound {
+                content_type: type_name.to_string(),
+                key: format!("#{id}"),
+            });
+        };
+        let mut ch = translation_changes(t, &source, locale, &st.reg.default_locale());
+        for (name, v) in fields {
+            match ch.fields.iter_mut().find(|(n, _)| *n == name) {
+                Some(slot) => slot.1 = v,
+                None => ch.fields.push((name, v)),
+            }
+        }
+        if !up_to_date {
+            ch.source_version = None;
+        }
+        self.create(type_name, &ch, actor).await
+    }
+
+    /// Item `id` as stored now, its row locked until the batch ends.
+    pub async fn get(&mut self, type_name: &str, id: i64) -> Result<Option<Item>, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let tx = self.tx()?;
+        Ok(imp::fetch(tx, t, &Key::Id(id), true).await?)
+    }
+
+    /// [`Store::restore`] in the batch, every field and the slug, with
+    /// `status`: item
+    /// `id` at `expected_version` gets the values of its revision
+    /// `version` (a new version; nothing is lost), recorded with `note`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn restore(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        expected_version: i32,
+        status: Status,
+        note: String,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let tx = self.tx()?;
+        let rev = imp::revision_in(tx, type_name, id, version).await?;
+        let mut ch = revision_changes(t, id, version, rev, |_| true)?;
+        ch.status = Some(status);
+        // The address too, if it moved since.
+        let now = self.get(type_name, id).await?;
+        ch.slug = ch.slug.filter(|s| now.is_none_or(|n| n.slug != *s));
+        let target = imp::Target {
+            id,
+            expected: expected_version,
+            note: Some(note),
+            staged: false,
+        };
+        self.update_target(t, target, &ch, actor).await
+    }
+
+    /// [`Store::stage`], in the batch. After an error the batch is spent.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stage(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        base: i32,
+        expected: Option<i32>,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Staged, SaveError> {
+        let st = self.store;
+        let t = st.reg.require(type_name)?;
+        let v = st.validate(t, ch, false)?;
+        let life = engine_lifecycle::of(&st.db);
+        let w = self.working(type_name, id).await?;
+        let tx = self.tx()?;
+        match imp::stage(
+            tx, life, &st.reg, t, w, base, expected, ch, v, None, false, actor,
+        )
+        .await?
+        {
+            Saved::Staged(s) => Ok(s),
+            Saved::Row(_) => Err(SaveError::Other(anyhow::anyhow!("nothing was staged"))),
+        }
+    }
+
+    /// Stage the values and slug of item `id`'s revision `version` as a
+    /// draft over its live version `base` (there must be no staged draft).
+    pub async fn stage_revision(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        base: i32,
+        actor: &Actor,
+    ) -> Result<Staged, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let rev = imp::revision_in(self.tx()?, type_name, id, version).await?;
+        let ch = revision_changes(t, id, version, rev, |_| true)?;
+        self.stage(type_name, id, base, None, &ch, actor).await
+    }
+
+    /// An item with its staged draft, as stored now, its row locked until
+    /// the batch ends (which keeps the draft as it is too).
+    pub async fn working(&mut self, type_name: &str, id: i64) -> Result<Working, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        imp::working_locked(self.tx()?, t, id).await
+    }
+
+    /// [`Store::discard_staged`], in the batch.
+    pub async fn discard_staged(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<(), SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        {
+            let life = engine_lifecycle::of(&self.store.db);
+            imp::discard_staged(self.tx()?, life, t, id, expected, actor).await
+        }
+    }
+
+    /// [`Store::publish_staged`], in the batch. After an error the batch is
+    /// spent.
+    pub async fn publish_staged(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        let w = self.working(type_name, id).await?;
+        let current = w.staged.as_ref().map(|s| s.item.version);
+        if current != Some(expected) {
+            return Err(SaveError::Conflict {
+                content_type: type_name.to_string(),
+                id,
+                expected,
+                current: current.unwrap_or(w.live.version),
+            });
+        }
+        let ch = Changes::default().status(Status::Published);
+        self.settle(t, w, &ch, None, actor).await
+    }
+
+    /// The batch's transaction, for the caller's own statements.
+    pub fn tx(&mut self) -> anyhow::Result<&mut engine_db::Tx> {
+        self.tx
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("the batch failed earlier"))
+    }
+
+    /// Keep everything, then run the after-hooks of each save.
+    pub async fn commit(mut self) -> Result<(), SaveError> {
+        let tx = self
+            .tx
+            .take()
+            .ok_or_else(|| SaveError::Other(anyhow::anyhow!("the batch failed earlier")))?;
+        tx.commit().await?;
+        let life = engine_lifecycle::of(&self.store.db);
+        for ev in self.events.drain(..) {
+            life.run_after(&self.store.db, ev).await;
+        }
+        Ok(())
+    }
+}
+
+/// The save input of a new translation of `source` into `locale`: a draft
+/// in the same group, with the source's field values and slug, up to date
+/// with the default language's item when there is one, else with the item
+/// it was made from.
+fn translation_changes(t: &TypeDef, source: &Item, locale: &str, default: &str) -> Changes {
+    Changes {
+        fields: source.input_fields(t),
+        slug: Some(source.slug.clone()),
+        status: Some(Status::Draft),
+        locale: Some(locale.to_string()),
+        group: source.group,
+        source_version: Some(
+            source
+                .translations
+                .iter()
+                .find(|x| x.locale == default)
+                .map_or(source.version, |x| x.version),
+        ),
+        rebase: None,
+    }
+}
+
+/// The save input that brings item `id` back to its revision `version`
+/// (`(op, data)`; `None` when there is none): its fields for which `keep`
+/// says yes, and its slug (the caller decides whether to keep it). The
+/// status is left as it is.
+fn revision_changes(
+    t: &TypeDef,
+    id: i64,
+    version: i32,
+    rev: Option<(String, Json)>,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Changes, SaveError> {
+    let Some((op, data)) = rev else {
+        return Err(SaveError::NotFound {
+            content_type: t.name.clone(),
+            key: format!("#{id} version {version}"),
+        });
+    };
+    if op == "delete" {
+        return Err(SaveError::Other(anyhow::anyhow!(
+            "version {version} records the deletion; restore an earlier one"
+        )));
+    }
+    let old: Item = serde_json::from_value(data)
+        .map_err(|e| anyhow::anyhow!("revision data does not match the item format: {e}"))?;
+    let mut ch = Changes {
+        slug: Some(old.slug.clone()),
+        ..Default::default()
+    };
+    for (name, v) in old.input_fields(t) {
+        if keep(&name) {
+            ch.fields.push((name, v));
+        }
+    }
+    Ok(ch)
 }
 
 /// Validated field values of one save, with relations resolved later.
@@ -515,6 +1176,168 @@ impl Store {
             .next())
     }
 
+    /// The translations page's counts for a translatable type: per
+    /// language of `locales` and [`TranslationState`], how many of the
+    /// default language's items are in it. One statement for every
+    /// language (the default language's items joined to each language's
+    /// translation by group).
+    pub async fn translation_counts(
+        &self,
+        type_name: &str,
+        locales: &[String],
+    ) -> anyhow::Result<Vec<(String, TranslationState, i64)>> {
+        let t = self.reg.require(type_name)?;
+        if !t.translatable || locales.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT l.tag AS locale, {TRANSLATION_STATE_SQL} AS state, count(*) AS n \
+             FROM {table} s CROSS JOIN unnest($2::text[]) AS l(tag) \
+             LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
+               AND tr.locale = l.tag \
+             WHERE s.locale = $1 GROUP BY 1, 2",
+            table = t.table()
+        );
+        let rows = engine_db::query(sql)
+            .bind(self.reg.default_locale())
+            .bind(locales.to_vec())
+            .rows(&self.db)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let state: String = r.get("state")?;
+            out.push((
+                r.get("locale")?,
+                TranslationState::parse(&state).unwrap_or(TranslationState::Missing),
+                r.get("n")?,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// The translations page's list for a translatable type: the default
+    /// language's items with their state in each of `locales`, only
+    /// `state` when given, newest change first, `limit` rows from
+    /// `offset`. One statement.
+    pub async fn translation_rows(
+        &self,
+        type_name: &str,
+        locales: &[String],
+        state: Option<TranslationState>,
+        limit: i64,
+        offset: i64,
+    ) -> anyhow::Result<Vec<TranslationRow>> {
+        let t = self.reg.require(type_name)?;
+        if !t.translatable || locales.is_empty() {
+            return Ok(Vec::new());
+        }
+        let title = t
+            .title_field
+            .as_ref()
+            .filter(|f| {
+                t.columns()
+                    .any(|c| c.name == **f && c.kind != FieldKind::Blocks)
+            })
+            .map_or_else(|| "NULL::text".to_string(), |f| format!("s.\"{f}\"::text"));
+        let sql = format!(
+            "SELECT * FROM (SELECT s.id, s.slug, {title} AS title, l.tag AS locale, \
+               {TRANSLATION_STATE_SQL} AS state, tr.id AS translation, \
+               s.updated_at AS changed, l.n AS ln \
+             FROM {table} s CROSS JOIN unnest($2::text[]) WITH ORDINALITY AS l(tag, n) \
+             LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
+               AND tr.locale = l.tag \
+             WHERE s.locale = $1) x \
+             WHERE $3::text IS NULL OR x.state = $3 \
+             ORDER BY x.changed DESC, x.id DESC, x.ln LIMIT $4 OFFSET $5",
+            table = t.table()
+        );
+        let rows = engine_db::query(sql)
+            .bind(self.reg.default_locale())
+            .bind(locales.to_vec())
+            .bind(state.map(|s| s.as_str()))
+            .bind(limit)
+            .bind(offset)
+            .rows(&self.db)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let st: String = r.get("state")?;
+            out.push(TranslationRow {
+                id: r.get("id")?,
+                slug: r.get("slug")?,
+                title: r.get("title")?,
+                locale: r.get("locale")?,
+                state: TranslationState::parse(&st).unwrap_or(TranslationState::Missing),
+                translation: r.get("translation")?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The translation workflow's export and import (`xliff`): the default
+    /// language's items of a translatable type with their translation in
+    /// `locale`, each row as JSON (`to_jsonb`, so every field), in id order,
+    /// at most `limit`. `states` keeps only those states (all when empty);
+    /// `groups_of`, when given, only the groups of those items (any
+    /// language's). One statement.
+    pub async fn translation_pairs(
+        &self,
+        type_name: &str,
+        locale: &str,
+        states: &[TranslationState],
+        groups_of: Option<&[i64]>,
+        limit: i64,
+    ) -> anyhow::Result<Vec<TranslationPair>> {
+        let t = self.reg.require(type_name)?;
+        if !t.translatable || groups_of.is_some_and(|g| g.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT * FROM (SELECT s.id, s.version, to_jsonb(s) AS src, tr.id AS tr_id, \
+               COALESCE(d.version, tr.version) AS tr_version, \
+               to_jsonb(tr) || COALESCE(d.fields, '{{}}') AS trg, {TRANSLATION_STATE_SQL} AS state \
+             FROM {table} s LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
+               AND tr.locale = $2 \
+             LEFT JOIN engine_staged_drafts d ON d.item_type = $7 AND d.item_id = tr.id \
+               AND tr.status = 'published' \
+             WHERE s.locale = $1 AND (NOT $4 OR s.translation_group IN \
+               (SELECT g.translation_group FROM {table} g WHERE g.id = ANY($5)))) x \
+             WHERE cardinality($3::text[]) = 0 OR x.state = ANY($3) \
+             ORDER BY x.id LIMIT $6",
+            table = t.table()
+        );
+        let rows = engine_db::query(sql)
+            .bind(self.reg.default_locale())
+            .bind(locale)
+            .bind(
+                states
+                    .iter()
+                    .map(|s| s.as_str().to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(groups_of.is_some())
+            .bind(groups_of.unwrap_or_default().to_vec())
+            .bind(limit)
+            .bind(t.name.as_str())
+            .rows(&self.db)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let st: String = r.get("state")?;
+            let tr_id: Option<i64> = r.get("tr_id")?;
+            let tr_version: Option<i32> = r.get("tr_version")?;
+            out.push(TranslationPair {
+                id: r.get("id")?,
+                version: r.get("version")?,
+                source: r.get("src")?,
+                translation: tr_id.zip(tr_version),
+                target: r.get::<Option<Json>>("trg")?.filter(|j| !j.is_null()),
+                state: TranslationState::parse(&st).unwrap_or(TranslationState::Missing),
+            });
+        }
+        Ok(out)
+    }
+
     /// One item by slug in a language (translatable types: slugs are
     /// unique per language), any language for other types.
     pub async fn get_in(
@@ -543,32 +1366,12 @@ impl Store {
         locale: &str,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
-        let t = self.reg.require(type_name)?;
-        let Some(source) = self.get(type_name, &Key::Id(id), None).await? else {
-            return Err(SaveError::NotFound {
-                content_type: type_name.to_string(),
-                key: format!("#{id}"),
-            });
-        };
-        let mut ch = Changes {
-            fields: source.input_fields(t),
-            slug: Some(source.slug.clone()),
-            status: Some(Status::Draft),
-            locale: Some(locale.to_string()),
-            group: source.group,
-            source_version: None,
-        };
-        // Up to date with the default language's item when there is one,
-        // else with the item it was made from.
-        let default = self.reg.default_locale();
-        ch.source_version = Some(
-            source
-                .translations
-                .iter()
-                .find(|x| x.locale == default)
-                .map_or(source.version, |x| x.version),
-        );
-        self.create(type_name, &ch, actor).await
+        let mut b = self.batch().await?;
+        let item = b
+            .create_translation(type_name, id, locale, Vec::new(), true, actor)
+            .await?;
+        b.commit().await?;
+        Ok(item)
     }
 
     /// Create an item (version 1) and its first revision, as `actor` (the
@@ -585,9 +1388,39 @@ impl Store {
         Ok(item)
     }
 
-    /// Update an item that the caller read at `expected_version`. Only the
-    /// given fields change. A change of status is a publish or unpublish
-    /// (for hooks, the audit log and webhooks).
+    /// Save an item as a person or a client does: every writer's path (the
+    /// admin, the API, the command line, imports). A draft is saved in
+    /// place; over a published item the change is staged as a draft, and
+    /// the live page stays as it is ([`Self::stage`]). Only a status in
+    /// `ch` reaches the live page: `published` publishes the change, with
+    /// the draft staged already, in the same transaction; `draft`
+    /// unpublishes, and the staged draft becomes the item's own.
+    ///
+    /// `version` is the one the writer read: [`Working::draft`]'s. The
+    /// versions of staged drafts and of items never coincide, so a save
+    /// based on the live page is a conflict once a draft is staged. A save
+    /// that changes nothing stages nothing.
+    ///
+    /// Who may publish is the caller's check.
+    pub async fn save(
+        &self,
+        type_name: &str,
+        id: i64,
+        version: i32,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Saved, SaveError> {
+        let mut b = self.batch().await?;
+        let s = b.save(type_name, id, version, ch, actor).await?;
+        b.commit().await?;
+        Ok(s)
+    }
+
+    /// Update an item's own row **in place**, published or not, that the
+    /// caller read at `expected_version`. Only the given fields change. A
+    /// change of status is a publish or unpublish (for hooks, the audit log
+    /// and webhooks). For the engine's publishing steps (workflows,
+    /// releases) and a site's own code; writers use [`Self::save`].
     pub async fn update(
         &self,
         type_name: &str,
@@ -606,6 +1439,7 @@ impl Store {
                 id,
                 expected: expected_version,
                 note: None,
+                staged: false,
             },
             ch,
             v,
@@ -615,11 +1449,96 @@ impl Store {
         Ok(item)
     }
 
+    /// Several saves in one transaction ([`Batch`]): all of them are kept,
+    /// or none.
+    pub async fn batch(&self) -> Result<Batch<'_>, SaveError> {
+        admit_data()?;
+        let tx = self.db.begin().await?;
+        Ok(Batch {
+            store: self,
+            tx: Some(tx),
+            events: Vec::new(),
+            library: false,
+        })
+    }
+
+    /// An item with the draft staged over it, if any. For the admin: public
+    /// reads use [`Self::get`] and never see a staged draft.
+    pub async fn working(&self, type_name: &str, key: &Key) -> anyhow::Result<Option<Working>> {
+        let t = self.reg.require(type_name)?;
+        let mut c = self.db.acquire().await?;
+        let Some(live) = imp::fetch(&mut c, t, key, false).await? else {
+            return Ok(None);
+        };
+        let staged = imp::staged(&mut c, t, &live).await?;
+        Ok(Some(Working { live, staged }))
+    }
+
+    /// Stage `ch` as a draft over published item `id`, whose live version
+    /// keeps serving until [`Self::publish_staged`]. With `expected` the
+    /// draft staged already is replaced, if it is still at that version
+    /// (`ch` applies over its values); with `None` there must be none yet.
+    /// `base` is the live version it is made from: the current one, or the
+    /// one the draft has already. Validated like a save (fields, checks,
+    /// relations, slug); hooks run when it is published. Audited, but no
+    /// sink hears of it. A status in `ch` means nothing here.
+    pub async fn stage(
+        &self,
+        type_name: &str,
+        id: i64,
+        base: i32,
+        expected: Option<i32>,
+        ch: &Changes,
+        actor: &Actor,
+    ) -> Result<Staged, SaveError> {
+        let mut b = self.batch().await?;
+        let s = b.stage(type_name, id, base, expected, ch, actor).await?;
+        b.commit().await?;
+        Ok(s)
+    }
+
+    /// Drop the staged draft at version `expected`; the live version stays.
+    pub async fn discard_staged(
+        &self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<(), SaveError> {
+        // Frees space, so it is not refused at the storage floor.
+        let mut b = Batch {
+            store: self,
+            tx: Some(self.db.begin().await?),
+            events: Vec::new(),
+            library: false,
+        };
+        b.discard_staged(type_name, id, expected, actor).await?;
+        b.commit().await
+    }
+
+    /// Publish the staged draft at version `expected`: the same versioned
+    /// save as [`Self::update`] (hooks, checks, slug, revision, audit row,
+    /// sinks), refused while an embargo holds the item, and with a conflict
+    /// when the live version moved since the draft was made from it.
+    pub async fn publish_staged(
+        &self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let mut b = self.batch().await?;
+        let item = b.publish_staged(type_name, id, expected, actor).await?;
+        b.commit().await?;
+        Ok(item)
+    }
+
     /// Bring an item back to the values of its revision `version` (a new
-    /// version; nothing is lost), if it is still at `expected_version`.
-    /// Only fields for which `keep` says yes are restored (the admin keeps
-    /// those the user may not write); slug and status stay. Recorded as an
-    /// update, with a note, in the audit log.
+    /// version; nothing is lost), if its draft is still at
+    /// `expected_version`: a [`Self::save`], so over a published item they
+    /// are staged. Only fields for which `keep` says yes are restored (the
+    /// admin keeps those the user may not write); slug and status stay.
+    /// Recorded as an update, with a note, in the audit log.
     pub async fn restore(
         &self,
         type_name: &str,
@@ -628,45 +1547,44 @@ impl Store {
         expected_version: i32,
         keep: impl Fn(&str) -> bool,
         actor: &Actor,
-    ) -> Result<Item, SaveError> {
+    ) -> Result<Saved, SaveError> {
         let t = self.reg.require(type_name)?;
-        let Some(rev) = self.revision(type_name, id, version).await? else {
-            return Err(SaveError::NotFound {
-                content_type: type_name.to_string(),
-                key: format!("#{id} version {version}"),
-            });
-        };
-        if rev.op == "delete" {
-            return Err(SaveError::Other(anyhow::anyhow!(
-                "version {version} records the deletion; restore an earlier one"
-            )));
-        }
-        let old: Item = serde_json::from_value(rev.data)
-            .map_err(|e| anyhow::anyhow!("revision data does not match the item format: {e}"))?;
-        let mut ch = Changes::default();
-        for (name, v) in old.input_fields(t) {
-            if keep(&name) {
-                ch.fields.push((name, v));
-            }
-        }
-        let v = self.validate(t, &ch, false)?;
-        imp::update(
-            &self.db,
-            &self.reg,
-            t,
-            imp::Target {
-                id,
-                expected: expected_version,
-                note: Some(format!("restored version {version}")),
-            },
-            &ch,
-            v,
-            actor,
-        )
-        .await
+        let rev = self
+            .revision(type_name, id, version)
+            .await?
+            .map(|r| (r.op, r.data));
+        let mut ch = revision_changes(t, id, version, rev, keep)?;
+        ch.slug = None;
+        let note = Some(format!("restored version {version}"));
+        let mut b = self.batch().await?;
+        let s = b
+            .save_noted(type_name, id, expected_version, &ch, note, actor)
+            .await?;
+        b.commit().await?;
+        Ok(s)
     }
 
-    /// Delete an item. With `expected_version`, only if it is unchanged.
+    /// The versions of the drafts staged over the items `ids`, by item, of
+    /// those that have one (one query; for lists).
+    pub async fn staged_versions(
+        &self,
+        type_name: &str,
+        ids: &[i64],
+    ) -> anyhow::Result<std::collections::HashMap<i64, i32>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let found: Vec<(i64, i32)> = crate::sql::STAGED_VERSIONS
+            .bind(type_name)
+            .bind(ids.to_vec())
+            .fetch_all(&self.db)
+            .await?;
+        Ok(found.into_iter().collect())
+    }
+
+    /// Delete an item, and the draft staged over it. With
+    /// `expected_version` ([`Working::draft`]'s), only if it is unchanged:
+    /// a draft staged since is not lost unseen.
     pub async fn delete(
         &self,
         type_name: &str,
@@ -1495,11 +2413,30 @@ mod imp {
         Ok(())
     }
 
+    /// A revision's `(op, data)`, read in `tx`.
+    pub async fn revision_in(
+        tx: &mut Tx,
+        type_name: &str,
+        id: i64,
+        version: i32,
+    ) -> Result<Option<(String, Json)>> {
+        let row: Option<(String, sqlx::types::Json<Json>)> = sql::REVISION_DATA
+            .bind(type_name)
+            .bind(id)
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?;
+        Ok(row.map(|(op, d)| (op, d.0)))
+    }
+
     /// Which item an update is for, and the audit note.
     pub struct Target {
         pub id: i64,
         pub expected: i32,
         pub note: Option<String>,
+        /// The save publishes a staged draft, so an embargo holds it even
+        /// though the item is published already.
+        pub staged: bool,
     }
 
     /// An item as hooks, checks, the audit log and webhooks see it: its
@@ -1723,12 +2660,30 @@ mod imp {
         reg: &Registry,
         t: &TypeDef,
         ch: &Changes,
-        mut v: Validated,
+        v: Validated,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
         admit_data()?;
         let life = engine_lifecycle::of(db);
-        let mut tx = db.begin().await?;
+        let tx = db.begin().await?;
+        let (tx, item, ev) = create_in(tx, life, reg, t, ch, v, actor).await?;
+        tx.commit().await?;
+        life.run_after(db, ev).await;
+        Ok(item)
+    }
+
+    /// [`create`] in the caller's transaction, which it hands back with the
+    /// item and its event (for the after-hooks, once committed). On an
+    /// error the transaction is dropped: nothing of it is kept.
+    pub async fn create_in(
+        mut tx: Tx,
+        life: &engine_lifecycle::Lifecycle,
+        reg: &Registry,
+        t: &TypeDef,
+        ch: &Changes,
+        mut v: Validated,
+        actor: &Actor,
+    ) -> Result<(Tx, Item, engine_lifecycle::Event), SaveError> {
         // Only cloned when a hook may change it.
         let mut owned;
         let ch = if life.has_before(&t.name, Action::Create) {
@@ -1939,9 +2894,7 @@ mod imp {
             None,
         );
         record_event(&mut tx, life, &ev).await?;
-        tx.commit().await?;
-        life.run_after(db, ev).await;
-        Ok(item)
+        Ok((tx, item, ev))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1951,13 +2904,364 @@ mod imp {
         t: &TypeDef,
         target: Target,
         ch: &Changes,
-        mut v: Validated,
+        v: Validated,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
-        let Target { id, expected, note } = target;
         admit_data()?;
         let life = engine_lifecycle::of(db);
-        let mut tx = db.begin().await?;
+        let tx = db.begin().await?;
+        let (tx, item, ev) = update_in(tx, life, reg, t, target, ch, v, actor).await?;
+        tx.commit().await?;
+        life.run_after(db, ev).await;
+        Ok(item)
+    }
+
+    /// Refuses publishing an item held by an embargo (content/0005_holds)
+    /// whose time has not come, by the transaction's clock; removes the
+    /// ended holds of one that may be published. Every save that
+    /// publishes passes here, whatever asked for it.
+    pub(super) async fn embargo_check(tx: &mut Tx, t: &TypeDef, id: i64) -> Result<(), SaveError> {
+        let until: Option<Timestamp> = sql::HELD_UNTIL
+            .bind(t.name.as_str())
+            .bind(id)
+            .scalar(&mut *tx)
+            .await?;
+        if let Some(until) = until {
+            let mut e = ValidationErrors::default();
+            e.push(
+                "status",
+                format!(
+                    "embargoed until {}: it cannot be published before then",
+                    until.iso()
+                ),
+            );
+            return Err(e.into());
+        }
+        sql::HOLDS_ENDED
+            .bind(t.name.as_str())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Refuses slug `s` for item `id` when another item (of its language)
+    /// has it.
+    async fn slug_free(
+        tx: &mut Tx,
+        t: &TypeDef,
+        id: i64,
+        locale: Option<&str>,
+        s: &str,
+    ) -> Result<(), SaveError> {
+        let other: Option<i64> = match locale {
+            Some(l) => {
+                let sql = format!(
+                    "SELECT id FROM {} WHERE slug = $1 AND id <> $2 AND locale = $3",
+                    t.table()
+                );
+                query(sql).bind(s).bind(id).bind(l).scalar_opt(tx).await?
+            }
+            None => {
+                let sql = format!("SELECT id FROM {} WHERE slug = $1 AND id <> $2", t.table());
+                query(sql).bind(s).bind(id).scalar_opt(tx).await?
+            }
+        };
+        if other.is_some() {
+            let mut e = ValidationErrors::default();
+            e.push(
+                "slug",
+                format!("`{s}` is already used by another {}", t.name),
+            );
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    #[derive(sqlx::FromRow)]
+    struct StagedRow {
+        version: i32,
+        base_version: i32,
+        slug: String,
+        fields: sqlx::types::Json<Map<String, Json>>,
+        source_version: Option<i32>,
+        author: Option<String>,
+        created_at: Timestamp,
+        updated_at: Timestamp,
+    }
+
+    /// The draft staged over `live`, if any.
+    pub async fn staged<E>(ex: &mut E, t: &TypeDef, live: &Item) -> Result<Option<Staged>>
+    where
+        for<'a> &'a mut E: Exec,
+    {
+        let row: Option<StagedRow> = sql::STAGED
+            .bind(t.name.as_str())
+            .bind(live.id)
+            .fetch_optional(&mut *ex)
+            .await?;
+        let Some(mut row) = row else { return Ok(None) };
+        let mut item = live.clone();
+        item.version = row.version;
+        item.status = Status::Draft;
+        item.slug = row.slug;
+        item.updated_at = row.updated_at.iso();
+        if row.source_version.is_some() {
+            item.source_version = row.source_version;
+        }
+        for f in &t.fields {
+            // A field added to the type since keeps the live value.
+            let Some(v) = row.fields.0.remove(&f.name) else {
+                continue;
+            };
+            let v = match (f.kind, v) {
+                (FieldKind::Terms, Json::Array(names)) => {
+                    // Stored as names; shown as terms ("id" 0: a new one,
+                    // made when the draft is published).
+                    let mut terms: Vec<(String, String)> = names
+                        .iter()
+                        .filter_map(Json::as_str)
+                        .filter_map(|n| Some((slug::slugify(n)?, n.to_string())))
+                        .collect();
+                    let slugs: Vec<String> = terms.iter().map(|(s, _)| s.clone()).collect();
+                    let known: Vec<(String, i64, String)> = sql::STAGED_TERMS
+                        .bind(f.vocabulary.as_deref().unwrap_or(""))
+                        .bind(slugs)
+                        .fetch_all(&mut *ex)
+                        .await?;
+                    terms.sort_by(|a, b| a.1.cmp(&b.1));
+                    terms
+                        .into_iter()
+                        .map(|(s, n)| match known.iter().find(|k| k.0 == s) {
+                            Some((s, id, n)) => serde_json::json!({"id": id, "slug": s, "name": n}),
+                            None => serde_json::json!({"id": 0, "slug": s, "name": n}),
+                        })
+                        .collect()
+                }
+                (_, v) => v,
+            };
+            item.fields.insert(f.name.clone(), v);
+        }
+        Ok(Some(Staged {
+            item,
+            base: row.base_version,
+            author: row.author,
+            created_at: row.created_at.iso(),
+            updated_at: row.updated_at.iso(),
+        }))
+    }
+
+    /// An item, its row locked, with its staged draft.
+    pub async fn working_locked(tx: &mut Tx, t: &TypeDef, id: i64) -> Result<Working, SaveError> {
+        let Some(live) = fetch(tx, t, &Key::Id(id), true).await? else {
+            return Err(SaveError::NotFound {
+                content_type: t.name.clone(),
+                key: format!("#{id}"),
+            });
+        };
+        let staged = staged(tx, t, &live).await?;
+        Ok(Working { live, staged })
+    }
+
+    /// Only the audit row: a staged draft is nobody else's business yet, so
+    /// no sink hears of it (no rebuild, no search, no webhook).
+    async fn staged_audit(
+        tx: &mut Tx,
+        t: &TypeDef,
+        live: &Item,
+        actor: &Actor,
+        note: String,
+    ) -> Result<()> {
+        let ev = event(t, live, Action::Update, actor, None, None, Some(note));
+        engine_lifecycle::audit::write(tx, &ev).await
+    }
+
+    /// See [`Batch::stage`]: `w` is the item, locked. With `skip_same`, a
+    /// change that changes nothing is not staged: what is there comes back.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stage(
+        tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
+        reg: &Registry,
+        t: &TypeDef,
+        w: Working,
+        base: i32,
+        expected: Option<i32>,
+        ch: &Changes,
+        v: Validated,
+        note: Option<String>,
+        skip_same: bool,
+        actor: &Actor,
+    ) -> Result<Saved, SaveError> {
+        let Working { live, staged: old } = w;
+        let id = live.id;
+        let conflict = |expected: i32, current: i32| SaveError::Conflict {
+            content_type: t.name.clone(),
+            id,
+            expected,
+            current,
+        };
+        match (&old, expected) {
+            (Some(o), e) if e != Some(o.item.version) => {
+                return Err(conflict(e.unwrap_or(0), o.item.version));
+            }
+            // It was published or discarded meanwhile.
+            (None, Some(e)) => return Err(conflict(e, live.version)),
+            (None, None) if live.status != Status::Published => {
+                let mut e = ValidationErrors::default();
+                e.push(
+                    "status",
+                    "is draft: edit the draft itself, there is no live version to stage over",
+                );
+                return Err(e.into());
+            }
+            _ => {}
+        }
+        // A new base is the live version the author saw; the one the draft
+        // already has may stay (publishing then asks about it).
+        if base != live.version && old.as_ref().is_none_or(|o| o.base != base) {
+            return Err(conflict(base, live.version));
+        }
+        let from = old.as_ref().map_or(&live, |o| &o.item);
+        let before = as_record(t, from);
+        let mut record = prospective(Some(&before), ch, &v);
+        record_checks(
+            tx,
+            life,
+            t,
+            Action::Update,
+            Some(id),
+            Some(&before),
+            &record,
+            &v,
+        )
+        .await?;
+        for (name, kind, arg) in column_values(tx, reg, &v).await? {
+            if let (FieldKind::Relation, Arg::I64(Some(to))) = (kind, arg) {
+                record.insert(name, to.into());
+            }
+        }
+        let new_slug = ch.slug.as_deref().unwrap_or(&from.slug);
+        if new_slug != live.slug {
+            slug_free(tx, t, id, live.locale.as_deref(), new_slug).await?;
+        }
+        record.retain(|k, _| t.field(k).is_some());
+        let source_version = ch
+            .source_version
+            .filter(|_| t.translatable)
+            .or(from.source_version);
+        if skip_same
+            && old.as_ref().is_none_or(|o| o.base == base)
+            && new_slug == from.slug
+            && source_version == from.source_version
+            && record.iter().all(|(k, v)| before.get(k) == Some(v))
+        {
+            return Ok(match old {
+                Some(o) => Saved::Staged(o),
+                None => Saved::Row(live),
+            });
+        }
+        let was = old.as_ref().map(|_| &before);
+        let change = engine_lifecycle::DraftChange {
+            object_type: &t.name,
+            object_id: id,
+            before: was,
+            after: Some(&record),
+        };
+        life.run_draft_sinks(tx, change).await?;
+        sql::STAGED_SAVE
+            .bind(t.name.as_str())
+            .bind(id)
+            .bind(base)
+            .bind(new_slug)
+            .bind(Json::Object(record))
+            .bind(source_version)
+            .bind(actor.author())
+            .execute(&mut *tx)
+            .await?;
+        let staged_note = format!("draft staged over live version {base}");
+        let note = match note {
+            Some(n) => format!("{n}: {staged_note}"),
+            None => staged_note,
+        };
+        staged_audit(tx, t, &live, actor, note).await?;
+        let s = staged(tx, t, &live)
+            .await?
+            .context("staged draft vanished")?;
+        Ok(Saved::Staged(s))
+    }
+
+    /// Remove the staged draft `s`: it was published, discarded or deleted.
+    pub async fn drop_staged(
+        tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
+        t: &TypeDef,
+        s: &Staged,
+    ) -> Result<()> {
+        sql::STAGED_DELETE
+            .bind(t.name.as_str())
+            .bind(s.item.id)
+            .execute(&mut *tx)
+            .await?;
+        let gone = engine_lifecycle::DraftChange {
+            object_type: &t.name,
+            object_id: s.item.id,
+            before: Some(&as_record(t, &s.item)),
+            after: None,
+        };
+        life.run_draft_sinks(tx, gone).await
+    }
+
+    /// See [`Batch::discard_staged`].
+    pub async fn discard_staged(
+        tx: &mut Tx,
+        life: &engine_lifecycle::Lifecycle,
+        t: &TypeDef,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<(), SaveError> {
+        let w = working_locked(tx, t, id).await?;
+        let current = w.staged.as_ref().map(|s| s.item.version);
+        if current != Some(expected) {
+            return Err(SaveError::Conflict {
+                content_type: t.name.clone(),
+                id,
+                expected,
+                current: current.unwrap_or(w.live.version),
+            });
+        }
+        if let Some(s) = &w.staged {
+            drop_staged(tx, life, t, s).await?;
+        }
+        if w.live.status == Status::Published {
+            // The item's own embargo was about this draft.
+            super::holds::set(tx, &t.name, id, super::holds::ITEM, None).await?;
+        }
+        staged_audit(tx, t, &w.live, actor, "staged draft discarded".into()).await?;
+        Ok(())
+    }
+
+    /// [`update`] in the caller's transaction, which it hands back with the
+    /// item and its event (for the after-hooks, once committed). On an
+    /// error the transaction is dropped: nothing of it is kept.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_in(
+        mut tx: Tx,
+        life: &engine_lifecycle::Lifecycle,
+        reg: &Registry,
+        t: &TypeDef,
+        target: Target,
+        ch: &Changes,
+        mut v: Validated,
+        actor: &Actor,
+    ) -> Result<(Tx, Item, engine_lifecycle::Event), SaveError> {
+        let Target {
+            id,
+            expected,
+            note,
+            staged,
+        } = target;
         // The row as it is, locked: the version check, the action, the
         // audit log's "from".
         let Some(current) = fetch(&mut tx, t, &Key::Id(id), true).await? else {
@@ -2001,36 +3305,14 @@ mod imp {
             ch
         };
         let act = action(ch.status);
+        if act == Action::Publish || staged {
+            embargo_check(&mut tx, t, id).await?;
+        }
         let record = prospective(Some(&before), ch, &v);
         record_checks(&mut tx, life, t, act, Some(id), Some(&before), &record, &v).await?;
         let cols = column_values(&mut tx, reg, &v).await?;
         if let Some(s) = &ch.slug {
-            let other: Option<i64> = match &current.locale {
-                Some(l) => {
-                    let sql = format!(
-                        "SELECT id FROM {} WHERE slug = $1 AND id <> $2 AND locale = $3",
-                        t.table()
-                    );
-                    query(sql)
-                        .bind(s)
-                        .bind(id)
-                        .bind(l.as_str())
-                        .scalar_opt(&mut tx)
-                        .await?
-                }
-                None => {
-                    let sql = format!("SELECT id FROM {} WHERE slug = $1 AND id <> $2", t.table());
-                    query(sql).bind(s).bind(id).scalar_opt(&mut tx).await?
-                }
-            };
-            if other.is_some() {
-                let mut e = ValidationErrors::default();
-                e.push(
-                    "slug",
-                    format!("`{s}` is already used by another {}", t.name),
-                );
-                return Err(e.into());
-            }
+            slug_free(&mut tx, t, id, current.locale.as_deref(), s).await?;
         }
 
         // $1 = id, $2 = expected version, $3 = now
@@ -2112,9 +3394,7 @@ mod imp {
             note,
         );
         record_event(&mut tx, life, &ev).await?;
-        tx.commit().await?;
-        life.run_after(db, ev).await;
-        Ok(item)
+        Ok((tx, item, ev))
     }
 
     pub async fn delete(
@@ -2134,16 +3414,19 @@ mod imp {
                 key: format!("#{id}"),
             });
         };
+        let staged = staged(&mut tx, t, &item).await?;
+        let w = Working { live: item, staged };
         if let Some(e) = expected
-            && e != item.version
+            && e != w.draft().version
         {
             return Err(SaveError::Conflict {
                 content_type: t.name.clone(),
                 id,
                 expected: e,
-                current: item.version,
+                current: w.draft().version,
             });
         }
+        let item = w.live;
         let before = as_record(t, &item);
         if life.has_before(&t.name, Action::Delete) {
             let change = engine_lifecycle::Change::new(
@@ -2162,6 +3445,9 @@ mod imp {
             .bind(id)
             .execute(&mut tx)
             .await?;
+        if let Some(s) = &w.staged {
+            drop_staged(&mut tx, life, t, s).await?;
+        }
         query(format!("DELETE FROM {} WHERE id = $1", t.table()))
             .bind(id)
             .execute(&mut tx)
@@ -2292,5 +3578,76 @@ mod imp {
     pub async fn terms(db: &engine_db::Db, vocabulary: &str) -> Result<Vec<Term>> {
         let rows: Vec<TermOnly> = sql::TERMS.bind(vocabulary).fetch_all(db).await?;
         Ok(rows.into_iter().map(Into::into).collect())
+    }
+}
+
+/// Embargo holds (content/0005_holds): an item is never published before
+/// a hold on it ends; the store checks this on every save that publishes.
+/// `source` is `item` for the item's own embargo, `release:<id>` for a
+/// release's.
+pub mod holds {
+    use crate::sql;
+    use engine_db::{Timestamp, Tx};
+
+    /// The source name of an item's own embargo.
+    pub const ITEM: &str = "item";
+
+    /// The source name of release `id`'s embargo.
+    pub fn release(id: i64) -> String {
+        format!("release:{id}")
+    }
+
+    /// Set (or, with `None`, lift) `source`'s hold on an item.
+    pub async fn set(
+        tx: &mut Tx,
+        item_type: &str,
+        item_id: i64,
+        source: &str,
+        until: Option<Timestamp>,
+    ) -> anyhow::Result<()> {
+        match until {
+            Some(u) => {
+                sql::HOLD_SET
+                    .bind(item_type)
+                    .bind(item_id)
+                    .bind(source)
+                    .bind(u)
+                    .execute(&mut *tx)
+                    .await?
+            }
+            None => {
+                sql::HOLD_CLEAR
+                    .bind(item_type)
+                    .bind(item_id)
+                    .bind(source)
+                    .execute(&mut *tx)
+                    .await?
+            }
+        };
+        Ok(())
+    }
+
+    /// Lift every hold `source` set.
+    pub async fn clear_source(tx: &mut Tx, source: &str) -> anyhow::Result<()> {
+        sql::HOLDS_OF_SOURCE_CLEAR
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+        Ok(())
+    }
+
+    /// When `source`'s hold on an item ends, if it has one.
+    pub async fn of(
+        db: &engine_db::Db,
+        item_type: &str,
+        item_id: i64,
+        source: &str,
+    ) -> anyhow::Result<Option<Timestamp>> {
+        Ok(sql::HOLD_OF
+            .bind(item_type)
+            .bind(item_id)
+            .bind(source)
+            .scalar_opt(db)
+            .await?)
     }
 }

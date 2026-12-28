@@ -138,11 +138,15 @@ pub(crate) async fn get_item(
             "you may not see these items",
         );
     }
-    let item = match a.store().get(&t.name, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let item = match a.store().working(&t.name, &Key::Id(id)).await {
+        Ok(Some(w)) => w,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such item"),
         Err(e) => return server_error(e),
     };
+    // The draft staged over a published item, if any: what a save replaces.
+    let staged = item.is_staged();
+    let url = a.site().item_path(&item.live);
+    let item = item.draft().clone();
     let mut fields = Map::new();
     let mut blocks = Vec::new();
     let reg = a.store().registry();
@@ -184,13 +188,14 @@ pub(crate) async fn get_item(
             "id": item.id,
             "slug": item.slug,
             "status": item.status.as_str(),
+            "staged": staged,
             "version": item.version,
             "fields": fields,
             "block_fields": blocks,
             "block_types": block_types,
             "title": crate::content::title_of(&t, &item),
             "type_label": t.label,
-            "url": a.site().item_path(&item),
+            "url": url,
             "can_publish": s.access.can(&t.name, Action::Publish),
             "preview": cfg!(feature = "workflow")
                 .then(|| format!("/admin/content/{}/{}/preview/", t.name, item.id)),
@@ -303,7 +308,7 @@ pub(crate) async fn put_blocks(
     let ch = Changes::default().set(&field, blocks);
     match a
         .store()
-        .update(
+        .save(
             &t.name,
             id,
             version,
@@ -312,9 +317,11 @@ pub(crate) async fn put_blocks(
         )
         .await
     {
-        Ok(item) => json_response(
+        Ok(done) => json_response(
             StatusCode::OK,
-            &json!({ "id": item.id, "version": item.version }),
+            &json!({
+                "id": id, "version": done.item().version, "staged": done.is_staged(),
+            }),
         ),
         Err(SaveError::Conflict { current, .. }) => json_response(
             StatusCode::CONFLICT,

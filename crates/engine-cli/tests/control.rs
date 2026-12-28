@@ -4,10 +4,23 @@
 //! read-only, blocks, the rate limit, the "under attack" check), the hold,
 //! the two-person rule and the audit log. The room's pages, sign-in and
 //! re-checks are tested in `control::capsule`. In-process with the test
-//! client on PostgreSQL (skipped without ENGINE_TEST_DATABASE_URL).
+//! client on PostgreSQL.
+//!
+//! What it needs:
+//!
+//! - The features `testing` and `app` (`required-features` in Cargo.toml:
+//!   `cargo test --test control` without them is an error that names them,
+//!   not a run of 0 tests).
+//! - `ENGINE_TEST_DATABASE_URL`, a `postgres://` URL whose user may create
+//!   databases and roles. Without it each test says so and is skipped.
+//!   `HAMMERWRIGHT_PG_URL` is read by `scripts/test-postgres.sh` only, which
+//!   passes it on under that name; `cargo test` alone does not.
+//!
+//! ```sh
+//! scripts/test-postgres.sh -p engine-cli --test control
+//! ```
 
-#![cfg(all(feature = "testing", feature = "app"))]
-
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,6 +42,16 @@ fn site(name: &str) -> PathBuf {
     toml.push_str("\n[control]\ntwo_person = true\n");
     std::fs::write(dir.join("site.toml"), toml).unwrap();
     dir
+}
+
+/// Say why a test is skipped. Written to stderr directly: the test harness
+/// hides `eprintln!` output of a test that passes.
+fn skipped(test: &str) {
+    let _ = writeln!(
+        std::io::stderr(),
+        "skipping {test}: set ENGINE_TEST_DATABASE_URL, or run \
+         scripts/test-postgres.sh -p engine-cli --test control"
+    );
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -53,6 +76,7 @@ async fn the_control_room() {
     let dir = site("control");
     let Some(app) = TestApp::new(&dir).start().await else {
         let _ = std::fs::remove_dir_all(&dir);
+        skipped("the_control_room");
         return;
     };
     let c = app
@@ -335,6 +359,7 @@ async fn the_readings_page_only_reads() {
     let dir = site("readings");
     let Some(app) = TestApp::new(&dir).start().await else {
         let _ = std::fs::remove_dir_all(&dir);
+        skipped("the_readings_page_only_reads");
         return;
     };
     let c = app

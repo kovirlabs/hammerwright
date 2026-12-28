@@ -19,7 +19,7 @@
 #   BENCH_SECONDS (5)  BENCH_CONNECTIONS (128)  BENCH_IDLE_SECONDS (32)
 #
 # Uses wrought-test-postgres (a database of its own, dropped at the end) and
-# the benchmark's load tool image.
+# bench/loadgen, built under an image tag of its own.
 set -eu
 cd "$(dirname "$0")/.."
 PORT="${HAMMERWRIGHT_PG_PORT:-55432}"
@@ -47,9 +47,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-docker image inspect wrought-bench-loadgen >/dev/null 2>&1 ||
-  docker build -q -t wrought-bench-loadgen bench/loadgen >/dev/null
-cp -r examples/cms-site "$WORK/site"
+# A tag of its own: on a bench host `wrought-bench-loadgen` may name the
+# proving ground's generator, another image. Built every time (cached: a
+# moment), so a stale image of this tag is never used either.
+WRK=wrought-bench-alloc-wrk
+docker build -q -t "$WRK" bench/loadgen >/dev/null
+cp -R examples/cms-site "$WORK/site"
 rm -rf "$WORK/site/public" "$WORK/site/data"
 export ENGINE_DATABASE_URL="postgres://wrought:wrought@127.0.0.1:${PORT}/$DB"
 export ENGINE_SECRET_KEY="allocator bench key, not a secret, 0123456789"
@@ -58,7 +61,7 @@ FIRST="${1##*[=,]}"
 "$FIRST" content seed --site "$WORK/site" >/dev/null
 "$FIRST" build --site "$WORK/site" >/dev/null
 # The second site folder renders every article per request.
-cp -r "$WORK/site" "$WORK/request"
+cp -R "$WORK/site" "$WORK/request"
 sed -i 's/^default = "publish"$/default = "request"/' "$WORK/request/site.toml"
 APORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ARTICLE="/articles/flattening-a-plane-sole/"
@@ -69,7 +72,7 @@ anon() { awk '/^RssAnon:/ {print $2}' "/proc/$PID/status"; }
 load() {
   for s in 2 "$SECS"; do
     out=$(docker run --rm --name wrought-bench-alloc-$$ --network host --cpuset-cpus "$LCPUS" \
-      -v "$PWD/bench/loadgen:/scripts:ro" wrought-bench-loadgen \
+      -v "$PWD/bench/loadgen:/scripts:ro" "$WRK" \
       -t 4 -c "$CONNS" --timeout 10s -s /scripts/p95.lua -d "${s}s" "http://127.0.0.1:$APORT$1")
   done
   if printf '%s\n' "$out" | grep -q "Non-2xx"; then

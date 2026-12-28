@@ -18,7 +18,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright";
 import { connect, createServer } from "node:net";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { passkeySignIn } from "./passkey.mjs";
 
 const args = process.argv.slice(2);
@@ -304,6 +304,45 @@ for (const [what, broken] of [
   await send(page, file);
   if (await arrived(page)) check(seen[0].length === 700000, "a PDF is sent as it is");
   await page.close();
+}
+
+// ----- Several files in one go: each gets the shared details, a refused one is named -----
+{
+  const { page, seen } = await open(context);
+  const plan = (name, n) => ({ name, mimeType: "application/pdf", buffer: pdf(n) });
+  const bad = { name: "notes.png", mimeType: "image/png", buffer: Buffer.from("just some text, not a picture") };
+  await page.click("form[data-upload] summary");
+  await page.fill("#up-keywords", "batch");
+  await page.fill("#up-until", "2099-01-31");
+  await send(page, [plan("One.pdf", 300000), bad, plan("Two.pdf", 310000)]);
+  await says(page, /2 of 3 files are in the library.*notes\.png/s);
+  check(seen.filter((r) => r.path === UPLOADS).length === 3, "each file is an upload of its own");
+  check((await noted(context)) === undefined, "nothing is kept after the last file");
+  await looks(page, "several");
+  await page.goto(`${site}/admin/media/?tag=batch&until=2099-01-31`);
+  check((await page.locator("tbody th[scope=row]").count()) === 2, "both files got the keyword and the date");
+  await page.close();
+}
+{
+  // A reload in the middle: the finished file isn't sent again.
+  const { page } = await open(context);
+  const plan = (name, n) => ({ name, mimeType: "application/pdf", buffer: pdf(n) });
+  const files = [plan("Three.pdf", 320000), plan("Four.pdf", 330000)];
+  let finishes = 0;
+  await page.route("**/finish/", (r) => (++finishes === 2 ? r.abort() : r.continue()));
+  // Chosen from the disk, so that a file's date stays the same.
+  const paths = files.map((f) => `${out}/${f.name}`);
+  files.forEach((f, i) => writeFileSync(paths[i], f.buffer));
+  await send(page, paths);
+  await until("the second file is finishing", () => finishes >= 2);
+  await page.close();
+  check(/^[\w-]+\.[0-9a-f]{64}\.\.[0-9a-f]{10}$/.test((await noted(context)) ?? ""), "one short hash for the finished file");
+  const again = await open(context);
+  await send(again.page, paths);
+  await again.page.waitForURL(/notice=uploaded&n=1$/, { timeout: 90000 }).catch(() => {});
+  check(/notice=uploaded&n=1$/.test(again.page.url()), `only the other file is sent: ${again.page.url()}`);
+  check(!again.seen.some((r) => r.path === UPLOADS), "and it continues");
+  await again.page.close();
 }
 
 // ----- 5. Refusals in plain words ---------------------------------------------------------------------

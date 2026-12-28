@@ -1,0 +1,8 @@
+{% block subject %}{{ t("mail-assigned-subject", title=item_title) }}{% endblock %}
+{% block body %}
+{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}
+
+{{ t("mail-assigned-text", step=step_name, kind=type_label | lower, title="\"" ~ item_title ~ "\"", due=due) }}
+
+{{ review_url }}
+{% endblock %}

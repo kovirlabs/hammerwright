@@ -41,7 +41,7 @@ for scripts on other sites.
 | `GET /api/v1/content/<type>/` | a page of items: `page`, `per_page` (1 to 100, default 20), `status` (`published`, `draft`, `all`), `order`, `term`, `q` |
 | `GET /api/v1/content/<type>/<id or slug>` | one item, with its version as `ETag` |
 | `POST /api/v1/content/<type>/` | create: `{"fields": {...}, "slug": "...", "status": "draft"}` |
-| `PATCH /api/v1/content/<type>/<id or slug>` | change the given fields (plus `slug`, `status`) |
+| `PATCH /api/v1/content/<type>/<id or slug>` | change the given fields (plus `slug`, `status`); [staged](#changes-to-published-items-are-staged) over a published item |
 | `DELETE /api/v1/content/<type>/<id or slug>` | delete |
 | `GET /api/v1/openapi.json` | the [OpenAPI document](#openapi) (no token needed) |
 
@@ -78,6 +78,27 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H 'If-Match: "3"' \
      -d '{"fields": {"title": "Why wrought iron endures"}}' \
      https://example.org/api/v1/content/article/why-wrought-iron-lasts
 ```
+
+### Changes to published items are staged
+
+A `PATCH` of a published item does not change the live page: it is kept as a
+[draft staged over it](/docs/admin/#a-draft-over-a-live-page). The answer
+says which happened:
+
+- `"staged": true`: the change waits. `version` (and the `ETag`) is the
+  draft's own; send it with the next change or delete.
+- `"staged": false`: the item itself was saved (a draft, or a publish).
+
+To publish, send `"status": "published"`, alone or with the fields to
+change. Everything staged so far goes live in the same transaction. It needs
+the publish right and is refused while an embargo holds the item.
+`"status": "draft"` unpublishes the item and keeps the staged changes as its
+draft.
+
+`GET` returns the live version. `GET ...?draft=true` (with the right to
+edit) returns the draft that the next change is based on: the staged one if
+there is one, else the item. A change based on the live version while a
+draft is staged is a **409**.
 
 Writing a field the account may not write is a **403** `field_forbidden`
 naming the fields; publishing or unpublishing (`status`) needs the publish

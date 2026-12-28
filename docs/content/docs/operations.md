@@ -74,6 +74,19 @@ pool. `?format=text` gives the same as lines of text. The report holds no
 secrets: no configuration, no credentials, and a reason that quotes a
 connection URL shows it without its password.
 
+In the detail's `database` section, `primary_reachable` says whether this
+node has reached a writable primary since it last lost one, and
+`primary_losses` counts the losses. During a database failover, wait on
+these rather than on readiness, which stays `200` while there is a
+published copy to serve:
+
+```sh
+curl -s http://127.0.0.1:4400/_engine/health | jq .database
+```
+
+See [Several engine nodes](/docs/scale-out/#liveness-and-readiness) for
+what they mean exactly and when `primary_reachable` is `null`.
+
 For a load balancer, `GET /_engine/alive` (liveness: the process answers)
 and `GET /_engine/ready` (readiness: it can serve the site, and isn't
 draining) answer plain `200` or `503`; `ENGINE_DRAIN_SECONDS` keeps a

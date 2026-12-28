@@ -19,11 +19,14 @@
 mod apitokens;
 mod audit;
 mod blocksapi;
+mod bundle_zip;
 mod content;
 mod contrib;
 pub mod design;
 #[cfg(feature = "visual-editor")]
 mod editor;
+pub mod environments;
+mod environments_web;
 pub mod forms;
 #[cfg(feature = "forms")]
 mod formsadmin;
@@ -33,6 +36,8 @@ pub mod jobs;
 pub mod maintenance;
 #[cfg(feature = "media")]
 mod media;
+#[cfg(feature = "media")]
+mod media_library;
 #[cfg(feature = "forms")]
 mod moderation;
 #[cfg(feature = "payments")]
@@ -40,15 +45,24 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+#[cfg(feature = "workflow")]
+pub mod quality;
 mod readings;
+#[cfg(feature = "workflow")]
+pub mod releases;
 #[cfg(feature = "roles")]
 mod rolechanges;
 mod security;
+pub mod sharing;
+mod sharing_web;
+mod translation_files;
 mod translations;
 #[cfg(feature = "jobs")]
 mod webhooks;
 #[cfg(feature = "workflow")]
 pub mod workflow;
+#[cfg(feature = "workflow")]
+mod workflowdefs;
 
 use std::sync::Arc;
 
@@ -88,9 +102,22 @@ const HTMX_LICENSE: UiAsset = UiAsset {
 /// Uploads that continue (`templates/admin/media.html`): the module is
 /// loaded by the media page only.
 const UPLOAD_JS: UiAsset = UiAsset {
-    name: "upload-1.mjs",
+    name: "upload-2.mjs",
     body: include_bytes!("../assets/upload.mjs"),
     content_type: "text/javascript; charset=utf-8",
+};
+
+/// One file's page (`templates/admin/media_item.html`): choosing the focal
+/// point by tapping the picture. The style is the whole media library's.
+const FOCAL_JS: UiAsset = UiAsset {
+    name: "focal-1.mjs",
+    body: include_bytes!("../assets/focal.mjs"),
+    content_type: "text/javascript; charset=utf-8",
+};
+const MEDIA_CSS: UiAsset = UiAsset {
+    name: "media-1.css",
+    body: include_bytes!("../assets/media.css"),
+    content_type: "text/css; charset=utf-8",
 };
 
 /// The readings page's style (`templates/admin/readings.html`, D032):
@@ -109,7 +136,14 @@ pub const PER_PAGE: i64 = 25;
 /// only the page that needs them loads).
 pub fn ui(site_name: &str) -> Arc<Ui> {
     #[allow(unused_mut)]
-    let mut assets = vec![HTMX, HTMX_LICENSE, UPLOAD_JS, READINGS_CSS];
+    let mut assets = vec![
+        HTMX,
+        HTMX_LICENSE,
+        UPLOAD_JS,
+        FOCAL_JS,
+        MEDIA_CSS,
+        READINGS_CSS,
+    ];
     #[allow(unused_mut)]
     let mut dirs: Vec<&'static Dir<'static>> = vec![&TEMPLATES];
     #[cfg(feature = "visual-editor")]
@@ -169,6 +203,10 @@ struct Inner {
     design: Option<design::Design>,
     /// The site's output folder (the redirect file is written there).
     output: Option<std::path::PathBuf>,
+    /// The site's folder (environment bundles write its build files).
+    site_dir: Option<std::path::PathBuf>,
+    /// Content shared with the sites of this organisation (D055).
+    sharing: Option<sharing::Sharing>,
     /// The site's own readings, in process (`/admin/readings/`, D032).
     readings: Option<Arc<dyn engine_core::readings::Source>>,
     /// The site purges its CDN by tag (`[cache.cdn] purge`): the Site
@@ -182,10 +220,36 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
     if !cfg!(feature = "workflow") {
         return Vec::new();
     }
-    vec![engine_db::Migration::new(
-        "workflow/0001_workflow",
-        include_str!("../migrations/postgres/workflow_0001_workflow.sql"),
-    )]
+    vec![
+        engine_db::Migration::new(
+            "workflow/0001_workflow",
+            include_str!("../migrations/postgres/workflow_0001_workflow.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0002_steps",
+            include_str!("../migrations/postgres/workflow_0002_steps.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0003_releases",
+            include_str!("../migrations/postgres/workflow_0003_releases.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0004_rollback",
+            include_str!("../migrations/postgres/workflow_0004_rollback.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0005_quality",
+            include_str!("../migrations/postgres/workflow_0005_quality.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0006_staged",
+            include_str!("../migrations/postgres/workflow_0006_staged.sql"),
+        ),
+        engine_db::Migration::new(
+            "workflow/0007_version",
+            include_str!("../migrations/postgres/workflow_0007_version.sql"),
+        ),
+    ]
 }
 
 impl Admin {
@@ -214,6 +278,8 @@ impl Admin {
                 payments: None,
                 design: None,
                 output: None,
+                site_dir: None,
+                sharing: None,
                 readings: None,
                 #[cfg(feature = "jobs")]
                 cdn_purge: false,
@@ -226,6 +292,28 @@ impl Admin {
     pub fn with_output(mut self, dir: std::path::PathBuf) -> Self {
         self.inner_mut().output = Some(dir);
         self
+    }
+
+    /// Content shared with the other sites of the organisation
+    /// (`/admin/sharing/`).
+    pub fn with_sharing(mut self, s: sharing::Sharing) -> Self {
+        self.inner_mut().sharing = Some(s);
+        self
+    }
+
+    pub(crate) fn sharing(&self) -> Option<&sharing::Sharing> {
+        self.inner.sharing.as_ref()
+    }
+
+    /// The site's folder: environment bundles (`/admin/environments/`)
+    /// read and write its build files there.
+    pub fn with_site_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.inner_mut().site_dir = Some(dir);
+        self
+    }
+
+    pub(crate) fn site_dir(&self) -> Option<&std::path::Path> {
+        self.inner.site_dir.as_deref()
     }
 
     /// Show the site's own readings, read-only, at `/admin/readings/`
@@ -494,12 +582,21 @@ impl Admin {
                 forms => self.has_forms() && a.can_edit_forms(),
                 moderation => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
+                workflows => cfg!(feature = "workflow") && a.is_admin(),
+                // Content roles only (D039): those who may view a whole
+                // translatable type, on a site with more than one language.
+                translations => reg.locales().is_multilingual()
+                    && reg.types().any(|t| t.translatable && a.can(&t.name, Action::View)),
+                releases => cfg!(feature = "workflow")
+                    && (a.is_admin() || reg.types().any(|t| a.can(&t.name, Action::Edit))),
                 media => self.has_media() && a.can_manage_media(),
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
                 audit => a.is_admin(),
                 readings => self.readings().is_some() && readings::may_see(a),
                 maintenance => self.has_jobs() && a.is_admin(),
+                environments => environments_web::may_use(self, a),
+                sharing => sharing_web::may_use(self, a),
                 redirects => a.can_operate(),
                 role_requests => a.is_admin() && cfg!(feature = "roles"),
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
@@ -725,6 +822,10 @@ pub fn router(admin: Admin) -> Router {
             get(content::edit_form).post(content::save),
         )
         .route(
+            "/admin/content/{ty}/{id}/staged/",
+            get(content::staged_form).post(content::staged_save),
+        )
+        .route(
             "/admin/content/{ty}/{id}/delete/",
             get(content::delete_form).post(content::delete),
         )
@@ -739,6 +840,40 @@ pub fn router(admin: Admin) -> Router {
         .route(
             "/admin/content/{ty}/{id}/translations/",
             get(translations::compare),
+        )
+        .route("/admin/translations/", get(translations::status))
+        .route(
+            "/admin/translations/export/",
+            get(translation_files::export),
+        )
+        .route(
+            "/admin/translations/import/",
+            get(translation_files::import_form)
+                .post(translation_files::import_preview)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    engine_content::xliff::Limits::for_machine().max_bytes + 64 * 1024,
+                )),
+        )
+        .route(
+            "/admin/translations/import/apply/",
+            post(translation_files::import_apply),
+        )
+        .route(
+            "/admin/environments/",
+            get(environments_web::form)
+                .post(environments_web::preview)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    environments::Limits::for_machine().max_bytes + 64 * 1024,
+                )),
+        )
+        .route("/admin/environments/apply/", post(environments_web::apply))
+        .route(
+            "/admin/sharing/",
+            get(sharing_web::page).post(sharing_web::act),
+        )
+        .route(
+            "/admin/sharing/{type}/{id}/",
+            get(sharing_web::item).post(sharing_web::item_act),
         )
         .route(
             "/admin/content/{ty}/{id}/revisions/{version}/",
@@ -810,7 +945,28 @@ pub fn router(admin: Admin) -> Router {
     let r = r
         .route("/admin/content/{ty}/{id}/preview/", get(workflow::preview))
         .route("/admin/content/{ty}/{id}/review/", post(workflow::review))
-        .route("/admin/review/", get(workflow::queue));
+        .route("/admin/review/", get(workflow::queue))
+        .route(
+            "/admin/workflows/",
+            get(workflowdefs::list).post(workflowdefs::save),
+        )
+        .route(
+            "/admin/releases/",
+            get(releases::list).post(releases::create),
+        )
+        .route(
+            "/admin/releases/{id}/",
+            get(releases::detail).post(releases::act),
+        )
+        .route(
+            "/admin/schedule/{ty}/{id}/",
+            get(releases::item_schedule).post(releases::item_schedule_set),
+        )
+        .route("/admin/releases/{id}/preview/", get(releases::preview))
+        .route(
+            "/admin/releases/{id}/preview/{*path}",
+            get(releases::preview),
+        );
     #[cfg(feature = "forms")]
     let r = r
         .route("/admin/forms/", get(formsadmin::list))

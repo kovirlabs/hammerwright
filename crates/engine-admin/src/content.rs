@@ -9,7 +9,9 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::web::{FormData, see_other, url_encode};
 use engine_auth::{Access, Action, FieldAccess, Session};
-use engine_content::store::{Item, Key, ListQuery, SaveError, Status};
+use engine_content::store::{
+    Item, Key, ListQuery, SaveError, Saved, Status, Working, shown_version,
+};
 use engine_content::types::TypeDef;
 use minijinja::{Value, context};
 use serde::Deserialize;
@@ -26,6 +28,10 @@ pub(crate) fn title_of(t: &TypeDef, item: &Item) -> String {
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| item.slug.clone())
+}
+
+pub(crate) fn staged_url(ty: &str, id: i64) -> String {
+    format!("/admin/content/{ty}/{id}/staged/")
 }
 
 pub(crate) fn edit_url(ty: &str, id: i64) -> String {
@@ -82,8 +88,15 @@ async fn relation_options(
         let opts = files
             .iter()
             .map(|f| {
-                let what = if f.alt.is_empty() { &f.name } else { &f.alt };
-                (f.id.to_string(), format!("#{} {what}", f.id))
+                let what = [&f.title, &f.alt, &f.name]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&f.name);
+                let mut label = format!("#{} {what}", f.id);
+                if let Some(flag) = crate::media::flag(f) {
+                    label.push_str(&format!(" ({flag})"));
+                }
+                (f.id.to_string(), label)
             })
             .collect();
         out.insert(crate::forms::MEDIA_OPTIONS.to_string(), opts);
@@ -152,7 +165,16 @@ async fn narrowed(a: &Admin, s: Session, t: &TypeDef, id: i64) -> Result<Session
     if !s.access.can(&t.name, Action::View) {
         return Err(Box::new(a.not_found(&s)));
     }
-    Ok(s)
+    // A library's fields are read-only until they are overridden (D055).
+    match engine_content::shared::held(a.store().db(), &t.name, id).await {
+        Ok(None) => Ok(s),
+        Ok(Some(h)) => {
+            let mut s = s;
+            s.access = s.access.holding(&t.name, h.fields);
+            Ok(s)
+        }
+        Err(e) => Err(Box::new(a.error(&s, e))),
+    }
 }
 
 /// The type named in the path, if the user may view it.
@@ -202,6 +224,10 @@ pub(crate) async fn list(
         Err(e) => return a.error(&s, e),
     };
     let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let staged = match a.store().staged_versions(&t.name, &ids).await {
+        Ok(x) => x,
+        Err(e) => return a.error(&s, e),
+    };
     let grants = match crate::contrib::item_grants(&a, &s, &t.name, &ids).await {
         Ok(g) => g,
         Err(e) => return a.error(&s, e),
@@ -240,6 +266,7 @@ pub(crate) async fn list(
                 .collect();
             context! {
                 id => i.id, title => title_of(&t, i), slug => i.slug, status => i.status.as_str(),
+                staged => i.status == Status::Published && staged.contains_key(&i.id),
                 version => i.version, updated_at => i.updated_at, edit => edit_url(&ty, i.id),
                 url => a.site().item_path(i), cols, locale => i.locale,
             }
@@ -293,19 +320,51 @@ pub(crate) async fn list(
     )
 }
 
+/// What a form edits.
+#[derive(Clone, Copy)]
+enum Editing<'w> {
+    New,
+    /// The item's own row (for a published item, the live page).
+    Row(&'w Working),
+    /// The draft staged over it (which must exist).
+    Staged(&'w Working),
+}
+
+impl<'w> Editing<'w> {
+    fn working(self) -> Option<&'w Working> {
+        match self {
+            Editing::New => None,
+            Editing::Row(w) | Editing::Staged(w) => Some(w),
+        }
+    }
+
+    fn staged(self) -> bool {
+        matches!(self, Editing::Staged(_))
+    }
+
+    fn item(self) -> Option<&'w Item> {
+        match self {
+            Editing::New => None,
+            Editing::Row(w) => Some(&w.live),
+            Editing::Staged(w) => Some(w.staged.as_ref().map_or(&w.live, |s| &s.item)),
+        }
+    }
+}
+
 /// Render the edit (or new) form.
 #[allow(clippy::too_many_arguments)]
 async fn form_page(
     a: &Admin,
     s: &Session,
     t: &TypeDef,
-    item: Option<&Item>,
+    editing: Editing<'_>,
     values: &Values,
     version: Option<i32>,
     errors: &BTreeMap<String, String>,
     status: StatusCode,
     extra: Value,
 ) -> Response {
+    let (item, working) = (editing.item(), editing.working());
     let action = if item.is_some() {
         Action::Edit
     } else {
@@ -335,8 +394,8 @@ async fn form_page(
         None => format!("New {}", t.label.to_lowercase()),
     };
     #[cfg(feature = "workflow")]
-    let workflow = match item {
-        Some(i) => match crate::workflow::item_state(a, s, &t.name, i).await {
+    let workflow = match working {
+        Some(w) => match crate::workflow::item_state(a, s, &t.name, w).await {
             Ok(v) => Some(v),
             Err(e) => return a.error(s, e),
         },
@@ -344,16 +403,51 @@ async fn form_page(
     };
     #[cfg(not(feature = "workflow"))]
     let workflow: Option<Value> = None;
+    let shared = match item {
+        Some(i) => match crate::sharing::copy_view(a.store(), &t.name, i.id).await {
+            Ok(c) => c.map(|c| {
+                context! {
+                    library => c.library, conflicts => c.conflicts.len(),
+                    withdrawn => c.withdrawn,
+                    url => crate::sharing_web::item_url(&t.name, i.id),
+                }
+            }),
+            Err(e) => return a.error(s, e),
+        },
+        None => None,
+    };
     let translations = item.and_then(|i| crate::translations::panel(a, s, t, i));
+    #[cfg(feature = "workflow")]
+    let can_preview = a.preview().is_some();
+    #[cfg(not(feature = "workflow"))]
+    let can_preview = false;
+    // The draft staged over the live version (D053), on both forms.
+    let staged = working.and_then(|w| {
+        let d = w.staged.as_ref()?;
+        Some(context! {
+            version => d.item.version, base => d.base, live => w.live.version,
+            published => w.live.status == Status::Published,
+            moved => w.moved(), by => d.author, at => d.updated_at,
+            url => staged_url(&t.name, w.live.id),
+            can_preview,
+        })
+    });
     let ctx = context! {
         ty => context! { name => t.name, label => t.label, singleton => t.singleton },
         item => item.map(|i| context! {
             id => i.id, slug => i.slug, status => i.status.as_str(), version => i.version,
-            updated_at => i.updated_at, url => a.site().item_path(i),
+            updated_at => i.updated_at,
+            url => a.site().item_path(working.map_or(i, |w| &w.live)),
             locale => i.locale,
             locale_dir => i.locale.as_deref().map(|l| if engine_core::i18n::data::is_rtl(l) { "rtl" } else { "ltr" }),
         }),
         translations,
+        shared,
+        staged,
+        // This form edits the staged draft, not the live page.
+        on_staged => editing.staged(),
+        // Saving stages; the page changes when it is published.
+        live_page => working.is_some_and(|w| w.live.status == Status::Published),
         fields,
         version,
         slug => values.get("_slug").and_then(Json::as_str).map(str::to_string)
@@ -368,6 +462,7 @@ async fn form_page(
                 && s.access.field(&t.name, &f.name, Action::Edit) != FieldAccess::None),
         errors => errors.clone(),
         action_url => match item {
+            Some(i) if editing.staged() => staged_url(&t.name, i.id),
             Some(i) => edit_url(&t.name, i.id),
             None => format!("/admin/content/{}/new/", t.name),
         },
@@ -436,7 +531,7 @@ pub(crate) async fn new_form(
         &a,
         &s,
         &t,
-        None,
+        Editing::New,
         &Values::new(),
         None,
         &BTreeMap::new(),
@@ -488,7 +583,7 @@ pub(crate) async fn create(
             &a,
             &s,
             &t,
-            None,
+            Editing::New,
             &p.values,
             None,
             &p.errors,
@@ -502,7 +597,7 @@ pub(crate) async fn create(
             &a,
             &s,
             &t,
-            None,
+            Editing::New,
             &p.values,
             None,
             &p.errors,
@@ -525,7 +620,7 @@ pub(crate) async fn create(
                 &a,
                 &s,
                 &t,
-                None,
+                Editing::New,
                 &p.values,
                 None,
                 &validation_errors(&e),
@@ -538,9 +633,9 @@ pub(crate) async fn create(
     }
 }
 
-async fn load_item(a: &Admin, s: &Session, t: &TypeDef, id: i64) -> Result<Item, Refusal> {
-    match a.store().get(&t.name, &Key::Id(id), None).await {
-        Ok(Some(i)) => Ok(i),
+async fn load_working(a: &Admin, s: &Session, t: &TypeDef, id: i64) -> Result<Working, Refusal> {
+    match a.store().working(&t.name, &Key::Id(id)).await {
+        Ok(Some(w)) => Ok(w),
         Ok(None) => Err(Box::new(a.not_found(s))),
         Err(e) => Err(Box::new(a.error(s, e))),
     }
@@ -559,6 +654,30 @@ pub(crate) async fn edit_form(
     Path((ty, id)): Path<(String, i64)>,
     Query(q): Query<NoticeQ>,
 ) -> Response {
+    edit_page(a, headers, uri, ty, id, q, false).await
+}
+
+/// `GET /admin/content/<type>/<id>/staged/`: the draft staged over a
+/// published item's live version (D053).
+pub(crate) async fn staged_form(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((ty, id)): Path<(String, i64)>,
+    Query(q): Query<NoticeQ>,
+) -> Response {
+    edit_page(a, headers, uri, ty, id, q, true).await
+}
+
+async fn edit_page(
+    a: Admin,
+    headers: HeaderMap,
+    uri: Uri,
+    ty: String,
+    id: i64,
+    q: NoticeQ,
+    on_staged: bool,
+) -> Response {
     let s = match a.require(&headers, &uri).await {
         Ok(s) => s,
         Err(r) => return *r,
@@ -572,16 +691,28 @@ pub(crate) async fn edit_form(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let item = match load_item(&a, &s, &t, id).await {
-        Ok(i) => i,
+    let w = match load_working(&a, &s, &t, id).await {
+        Ok(w) => w,
         Err(r) => return *r,
     };
+    // Published or discarded meanwhile: the item's own form.
+    if on_staged && w.staged.is_none() {
+        return see_other(&edit_url(&ty, id));
+    }
+    // The draft that counts; `/staged/` also opens one left over an item
+    // unpublished since.
+    let editing = if on_staged || w.is_staged() {
+        Editing::Staged(&w)
+    } else {
+        Editing::Row(&w)
+    };
+    let item = editing.item().unwrap_or(&w.live);
     form_page(
         &a,
         &s,
         &t,
-        Some(&item),
-        &current_values(&t, &item),
+        editing,
+        &current_values(&t, item),
         Some(item.version),
         &BTreeMap::new(),
         StatusCode::OK,
@@ -608,6 +739,186 @@ pub(crate) async fn save(
     Path((ty, id)): Path<(String, i64)>,
     Form(form): Form<FormData>,
 ) -> Response {
+    if form.get("_action") == Some("unpublish") {
+        return unpublish(a, headers, uri, ty, id, form).await;
+    }
+    save_to(a, headers, uri, ty, id, form, false).await
+}
+
+/// `_action` = `unpublish`: the page leaves the site; a draft staged over
+/// it becomes the item's own (the form says so).
+async fn unpublish(
+    a: Admin,
+    headers: HeaderMap,
+    uri: Uri,
+    ty: String,
+    id: i64,
+    form: FormData,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let t = match viewable(&a, &s, &ty) {
+        Ok(t) => t.clone(),
+        Err(r) => return *r,
+    };
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if !s.access.can(&t.name, Action::Publish) {
+        return a.forbidden(&s, &format!("unpublish {} items", t.name));
+    }
+    let tr = |id: &str| engine_core::i18n::t(id, &[]);
+    let Some(version) = form.get("_version").and_then(|v| v.parse::<i32>().ok()) else {
+        return a.message(
+            &s,
+            StatusCode::BAD_REQUEST,
+            &tr("admin-wf-form-incomplete"),
+            &tr("admin-wf-reload-and-retry"),
+        );
+    };
+    let ch = engine_content::store::Changes::default().status(Status::Draft);
+    match a
+        .store()
+        .save(&t.name, id, version, &ch, &Admin::actor(&s, &headers))
+        .await
+    {
+        Ok(_) => a.flash_to(
+            &edit_url(&ty, id),
+            engine_core::flash::Flash::success(tr("admin-unpublished-done")),
+        ),
+        Err(SaveError::Conflict { .. }) => a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &tr("admin-staged-conflict"),
+            &tr("admin-staged-conflict-text"),
+        ),
+        Err(SaveError::Invalid(e)) => a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &tr("admin-unpublish-refused"),
+            &e.to_string(),
+        ),
+        Err(SaveError::NotFound { .. }) => a.not_found(&s),
+        Err(e) => a.error(&s, e),
+    }
+}
+
+/// `POST /admin/content/<type>/<id>/staged/`: save the staged draft, or
+/// (`_action` = `publish`, `discard`) publish it as last saved over the
+/// live version or drop it.
+pub(crate) async fn staged_save(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((ty, id)): Path<(String, i64)>,
+    Form(form): Form<FormData>,
+) -> Response {
+    match form.get("_action") {
+        Some("publish") => end_staged(a, headers, uri, ty, id, form, true).await,
+        Some("discard") => end_staged(a, headers, uri, ty, id, form, false).await,
+        _ => save_to(a, headers, uri, ty, id, form, true).await,
+    }
+}
+
+async fn end_staged(
+    a: Admin,
+    headers: HeaderMap,
+    uri: Uri,
+    ty: String,
+    id: i64,
+    form: FormData,
+    publish: bool,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let t = match viewable(&a, &s, &ty) {
+        Ok(t) => t.clone(),
+        Err(r) => return *r,
+    };
+    let s = match narrowed(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let (needs, verb) = if publish {
+        (Action::Publish, "publish")
+    } else {
+        (Action::Edit, "edit")
+    };
+    if !s.access.can(&t.name, needs) {
+        return a.forbidden(&s, &format!("{verb} {} items", t.name));
+    }
+    let tr = |id: &str| engine_core::i18n::t(id, &[]);
+    let Some(version) = form.get("_version").and_then(|v| v.parse::<i32>().ok()) else {
+        return a.message(
+            &s,
+            StatusCode::BAD_REQUEST,
+            &tr("admin-wf-form-incomplete"),
+            &tr("admin-wf-reload-and-retry"),
+        );
+    };
+    if publish && let Some(r) = a.publish_recheck(&s, uri.path()).await {
+        return r;
+    }
+    let actor = Admin::actor(&s, &headers);
+    let done = if publish {
+        a.store()
+            .publish_staged(&t.name, id, version, &actor)
+            .await
+            .map(|_| ())
+    } else {
+        a.store().discard_staged(&t.name, id, version, &actor).await
+    };
+    match done {
+        Ok(()) => {
+            // A review of it has nothing left to decide.
+            #[cfg(feature = "workflow")]
+            if let Err(e) = crate::workflow::end_review(&a, &t.name, id).await {
+                return a.error(&s, e);
+            }
+            a.flash_to(
+                &edit_url(&ty, id),
+                engine_core::flash::Flash::success(tr(if publish {
+                    "admin-staged-published"
+                } else {
+                    "admin-staged-discarded"
+                })),
+            )
+        }
+        Err(SaveError::Conflict { .. }) => a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &tr("admin-staged-conflict"),
+            &tr("admin-staged-conflict-text"),
+        ),
+        Err(SaveError::Invalid(e)) => a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &tr("admin-staged-refused"),
+            &e.to_string(),
+        ),
+        Err(SaveError::NotFound { .. }) => a.not_found(&s),
+        Err(e) => a.error(&s, e),
+    }
+}
+
+/// Save a form ([`engine_content::Store::save`]): over a published item it
+/// stages a draft, unless `_action` = `save_publish` publishes it in the
+/// same step. With `on_staged` it may be the draft left over an item
+/// unpublished since, which stays apart from the item's own.
+async fn save_to(
+    a: Admin,
+    headers: HeaderMap,
+    uri: Uri,
+    ty: String,
+    id: i64,
+    form: FormData,
+    on_staged: bool,
+) -> Response {
     let s = match a.require_post(&headers, &uri, &form).await {
         Ok(s) => s,
         Err(r) => return *r,
@@ -624,12 +935,24 @@ pub(crate) async fn save(
     if !s.access.can(&t.name, Action::Edit) {
         return a.forbidden(&s, &format!("edit {} items", t.name));
     }
-    let current = match load_item(&a, &s, &t, id).await {
-        Ok(i) => i,
+    let w = match load_working(&a, &s, &t, id).await {
+        Ok(w) => w,
         Err(r) => return *r,
     };
+    let live = w.live.status == Status::Published;
+    let leftover = on_staged && !live && w.staged.is_some();
+    let publish = form.get("_action") == Some("save_publish");
+    if publish && !s.access.can(&t.name, Action::Publish) {
+        return a.forbidden(&s, &format!("publish {} items", t.name));
+    }
+    let editing = if leftover || w.is_staged() {
+        Editing::Staged(&w)
+    } else {
+        Editing::Row(&w)
+    };
+    let current = editing.item().unwrap_or(&w.live);
     let reg = a.store().registry();
-    let cur_values = current_values(&t, &current);
+    let cur_values = current_values(&t, current);
     let mut p = match forms::parse(reg, &t, &s.access, Action::Edit, &form, Some(&cur_values)) {
         Ok(p) => p,
         Err(r) => return refused(&a, &s, r),
@@ -659,9 +982,16 @@ pub(crate) async fn save(
     if p.changes.slug.as_deref() == Some(current.slug.as_str()) {
         p.changes.slug = None;
     }
-    if p.changes.status == Some(current.status) {
+    // What the item is already is not a request to publish or unpublish it.
+    if leftover || p.changes.status == Some(w.live.status) {
         p.changes.status = None;
     }
+    if publish && !leftover {
+        p.changes.status = Some(Status::Published);
+    }
+    // The editor says they have checked the draft against the newer live
+    // version.
+    p.changes.rebase = form.get("_rebase").and_then(|v| v.parse::<i32>().ok());
     if p.changes.status == Some(Status::Published)
         && let Some(r) = a.publish_recheck(&s, uri.path()).await
     {
@@ -673,7 +1003,7 @@ pub(crate) async fn save(
             &a,
             &s,
             &t,
-            Some(&current),
+            editing,
             &p.values,
             Some(version),
             &p.errors,
@@ -687,7 +1017,7 @@ pub(crate) async fn save(
             &a,
             &s,
             &t,
-            Some(&current),
+            editing,
             &p.values,
             Some(version),
             &p.errors,
@@ -696,26 +1026,70 @@ pub(crate) async fn save(
         )
         .await;
     }
-    match a
-        .store()
-        .update(&t.name, id, version, &p.changes, &Admin::actor(&s, &headers))
-        .await
+    let actor = Admin::actor(&s, &headers);
+    let saved = if leftover {
+        let base = form.get("_base").and_then(|v| v.parse::<i32>().ok());
+        let base = p.changes.rebase.or(base).unwrap_or(0);
+        a.store()
+            .stage(&t.name, id, base, Some(version), &p.changes, &actor)
+            .await
+            .map(Saved::Staged)
+    } else {
+        a.store()
+            .save(&t.name, id, version, &p.changes, &actor)
+            .await
+    };
+    // A review with steps starts again: its approvals were of the text
+    // before this save.
+    #[cfg(feature = "workflow")]
+    if saved.is_ok()
+        && let Err(e) = crate::workflow::edited(&a, &t.name, id).await
     {
-        Ok(_) => a.flash_to(
+        return a.error(&s, e);
+    }
+    let tr = |id: &str| engine_core::i18n::t(id, &[]);
+    match saved {
+        Ok(Saved::Staged(_)) => a.flash_to(
+            &if leftover {
+                staged_url(&ty, id)
+            } else {
+                edit_url(&ty, id)
+            },
+            engine_core::flash::Flash::success(tr("admin-staged-saved")),
+        ),
+        Ok(Saved::Row(_)) if live => {
+            let said = match p.changes.status {
+                Some(Status::Published) => {
+                    // A review of the draft has nothing left to decide.
+                    #[cfg(feature = "workflow")]
+                    if let Err(e) = crate::workflow::end_review(&a, &t.name, id).await {
+                        return a.error(&s, e);
+                    }
+                    "admin-staged-published"
+                }
+                Some(Status::Draft) => "admin-unpublished-done",
+                None => "admin-staged-unchanged",
+            };
+            a.flash_to(
+                &edit_url(&ty, id),
+                engine_core::flash::Flash::success(tr(said)),
+            )
+        }
+        Ok(Saved::Row(_)) => a.flash_to(
             &edit_url(&ty, id),
             engine_core::flash::Flash::success(
                 "Saved. The published pages are rewritten in a moment.",
             ),
         ),
-        Err(SaveError::Conflict {
-            expected, current: now, ..
-        }) => conflict(&a, &s, &t, id, expected, now, &p).await,
+        Err(SaveError::Conflict { expected, .. }) => {
+            conflict(&a, &s, &t, id, expected, &p, leftover).await
+        }
         Err(SaveError::Invalid(e)) => {
             form_page(
                 &a,
                 &s,
                 &t,
-                Some(&current),
+                editing,
                 &p.values,
                 Some(version),
                 &validation_errors(&e),
@@ -737,28 +1111,38 @@ pub(crate) async fn save(
 /// The conflict screen: nothing was saved; show what differs between the
 /// editor's version and the current one, and the form again with the
 /// editor's values and the *current* version, so "save" now knowingly
-/// replaces it.
+/// replaces it. The current version is the draft staged over a published
+/// item, if there is one (also with `leftover`, over an unpublished one).
 async fn conflict(
     a: &Admin,
     s: &Session,
     t: &TypeDef,
     id: i64,
     expected: i32,
-    now: i32,
     p: &Parsed,
+    leftover: bool,
 ) -> Response {
-    let current = match load_item(a, s, t, id).await {
-        Ok(i) => i,
+    let w = match load_working(a, s, t, id).await {
+        Ok(w) => w,
         Err(r) => return *r,
     };
+    let staged = w.staged.as_ref().filter(|_| leftover || w.is_staged());
+    let editing = if staged.is_some() {
+        Editing::Staged(&w)
+    } else {
+        Editing::Row(&w)
+    };
+    let current = editing.item().unwrap_or(&w.live);
+    let now = current.version;
     let revisions = a.store().revisions(&t.name, id).await.unwrap_or_default();
+    // Only the live page keeps its versions; a staged draft has one.
     let base: Option<Values> = revisions
         .iter()
-        .find(|r| r.version == expected)
+        .find(|r| staged.is_none() && r.version == expected)
         .and_then(|r| serde_json::from_value::<Item>(r.data.clone()).ok())
         .map(|i| forms::item_values(t, &i));
     let latest = revisions.iter().find(|r| r.version == current.version);
-    let theirs = forms::item_values(t, &current);
+    let theirs = forms::item_values(t, current);
     let mut rows = Vec::new();
     for f in &t.fields {
         if s.access.field(&t.name, &f.name, Action::View) == FieldAccess::None {
@@ -791,9 +1175,9 @@ async fn conflict(
     }
     let ctx = context! {
         conflict => context! {
-            expected, current => now, rows,
-            by => latest.and_then(|r| r.author.clone()),
-            at => latest.map(|r| r.created_at.clone()),
+            expected => shown_version(expected), current => shown_version(now), rows,
+            by => staged.map_or_else(|| latest.and_then(|r| r.author.clone()), |d| d.author.clone()),
+            at => staged.map_or_else(|| latest.map(|r| r.created_at.clone()), |d| Some(d.updated_at.clone())),
             status_changed => current.status.as_str() != p.values.get("_status").and_then(Json::as_str).unwrap_or(current.status.as_str()),
         },
     };
@@ -801,7 +1185,7 @@ async fn conflict(
         a,
         s,
         t,
-        Some(&current),
+        editing,
         &p.values,
         Some(now),
         &p.errors,
@@ -833,18 +1217,21 @@ pub(crate) async fn delete_form(
     if !s.access.can(&t.name, Action::Delete) {
         return a.forbidden(&s, &format!("delete {} items", t.name));
     }
-    let item = match load_item(&a, &s, &t, id).await {
-        Ok(i) => i,
+    let w = match load_working(&a, &s, &t, id).await {
+        Ok(w) => w,
         Err(r) => return *r,
     };
+    let item = &w.live;
     a.page(
         StatusCode::OK,
         "admin/delete.html",
-        a.base(&s, &format!("Delete {}", title_of(&t, &item))),
+        a.base(&s, &format!("Delete {}", title_of(&t, item))),
         context! {
             ty => context! { name => t.name, label => t.label },
-            item => context! { id => item.id, title => title_of(&t, &item), version => item.version,
-                               status => item.status.as_str(), url => a.site().item_path(&item) },
+            item => context! { id => item.id, title => title_of(&t, item), version => item.version,
+                               status => item.status.as_str(), url => a.site().item_path(item) },
+            // Deleted with it: the page says so.
+            staged => w.staged.is_some(), version => w.draft().version,
         },
     )
 }
@@ -897,7 +1284,7 @@ pub(crate) async fn delete(
             "admin/message.html",
             a.base(&s, "Not deleted"),
             context! {
-                message => format!("Someone saved this item (now version {current}) after you opened the delete page, so it was not deleted. Look at the current version first."),
+                message => format!("Someone saved this item (now version {}) after you opened the delete page, so it was not deleted. Look at the current version first.", shown_version(current)),
                 link => context! { url => edit_url(&ty, id), label => "Open the current version" },
             },
         ),
@@ -1008,9 +1395,9 @@ pub(crate) async fn revision(
             anyhow::anyhow!("revision data does not match the item format"),
         );
     };
-    let current = a
+    let w = a
         .store()
-        .get(&t.name, &Key::Id(id), None)
+        .working(&t.name, &Key::Id(id))
         .await
         .ok()
         .flatten();
@@ -1023,8 +1410,12 @@ pub(crate) async fn revision(
             id, version, op => rev.op, author => rev.author, created_at => rev.created_at,
             slug => old.slug, status => old.status.as_str(),
             fields => readable_fields(&t, &s.access, &old),
-            current_version => current.as_ref().map(|c| c.version),
-            can_restore => current.as_ref().is_some_and(|c| c.version != version)
+            // The version the restore replaces: the staged draft's, if any.
+            current_version => w.as_ref().map(|w| w.draft().version),
+            shown => w.as_ref().map(|w| shown_version(w.draft().version)),
+            live => w.as_ref().is_some_and(|w| w.live.status == Status::Published),
+            staged => w.as_ref().is_some_and(Working::is_staged),
+            can_restore => w.as_ref().is_some_and(|w| w.draft().version != version)
                 && s.access.can(&t.name, Action::Edit) && rev.op != "delete",
         },
     )
@@ -1075,16 +1466,20 @@ pub(crate) async fn restore(
         )
         .await
     {
-        Ok(_) => a.flash_to(
+        Ok(saved) => a.flash_to(
             &edit_url(&ty, id),
-            engine_core::flash::Flash::success("Restored. This is now the current version."),
+            engine_core::flash::Flash::success(if saved.is_staged() {
+                engine_core::i18n::t("admin-staged-restored", &[])
+            } else {
+                "Restored. This is now the current version.".into()
+            }),
         ),
         Err(SaveError::Conflict { current, .. }) => a.page(
             StatusCode::CONFLICT,
             "admin/message.html",
             a.base(&s, "Not restored"),
             context! {
-                message => format!("Someone saved this item (now version {current}) after you opened this page, so version {version} was not restored. Look at the current version first."),
+                message => format!("Someone saved this item (now version {}) after you opened this page, so version {version} was not restored. Look at the current version first.", shown_version(current)),
                 link => context! { url => format!("/admin/content/{ty}/{id}/revisions/{version}/"), label => "Back to this version" },
             },
         ),

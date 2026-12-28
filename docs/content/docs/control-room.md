@@ -388,6 +388,26 @@ wg-quick at the room's state folder, whose files the room's user can
 write (wg-quick runs a config's hook lines as root). The room puts its
 peers into the kernel itself, when it starts and on every change.
 
+### Sharing content between sites
+
+`engine control-room site organisation <site> "<name>"` (or `--none`)
+records which organisation a site belongs to, and `site list` shows it.
+Within one organisation the room moves [shared
+content](/docs/shared-content/) from a library site to its subscribers,
+once a minute, or at once with `engine control-room share` (run it as the
+room's user, for example `sudo -u hammerwright-control engine
+control-room share`; root is refused by the sites' sockets).
+
+The room holds what this needs in its state folder: each site's cell and
+its Ed25519 signing key in `cells/`, made on first use, and the last
+bundle of each library in `share/`. **Back up `cells/` with the rest of
+the room's state**: with a new key, every subscriber must subscribe again.
+A site is held to the first cell it reported. If its database was replaced
+by another cell's on purpose, run `engine control-room site forget-cell
+<site>`.
+
+### The unit
+
 The unit `deploy/systemd/hammerwright-control-room.service` runs it
 as `hammerwright-control` with a watchdog, `Restart=always`,
 `OOMScoreAdjust=-1000`, `CAP_NET_ADMIN` for WireGuard and `CAP_SYSLOG`

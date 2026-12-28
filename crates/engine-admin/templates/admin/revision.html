@@ -7,7 +7,7 @@
 <form method="post" action="/admin/content/{{ ty.name }}/{{ id }}/revisions/{{ version }}/restore/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ current_version }}">
-<p><button type="submit">Restore version {{ version }}</button> <small>Saves these field values as a new version (now {{ current_version }}); slug and status stay as they are. Fields your roles cannot change are left alone.</small></p>
+<p><button type="submit">Restore version {{ version }}</button> <small>{% if live %}{{ t("admin-restore-stages") }}{% if staged %} {{ t("admin-restore-over-staged") }}{% endif %}{% else %}Saves these field values as a new version (now {{ shown }}); slug and status stay as they are.{% endif %} Fields your roles cannot change are left alone.</small></p>
 </form>
 {% endif %}
 <dl>

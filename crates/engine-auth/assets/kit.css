@@ -47,8 +47,10 @@ main th[scope="row"] > a:first-child {
 nav a { padding-inline: 0.5rem; min-inline-size: var(--kit-tap); justify-content: center; }
 main th[scope="row"] > a:first-child { min-inline-size: var(--kit-tap); }
 /* Links that stand alone (a paragraph, cell or description holding just the
-   link, the skip link) are tap targets too; links inside a sentence are not. */
-a[href="#main"], main :is(p, td, dd) > a:only-child {
+   link, a card's heading, the skip link) are tap targets too; links inside a
+   sentence and a heading's own "#" are not. */
+a[href="#main"], main :is(p, td, dd) > a:only-child,
+main :is(h2, h3) > a:only-child:not([href^="#"]) {
   display: inline-flex; align-items: center;
   min-inline-size: var(--kit-tap); min-block-size: var(--kit-tap);
 }
@@ -126,8 +128,13 @@ main td img { max-inline-size: 100%; block-size: auto; }
 }
 
 /* ---- Select mode and bulk actions ---------------------------------- */
-.kit-bar {
+/* The bar follows the screen only once a row is ticked. Until then it stays
+   at the end of the list: on a phone it is tall enough to cover the controls
+   of the cards under it before anyone has chosen a row (WCAG 2.5.8). */
+main:has(.kit-row-check input:checked) .kit-bar {
   position: sticky; inset-block-end: 0; z-index: 5;
+}
+.kit-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
   min-block-size: var(--kit-bar); padding: 0.5rem 0.75rem;
   margin-block: 0.75rem; margin-inline: -0.75rem;
@@ -149,6 +156,9 @@ main td img { max-inline-size: 100%; block-size: auto; }
 
 /* ---- Pager ---------------------------------------------------------- */
 nav.kit-pager ul { justify-content: space-between; }
+
+/* ---- Review comments keep the writer's line breaks ------------------ */
+.wf-comment-body { white-space: pre-line; }
 
 /* Old browsers without :has() or container queries still get every
    rule above that they know; nothing here hides content from them. */

@@ -207,3 +207,111 @@ can_exec_in() {
   rm -f "$probe"
   return 1
 }
+
+# For the accessibility and phone checks of the cms-site: author 1 is a
+# local copy of a library's (D055), with a field overridden here and changed
+# in the library since, one library to subscribe to and one that failed.
+# shellcheck disable=SC2034 # used by the scripts that source this
+SHARE_SQL="UPDATE engine_share_site SET organisation = 'Acme', offering = true, bundle_at = now();
+  INSERT INTO engine_share_offers (item_type, slug) VALUES ('author', ''), ('article', 'a-long-slug-that-has-to-wrap-on-a-phone');
+  INSERT INTO engine_share_libraries (cell, name, offered_key, public_key, organisation, subscribed_at, imported_at, error, notes) VALUES
+    ('01900000-0000-7000-8000-000000000001', 'main-library', 'aa', 'aa', 'Acme', now(), now(), 'article/x: the title is too long',
+     '[\"article/y: this site has no such type\"]'),
+    ('01900000-0000-7000-8000-000000000002', 'other-library', 'bb', NULL, NULL, NULL, NULL, NULL, '[]');
+  INSERT INTO engine_share_items (library, item_type, slug, item_id, fields, overrides, conflicts)
+  SELECT '01900000-0000-7000-8000-000000000001', 'author', slug, id, '{\"name\": \"The name in the library\", \"bio\": null}', '{name}', '{name}'
+  FROM content_author WHERE id = 1"
+
+# One or more SQL statements on the throwaway database of `check_db`; prints
+# the rows, unaligned.
+check_sql() {
+  if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
+    psql "$CHECK_DB_URL" -qtA -v ON_ERROR_STOP=1 -c "$1" </dev/null
+  else
+    psql_c -q -d "${CHECK_DB_URL##*/}" -tA -c "$1" </dev/null
+  fi
+}
+
+# For the same two checks: what the editorial pages (v0.1.2) need to have
+# something to show. `editorial_config SITE`, before `migrate`: articles in
+# a second language, written right to left.
+editorial_config() {
+  sed -i 's/^\[database\]$/[i18n]\nlocales = ["en", "ar"]\n\n[database]/' "$1/site.toml"
+  sed -i 's/^label = "Article"$/label = "Article"\ntranslatable = true/' "$1/types/article.toml"
+  "$E" types sync --site "$1" >/dev/null
+}
+
+# `editorial_seed SITE FILES`, after `content seed` and before `build`:
+# - article 1 was edited after release 2 published it (its rollback asks),
+#   has an Arabic translation that is out of date and a day it goes offline;
+# - article 3 is published with a draft staged over it, and is in the draft
+#   release 1 with the draft article 4;
+# - $REVIEW_ID is a draft at the last step of its workflow, with a broken
+#   link and a skipped heading for the quality checks;
+# - FILES holds an XLIFF file with a new and a stale translation, and two
+#   bundles that differ from the site: content.zip and config.zip.
+# Then writes the pages to open into FILES/admin-paths.txt and
+# FILES/editor-paths.txt, each under an account that may (D039).
+editorial_seed() {
+  mkdir -p "$2"
+  "$E" flags on --site "$1" a-flag-only-the-bundle-has >/dev/null
+  "$E" env export --site "$1" --config --out "$2/config.zip" >/dev/null
+  "$E" flags delete --site "$1" a-flag-only-the-bundle-has >/dev/null
+  "$E" env export --site "$1" --content article --out "$2/content.zip" >/dev/null
+  "$E" content set article 1 --site "$1" --set "summary=Edited after its release." --publish >/dev/null
+  "$E" content set article 3 --site "$1" --set "title=A drawbored mortise and tenon, revised" >/dev/null
+  "$E" content create article --site "$1" --set "title=A draft with quality warnings" \
+    --set "body=## Heading
+
+#### Skips a level
+
+[A broken link](/articles/there-is-no-such-article-anywhere-on-this-site/)" >/dev/null
+  REVIEW_ID=$(check_sql "SELECT max(id) FROM content_article")
+  check_sql "INSERT INTO content_article (slug, status, title, summary, body, published_at,
+        locale, translation_group, source_version)
+      SELECT 'tashih-alfara', 'published', 'تسوية قاعدة الفأرة', 'ملخص', 'نص المقال', now(), 'ar', id, 1
+      FROM content_article WHERE id = 1;
+    INSERT INTO engine_workflow_def (id, item_type, name) VALUES (1000, 'article', 'Article review');
+    INSERT INTO engine_workflow_step (def_id, position, name, role, quorum, due_hours) VALUES
+      (1000, 1, 'Copy edit', 'editor', 1, 24), (1000, 2, 'Publish', 'editor', 1, 72);
+    INSERT INTO engine_workflow (item_type, item_id, def_id, step, due_at, title)
+      VALUES ('article', $REVIEW_ID, 1000, 2, now() - interval '1 hour', 'A draft with quality warnings');
+    INSERT INTO engine_workflow_comment (item_type, item_id, body)
+      VALUES ('article', $REVIEW_ID, 'Is the link right? https://example.org/a/very/long/address/that/has/to/wrap/on/a/phone/');
+    INSERT INTO engine_item_unpublish (item_type, item_id, unpublish_at)
+      VALUES ('article', 1, now() + interval '30 days');
+    INSERT INTO engine_releases (id, name) VALUES (1, 'Spring campaign');
+    INSERT INTO engine_releases (id, name, state, publish_at, published_at)
+      VALUES (2, 'Winter campaign', 'published', now(), now());
+    SELECT setval('engine_releases_id_seq', 2);
+    INSERT INTO engine_release_items (release_id, item_type, item_id, draft_version, live_version, staged)
+      SELECT 1, 'article', item_id, version, base_version, true FROM engine_staged_drafts
+        WHERE item_type = 'article' AND item_id = 3
+      UNION ALL SELECT 1, 'article', id, version, NULL, false FROM content_article WHERE id = 4;
+    INSERT INTO engine_release_items (release_id, item_type, item_id, draft_version, published_version, open)
+      SELECT 2, 'article', id, version - 1, version - 1, false FROM content_article WHERE id = 1" >/dev/null
+  cat > "$2/article-ar.xlf" <<'XLF'
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ar">
+ <file id="article.1.v1" original="article/1">
+  <unit id="summary"><segment><source>Lapping a sole flat on sandpaper and glass.</source><target>تسوية القاعدة على ورق الصنفرة والزجاج.</target></segment></unit>
+ </file>
+ <file id="article.2.v1" original="article/2">
+  <unit id="title"><segment><source>Why wrought iron lasts</source><target>لماذا يدوم الحديد المطاوع</target></segment></unit>
+  <unit id="body"><segment><source>Text.</source><target>نص المقال باللغة العربية.</target></segment></unit>
+ </file>
+</xliff>
+XLF
+  printf '%s\n' /admin/workflows/ /admin/releases/ /admin/releases/1/ '/admin/releases/1/?checks=1' \
+    /admin/releases/2/ '/admin/releases/2/ >> button[value="rollback"]' /admin/environments/ \
+    "/admin/environments/ >> upload:$2/config.zip >> main form[enctype] button" > "$2/admin-paths.txt"
+  printf '%s\n' /admin/review/ /admin/releases/ /admin/releases/1/ '/admin/releases/1/?checks=1' \
+    /admin/schedule/article/1/ "/admin/content/article/$REVIEW_ID/" /admin/content/article/3/ \
+    /admin/content/article/3/staged/ /admin/content/article/1/translations/ \
+    /admin/translations/ '/admin/translations/?lang=ar' /admin/translations/import/ \
+    "/admin/translations/import/ >> upload:$2/article-ar.xlf >> main form[enctype] button" \
+    /admin/environments/ \
+    "/admin/environments/ >> upload:$2/content.zip >> main form[enctype] button" \
+    /admin/media/ '/admin/media/?q=a&rights=open&select=1' /admin/media/1/ /admin/media/folders/ \
+    /admin/sharing/author/1/ /admin/content/author/1/ > "$2/editor-paths.txt"
+}

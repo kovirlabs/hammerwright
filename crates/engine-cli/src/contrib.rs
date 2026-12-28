@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_content::ContentApp;
 use engine_content::redirects::{Input, Redirects};
-use engine_content::store::{Actor, Key, ListQuery, Status};
+use engine_content::store::{Actor, ListQuery, Status};
 
 use crate::SiteArg;
 
@@ -63,6 +63,7 @@ pub(crate) fn import_content(
     type_name: &str,
     file: &Path,
     dry_run: bool,
+    publish: bool,
     actor: &Actor,
 ) -> Result<()> {
     let t = app.store.registry().require(type_name)?.clone();
@@ -73,7 +74,7 @@ pub(crate) fn import_content(
         .map_err(anyhow::Error::msg)?;
     let batch = engine_content::lifecycle::new_batch();
     let actor = actor.clone().with_batch(batch.clone());
-    let (mut saved, mut failed) = (0usize, 0usize);
+    let (mut saved, mut failed, mut staged) = (0usize, 0usize, 0usize);
     for r in &rows {
         if !r.errors.is_empty() {
             failed += 1;
@@ -83,30 +84,14 @@ pub(crate) fn import_content(
         if dry_run {
             continue;
         }
-        let res = match r.id {
-            Some(id) => match app
-                .rt
-                .block_on(app.store.get(type_name, &Key::Id(id), None))?
-            {
-                Some(item) => app
-                    .rt
-                    .block_on(
-                        app.store
-                            .update(type_name, id, item.version, &r.changes, &actor),
-                    )
-                    .map(|_| ()),
-                None => Err(engine_content::SaveError::NotFound {
-                    content_type: type_name.to_string(),
-                    key: format!("#{id}"),
-                }),
-            },
-            None => app
-                .rt
-                .block_on(app.store.create(type_name, &r.changes, &actor))
-                .map(|_| ()),
-        };
+        let res = app.rt.block_on(engine_content::exchange::save_row(
+            &app.store, type_name, r, publish, &actor,
+        ));
         match res {
-            Ok(()) => saved += 1,
+            Ok(d) => {
+                saved += 1;
+                staged += usize::from(d.is_staged());
+            }
             Err(e) => {
                 failed += 1;
                 println!("line {}: {}: {e}", r.line, r.label);
@@ -121,6 +106,12 @@ pub(crate) fn import_content(
         );
     } else {
         println!("{saved} row(s) saved, {failed} failed (batch {batch}).");
+        if staged > 0 {
+            println!(
+                "{staged} of them staged as drafts over published items; the live pages are \
+                 unchanged (--publish puts them live)."
+            );
+        }
     }
     if failed > 0 {
         bail!("{failed} row(s) were not imported");
@@ -351,6 +342,7 @@ impl ActingAs {
     ) -> Result<Option<engine_content::store::Granted>> {
         use crate::cms::ContentCmd as C;
         use engine_auth::{Action, FieldAccess};
+        use engine_content::store::Key;
         let deny =
             |what: &str| -> anyhow::Error { anyhow::anyhow!("{} may not {what}", self.email) };
         let item = |ty: &str, key: Option<&str>| -> Result<(i64, engine_auth::Access)> {

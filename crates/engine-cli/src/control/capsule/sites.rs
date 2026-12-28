@@ -24,6 +24,16 @@ pub struct SiteEntry {
     pub name: String,
     /// The site folder (the one holding site.toml and `.engine/`).
     pub path: PathBuf,
+    /// The organisation the site belongs to, as the host's operator says:
+    /// sites share content only within one (D055), and one without never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organisation: Option<String>,
+}
+
+/// An organisation's name: 1 to 100 printable characters, compared as
+/// written, with no space at either end.
+pub fn organisation_ok(o: &str) -> bool {
+    !o.is_empty() && o.trim() == o && o.chars().count() <= 100 && !o.chars().any(char::is_control)
 }
 
 /// A site's name: 1 to 40 letters, digits, - or _. It goes into unit
@@ -158,10 +168,12 @@ mod tests {
             SiteEntry {
                 name: "stopped".into(),
                 path: stopped,
+                organisation: None,
             },
             SiteEntry {
                 name: "starved".into(),
                 path: starved,
+                organisation: None,
             },
         ];
         let t0 = std::time::Instant::now();

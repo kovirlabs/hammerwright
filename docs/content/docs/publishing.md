@@ -12,10 +12,10 @@ preset and a database (see [content types](/docs/content-types/)).
 ## The flow
 
 ```text
-engine content set ...  ─┐
-psql UPDATE ...          ─┼─▶ trigger ─▶ engine_changes row + NOTIFY
-                          │
-engine serve ◀────────────┘  listener wakes up
+engine content publish ...  ─┐
+psql UPDATE ...              ─┼─▶ trigger ─▶ engine_changes row + NOTIFY
+                              │
+engine serve ◀────────────────┘  listener wakes up
   ├─ change → cache tags: i:article:3, c:article
   ├─ tag index → paths that recorded those tags
   ├─ re-render each path, write it atomically, record its new tags
