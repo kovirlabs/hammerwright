@@ -77,7 +77,7 @@ const ROOM_LANGUAGES = [
   { lang: "en", dir: "rtl", forced: true },
 ];
 // Links that are not pages, or that change something.
-const SKIP = [/\/logout\//, /\.csv$/, /\/file$/, /\/preview\//];
+const SKIP = [/\/logout\//, /\.csv$/, /\/file$/, /\/rendition\//, /\/preview\//];
 
 const args = process.argv.slice(2);
 const opt = (name) => {

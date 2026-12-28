@@ -9199,7 +9199,8 @@ test run.
 - **Copies of older settings are kept** until the file is deleted. Published
   pages may still name them, and nothing says when the last one is rewritten.
 - **The file's page makes missing renditions** as the browser loads their
-  pictures (lazily): an editor sees at once what a focal point does.
+  pictures, in a section that starts closed: an editor sees what a focal
+  point does, and the page stays within its 100 KB otherwise.
 - **The library has its own `tsvector`,** in the table, as the site search
   has. **Rejected:** rows in `engine_search`, which visitors query and which
   needs the `search` feature. Text search configuration `simple`: file names

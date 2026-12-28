@@ -98,12 +98,16 @@
 {% if renditions %}
 <h2>{{ t("admin-media-renditions") }}</h2>
 <p>{{ t("admin-media-renditions-help") }}</p>
+{#- Closed: lazy pictures in it neither load nor are made until it opens. -#}
+<details>
+<summary>{{ renditions | map(attribute="name") | join(", ") }}</summary>
 <ul class="renditions">
 {% for r in renditions %}
 <li><a href="{% if r.made %}{{ r.made.url }}{% else %}{{ r.make }}{% endif %}" hx-boost="false"><img src="{% if r.made %}{{ r.made.small }}{% else %}{{ r.make }}{% endif %}" alt="" loading="lazy"> {{ r.name }}</a>
 <small>{% if r.ratio %}{{ r.ratio }}{% else %}{{ t("admin-media-whole") }}{% endif %}{% if r.made %}, {{ r.made.width }}×{{ r.made.height }}{% elif r.width %}, {{ t("admin-media-up-to", width=r.width) }}{% endif %}</small></li>
 {% endfor %}
 </ul>
+</details>
 {% endif %}
 <h2>{{ t("admin-media-file") }}</h2>
 <dl>
