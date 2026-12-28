@@ -55,7 +55,7 @@ fn query(db: &str, sql: &str) -> i64 {
 fn token(db: &str) -> String {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let mut c = engine_db::DbConfig::new(db.to_string());
+        let mut c = engine_db::DbConfig::new(users_url(db));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         let id = engine_db::testing::query_i64(
@@ -285,7 +285,8 @@ fn scenario(db: &str) {
     let mut build = std::process::Command::new(env!("CARGO_BIN_EXE_engine"));
     build
         .args(["build", "--site", s])
-        .env("ENGINE_DATABASE_URL", db);
+        .env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db));
     let out = build.envs(env).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");

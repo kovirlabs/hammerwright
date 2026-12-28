@@ -211,6 +211,7 @@ fn scenario(da: &str, db: &str) {
     );
     let refused = Command::new(ENGINE)
         .env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db))
         .env("ENGINE_SECRET_KEY", SITE_KEY)
         .args(["content", "set", "--site", sb, "article", slug])
         .args(["--set", "title=Ours"])

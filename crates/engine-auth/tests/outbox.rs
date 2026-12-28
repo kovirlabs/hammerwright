@@ -107,7 +107,9 @@ async fn a_crash_between_the_databases_loses_and_repeats_nothing() {
     .unwrap();
     let (a, b) = (auth(t.pools.clone()), auth(t.pools.clone()));
     let (x, y, z) = tokio::join!(whole.relay_outbox(), a.relay_outbox(), b.relay_outbox());
-    (x.unwrap(), y.unwrap(), z.unwrap());
+    for r in [x, y, z] {
+        r.unwrap();
+    }
     assert_eq!(count(site, AUDITED).await, 151);
     assert_eq!(count(users, WAITING).await, 0);
 

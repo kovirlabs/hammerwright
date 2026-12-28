@@ -49,7 +49,7 @@ async fn small_app_runs_logins_a_form_and_an_emailed_receipt() {
         .unwrap();
     // TOTP secrets are stored encrypted.
     let stored = engine_db::testing::query_text(
-        &t.db,
+        t.users(),
         "SELECT totp_secret FROM engine_users WHERE totp_secret IS NOT NULL LIMIT 1",
     )
     .await
@@ -1160,9 +1160,10 @@ fn scenario(db: &str, mail: &Mailpit, admin_email: &str) {
 
     // Without the key, the server refuses to start rather than leave
     // two-factor secrets unreadable.
-    let out = Command::new(ENGINE)
+    let mut cmd = Command::new(ENGINE);
+    databases(&mut cmd, db);
+    let out = cmd
         .args(["serve", "--site", s, "--port", &free_port().to_string()])
-        .env("ENGINE_DATABASE_URL", db)
         .env_remove("ENGINE_SECRET_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

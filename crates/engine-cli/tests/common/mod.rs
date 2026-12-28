@@ -93,10 +93,13 @@ pub fn url_of(db: &str, sql: &str) -> String {
 /// Point `c` at the site's database `db`, and at its users database when it
 /// has one.
 pub fn databases(c: &mut Command, db: &str) {
-    c.env("ENGINE_DATABASE_URL", db);
-    if engine_db::testing::split() {
-        c.env("ENGINE_DATABASE_USERS_URL", users_url(db));
-    }
+    c.env("ENGINE_DATABASE_URL", db).envs(users_env(db));
+}
+
+/// The setting that names the users database of the site at `db`, when it
+/// has one: `.envs(users_env(db))`.
+pub fn users_env(db: &str) -> Option<(&'static str, String)> {
+    engine_db::testing::split().then(|| ("ENGINE_DATABASE_USERS_URL", users_url(db)))
 }
 
 pub fn engine(db_url: &str, args: &[&str], stdin: Option<&str>) -> String {

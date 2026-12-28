@@ -55,6 +55,7 @@ fn sql_exec(db: &str, sql: &str) {
 fn engine_fails(db: &str, args: &[&str]) -> String {
     let out = Command::new(ENGINE)
         .env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db))
         .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
         .env("ENGINE_SECRET_KEY", SITE_KEY)
         .args(args)

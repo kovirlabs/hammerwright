@@ -95,7 +95,7 @@ async fn pool(db: &str) -> engine_db::Db {
 
 fn sql_text(db: &str, sql: &str) -> String {
     block_on(async {
-        let d = pool(db).await;
+        let d = pool(&url_of(db, sql)).await;
         let s = engine_db::testing::query_text(&d, &format!("SELECT ({sql})::text"))
             .await
             .unwrap();
@@ -106,7 +106,7 @@ fn sql_text(db: &str, sql: &str) -> String {
 
 fn sql_exec(db: &str, sql: &str) {
     block_on(async {
-        let d = pool(db).await;
+        let d = pool(&url_of(db, sql)).await;
         engine_db::testing::exec_sql(&d, sql).await.unwrap();
         d.close().await;
     })
@@ -536,7 +536,7 @@ fn door_cookie(a: &Site, b: &Site) {
 /// 3: A's API token.
 fn api_token(a: &Site, b: &Site, ann: &str) {
     let token = block_on(async {
-        let d = pool(&a.db).await;
+        let d = pool(&users_url(&a.db)).await;
         let id = engine_db::testing::query_i64(
             &d,
             &format!("SELECT id FROM engine_users WHERE email = '{ann}'"),
