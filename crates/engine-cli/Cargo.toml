@@ -17,6 +17,12 @@ path = "src/lib.rs"
 name = "engine"
 path = "src/main.rs"
 
+# Named here for its features: `cargo test --test control` without them is an
+# error that lists them, not a run of 0 tests (tests/control.rs).
+[[test]]
+name = "control"
+required-features = ["testing", "app"]
+
 [features]
 # Each spec feature switches on its crate plus engine-core's marker feature.
 # Dependency chains (spec feature table): publish -> content -> the
