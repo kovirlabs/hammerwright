@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use engine_core::builder;
 use engine_core::config::SiteConfig;
+#[cfg(feature = "publish")]
 use engine_db::Db;
 use engine_jobs::{Handlers, Jobs, JobsConfig, Schedule};
 
