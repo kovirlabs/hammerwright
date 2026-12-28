@@ -7,11 +7,11 @@ use engine_db::{Db, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::process::{self, ProcessError, Ratio};
+use crate::process::{self, ProcessError, Shape};
 use crate::scan::{Clamd, ClamdAddr, Scanner, Verdict};
 use crate::sniff::{self, Kind};
 use crate::storage::{Public, PublicStorage};
-use crate::{MediaConfig, sql};
+use crate::{Details, Filter, MediaConfig, sql};
 
 /// A stored file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -53,6 +53,8 @@ pub struct Media {
     pub focal_y: Option<f64>,
     /// When its public files were taken away (`[media] withdraw_expired`).
     pub withdrawn_at: Option<String>,
+    /// The library folder it is in ([`crate::folders`]).
+    pub folder_id: Option<i64>,
 }
 
 /// Why a stored file is held until a moderator (or a scan) clears it.
@@ -103,14 +105,15 @@ impl Media {
         format!("{}-{width}.{ext}", self.name)
     }
 
-    /// File name of the copy cropped to `ratio` around `focal`, `width` wide.
-    /// A moved focal point gives a new name: files never change.
-    pub fn crop_file(&self, ratio: &str, focal: &str, width: u32) -> String {
+    /// File name of the `width` wide copy in the shape `key` stands for
+    /// ([`Shape::key`]). A moved focal point gives a new name: files never
+    /// change.
+    pub fn crop_file(&self, ratio: &str, key: &str, width: u32) -> String {
         let ext = self
             .kind()
             .map(|k| process::variant_kind(k).ext())
             .unwrap_or("bin");
-        format!("{}-{ratio}-{focal}-{width}.{ext}", self.name)
+        format!("{}-{ratio}-{key}-{width}.{ext}", self.name)
     }
 
     /// Whether `/media/` serves it.
@@ -152,13 +155,16 @@ pub type Sizes = Vec<(u32, u32)>;
 /// Aspect ratios one file may be cropped to.
 const MAX_RATIOS: i64 = 24;
 
-/// The copies of an image in one aspect ratio.
+/// The copies of an image in one shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Crop {
     pub ratio: String,
-    pub focal: String,
+    pub key: String,
     pub sizes: Sizes,
 }
+
+/// A rendition's name, what the site says about it, and its copies.
+pub type Named<'a> = (&'a str, &'a crate::Rendition, Option<Crop>);
 
 /// What to store.
 #[derive(Debug, Clone, Copy)]
@@ -189,6 +195,9 @@ pub enum MediaError {
     Invalid(String),
     #[error("this file was changed by someone else (version {expected} edited, now {current})")]
     Conflict { expected: i32, current: i32 },
+    /// "All matching" would take other files than the ones that were counted.
+    #[error("the list changed meanwhile ({shown} files shown, now {now}): look again")]
+    ListChanged { shown: i64, now: i64 },
     #[error("no such file")]
     NotFound,
     #[error(transparent)]
@@ -236,6 +245,7 @@ pub(crate) struct Row {
     focal_x: Option<f64>,
     focal_y: Option<f64>,
     withdrawn_at: Option<Timestamp>,
+    folder_id: Option<i64>,
 }
 
 impl From<Row> for Media {
@@ -268,6 +278,7 @@ impl From<Row> for Media {
             focal_x: r.focal_x,
             focal_y: r.focal_y,
             withdrawn_at: r.withdrawn_at.map(|t| t.iso()),
+            folder_id: r.folder_id,
         }
     }
 }
@@ -435,65 +446,92 @@ impl MediaStore {
             .unwrap_or("application/octet-stream");
         let crops: Vec<(String, String, sqlx::types::Json<Sizes>)> =
             sql::CROPS.bind(m.id).fetch_all(ex).await?;
-        for (ratio, focal, sizes) in crops {
+        for (ratio, key, sizes) in crops {
             for (w, _) in sizes.0 {
-                v.push((format!("{}/{}", m.id, m.crop_file(&ratio, &focal, w)), mime));
+                v.push((format!("{}/{}", m.id, m.crop_file(&ratio, &key, w)), mime));
             }
         }
         Ok(v)
     }
 
-    pub(crate) async fn crop_sizes(
-        &self,
-        id: i64,
-        ratio: &str,
-        focal: &str,
-    ) -> anyhow::Result<Option<Sizes>> {
+    pub(crate) async fn crop_sizes(&self, id: i64, key: &str) -> anyhow::Result<Option<Sizes>> {
         let v: Option<(sqlx::types::Json<Sizes>,)> = sql::CROP
             .bind(id)
-            .bind(ratio)
-            .bind(focal)
+            .bind(key)
             .fetch_optional(&self.db)
             .await?;
         Ok(v.map(|v| v.0.0))
     }
 
-    /// The copies of image `m` cropped to `ratio` around its focal point,
-    /// made and stored when they are asked for the first time. `None` for
-    /// what can't be cropped (a PDF, a private or withdrawn file).
-    pub async fn crop(&self, m: &Media, ratio: Ratio) -> anyhow::Result<Option<Crop>> {
+    /// The site's rendition called `name` (`[media.renditions]`).
+    pub fn rendition(&self, name: &str) -> Option<Shape> {
+        self.cfg.renditions.get(name).map(|r| r.shape())
+    }
+
+    /// The site's renditions, each with its copies of image `m` if they have
+    /// been made. One query.
+    pub async fn renditions(&self, m: &Media) -> anyhow::Result<Vec<Named<'_>>> {
+        type Made = (String, String, sqlx::types::Json<Sizes>);
+        if self.cfg.renditions.is_empty() || !m.is_public() || !m.is_image() {
+            return Ok(Vec::new());
+        }
+        let made: Vec<Made> = sql::CROPS.bind(m.id).fetch_all(&self.db).await?;
+        let focal = process::focal_key(m.focal());
+        let named = self.cfg.renditions.iter().map(|(name, r)| {
+            let key = r.shape().key(&m.sha256, &focal, &self.cfg);
+            let crop = made.iter().find(|c| c.1 == key).map(|c| Crop {
+                ratio: c.0.clone(),
+                key,
+                sizes: c.2.0.clone(),
+            });
+            (name.as_str(), r, crop)
+        });
+        Ok(named.collect())
+    }
+
+    /// The copies of image `m` in `shape`, if they have been made.
+    pub async fn made(&self, m: &Media, shape: Shape) -> anyhow::Result<Option<Crop>> {
+        let key = shape.key(&m.sha256, &process::focal_key(m.focal()), &self.cfg);
+        let sizes = self.crop_sizes(m.id, &key).await?;
+        Ok(sizes.map(|sizes| Crop {
+            ratio: shape.ratio_name(),
+            key,
+            sizes,
+        }))
+    }
+
+    /// The copies of image `m` in `shape`, cut around its focal point, made
+    /// and stored when they are asked for the first time. `None` for what
+    /// has no copies (a PDF, a private or withdrawn file).
+    pub async fn crop(&self, m: &Media, shape: impl Into<Shape>) -> anyhow::Result<Option<Crop>> {
+        let shape = shape.into();
         if !m.is_public() || !m.is_image() {
             return Ok(None);
         }
         let Some(kind) = m.kind() else {
             return Ok(None);
         };
-        let (name, focal) = (ratio.to_string(), process::focal_key(m.focal()));
-        let crop = |sizes: Sizes| {
-            Some(Crop {
-                ratio: name.clone(),
-                focal: focal.clone(),
-                sizes,
-            })
-        };
-        if let Some(s) = self.crop_sizes(m.id, &name, &focal).await? {
-            return Ok(crop(s));
+        if let Some(c) = self.made(m, shape).await? {
+            return Ok(Some(c));
         }
+        let (name, focal) = (shape.ratio_name(), process::focal_key(m.focal()));
+        let key = shape.key(&m.sha256, &focal, &self.cfg);
         // One at a time: each holds a whole decoded image. Not the
         // background slots, which the render asking for this may hold.
         static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let _one = ONE.acquire().await?;
-        if let Some(s) = self.crop_sizes(m.id, &name, &focal).await? {
-            return Ok(crop(s));
+        if let Some(c) = self.made(m, shape).await? {
+            return Ok(Some(c));
         }
         // Ratios come from templates; this bounds one that passes on
-        // whatever a visitor sends.
+        // whatever a visitor sends. The site's own renditions always fit.
+        let named = self.cfg.renditions.values().any(|r| r.shape() == shape);
         let ratios: i64 = sql::CROP_COUNT
             .bind(m.id)
             .bind(name.as_str())
             .scalar(&self.db)
             .await?;
-        if ratios >= MAX_RATIOS {
+        if !named && ratios >= MAX_RATIOS {
             anyhow::bail!("#{} already has crops of {MAX_RATIOS} aspect ratios", m.id);
         }
         let bytes = tokio::fs::read(self.path(m)).await?;
@@ -501,7 +539,7 @@ impl MediaStore {
         let (cfg, at) = (self.cfg.clone(), m.focal());
         let made = tokio::task::spawn_blocking(move || {
             engine_core::background::lower_this_thread();
-            process::crop(&bytes, kind, ratio, at, &cfg)
+            process::crop(&bytes, kind, shape, at, &cfg)
         });
         let made = made.await??;
         let sizes: Sizes = made.iter().map(|c| (c.width, c.height)).collect();
@@ -514,7 +552,7 @@ impl MediaStore {
         }
         let mime = process::variant_kind(kind).mime();
         for c in &made {
-            let file = m.crop_file(&name, &focal, c.width);
+            let file = m.crop_file(&name, &key, c.width);
             write_one(&self.folder(m), &file, &c.bytes).await?;
             if let Some(st) = &self.public.0 {
                 st.put(&format!("{}/{file}", m.id), &c.bytes, mime).await?;
@@ -522,14 +560,20 @@ impl MediaStore {
         }
         sql::CROP_INSERT
             .bind(m.id)
+            .bind(key.as_str())
             .bind(name.as_str())
+            .bind(shape.width.unwrap_or(0) as i32)
             .bind(focal.as_str())
             .bind(serde_json::json!(sizes))
             .bind(Timestamp::now())
             .execute(&mut tx)
             .await?;
         tx.commit().await?;
-        Ok(crop(sizes))
+        Ok(Some(Crop {
+            ratio: name,
+            key,
+            sizes,
+        }))
     }
 
     pub fn config(&self) -> &MediaConfig {
@@ -572,6 +616,16 @@ impl MediaStore {
 
     /// Check, clean and store an upload.
     pub async fn upload(&self, up: Upload<'_>) -> Result<Media, MediaError> {
+        let d = Details {
+            alt: up.alt.to_string(),
+            ..Default::default()
+        };
+        self.upload_with(up, &d).await
+    }
+
+    /// [`MediaStore::upload`] with everything an editor says about the file
+    /// from the start (`d.alt` counts, not `up.alt`).
+    pub async fn upload_with(&self, up: Upload<'_>, d: &Details) -> Result<Media, MediaError> {
         if up.bytes.len() as u64 > self.cfg.max_bytes() {
             return Err(MediaError::TooLarge {
                 max_mb: self.cfg.max_mb,
@@ -585,11 +639,9 @@ impl MediaStore {
             return Ok(m);
         }
         let kind = sniff::sniff(up.bytes).map_err(|r| MediaError::Refused(r.to_string()))?;
-        if up.alt.chars().count() > 500 {
-            return Err(MediaError::Invalid(
-                "the description is longer than 500 characters".into(),
-            ));
-        }
+        let d = d.checked()?;
+        self.folder_exists(d.folder).await?;
+        let dated = d.rights_expires.is_some();
         // The scan sees the bytes as sent, before anything decodes them.
         // An editor's upload is refused unless proven clean; a visitor's
         // (private) one is stored but held until a scan or a moderator
@@ -647,13 +699,22 @@ impl MediaStore {
             .bind(p.height.map(|h| h as i32))
             .bind(serde_json::json!(widths))
             .bind(sha.as_str())
-            .bind(up.alt.trim())
+            .bind(d.alt)
             .bind(up.private)
             .bind(up.uploaded_by)
             .bind(Timestamp::now())
             .bind(quarantine.map(Quarantine::as_str))
             .bind(scan_note.as_str())
             .bind(up.upload_id)
+            .bind(d.title)
+            .bind(d.caption)
+            .bind(d.credit)
+            .bind(d.rights_note)
+            .bind(d.rights_expires)
+            .bind(d.keywords)
+            .bind(d.focal.map(|f| f.0))
+            .bind(d.focal.map(|f| f.1))
+            .bind(d.folder)
             .scalar_opt(&mut tx)
             .await?;
         // Another finish of the same upload got there first.
@@ -692,6 +753,10 @@ impl MediaStore {
                 }
             }
             return Err(e.into());
+        }
+        // Rights that have already ended count at once, as in a save.
+        if dated && let Err(e) = self.settle(id).await {
+            eprintln!("media: applying the rights of #{id}: {e:#}");
         }
         self.get(id).await?.ok_or(MediaError::NotFound)
     }
@@ -782,25 +847,23 @@ impl MediaStore {
         limit: i64,
         offset: i64,
     ) -> anyhow::Result<Vec<Media>> {
-        let rows: Vec<Row> = sql::LIST
-            .bind(private)
-            .bind(family_pattern(family))
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.db)
-            .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        let f = Filter {
+            private,
+            family: family.map(Into::into),
+            ..Default::default()
+        };
+        self.search(&f, limit, offset).await
     }
 
     pub async fn count(&self, private: bool, family: Option<&str>) -> anyhow::Result<i64> {
-        Ok(sql::COUNT
-            .bind(private)
-            .bind(family_pattern(family))
-            .scalar(&self.db)
-            .await?)
+        let f = Filter {
+            private,
+            family: family.map(Into::into),
+            ..Default::default()
+        };
+        self.search_count(&f).await
     }
 
-    /// Change the description of a file read at `expected` version.
     /// Files held in quarantine, newest first.
     pub async fn quarantined(&self, limit: i64) -> anyhow::Result<Vec<Media>> {
         let rows: Vec<Row> = sql::QUARANTINED.bind(limit).fetch_all(&self.db).await?;
@@ -873,14 +936,6 @@ impl MediaStore {
     /// Read a private file (for the admin).
     pub async fn read(&self, m: &Media) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(self.path(m)).await
-    }
-}
-
-fn family_pattern(family: Option<&str>) -> Option<String> {
-    match family {
-        Some("image") => Some("image/%".into()),
-        Some("pdf") => Some("application/pdf".into()),
-        _ => None,
     }
 }
 

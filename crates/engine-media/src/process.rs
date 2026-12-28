@@ -7,6 +7,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use sha2::{Digest, Sha256};
 
 use crate::MediaConfig;
 use crate::sniff::Kind;
@@ -81,7 +82,7 @@ pub fn variant_kind(kind: Kind) -> Kind {
 }
 
 /// An aspect ratio a template asks for, in lowest terms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ratio {
     w: u32,
     h: u32,
@@ -108,7 +109,62 @@ impl std::fmt::Display for Ratio {
     }
 }
 
-/// A focal point in file names: percent from the left and the top, `050033`.
+/// What a copy is cut and scaled to: `media(id, ratio=...)`, or one of the
+/// site's named renditions (`[media.renditions]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Shape {
+    /// None: the whole picture.
+    pub ratio: Option<Ratio>,
+    /// The widest copy; none: the widest of `[media] widths`.
+    pub width: Option<u32>,
+}
+
+impl Shape {
+    /// As in file names: `16x9`, or `full`.
+    pub fn ratio_name(&self) -> String {
+        self.ratio.map_or("full".into(), |r| r.to_string())
+    }
+
+    /// The copies' widths when the cut is `w` pixels wide, smallest first:
+    /// never wider than the cut.
+    fn widths(&self, w: u32, cfg: &MediaConfig) -> Vec<u32> {
+        let most = self.width.or(cfg.widths.iter().copied().max());
+        let most = most.map_or(w, |m| m.min(w));
+        let mut all: Vec<u32> = cfg.widths.iter().copied().filter(|x| *x < most).collect();
+        all.push(most);
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// The hash the copies are cached and named by: of the file's contents
+    /// (`sha256`) and of everything that shapes them. The same inputs give
+    /// the same copies, so a name never changes its contents.
+    pub fn key(&self, sha256: &str, focal: &str, cfg: &MediaConfig) -> String {
+        // The whole picture doesn't depend on the focal point.
+        let focal = if self.ratio.is_some() { focal } else { "" };
+        let text = format!(
+            "1/{sha256}/{}/{focal}/{:?}/{:?}/{}",
+            self.ratio_name(),
+            self.width,
+            cfg.widths,
+            cfg.jpeg_quality
+        );
+        let hash = Sha256::digest(text.as_bytes());
+        hash[..6].iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl From<Ratio> for Shape {
+    fn from(r: Ratio) -> Shape {
+        Shape {
+            ratio: Some(r),
+            width: None,
+        }
+    }
+}
+
+/// A focal point as text: percent from the left and the top, `050033`.
 pub fn focal_key(focal: Option<(f64, f64)>) -> String {
     let (x, y) = focal.unwrap_or((0.5, 0.5));
     let p = |v: f64| (v.clamp(0.0, 1.0) * 100.0).round() as u32;
@@ -148,13 +204,13 @@ pub struct Cropped {
     pub bytes: Vec<u8>,
 }
 
-/// Copies of a stored image (`bytes`, already clean) cropped to `ratio`
-/// around `focal`: one for each of `widths` smaller than the crop, and the
-/// crop itself, no wider than the widest of them. Never enlarged.
+/// Copies of a stored image (`bytes`, already clean) in `shape`, cut around
+/// `focal`: one for each of `widths` below the shape's own, and that one.
+/// Never enlarged.
 pub fn crop(
     bytes: &[u8],
     kind: Kind,
-    ratio: Ratio,
+    shape: Shape,
     focal: Option<(f64, f64)>,
     cfg: &MediaConfig,
 ) -> Result<Vec<Cropped>, ProcessError> {
@@ -162,16 +218,17 @@ pub fn crop(
     let format = format_of(kind).ok_or_else(|| broken("not an image".into()))?;
     let img =
         image::load_from_memory_with_format(bytes, format).map_err(|e| broken(e.to_string()))?;
-    let (x, y, w, h) = crop_rect((img.width(), img.height()), ratio, focal);
-    let part = img.crop_imm(x, y, w, h);
-    drop(img);
-    let mut widths: Vec<u32> = cfg.widths.iter().copied().filter(|x| *x < w).collect();
-    widths.push(cfg.widths.iter().copied().max().map_or(w, |max| max.min(w)));
-    widths.sort_unstable();
-    widths.dedup();
+    let part = match shape.ratio {
+        Some(r) => {
+            let (x, y, w, h) = crop_rect((img.width(), img.height()), r, focal);
+            img.crop_imm(x, y, w, h)
+        }
+        None => img,
+    };
+    let (w, h) = (part.width(), part.height());
     let vk = variant_kind(kind);
     let mut out = Vec::new();
-    for cw in widths {
+    for cw in shape.widths(w, cfg) {
         let ch = ((u64::from(h) * u64::from(cw)) / u64::from(w)).max(1) as u32;
         let data = if cw == w {
             encode(&part, vk, cfg.jpeg_quality)
@@ -367,7 +424,7 @@ pub(crate) mod tests {
         let cfg = MediaConfig::default();
         let ratio = Ratio::parse("1:1").unwrap();
         for (focal, want) in [((0.1, 0.5), [255, 0, 0]), ((0.9, 0.5), [0, 0, 255])] {
-            let made = crop(&png, Kind::Png, ratio, Some(focal), &cfg).unwrap();
+            let made = crop(&png, Kind::Png, ratio.into(), Some(focal), &cfg).unwrap();
             let sizes: Vec<_> = made.iter().map(|c| (c.width, c.height)).collect();
             assert_eq!(sizes, [(320, 320), (500, 500)]);
             for c in &made {

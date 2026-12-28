@@ -9,7 +9,7 @@ use minijinja::value::{Kwargs, Value};
 use minijinja::{Error, ErrorKind, State};
 use serde::Serialize;
 
-use crate::process::Ratio;
+use crate::process::{Ratio, Shape};
 use crate::store::Crop;
 use crate::{Media, MediaStore};
 
@@ -56,10 +56,10 @@ impl ImageData {
         })
     }
 
-    /// The same file, shown as its copies in one aspect ratio.
-    fn cropped(mut self, m: &Media, c: &Crop) -> ImageData {
+    /// The same file, shown as its copies in one shape.
+    pub fn cropped(mut self, m: &Media, c: &Crop) -> ImageData {
         let url = |w: u32| {
-            let file = m.crop_file(&c.ratio, &c.focal, w);
+            let file = m.crop_file(&c.ratio, &c.key, w);
             format!("/media/{}/{file}", m.id)
         };
         let Some(&(w, h)) = c.sizes.last() else {
@@ -82,12 +82,14 @@ impl ImageData {
     }
 }
 
-/// Files by number and aspect ratio.
-type Memo = HashMap<(i64, Option<String>), Value>;
+/// Files by number and shape.
+type Memo = HashMap<(i64, Option<Shape>), Value>;
 
 /// Adds `media(id)` to templates: the public file with its `srcset`, or
 /// none (missing, private or withdrawn). `media(id, ratio="16:9")` gives its
-/// copies cropped to that shape around the file's focal point. Pages record the tag `i:media:<id>`, so a
+/// copies cropped to that shape around the file's focal point, and
+/// `media(id, rendition="card")` those of a rendition of the site
+/// (`[media.renditions]`). Pages record the tag `i:media:<id>`, so a
 /// changed description or a deleted file re-renders them.
 #[derive(Clone)]
 pub struct MediaExtension {
@@ -110,11 +112,11 @@ impl MediaExtension {
     /// `<head>` and the page's own `media()` ask for the same file, and a
     /// page rendered per request would otherwise query it twice. Kept in
     /// the render's temporaries; the cache tag is recorded on every call.
-    fn lookup_once(&self, state: &State, id: &Value, ratio: Option<Ratio>) -> Result<Value, Error> {
+    fn lookup_once(&self, state: &State, id: &Value, shape: Option<Shape>) -> Result<Value, Error> {
         if id.is_undefined() || id.is_none() {
             return Ok(Value::from(()));
         }
-        let memo = format!("\0media\0{id:?}\0{ratio:?}");
+        let memo = format!("\0media\0{id:?}\0{shape:?}");
         if let Some(v) = state.get_temp(&memo) {
             if let Some(n) = i64::try_from(id.clone())
                 .ok()
@@ -124,12 +126,12 @@ impl MediaExtension {
             }
             return Ok(v);
         }
-        let v = self.lookup(id, ratio)?;
+        let v = self.lookup(id, shape)?;
         state.set_temp(&memo, v.clone());
         Ok(v)
     }
 
-    fn lookup(&self, id: &Value, ratio: Option<Ratio>) -> Result<Value, Error> {
+    fn lookup(&self, id: &Value, shape: Option<Shape>) -> Result<Value, Error> {
         if id.is_undefined() || id.is_none() {
             return Ok(Value::from(()));
         }
@@ -146,7 +148,7 @@ impl MediaExtension {
             },
         };
         tags::record(CacheTag::item("media", id.to_string()));
-        let key = (id, ratio.map(|r| r.to_string()));
+        let key = (id, shape);
         if let Some(v) = self
             .memo
             .lock()
@@ -162,7 +164,7 @@ impl MediaExtension {
             .map_err(|e| engine_core::templates::fn_error_in(&format!("media({id})"), e))?;
         let v = match m.as_ref().and_then(|m| Some((m, ImageData::of(m)?))) {
             Some((m, d)) => {
-                let crop = match ratio {
+                let crop = match shape {
                     Some(r) => self.rt.block_on(self.store.crop(m, r)),
                     None => Ok(None),
                 };
@@ -191,17 +193,30 @@ impl SiteExtension for MediaExtension {
         env.add_function(
             "media",
             move |state: &State, id: Value, options: Kwargs| -> Result<Value, Error> {
-                let ratio = match options.get::<Option<String>>("ratio")? {
-                    Some(r) => Some(Ratio::parse(&r).ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::InvalidOperation,
-                            "media(id, ratio): a ratio is two numbers from 1 to 100, \"16:9\"",
+                let wrong = |m: String| Error::new(ErrorKind::InvalidOperation, m);
+                let ratio = options.get::<Option<String>>("ratio")?;
+                let rendition = options.get::<Option<String>>("rendition")?;
+                let shape = match (ratio, rendition) {
+                    (None, None) => None,
+                    (Some(r), None) => Some(Shape::from(Ratio::parse(&r).ok_or_else(|| {
+                        wrong(
+                            "media(id, ratio): a ratio is two numbers from 1 to 100, \"16:9\""
+                                .into(),
                         )
+                    })?)),
+                    (None, Some(n)) => Some(me.store.rendition(&n).ok_or_else(|| {
+                        wrong(format!(
+                            "media(id, rendition): [media.renditions] has no \"{n}\""
+                        ))
                     })?),
-                    None => None,
+                    (Some(_), Some(_)) => {
+                        return Err(wrong(
+                            "media(id): give a ratio or a rendition, not both".into(),
+                        ));
+                    }
                 };
                 options.assert_all_used()?;
-                me.lookup_once(state, &id, ratio)
+                me.lookup_once(state, &id, shape)
             },
         );
     }

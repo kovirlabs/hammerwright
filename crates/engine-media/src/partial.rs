@@ -34,6 +34,7 @@ use axum::body::Body;
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 
+use crate::library::Details;
 use crate::store::{Media, MediaError, MediaStore, Upload};
 
 /// Open uploads one account may have.
@@ -529,16 +530,16 @@ impl Partials {
     }
 
     /// Put a complete upload into the library, through
-    /// [`MediaStore::upload`] and all its checks. Asked again (the answer
+    /// [`MediaStore::upload_with`] and all its checks. Asked again (the answer
     /// was lost), it returns the same file. A file the checks refuse is
     /// removed; after any other failure the parts stay for another try.
-    pub async fn finish(&self, owner: i64, id: &str, alt: &str) -> Result<Media> {
-        let (this, id, alt) = (self.clone(), id.to_string(), alt.to_string());
+    pub async fn finish(&self, owner: i64, id: &str, d: &Details) -> Result<Media> {
+        let (this, id, d) = (self.clone(), id.to_string(), d.clone());
         // To its end even if the phone is gone: the next try finds it done.
-        detached(async move { this.finish_now(owner, id, &alt).await }).await
+        detached(async move { this.finish_now(owner, id, &d).await }).await
     }
 
-    async fn finish_now(&self, owner: i64, id: String, alt: &str) -> Result<Media> {
+    async fn finish_now(&self, owner: i64, id: String, d: &Details) -> Result<Media> {
         let upload_id = format!("{owner}:{id}");
         let this = self.clone();
         let (open, bytes, _claim) = blocking(move || {
@@ -569,14 +570,17 @@ impl Partials {
         }
         let stored = self
             .store
-            .upload(Upload {
-                bytes: &bytes,
-                filename: &open.meta.filename,
-                alt,
-                private: false,
-                uploaded_by: Some(owner),
-                upload_id: Some(&upload_id),
-            })
+            .upload_with(
+                Upload {
+                    bytes: &bytes,
+                    filename: &open.meta.filename,
+                    alt: &d.alt,
+                    private: false,
+                    uploaded_by: Some(owner),
+                    upload_id: Some(&upload_id),
+                },
+                d,
+            )
             .await;
         match stored {
             Ok(m) => {

@@ -15,7 +15,8 @@ use engine_media::process::Ratio;
 use engine_media::storage::BoxFuture;
 use engine_media::usage::{self, Layout, TypeLayout};
 use engine_media::{
-    Details, ImageData, Media, MediaConfig, MediaError, MediaStore, PublicStorage, Rights, Upload,
+    Applied, Change, Details, Filter, ImageData, Media, MediaConfig, MediaError, MediaStore, Pick,
+    PublicStorage, Rendition, Rights, RightsAre, Upload, Within,
 };
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use serde_json::json;
@@ -150,8 +151,9 @@ async fn details_and_crops_around_the_focal_point() {
     let square = Ratio::parse("1:1").unwrap();
     let left = store.crop(&m, square).await.unwrap().unwrap();
     assert_eq!(left.sizes, [(320, 320), (500, 500)]);
-    let file = m.crop_file(&left.ratio, &left.focal, 320);
-    assert_eq!(file, "two-1x1-010050-320.png");
+    let file = m.crop_file(&left.ratio, &left.key, 320);
+    assert_eq!(file, format!("two-1x1-{}-320.png", left.key));
+    assert_eq!(left.key.len(), 12);
     let img = image::open(store.folder(&m).join(&file)).unwrap().to_rgb8();
     assert_eq!(img.get_pixel(300, 160).0, [255, 0, 0]);
     let url = format!("/media/{}/{file}", m.id);
@@ -169,7 +171,7 @@ async fn details_and_crops_around_the_focal_point() {
     };
     let m = store.set_details(m.id, m.version, &moved).await.unwrap();
     let right = store.crop(&m, square).await.unwrap().unwrap();
-    let new = m.crop_file(&right.ratio, &right.focal, 320);
+    let new = m.crop_file(&right.ratio, &right.key, 320);
     let img = image::open(store.folder(&m).join(&new)).unwrap().to_rgb8();
     assert_eq!(img.get_pixel(20, 160).0, [0, 0, 255]);
     assert_eq!(store.sweep_crops().await.unwrap(), 0);
@@ -214,7 +216,11 @@ async fn expired_files_are_listed_and_withdrawn_only_when_asked() {
         };
         ids.push(lax.set_details(m.id, m.version, &d).await.unwrap().id);
     }
-    let list = lax.expiring(10, 0).await.unwrap();
+    let due = Filter {
+        rights: Some(RightsAre::Due),
+        ..Default::default()
+    };
+    let list = lax.search(&due, 10, 0).await.unwrap();
     let got: Vec<(i64, Rights)> = list.iter().map(|m| (m.id, m.rights())).collect();
     // The last day itself is still allowed.
     assert_eq!(
@@ -225,7 +231,7 @@ async fn expired_files_are_listed_and_withdrawn_only_when_asked() {
             (ids[2], Rights::Soon)
         ]
     );
-    assert_eq!(lax.expiring_count().await.unwrap(), 3);
+    assert_eq!(lax.search_count(&due).await.unwrap(), 3);
 
     // By default an expired file is only marked.
     let old = list[0].clone();
@@ -237,7 +243,7 @@ async fn expired_files_are_listed_and_withdrawn_only_when_asked() {
         format!(
             "/media/{}/{}",
             old.id,
-            old.crop_file(&crop.ratio, &crop.focal, 320)
+            old.crop_file(&crop.ratio, &crop.key, 320)
         ),
     ];
     let before = bucket.files();
@@ -394,5 +400,327 @@ async fn the_usage_index_follows_the_items() {
     let store = base.with_usage(layout);
     assert_eq!(store.ensure_usage().await.unwrap(), Some(2));
     assert_eq!(used(&store, 7).await, [(1, "cover".into())]);
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renditions_are_made_once_for_the_same_contents_and_settings() {
+    let Some(t) = TestDb::create("media_library_renditions").await else {
+        return;
+    };
+    migrate::apply(&t.db, &engine_media::migrations())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = Arc::new(Bucket::default());
+    let site = |quality: u8| {
+        let named = |name: &str, ratio: Option<&str>, width| {
+            let ratio = ratio.map(str::to_string);
+            (name.to_string(), Rendition { ratio, width })
+        };
+        let cfg = MediaConfig {
+            jpeg_quality: quality,
+            renditions: BTreeMap::from([
+                named("card", Some("1:1"), Some(400)),
+                named("small", None, Some(200)),
+                named("square", Some("2:2"), None),
+            ]),
+            ..Default::default()
+        };
+        MediaStore::new(t.db.clone(), cfg, dir.path().join("media"))
+            .with_public_storage(bucket.clone())
+    };
+    let store = site(80);
+    let card = store.rendition("card").unwrap();
+    let small = store.rendition("small").unwrap();
+    assert!(store.rendition("hero").is_none());
+    let m = add(&store, "two.png").await;
+
+    // Lazily: nothing is there until someone asks.
+    assert!(store.made(&m, card).await.unwrap().is_none());
+    let c = store.crop(&m, card).await.unwrap().unwrap();
+    assert_eq!(c.sizes, [(320, 320), (400, 400)]);
+    let s = store.crop(&m, small).await.unwrap().unwrap();
+    assert_eq!(s.sizes, [(200, 100)], "the whole picture, smaller");
+    assert_eq!(store.made(&m, card).await.unwrap().unwrap(), c);
+    // Asked again, the copies are not written again.
+    let file = |m: &Media, c: &engine_media::store::Crop, w| {
+        store.folder(m).join(m.crop_file(&c.ratio, &c.key, w))
+    };
+    let written = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+    let first = written(&file(&m, &c, 400));
+    assert_eq!(store.crop(&m, card).await.unwrap().unwrap(), c);
+    assert_eq!(written(&file(&m, &c, 400)), first);
+    // A name for a shape a template asks for by ratio shares its copies.
+    let ratio = Ratio::parse("1:1").unwrap();
+    let by_ratio = store.crop(&m, ratio).await.unwrap().unwrap();
+    let square = store.rendition("square").unwrap();
+    assert_eq!(store.made(&m, square).await.unwrap().unwrap(), by_ratio);
+
+    // The key is of the contents: the same picture again has the same one.
+    let twin = add(&store, "other.png").await;
+    let twins = store.crop(&twin, card).await.unwrap().unwrap();
+    assert_eq!(twins.key, c.key);
+
+    // A moved focal point: the crop is made anew, the whole picture is not.
+    let moved = Details {
+        focal: Some((0.9, 0.5)),
+        ..Details::of(&m)
+    };
+    let m = store.set_details(m.id, m.version, &moved).await.unwrap();
+    assert!(store.made(&m, card).await.unwrap().is_none());
+    assert_eq!(store.made(&m, small).await.unwrap().unwrap(), s);
+    let right = store.crop(&m, card).await.unwrap().unwrap();
+    assert_ne!(right.key, c.key);
+    let img = image::open(file(&m, &right, 400)).unwrap().to_rgb8();
+    assert_eq!(img.get_pixel(20, 200).0, [0, 0, 255]);
+
+    // Other settings make other files, so no address changes its contents.
+    let finer = site(95);
+    assert!(finer.made(&m, card).await.unwrap().is_none());
+    let fine = finer.crop(&m, card).await.unwrap().unwrap();
+    assert_ne!(fine.key, right.key);
+    assert!(file(&m, &right, 400).exists() && file(&m, &fine, 400).exists());
+
+    // Deleting takes every copy along, from the bucket too.
+    for m in [m, twin] {
+        store.delete(m.id, m.version).await.unwrap();
+    }
+    assert_eq!(bucket.files(), Vec::<String>::new());
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_filters_and_bulk_changes() {
+    let Some(t) = TestDb::create("media_library_search").await else {
+        return;
+    };
+    // The change log as a site with content has it, on a table of its own.
+    engine_db::sql::raw(
+        &t.db,
+        "CREATE TABLE changes (id bigint, op text);
+         CREATE FUNCTION engine_record_change() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             INSERT INTO changes VALUES (COALESCE(NEW.id, OLD.id), TG_OP);
+             RETURN NULL;
+         END $$;",
+    )
+    .await
+    .unwrap();
+    let mut all = engine_media::migrations();
+    all.extend(engine_media::change_log_migrations());
+    migrate::apply(&t.db, &all).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = Arc::new(Bucket::default());
+    let store = store(&t, dir.path(), true, &bucket);
+
+    let spring = {
+        let top = store.add_folder(None, "Campaigns").await.unwrap();
+        store.add_folder(Some(top), "Spring").await.unwrap()
+    };
+    let top = store.folders().await.unwrap().get(spring).unwrap().parent;
+    let new = |name: &'static str, d: Details| {
+        let store = store.clone();
+        async move {
+            let up = Upload {
+                bytes: &picture(20, 10),
+                filename: name,
+                alt: "",
+                private: false,
+                uploaded_by: None,
+                upload_id: None,
+            };
+            store.upload_with(up, &d).await.map(|m| m.id)
+        }
+    };
+    let harbour = Details {
+        alt: "Boats at dusk".into(),
+        keywords: "Sea, Night sky".into(),
+        folder: Some(spring),
+        rights_expires: day(10),
+        ..Default::default()
+    };
+    let a = new("harbour_at-dusk.png", harbour.clone()).await.unwrap();
+    let forge = Details {
+        title: "Schmiede".into(),
+        keywords: "sea".into(),
+        folder: top,
+        ..Default::default()
+    };
+    let b = new("forge.png", forge).await.unwrap();
+    let c = new("plain.png", Details::default()).await.unwrap();
+    let gone = Details {
+        folder: Some(999),
+        ..harbour.clone()
+    };
+    assert!(matches!(
+        new("x.png", gone).await,
+        Err(MediaError::Invalid(_))
+    ));
+    // Everything said at the upload is there.
+    let m = store.get(a).await.unwrap().unwrap();
+    assert_eq!(Details::of(&m), harbour);
+
+    let find = |f: Filter| {
+        let store = store.clone();
+        async move {
+            let ids: Vec<i64> = store
+                .search(&f, 50, 0)
+                .await
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect();
+            assert_eq!(store.search_count(&f).await.unwrap(), ids.len() as i64);
+            ids
+        }
+    };
+    let words = |s: &str| Filter {
+        text: s.into(),
+        ..Default::default()
+    };
+    assert_eq!(find(Filter::default()).await, [c, b, a]);
+    assert_eq!(find(words("harb")).await, [a], "the start of a file's name");
+    assert_eq!(find(words("dusk BOATS")).await, [a], "all words, any field");
+    assert_eq!(find(words("schmiede")).await, [b]);
+    assert_eq!(find(words("sea")).await, [b, a]);
+    assert_eq!(find(words("harbour forge")).await, Vec::<i64>::new());
+    let tag = |s: &str| Filter {
+        tag: s.into(),
+        ..Default::default()
+    };
+    assert_eq!(find(tag("SEA")).await, [b, a]);
+    assert_eq!(find(tag("night sky")).await, [a]);
+    assert_eq!(
+        find(tag("night")).await,
+        Vec::<i64>::new(),
+        "whole keywords"
+    );
+    let tree = store.folders().await.unwrap();
+    let within = |id: Option<i64>| Filter {
+        within: Some(match id {
+            Some(id) => Within::Folders(tree.under(id).iter().map(|f| f.id).collect()),
+            None => Within::None,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(find(within(top)).await, [b, a], "with the folders in it");
+    assert_eq!(find(within(Some(spring))).await, [a]);
+    assert_eq!(find(within(None)).await, [c]);
+    assert_eq!(find(within(Some(999))).await, Vec::<i64>::new());
+    let rights = |r| Filter {
+        rights: Some(r),
+        ..Default::default()
+    };
+    assert_eq!(find(rights(RightsAre::Soon)).await, [a]);
+    assert_eq!(find(rights(RightsAre::Open)).await, [c, b]);
+    assert_eq!(find(rights(RightsAre::Expired)).await, Vec::<i64>::new());
+    let by = |d| Filter {
+        ends_by: day(d),
+        ..Default::default()
+    };
+    assert_eq!(find(by(9)).await, Vec::<i64>::new());
+    assert_eq!(find(by(10)).await, [a]);
+    let both = Filter {
+        tag: "sea".into(),
+        ..within(Some(spring))
+    };
+    assert_eq!(find(both).await, [a], "filters narrow each other");
+
+    // Editors' own notes write no page again: no change is logged.
+    let logged = || async {
+        engine_db::query("SELECT count(*) FROM changes WHERE op = 'UPDATE'")
+            .scalar::<i64>(&t.db)
+            .await
+            .unwrap()
+    };
+    let before = logged().await;
+    let done = |picked, changed| Applied { picked, changed };
+    let matching = |filter, shown| Pick::Matching { filter, shown };
+    let r = store
+        .apply(matching(tag("sea"), 2), Change::Move(None))
+        .await;
+    assert_eq!(r.unwrap(), done(2, 2));
+    assert_eq!(find(within(None)).await, [c, b, a]);
+    let r = store.apply(Pick::Ids(vec![a, b, 999]), Change::Tag("New  tag".into()));
+    assert_eq!(r.await.unwrap(), done(2, 2));
+    let r = store.apply(
+        matching(Filter::default(), 3),
+        Change::Tag("new TAG".into()),
+    );
+    assert_eq!(r.await.unwrap(), done(3, 1), "two have it already");
+    let r = store.apply(Pick::Ids(vec![a]), Change::Untag("night sky".into()));
+    assert_eq!(r.await.unwrap(), done(1, 1));
+    let now = store.get(a).await.unwrap().unwrap();
+    assert_eq!(now.keywords, "Sea, New tag");
+    assert_eq!(logged().await, before);
+    // An editor who had the file open is told.
+    let r = store.set_details(a, m.version, &harbour).await;
+    assert!(matches!(r, Err(MediaError::Conflict { .. })));
+
+    // Refused whole: a list that changed, nothing ticked, a wrong day, two
+    // keywords, a folder that is gone, nothing to change.
+    let r = store
+        .apply(matching(tag("sea"), 3), Change::Move(top))
+        .await;
+    assert!(matches!(
+        r,
+        Err(MediaError::ListChanged { shown: 3, now: 2 })
+    ));
+    let ends = |d: Option<&str>| Change::Rights {
+        ends: Some(d.map(Into::into)),
+        note: None,
+        credit: None,
+    };
+    let nothing = Change::Rights {
+        ends: None,
+        note: None,
+        credit: None,
+    };
+    for (pick, change) in [
+        (vec![], Change::Move(None)),
+        (vec![a], ends(Some("2027-02-30"))),
+        (vec![a], Change::Tag("a, b".into())),
+        (vec![a], Change::Move(Some(999))),
+        (vec![a], nothing),
+    ] {
+        let r = store.apply(Pick::Ids(pick), change).await;
+        assert!(matches!(r, Err(MediaError::Invalid(_))), "{r:?}");
+    }
+    assert_eq!(find(within(top)).await, Vec::<i64>::new());
+
+    // Rights for all: the note is kept unless given, and an end that has
+    // passed takes the files off the site.
+    let yesterday = day(-1);
+    let change = Change::Rights {
+        ends: Some(yesterday.clone()),
+        note: Some("Agency licence".into()),
+        credit: None,
+    };
+    let r = store.apply(Pick::Ids(vec![a, b]), change).await;
+    assert_eq!(r.unwrap(), done(2, 2));
+    assert_eq!(store.apply_rights().await.unwrap(), 2);
+    assert_eq!(find(rights(RightsAre::Expired)).await, [b, a]);
+    let r = store.apply(Pick::Ids(vec![b]), ends(None)).await;
+    assert_eq!(r.unwrap(), done(1, 1));
+    assert_eq!(store.apply_rights().await.unwrap(), 1);
+    let m = store.get(b).await.unwrap().unwrap();
+    assert_eq!(
+        (m.rights_note.as_str(), m.is_public()),
+        ("Agency licence", true)
+    );
+    assert!(logged().await > before, "that does write pages again");
+
+    // Folders: only an empty one goes.
+    let tree = store.folders().await.unwrap();
+    let top = top.unwrap();
+    assert_eq!(tree.iter().count(), 2);
+    assert!(store.delete_folder(top).await.is_err());
+    store.set_folder(spring, None, "Frühling").await.unwrap();
+    assert!(store.set_folder(top, None, "FRÜHLING").await.is_err());
+    store.delete_folder(top).await.unwrap();
+    let r = store.apply(Pick::Ids(vec![a]), Change::Move(Some(spring)));
+    r.await.unwrap();
+    assert!(store.delete_folder(spring).await.is_err(), "it has a file");
     t.cleanup().await;
 }

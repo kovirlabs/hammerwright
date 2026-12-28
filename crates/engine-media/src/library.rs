@@ -10,7 +10,7 @@
 
 use engine_db::Timestamp;
 
-use crate::store::{Media, MediaError, MediaStore, Row};
+use crate::store::{Media, MediaError, MediaStore, Row, Sizes};
 use crate::{process, sql};
 
 /// Rights that end within this many days are "soon".
@@ -36,9 +36,37 @@ impl Rights {
 }
 
 /// `YYYY-MM-DD` (UTC) `days` from now. ISO dates compare as text.
-fn day(days: i64) -> String {
+pub(crate) fn day(days: i64) -> String {
     let t = Timestamp::now().plus_seconds(days * 86_400);
     t.iso().chars().take(10).collect()
+}
+
+/// `s` trimmed, refused when it is longer than `max` characters.
+pub(crate) fn text(what: &str, s: &str, max: usize) -> Result<String, MediaError> {
+    let s = s.trim().replace("\r\n", "\n");
+    if s.chars().count() > max {
+        return Err(MediaError::Invalid(format!(
+            "the {what} is longer than {max} characters"
+        )));
+    }
+    Ok(s)
+}
+
+/// A real day, `YYYY-MM-DD`; empty is none.
+pub(crate) fn checked_day(d: Option<&str>) -> Result<Option<String>, MediaError> {
+    let Some(d) = d.map(str::trim).filter(|d| !d.is_empty()) else {
+        return Ok(None);
+    };
+    // The parser takes more than plain dates.
+    let ok = d.len() == 10
+        && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+            .is_ok_and(|p| p.format("%Y-%m-%d").to_string() == d);
+    if !ok {
+        return Err(MediaError::Invalid(
+            "the date the rights end must be a day like 2027-03-31".into(),
+        ));
+    }
+    Ok(Some(d.to_string()))
 }
 
 /// What an editor may change.
@@ -54,6 +82,8 @@ pub struct Details {
     pub keywords: String,
     /// From the left and from the top, 0 to 1; none is the centre.
     pub focal: Option<(f64, f64)>,
+    /// The library folder; none: in no folder.
+    pub folder: Option<i64>,
 }
 
 impl Details {
@@ -67,36 +97,14 @@ impl Details {
             rights_expires: m.rights_expires.clone(),
             keywords: m.keywords.clone(),
             focal: m.focal(),
+            folder: m.folder_id,
         }
     }
 
     /// Trimmed and checked; the focal point in whole percents, which is
     /// what the crops' file names carry.
-    fn checked(&self) -> Result<Details, MediaError> {
-        let text = |what: &str, s: &str, max: usize| {
-            let s = s.trim().replace("\r\n", "\n");
-            if s.chars().count() > max {
-                return Err(MediaError::Invalid(format!(
-                    "the {what} is longer than {max} characters"
-                )));
-            }
-            Ok(s)
-        };
-        let rights_expires = match self.rights_expires.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(d) => {
-                // The parser takes more than plain dates.
-                let ok = d.len() == 10
-                    && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
-                        .is_ok_and(|p| p.format("%Y-%m-%d").to_string() == d);
-                if !ok {
-                    return Err(MediaError::Invalid(
-                        "the date the rights end must be a day like 2027-03-31".into(),
-                    ));
-                }
-                Some(d.to_string())
-            }
-        };
+    pub(crate) fn checked(&self) -> Result<Details, MediaError> {
+        let rights_expires = checked_day(self.rights_expires.as_deref())?;
         let focal = match self.focal {
             None => None,
             Some((x, y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
@@ -118,6 +126,7 @@ impl Details {
             rights_expires,
             keywords: text("list of keywords", &self.keywords, 500)?,
             focal,
+            folder: self.folder,
         })
     }
 }
@@ -147,6 +156,7 @@ impl MediaStore {
         d: &Details,
     ) -> Result<Media, MediaError> {
         let d = d.checked()?;
+        self.folder_exists(d.folder).await?;
         let v: Option<i32> = sql::SET_DETAILS
             .bind(id)
             .bind(expected)
@@ -159,6 +169,7 @@ impl MediaStore {
             .bind(d.keywords)
             .bind(d.focal.map(|f| f.0))
             .bind(d.focal.map(|f| f.1))
+            .bind(d.folder)
             .bind(Timestamp::now())
             .scalar_opt(&self.db)
             .await?;
@@ -170,24 +181,6 @@ impl MediaStore {
             eprintln!("media: applying the rights of #{id}: {e:#}");
         }
         self.get(id).await?.ok_or(MediaError::NotFound)
-    }
-
-    /// Public files whose rights have ended or end soon, the earliest first.
-    pub async fn expiring(&self, limit: i64, offset: i64) -> anyhow::Result<Vec<Media>> {
-        let rows: Vec<Row> = sql::EXPIRING
-            .bind(day(SOON_DAYS))
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.db)
-            .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    pub async fn expiring_count(&self) -> anyhow::Result<i64> {
-        Ok(sql::EXPIRING_COUNT
-            .bind(day(SOON_DAYS))
-            .scalar(&self.db)
-            .await?)
     }
 
     /// Withdraw what is due and put back what no longer is; returns how
@@ -216,7 +209,7 @@ impl MediaStore {
     /// The row stays locked meanwhile (one node at a time) and is written
     /// last; every step can be repeated, so what a crash or an unreachable
     /// bucket leaves half done, the next run finishes.
-    async fn settle(&self, id: i64) -> anyhow::Result<bool> {
+    pub(crate) async fn settle(&self, id: i64) -> anyhow::Result<bool> {
         let mut tx = self.db.begin().await?;
         let row: Option<Row> = sql::GET_LOCKED.bind(id).fetch_optional(&mut tx).await?;
         let Some(m) = row.map(Media::from).filter(|m| !m.private) else {
@@ -270,23 +263,21 @@ impl MediaStore {
     /// Remove crops cut around a focal point that has moved, a day after
     /// the move: pages published before it have been written again by then.
     pub async fn sweep_crops(&self) -> anyhow::Result<usize> {
-        let old: Vec<(i64, String, String)> = sql::CROPS_OLD
+        type Old = (i64, String, String, String, sqlx::types::Json<Sizes>);
+        let old: Vec<Old> = sql::CROPS_OLD
             .bind(Timestamp::now().minus_days(1))
             .fetch_all(&self.db)
             .await?;
         let mut n = 0;
-        for (id, ratio, focal) in old {
+        for (id, ratio, key, focal, sizes) in old {
             let Some(m) = self.get(id).await? else {
                 continue;
             };
             if focal == process::focal_key(m.focal()) {
                 continue;
             }
-            let Some(sizes) = self.crop_sizes(id, &ratio, &focal).await? else {
-                continue;
-            };
-            for (w, _) in sizes {
-                let file = m.crop_file(&ratio, &focal, w);
+            for (w, _) in sizes.0 {
+                let file = m.crop_file(&ratio, &key, w);
                 match tokio::fs::remove_file(self.folder(&m).join(&file)).await {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                     _ => {}
@@ -297,8 +288,7 @@ impl MediaStore {
             }
             sql::CROP_DELETE
                 .bind(id)
-                .bind(ratio)
-                .bind(focal)
+                .bind(key)
                 .execute(&self.db)
                 .await?;
             n += 1;

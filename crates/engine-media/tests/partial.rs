@@ -85,6 +85,14 @@ fn feed() -> (
     (tx, Body::from_stream(Feed(rx)))
 }
 
+/// The details of a file described as `alt`.
+fn said(alt: &str) -> engine_media::Details {
+    engine_media::Details {
+        alt: alt.into(),
+        ..Default::default()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn parts_become_one_file_and_only_when_finished() {
     let Some(s) = site("media_parts").await else {
@@ -125,7 +133,7 @@ async fn parts_become_one_file_and_only_when_finished() {
         );
     }
     // Not complete: not finished, nothing in the library.
-    let e = p.finish(1, &id, "").await.unwrap_err();
+    let e = p.finish(1, &id, &said("")).await.unwrap_err();
     assert!(
         matches!(
             e,
@@ -158,7 +166,7 @@ async fn parts_become_one_file_and_only_when_finished() {
             Err(PartialError::NotFound)
         ));
         assert!(matches!(
-            p.finish(who, id, "").await,
+            p.finish(who, id, &said("")).await,
             Err(PartialError::NotFound)
         ));
         assert!(matches!(
@@ -181,17 +189,18 @@ async fn parts_become_one_file_and_only_when_finished() {
 
     // An alt text too long keeps the parts; two finishes at once and a
     // third later give one file.
-    let e = p.finish(1, &id, &"a".repeat(501)).await.unwrap_err();
+    let e = p.finish(1, &id, &said(&"a".repeat(501))).await.unwrap_err();
     assert!(
         matches!(e, PartialError::Media(MediaError::Invalid(_))),
         "{e}"
     );
-    let (a, b) = tokio::join!(p.finish(1, &id, "Minutes"), p.finish(1, &id, "Minutes"));
+    let minutes = said("Minutes");
+    let (a, b) = tokio::join!(p.finish(1, &id, &minutes), p.finish(1, &id, &minutes));
     assert!(a.is_ok() || b.is_ok(), "{a:?} {b:?}");
     for r in [&a, &b] {
         assert!(matches!(r, Ok(_) | Err(PartialError::Busy)), "{r:?}");
     }
-    let m = p.finish(1, &id, "").await.unwrap();
+    let m = p.finish(1, &id, &said("")).await.unwrap();
     assert_eq!((m.alt.as_str(), m.uploaded_by), ("Minutes", Some(1)));
     assert_eq!(s.store.count(false, None).await.unwrap(), 1);
     assert_eq!(std::fs::read(s.store.path(&m)).unwrap(), file);
@@ -416,7 +425,7 @@ async fn finishing_goes_through_every_check() {
     // The content decides, and a refused file is not kept.
     let p = s.store.partials();
     let id = start(&s.store, b"<svg xmlns='http://www.w3.org/2000/svg'/>").await;
-    let e = p.finish(1, &id, "").await.unwrap_err();
+    let e = p.finish(1, &id, &said("")).await.unwrap_err();
     assert!(
         matches!(e, PartialError::Media(MediaError::Refused(_))),
         "{e}"
@@ -427,7 +436,7 @@ async fn finishing_goes_through_every_check() {
     // No scan now: the parts wait for another try.
     let down = with(Err("no daemon".into()));
     let id = start(&down, &pdf(500)).await;
-    let e = down.partials().finish(1, &id, "").await.unwrap_err();
+    let e = down.partials().finish(1, &id, &said("")).await.unwrap_err();
     assert!(
         matches!(e, PartialError::Media(MediaError::Later(_))),
         "{e}"
@@ -435,12 +444,16 @@ async fn finishing_goes_through_every_check() {
     let infected = with(Ok(Verdict::Infected("Eicar".into())));
     let m = with(Ok(Verdict::Clean))
         .partials()
-        .finish(1, &id, "")
+        .finish(1, &id, &said(""))
         .await
         .unwrap();
     assert_eq!(m.scan_note, "clean");
     let id = start(&infected, &pdf(500)).await;
-    let e = infected.partials().finish(1, &id, "").await.unwrap_err();
+    let e = infected
+        .partials()
+        .finish(1, &id, &said(""))
+        .await
+        .unwrap_err();
     assert!(
         matches!(e, PartialError::Media(MediaError::Refused(_))),
         "{e}"
@@ -481,12 +494,12 @@ async fn a_finish_repeated_after_a_lost_done_note_adds_the_file_once() {
         .await
         .unwrap();
     assert!(!s.partial().join(&id).join("done").exists());
-    let again = p.finish(1, &id, "").await.unwrap();
+    let again = p.finish(1, &id, &said("")).await.unwrap();
     assert_eq!(again.id, first.id);
     assert_eq!(s.store.count(false, None).await.unwrap(), 1);
     // And now noted: a third ask is answered from the note.
     assert!(s.partial().join(&id).join("done").exists());
-    assert_eq!(p.finish(1, &id, "").await.unwrap().id, first.id);
+    assert_eq!(p.finish(1, &id, &said("")).await.unwrap().id, first.id);
     assert_eq!(s.store.count(false, None).await.unwrap(), 1);
     s.t.cleanup().await;
 }
