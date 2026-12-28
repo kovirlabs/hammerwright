@@ -67,7 +67,13 @@ pub fn engine_schedules() -> Vec<Schedule> {
 
 /// Handlers of every compiled feature for a site.
 #[allow(unused_variables)]
-pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result<Parts> {
+pub fn parts(
+    site: &Path,
+    cfg: &SiteConfig,
+    pools: &engine_db::Pools,
+    public_url: &str,
+) -> Result<Parts> {
+    let db = &pools.site;
     let config = JobsConfig::from_site(cfg.jobs.as_ref())?;
     let jobs = Jobs::new(db.clone());
     let mut handlers = Handlers::new();
@@ -133,7 +139,7 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     {
         let auth = alerts_auth(
             cfg,
-            db,
+            pools,
             public_url,
             #[cfg(feature = "mail")]
             Some(&mailer),
@@ -184,7 +190,7 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
 #[cfg(feature = "auth")]
 pub(crate) fn alerts_auth(
     cfg: &SiteConfig,
-    db: &Db,
+    pools: &engine_db::Pools,
     public_url: &str,
     #[cfg(feature = "mail")] mailer: Option<&engine_mail::Mailer>,
 ) -> Result<engine_auth::Auth> {
@@ -196,7 +202,8 @@ pub(crate) fn alerts_auth(
         notifier = std::sync::Arc::new(engine_mail::MailNotifier { mailer: m.clone() });
     }
     Ok(engine_auth::Auth::new(
-        db.clone(),
+        // The accounts' tables are still in the site's database.
+        pools.site.clone(),
         engine_auth::AuthConfig::from_site(cfg.auth.as_ref())?,
         &cfg.site.name,
         public_url,
@@ -277,7 +284,7 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
                 .ok()
                 .filter(|u| !u.is_empty())
                 .unwrap_or_else(|| cfg.site.base_url.clone());
-            let p = parts(&site.site, &cfg, &c.db, &public_url)?;
+            let p = parts(&site.site, &cfg, &c.pools, &public_url)?;
             #[cfg(feature = "mail")]
             if p.mailer.config().dkim_selector.is_some() {
                 let key = crate::ops::site_key(&site.site)?;

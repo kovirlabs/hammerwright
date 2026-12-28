@@ -260,8 +260,8 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine types list` | show types, fields, blocks and vocabularies |
 | `engine migrate [--status]` | apply pending engine and site migrations, schema and data |
 | `engine migrate rollback [--to <name>]` | undo the last migration, or those after `<name>` ([rollback](/docs/model-lifecycle/#rollback)) |
-| `engine migrate lint <files>...` | check migration files against the expand/contract rule of rolling deploys; fails on drops, renames, type changes and new required columns not marked `-- migrate:contract` ([rolling deploys](/docs/scale-out/#rolling-deploys)); needs no database |
-| `engine migrate roles --name <site>` | print the SQL that gives a site an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
+| `engine migrate lint <files>...` | check migration files against the expand/contract rule of rolling deploys; fails on drops, renames, type changes and new required columns not marked `-- migrate:contract` ([rolling deploys](/docs/scale-out/#rolling-deploys)), and on a statement that names a table of the [other database](/docs/databases/#a-users-database-of-its-own); needs no database |
+| `engine migrate roles --name <site>` | print the SQL that makes `<site>` and `<site>_users`, each with an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
 | `engine audit prune` | remove entries older than `[audit] retention_days` |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
@@ -314,7 +314,8 @@ seconds, default 5), `pooler = "transaction"` (`ENGINE_DATABASE_POOLER`,
 for PgBouncer in transaction mode, which needs PgBouncer 1.21 or later
 with `max_prepared_statements` above 0; `engine doctor` checks) and `direct_url`
 (`ENGINE_DATABASE_DIRECT_URL`: the server itself, for `LISTEN` and the
-publish lock). See [Several engine nodes](/docs/scale-out/). There are
+publish lock). `users_url` (`ENGINE_DATABASE_USERS_URL`) names a separate
+[users database](/docs/databases/#a-users-database-of-its-own). See [Several engine nodes](/docs/scale-out/). There are
 no default accounts: create the first administrator with
 
 ```sh

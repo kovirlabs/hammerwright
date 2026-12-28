@@ -153,7 +153,8 @@ cleanup() {
   if mountpoint -q /srv/hammerwright; then umount /srv/hammerwright; fi
   rm -rf "$WORK" /etc/hammerwright /var/lib/hammerwright "$ENGINE"
   rmdir /srv/hammerwright 2>/dev/null || true
-  for d in $DBS; do
+  # `engine migrate roles` makes <name> and <name>_users.
+  for d in $DBS $(for d in $DBS; do echo "${d}_users"; done); do
     pg "$PG_ADMIN" "DROP DATABASE IF EXISTS \"$d\" WITH (FORCE)" >/dev/null 2>&1 || true
     pg "$PG_ADMIN" "DROP ROLE IF EXISTS \"${d}_app\"" >/dev/null 2>&1 || true
     pg "$PG_ADMIN" "DROP ROLE IF EXISTS \"${d}_owner\"" >/dev/null 2>&1 || true

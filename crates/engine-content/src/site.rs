@@ -60,7 +60,16 @@ impl ContentApp {
         let (cfg, _) = builder::load_config(dir)?;
         let reg = Registry::load(dir)?;
         schema::ensure_synced(dir, &reg)?;
-        let pending = migrate::pending(&db, migrations).await?;
+        // With a users database, its migrations are not this database's to
+        // have (`engine serve` checks both).
+        let split = engine_db::Databases::from_site(cfg.database.as_ref())?
+            .is_some_and(|d| d.users.is_some());
+        let pending = if split {
+            let own = migrate::of_target(migrations, migrate::Target::Site);
+            migrate::pending(&db, &own).await?
+        } else {
+            migrate::pending(&db, migrations).await?
+        };
         if !pending.is_empty() {
             bail!(
                 "the database is missing {} migration(s) ({}); run `engine migrate`",

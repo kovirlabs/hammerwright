@@ -178,13 +178,14 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         }),
         _ => None,
     };
-    let Some(db) = crate::db::connect_when_reachable(&site, &rt, &starting, asleep)? else {
+    let Some(pools) = crate::db::connect_when_reachable(&site, &rt, &starting, asleep)? else {
         rt.block_on(starting.abandon());
         return Ok(true);
     };
     let conn = crate::db::Conn {
         rt,
-        db,
+        db: pools.site.clone(),
+        pools,
         site: site.clone(),
     };
     #[allow(unused_variables)]
@@ -223,7 +224,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
     let w = wire(Wire {
         site: &site,
         cfg: &cfg,
-        db: conn.db.clone(),
+        pools: conn.pools.clone(),
         rt: conn.rt.handle(),
         output: output.clone(),
         public_url: public_url.clone(),
@@ -456,7 +457,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             next_due,
             state_file: sleep_state.clone(),
         };
-        engine_db::sleep::enable(&conn.db, &sl);
+        engine_db::sleep::enable(&conn.pools, &sl);
         println!(
             "Database sleep: after {} s unused (the hosting admin's setting)",
             s.idle.as_secs()
@@ -639,7 +640,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         if let Some(sl) = &sleeper {
             let mut stop = stop_tx.subscribe();
             tokio::spawn(engine_db::sleep::watch(
-                db.clone(),
+                conn.pools.clone(),
                 sl.clone(),
                 async move {
                     let _ = stop.recv().await;
@@ -677,7 +678,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
         if let Some(sl) = &sleeper
             && engine_core::host::idle_exited()
         {
-            match engine_db::sleep::sleep_now(&db, sl).await {
+            match engine_db::sleep::sleep_now(&conn.pools, sl).await {
                 Ok(true) | Ok(false) => {}
                 Err(e) => eprintln!("database: {e:#}"),
             }
@@ -694,7 +695,7 @@ pub(crate) struct Wire<'a> {
     /// Canonical.
     pub site: &'a Path,
     pub cfg: &'a engine_core::config::SiteConfig,
-    pub db: engine_db::Db,
+    pub pools: engine_db::Pools,
     pub rt: &'a tokio::runtime::Handle,
     pub output: PathBuf,
     pub public_url: String,
@@ -757,6 +758,34 @@ pub(crate) struct Wired {
     pub form_spool: Option<Arc<engine_forms::spool::Spool>>,
 }
 
+/// Probe each database, at most once per [`HEALTH_PROBE_EVERY`] whoever
+/// asks.
+async fn check_databases(pools: &engine_db::Pools) {
+    for db in pools.each() {
+        db.health().check_recent(HEALTH_PROBE_EVERY).await;
+    }
+}
+
+/// Whether every database is up, or asleep (which wakes on demand).
+fn databases_reachable(pools: &engine_db::Pools) -> bool {
+    pools.each().all(|db| {
+        let st = db.health().status();
+        st.up || st.asleep
+    })
+}
+
+/// One database in the health detail.
+fn database_health(db: &engine_db::Db) -> serde_json::Value {
+    let st = db.health().status();
+    serde_json::json!({
+        "up": st.up,
+        "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
+        "outages": st.outages,
+        "probes": st.probes,
+        "last_error": st.last_error,
+    })
+}
+
 /// Reload the feature flags every [`engine_lifecycle::flags::REFRESH`]
 /// (a change made by another process); not while the database sleeps or
 /// is down.
@@ -782,7 +811,8 @@ async fn refresh_flags(flags: engine_lifecycle::flags::Flags, db: engine_db::Db)
 pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let site: PathBuf = w.site.to_path_buf();
     let cfg = w.cfg;
-    let db = w.db.clone();
+    let pools = w.pools.clone();
+    let db = pools.site.clone();
     let rt = w.rt;
     #[allow(unused_variables)]
     let output = w.output.clone();
@@ -820,11 +850,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     let reg = crate::compartments::registry(&db, &site, rt, quiet);
     {
         let all = crate::db::migrations_for(&site)?;
-        let pending = rt.block_on(engine_db::migrate::pending(&db, &all))?;
+        let pending = rt.block_on(pools.pending(&all))?;
         let (_, by) = crate::compartments::split_pending(&pending);
         for (c, ids) in by {
             reg.start_failed(c, crate::compartments::pending_reason(&ids));
-            reg.set_starter(c, crate::compartments::migration_starter(&db, &site, c));
+            reg.set_starter(c, crate::compartments::migration_starter(&pools, &site, c));
         }
     }
 
@@ -1013,7 +1043,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // Jobs and mail.
     #[cfg(feature = "jobs")]
     #[allow(unused_mut)]
-    let mut jobs_parts = Some(crate::jobs::parts(&site, cfg, &db, &public_url)?);
+    let mut jobs_parts = Some(crate::jobs::parts(&site, cfg, &pools, &public_url)?);
     // The Site maintenance page's actions (D039): they need this process's
     // publisher, so only a server with one runs them.
     #[cfg(all(feature = "jobs", feature = "admin", feature = "publish"))]
@@ -1383,7 +1413,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             let started = if reg.state(Compartment::Payments) == Some(cm::State::Off) {
                 // Its migrations are pending: started once they are applied.
                 let migrated =
-                    crate::compartments::migration_starter(&db, &site, Compartment::Payments);
+                    crate::compartments::migration_starter(&pools, &site, Compartment::Payments);
                 let start = Arc::new(start.clone());
                 reg.set_starter(
                     Compartment::Payments,
@@ -1507,7 +1537,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // HEALTH_PROBE_EVERY whoever asks; otherwise the last known state is
     // reported without a query.
     {
-        let db = db.clone();
+        let pools = pools.clone();
         #[cfg(feature = "forms")]
         let spool = extras.forms.as_ref().and_then(|f| f.spool().cloned());
         #[cfg(feature = "realtime")]
@@ -1524,7 +1554,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 move |q: axum::extract::RawQuery,
                       peer: axum::extract::ConnectInfo<SocketAddr>,
                       headers: axum::http::HeaderMap| {
-                    let db = db.clone();
+                    let pools = pools.clone();
                     #[cfg(feature = "forms")]
                     let spool = spool.clone();
                     #[cfg(feature = "realtime")]
@@ -1539,12 +1569,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                                 .map(|q| q.split('&').collect())
                                 .unwrap_or_default();
                         if params.contains(&"check") {
-                            db.health().check_recent(HEALTH_PROBE_EVERY).await;
+                            check_databases(&pools).await;
                         }
-                        let st = db.health().status();
                         // Asleep is a normal state, not a failure (and this
                         // never wakes it).
-                        let ok = st.up || st.asleep;
+                        let ok = databases_reachable(&pools);
                         let detail = health_detail(peer.0, &headers, token.as_deref());
                         // The status follows the database: a compartment
                         // that is off is the site still working without
@@ -1584,14 +1613,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                                     body[k] = v.clone();
                                 }
                             }
-                            body["database"] = serde_json::json!({
-                                "up": st.up,
-                                "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
-                                "outages": st.outages,
-                                "probes": st.probes,
-                                "last_error": st.last_error,
-                            });
-                            let sl = db.health().sleep_status();
+                            body["database"] = database_health(&pools.site);
+                            if let Some(users) = pools.split() {
+                                body["users_database"] = database_health(users);
+                            }
+                            let sl = pools.site.health().sleep_status();
                             if sl.on {
                                 body["database"]["sleep"] = serde_json::json!({
                                     "asleep": sl.asleep, "sleeps": sl.sleeps, "wakes": sl.wakes,
@@ -1642,17 +1668,18 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // Liveness and readiness, for a load balancer in front of several
     // engine processes (DECISIONS.md, "Several engine nodes on one
     // database"). `/_engine/alive`: the process runs and answers (never a
-    // query). `/_engine/ready`: it can serve this site: the database is
+    // query). `/_engine/ready`: it can serve this site: the database (each
+    // of the two, with a users database) is
     // reachable (or asleep, which wakes on demand) or the published copy is
     // there to answer from; the schema is at this binary's level (no
     // pending migrations) and not ahead of it by a contract step it doesn't
     // know; not draining. Plain text, no detail.
     {
-        let ready_db = db.clone();
+        let ready_db = pools.clone();
         let index = output.join("index.html");
         let migrations = std::sync::Arc::new(crate::db::migrations_for(&site)?);
         let schema_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            rt.block_on(engine_db::migrate::pending(&db, &migrations))
+            rt.block_on(pools.pending(&migrations))
                 .map(|p| p.is_empty())
                 .unwrap_or(false),
         ));
@@ -1691,9 +1718,8 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                         if engine_core::host::draining() {
                             return no("not ready: draining\n");
                         }
-                        db.health().check_recent(HEALTH_PROBE_EVERY).await;
-                        let st = db.health().status();
-                        let reachable = st.up || st.asleep;
+                        check_databases(&db).await;
+                        let reachable = databases_reachable(&db);
                         if !reachable && !index.is_file() {
                             return no("not ready: database unreachable\n");
                         }
@@ -1707,18 +1733,13 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                             if at.is_none_or(|t| t.elapsed() >= HEALTH_PROBE_EVERY) {
                                 *at = Some(std::time::Instant::now());
                                 if !schema_ok.load(Ordering::Acquire)
-                                    && let Ok(p) = engine_db::sleep::quietly(
-                                        engine_db::migrate::pending(&db, &migrations),
-                                    )
-                                    .await
+                                    && let Ok(p) =
+                                        engine_db::sleep::quietly(db.pending(&migrations)).await
                                 {
                                     schema_ok.store(p.is_empty(), Ordering::Release);
                                 }
-                                if let Ok(a) = engine_db::sleep::quietly(engine_db::migrate::ahead(
-                                    &db,
-                                    &migrations,
-                                ))
-                                .await
+                                if let Ok(a) =
+                                    engine_db::sleep::quietly(db.ahead(&migrations)).await
                                 {
                                     if !a.is_empty() && !ahead.load(Ordering::Acquire) {
                                         eprintln!(
@@ -1848,7 +1869,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     // Every handler answers 503 itself when its error's chain says the
     // database is unavailable; this catches one that did not while the
     // database is known to be down.
-    let health = db.health().clone();
+    let health = pools.clone();
     config.app = app_router.map(|a| {
         a.layer(axum::middleware::map_response(
             move |mut r: axum::response::Response| {

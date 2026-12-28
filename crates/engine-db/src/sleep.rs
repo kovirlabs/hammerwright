@@ -431,6 +431,56 @@ mod tests {
         assert!(missing().await.is_err());
     }
 
+    /// Both pools sleep with the server; whichever is asked first, the
+    /// host's wake command runs once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_users_database_sleeps_and_wakes_with_the_site() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(t) = crate::testing::SplitDb::create("users_sleep").await else {
+            return;
+        };
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        let s = Sleeper {
+            idle: Duration::from_secs(1),
+            wake: Arc::new(move || {
+                w.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }),
+            sleep: Arc::new(|| Box::pin(async { Ok(()) })),
+            wake_timeout: Duration::from_secs(10),
+            busy: Arc::new(|| false),
+            next_due: Arc::new(|| Box::pin(async { Ok(None) })),
+            state_file: PathBuf::new(),
+        };
+        enable(&t.pools, &s);
+        let (site, users) = (&t.pools.site, t.pools.split().unwrap());
+        let sleep = || {
+            for db in t.pools.each() {
+                if db.health().begin_sleep() {
+                    db.health().end_sleep(true);
+                }
+                assert!(db.health().is_asleep());
+            }
+        };
+        let ask = |db: &crate::Db| {
+            let db = db.clone();
+            async move { crate::testing::query_i64(&db, "SELECT 1::bigint").await }
+        };
+        // Asked through the users pool: the site's wakes with it.
+        sleep();
+        assert_eq!(ask(users).await.unwrap(), 1);
+        assert!(!users.health().is_asleep() && !site.health().is_asleep());
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        // Through the site's: the users pool finds the server awake.
+        sleep();
+        assert_eq!(ask(site).await.unwrap(), 1);
+        assert_eq!(ask(users).await.unwrap(), 1);
+        assert!(!users.health().is_asleep());
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        t.cleanup().await;
+    }
+
     #[test]
     fn state_round_trip() {
         let d = tempfile::tempdir().unwrap();

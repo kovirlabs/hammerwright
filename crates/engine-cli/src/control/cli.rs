@@ -104,7 +104,7 @@ fn softkey_cmd(site: &Path, cmd: SoftkeyCmd) -> Result<()> {
     match cmd {
         SoftkeyCmd::Enrol { email, file } => {
             let conn = crate::db::connect(site)?;
-            let auth = crate::user::auth_for(site, conn.db.clone())?;
+            let auth = crate::user::auth_for(site, &conn.pools)?;
             let origin = auth.relying_party()?.origin;
             let key = conn.rt.block_on(async {
                 let user = auth

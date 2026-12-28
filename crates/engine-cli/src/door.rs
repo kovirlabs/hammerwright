@@ -39,7 +39,7 @@ pub fn door_cmd(cmd: DoorCmd) -> Result<()> {
     };
     let conn = connect(&site)?;
     conn.ensure_migrated()?;
-    let auth = auth_for(&site, conn.db.clone())?;
+    let auth = auth_for(&site, &conn.pools)?;
     if !auth.door_needs_proof() {
         bail!("this site has no black-hole door: set [auth] admin_url (and keep door = true)");
     }

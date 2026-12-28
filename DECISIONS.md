@@ -9195,3 +9195,47 @@ test run.
   anyway); embedding the list in the binary (cargo-auditable: it makes the
   binary larger and covers crates only); a timestamp from
   `SOURCE_DATE_EPOCH` (it says nothing the tag doesn't).
+
+## v0.1.3 identity (2026-12-28)
+
+### Two pools and migration targets
+
+Chunk 1 of the split in "Design: site and user databases, wrapped user
+keys": the plumbing. No table has moved.
+
+- **Decision:** `[database] users_url` and its owner, direct and replica URLs
+  name a second database. `Databases` holds both configurations and `Pools`
+  both pools; without `users_url`, `Pools::users()` is the site's pool, so
+  callers have one code path. Half a configuration, or a `users_url` naming
+  the site's own database, is an error, never a silent single database.
+- **One pooler setting:** `pooler` and `replica_max_lag` hold for both, since
+  a site has one server and one pooler in front of it. `users_direct_url` is
+  separate because it names a database (D051).
+- **Connections are divided, not doubled:** the users pool takes a quarter of
+  `max_connections`, rounded up, and the site's pool the rest (4 is 3 + 1,
+  32 is 24 + 8). Its queries will be short lookups by key. Idle anonymous
+  memory of the cms preset: 5,292 KiB with one database, 5,468 KiB with
+  two, budget 6,144 KiB (D024).
+- **A target per migration:** `site` by default, `-- migrate:target users` in
+  a file, `Migration::for_target` for one a crate embeds. The builder leaves
+  the id and checksum alone, so an engine migration that is already applied
+  can be retargeted without looking changed. Each database has its own
+  `engine_migrations`.
+- **Rollback is one history:** the applied migrations of both databases are
+  merged by the time they were applied, and every step is checked before any
+  runs. It isn't atomic across the two, because no transaction is. Rows the
+  site's database recorded for the other set before a split are skipped.
+- **The lint reads names:** a statement that names a table made only by the
+  other set fails, because a one-database site would hide the mistake. It
+  doesn't read function bodies or Rust steps. A unit test runs it over the
+  embedded migrations.
+- **Sleep:** the users pool has its own reachability, so an outage of one
+  database is told from the other's. When the server sleeps both pools are
+  marked asleep, and a demand on the users pool wakes it through the site's
+  pool, so there is one wake command.
+- **Readiness:** "the database is reachable" now means both. The exception
+  for a node with published pages to answer from is unchanged.
+- **Rejected:** a `users` field inside `Db` (every holder of the content pool
+  could then reach accounts); a second connection limit (twice the
+  connections by default, and one more thing to size); a separate migrations
+  folder for users (it would break the site folder's single numbering).

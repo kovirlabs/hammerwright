@@ -231,6 +231,7 @@ and [publishing](/docs/publishing/#publish-targets).
 | `[database] max_connections` | Pool size, also the number of request renders at once (unset: CPUs + 4, 4 to 32; see [limits](#limits)); `ENGINE_DATABASE_MAX_CONNECTIONS` overrides it |
 | `[database] pooler` | `"transaction"` when `url` is PgBouncer in transaction mode: needs **PgBouncer 1.21 or later with `max_prepared_statements` above 0** (prepared statements stay on, unlike the spec's wording; see [databases](/docs/databases/)); `ENGINE_DATABASE_POOLER` overrides it |
 | `[database] direct_url` | the server itself, not the pooler, for `LISTEN` and the publish lock; `ENGINE_DATABASE_DIRECT_URL` overrides it. More keys (replicas, failover): [several engine nodes](/docs/scale-out/) |
+| `[database] users_url` | a second database for accounts, with logins of its own; unset: one database. `ENGINE_DATABASE_USERS_URL` overrides it. Goes with `users_owner_url`, `users_direct_url` and `users_replica_urls`; the two pools share `max_connections`. See [a users database](/docs/databases/#a-users-database-of-its-own) |
 | `[backup]` | `target` (a folder or `s3`), `every`, `keep_daily` (7), `keep_weekly` (4), `fast_checkpoint`, `max_rate`, `staging`; see [backups](/docs/backups/) |
 | `[publish] target` | `disk` (default) or `s3` (the `s3` feature): `bucket`, `prefix`, `endpoint`, `region`, `credentials` and `[publish.cdn]`, see [publishing to a bucket](/docs/buckets/). Keys never go here |
 

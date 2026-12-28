@@ -59,7 +59,7 @@ pub fn api_cmd(cmd: ApiCmd) -> Result<()> {
         } => {
             let c = connect(&site.site)?;
             c.ensure_migrated()?;
-            let auth = crate::user::auth_for(&site.site, c.db.clone())?;
+            let auth = crate::user::auth_for(&site.site, &c.pools)?;
             let user =
                 c.rt.block_on(auth.user_by_email(&email))?
                     .with_context(|| format!("no account {email}"))?;

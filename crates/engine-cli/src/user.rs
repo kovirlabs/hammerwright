@@ -122,7 +122,7 @@ pub enum UserCmd {
     },
 }
 
-pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
+pub(crate) fn auth_for(site: &Path, pools: &engine_db::Pools) -> Result<Auth> {
     let (cfg, _) = builder::load_config(site)?;
     let url = std::env::var("ENGINE_PUBLIC_URL")
         .ok()
@@ -140,17 +140,17 @@ pub(crate) fn auth_for(site: &Path, db: engine_db::Db) -> Result<Auth> {
     {
         let mc = engine_mail::MailConfig::from_site(cfg.mail.as_ref())?;
         let m = engine_mail::Mailer::new(
-            engine_jobs::Jobs::new(db.clone()),
+            engine_jobs::Jobs::new(pools.site.clone()),
             mc,
             site,
             &cfg.site.name,
             &url,
         )?;
-        return crate::jobs::alerts_auth(&cfg, &db, &url, Some(&m));
+        return crate::jobs::alerts_auth(&cfg, pools, &url, Some(&m));
     }
     #[allow(unreachable_code)]
     Ok(Auth::new(
-        db,
+        pools.site.clone(),
         AuthConfig::from_site(cfg.auth.as_ref())?,
         &cfg.site.name,
         &url,
@@ -204,7 +204,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
     };
     let conn = connect(&site)?;
     conn.ensure_migrated()?;
-    let auth = auth_for(&site, conn.db.clone())?;
+    let auth = auth_for(&site, &conn.pools)?;
     let rt = &conn.rt;
     match cmd {
         UserCmd::Create {

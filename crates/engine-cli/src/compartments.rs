@@ -142,13 +142,14 @@ pub(crate) fn pending_reason(ids: &[String]) -> String {
 }
 
 /// Tries `c` again: up once none of its migrations is pending.
-pub(crate) fn migration_starter(db: &Db, site: &Path, c: Compartment) -> Starter {
+pub(crate) fn migration_starter(db: &engine_db::Pools, site: &Path, c: Compartment) -> Starter {
     let (db, site) = (db.clone(), site.to_path_buf());
     Arc::new(move || {
         let (db, site) = (db.clone(), site.clone());
         Box::pin(async move {
             let all = crate::db::migrations_for(&site).map_err(|e| format!("{e:#}"))?;
-            let pending = engine_db::migrate::pending(&db, &all)
+            let pending = db
+                .pending(&all)
                 .await
                 .map_err(|e| format!("checking its migrations: {e:#}"))?;
             let mine: Vec<String> = pending

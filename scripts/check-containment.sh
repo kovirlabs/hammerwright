@@ -79,7 +79,8 @@ USERS=""
 DBS=""
 cleanup() {
   for p in $PIDS; do stop_pid "$p"; done
-  for d in $DBS; do
+  # `engine migrate roles` makes <name> and <name>_users.
+  for d in $DBS $(for d in $DBS; do echo "${d}_users"; done); do
     pg "$PG_ADMIN" "DROP DATABASE IF EXISTS \"$d\" WITH (FORCE)" >/dev/null 2>&1 || true
     pg "$PG_ADMIN" "DROP ROLE IF EXISTS \"${d}_app\"" >/dev/null 2>&1 || true
     pg "$PG_ADMIN" "DROP ROLE IF EXISTS \"${d}_owner\"" >/dev/null 2>&1 || true

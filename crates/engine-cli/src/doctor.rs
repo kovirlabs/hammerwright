@@ -5,6 +5,15 @@ use std::path::Path;
 
 use anyhow::Result;
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+use engine_db::migrate::Target;
 
 pub fn run(site: &Path) -> Result<()> {
     #[allow(unused_variables)]
@@ -267,57 +276,22 @@ CDN ([cache.cdn])
 ))]
 fn database(site: &Path) -> String {
     let mut out = String::from("\nDatabase\n");
-    match crate::db::db_config(site) {
+    match crate::db::databases(site) {
         Ok(None) => out.push_str("  none configured\n"),
         Err(e) => out.push_str(&format!("  configuration: {e:#}\n")),
-        Ok(Some(cfg)) => {
-            let started = std::time::Instant::now();
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let r = rt.map_err(anyhow::Error::from).and_then(|rt| {
-                rt.block_on(async {
-                    let db = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        engine_db::Db::connect(&cfg),
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("no answer within 5 s"))??;
-                    let ms = started.elapsed().as_millis();
-                    let rights = engine_db::roles::inspect(&db).await;
-                    let lead = engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await;
-                    let primary = db.target().current_host();
-                    let replicas = db.replicas().status();
-                    db.close().await;
-                    let pgbouncer = match cfg.pooler {
-                        engine_db::config::Pooler::Transaction => {
-                            Some(engine_db::pooler::check(&cfg).await)
-                        }
-                        engine_db::config::Pooler::Session => None,
-                    };
-                    anyhow::Ok((ms, rights, lead, primary, (replicas, pgbouncer)))
-                })
-            });
-            match r {
-                Ok((ms, rights, lead, primary, (replicas, pgbouncer))) => {
-                    out.push_str(&format!(
-                        "  {}  reachable (connected in {ms} ms)\n",
-                        cfg.redacted_url(),
-                    ));
-                    out.push_str(&resilience_report(
-                        &cfg,
-                        &primary,
-                        &replicas,
-                        pgbouncer.as_ref(),
-                    ));
-                    out.push_str(&roles_report(&rights, owner_url_set(site)));
-                    out.push_str(&nodes_report(&lead));
+        Ok(Some(all)) => {
+            if all.users.is_some() {
+                let n: Vec<String> = all.each().map(|c| c.max_connections.to_string()).collect();
+                out.push_str(&format!(
+                    "  two databases: the site's and the users' (connections: {})\n",
+                    n.join(" + ")
+                ));
+            }
+            for cfg in all.each() {
+                if cfg.target == Target::Users {
+                    out.push_str("\nUsers database\n");
                 }
-                Err(e) => out.push_str(&format!(
-                    "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
-                     rendered per request answer 503 and form posts wait in the spool\n",
-                    cfg.redacted_url()
-                )),
+                out.push_str(&one_database(site, cfg));
             }
         }
     }
@@ -360,6 +334,95 @@ fn database(site: &Path) -> String {
     out
 }
 
+/// One of the site's databases: whether it answers now, and as whom.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
+    let mut out = String::new();
+    let started = std::time::Instant::now();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let r = rt.map_err(anyhow::Error::from).and_then(|rt| {
+        rt.block_on(async {
+            let db = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                engine_db::Db::connect(cfg),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("no answer within 5 s"))??;
+            let ms = started.elapsed().as_millis();
+            let rights = engine_db::roles::inspect(&db).await;
+            // The publish lock is in the site's own database.
+            let lead = match cfg.target {
+                Target::Site => {
+                    Some(engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await)
+                }
+                Target::Users => None,
+            };
+            let primary = db.target().current_host();
+            let replicas = db.replicas().status();
+            db.close().await;
+            let pgbouncer = match cfg.pooler {
+                engine_db::config::Pooler::Transaction => Some(engine_db::pooler::check(cfg).await),
+                engine_db::config::Pooler::Session => None,
+            };
+            anyhow::Ok((ms, rights, lead, primary, (replicas, pgbouncer)))
+        })
+    });
+    match r {
+        Ok((ms, rights, lead, primary, (replicas, pgbouncer))) => {
+            out.push_str(&format!(
+                "  {}  reachable (connected in {ms} ms)\n",
+                cfg.redacted_url(),
+            ));
+            out.push_str(&resilience_report(
+                cfg,
+                &primary,
+                &replicas,
+                pgbouncer.as_ref(),
+            ));
+            out.push_str(&roles_report(
+                &rights,
+                owner_url_set(site, cfg.target),
+                cfg.target,
+            ));
+            if let Some(lead) = &lead {
+                out.push_str(&nodes_report(lead));
+            }
+        }
+        Err(e) => out.push_str(&format!(
+            "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
+             rendered per request answer 503 and form posts wait in the spool\n",
+            cfg.redacted_url()
+        )),
+    }
+    out
+}
+
+/// The variable and the `[database]` key of a database's owner login.
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+fn owner_setting(target: Target) -> (&'static str, &'static str) {
+    use engine_db::config::{OWNER_URL_ENV, USERS_OWNER_URL_ENV};
+    match target {
+        Target::Site => (OWNER_URL_ENV, "owner_url"),
+        Target::Users => (USERS_OWNER_URL_ENV, "users_owner_url"),
+    }
+}
+
 /// Whether migrations have a login of their own.
 #[cfg(any(
     feature = "content",
@@ -369,12 +432,13 @@ fn database(site: &Path) -> String {
     feature = "media",
     feature = "realtime"
 ))]
-fn owner_url_set(site: &Path) -> bool {
-    std::env::var(engine_db::config::OWNER_URL_ENV).is_ok_and(|v| !v.trim().is_empty())
+fn owner_url_set(site: &Path, target: Target) -> bool {
+    let (var, key) = owner_setting(target);
+    std::env::var(var).is_ok_and(|v| !v.trim().is_empty())
         || engine_core::builder::load_config(site)
             .ok()
             .and_then(|(c, _)| c.database)
-            .is_some_and(|d| d.contains_key("owner_url"))
+            .is_some_and(|d| d.contains_key(key))
 }
 
 /// Several engine processes on this database (DECISIONS.md, "Several
@@ -473,7 +537,12 @@ fn resilience_report(
     feature = "media",
     feature = "realtime"
 ))]
-fn roles_report(rights: &anyhow::Result<engine_db::roles::Rights>, owner_set: bool) -> String {
+fn roles_report(
+    rights: &anyhow::Result<engine_db::roles::Rights>,
+    owner_set: bool,
+    target: Target,
+) -> String {
+    let (var, key) = owner_setting(target);
     let mut out = String::new();
     match rights {
         Err(e) => out.push_str(&format!("  roles       could not read them: {e:#}\n")),
@@ -492,11 +561,12 @@ fn roles_report(rights: &anyhow::Result<engine_db::roles::Rights>, owner_set: bo
             }
         }
     }
-    out.push_str(if owner_set {
-        "  owner role  migrations use ENGINE_DATABASE_OWNER_URL (or [database] owner_url)\n"
+    out.push_str(&if owner_set {
+        format!("  owner role  migrations use {var} (or [database] {key})\n")
     } else {
         "  owner role  not set: migrations use the request login (one login for both; \
          `engine migrate roles --name <site>` prints the SQL for two)\n"
+            .to_string()
     });
     out
 }
@@ -758,13 +828,13 @@ mod tests {
             owned_tables: 0,
             public_connect: false,
         };
-        let text = roles_report(&Ok(r.clone()), true);
+        let text = roles_report(&Ok(r.clone()), true, Target::Site);
         assert!(text.contains("blog_app: rows only"), "{text}");
         assert!(text.contains("ENGINE_DATABASE_OWNER_URL"), "{text}");
         r.superuser = true;
         r.owned_tables = 12;
         r.public_connect = true;
-        let text = roles_report(&Ok(r), false);
+        let text = roles_report(&Ok(r), false, Target::Site);
         assert!(text.contains("MORE THAN ROWS"), "{text}");
         assert!(text.contains("superuser"), "{text}");
         assert!(text.contains("owns 12 table(s)"), "{text}");

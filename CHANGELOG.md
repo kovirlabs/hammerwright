@@ -6,6 +6,25 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.3 identity
+
+### Added
+- **An optional users database with logins of its own** (docs: "Databases").
+  `[database] users_url` (`ENGINE_DATABASE_USERS_URL`), with owner, direct
+  and replica URLs, opens a second pool that takes its part of
+  `max_connections`. This is the plumbing: no engine table has moved yet,
+  and a site without the setting keeps one database as before.
+- **Migrations have a target.** `-- migrate:target users` puts a migration in
+  the users database. `engine migrate`, `--status`, `rollback`, `lint`,
+  `engine doctor`, the health detail and readiness cover both databases.
+
+### Changed
+- `engine migrate roles` prints the SQL for two databases, `<site>` and
+  `<site>_users`, each with its owner and request login. The second stays
+  empty until its URLs are set.
+- `engine migrate lint` fails on a malformed `-- migrate:` line, as
+  `engine migrate` already did.
+
 ## [Unreleased] - v0.1.3 supply chain
 
 ### Added

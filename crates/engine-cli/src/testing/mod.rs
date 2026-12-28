@@ -506,7 +506,7 @@ fn wire(
     let w = crate::server::wire(crate::server::Wire {
         site: &copy,
         cfg: &cfg,
-        db: db.clone(),
+        pools: engine_db::Pools::one(db.clone()),
         rt: &rt,
         output: output.clone(),
         public_url: origin.clone(),

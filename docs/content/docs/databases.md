@@ -54,7 +54,9 @@ create a role or reach the database host's shell (`COPY ... TO PROGRAM`
 needs a superuser). Neither login can connect to another site's database.
 
 `engine migrate roles --name blog` prints the SQL a PostgreSQL superuser
-runs once to make both roles and the `blog` database:
+runs once to make both roles and the `blog` database (and the same again
+for [`blog_users`](#a-users-database-of-its-own), which stays empty until
+you set its URLs):
 
 ```sh
 engine migrate roles --name blog > blog-roles.sql
@@ -86,6 +88,44 @@ uses `ENGINE_DATABASE_URL`. `engine doctor` says which you have:
 
 or lists each extra right the request login has (superuser, owns tables,
 may create roles or databases, any login may connect to the database).
+
+## A users database of its own
+
+A site can keep accounts in a second database, `<site>_users`, with a login
+pair of its own. The engine then holds two pools, and an SQL injection
+through a content query reaches a login that can't open the users database.
+
+This release has the connections, logins and migrations only. The engine's
+own account tables are still in the site's database; they move in a later
+release. Leave the settings out for one database, which works as before.
+
+| Setting | Variable | Meaning |
+| --- | --- | --- |
+| `users_url` | `ENGINE_DATABASE_USERS_URL` | the users database, as `<site>_users_app`; turns the second pool on |
+| `users_owner_url` | `ENGINE_DATABASE_USERS_OWNER_URL` | the same as `<site>_users_owner`, for `engine migrate` only |
+| `users_direct_url` | `ENGINE_DATABASE_USERS_DIRECT_URL` | the server itself, when `users_url` is a pooler |
+| `users_replica_urls` | `ENGINE_DATABASE_USERS_REPLICA_URLS` | its read replicas |
+
+- **Logins.** `engine migrate roles` prints the SQL for both databases. Each
+  of the four logins can connect to its own database only.
+- **Pooler.** `pooler` and `replica_max_lag` hold for both databases, with the
+  same rules: with `pooler = "transaction"`, set `users_direct_url` too.
+- **Connections.** `max_connections` stays the total. The users pool gets a
+  quarter of it, rounded up; the site's pool gets the rest. It must be at
+  least 2.
+- **Server.** Both databases are on one PostgreSQL server. If the host puts an
+  idle server to sleep, it sleeps and wakes for both.
+- **Migrations.** A migration goes to the site's database unless its file has
+  the line `-- migrate:target users`. `engine migrate` runs each set as that
+  database's owner; `--status` marks the `users` ones, and `rollback` undoes
+  the newest first across both. With one database, both sets run there.
+- **No joins.** PostgreSQL has no query across databases. `engine migrate lint`
+  fails on a migration that names a table of the other database.
+- **Backups.** `engine backup` copies the site's database only. Until it
+  covers both, back up `<site>_users` with `pg_dump` if you put tables there.
+
+`engine doctor` reports each database and its login. The health detail has
+`users_database` beside `database`, and `/_engine/ready` checks both.
 
 ## SQLite was removed
 

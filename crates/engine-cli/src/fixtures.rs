@@ -345,8 +345,7 @@ pub(crate) fn db_cmd(cmd: DbCmd) -> Result<()> {
             let site = site.site;
             let c = crate::db::connect(&site)?;
             let migrations = crate::db::migrations_for(&site)?;
-            let applied =
-                c.rt.block_on(engine_db::migrate::apply(&c.db, &migrations))?;
+            let applied = c.rt.block_on(c.pools.apply(&migrations))?;
             if !applied.is_empty() {
                 println!("Applied {} migration(s).", applied.len());
             }

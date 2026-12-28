@@ -5,11 +5,21 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use engine_core::builder;
-use engine_db::{Db, DbConfig, Migration, migrate};
+use engine_db::{Databases, Db, DbConfig, Migration, Pools, migrate};
 
 /// Every migration this binary knows for a site, in order: the engine's
 /// (per compiled feature), then the site's own.
 pub fn migrations_for(site: &Path) -> Result<Vec<Migration>> {
+    let mut all = embedded_migrations();
+    all.extend(migrate::site_migrations(site)?);
+    // Shared migrations (`records/`) come with several features: once.
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|m| seen.insert(m.id.clone()));
+    Ok(all)
+}
+
+/// The migrations in this binary: the engine's, then the site crate's.
+fn embedded_migrations() -> Vec<Migration> {
     #[allow(unused_mut)]
     let mut all: Vec<Migration> = Vec::new();
     #[cfg(feature = "content")]
@@ -41,26 +51,30 @@ pub fn migrations_for(site: &Path) -> Result<Vec<Migration>> {
     all.extend(engine_webhooks::migrations());
     #[cfg(feature = "mail")]
     all.extend(engine_mail::migrations());
-    // A site crate's own (App::migration), then the site folder's.
+    // A site crate's own (App::migration).
     all.extend(crate::app::registry().server.migrations.iter().cloned());
-    all.extend(migrate::site_migrations(site)?);
-    // Shared migrations (`records/`) come with several features: once.
-    let mut seen = std::collections::HashSet::new();
-    all.retain(|m| seen.insert(m.id.clone()));
-    Ok(all)
+    all
 }
 
-/// A runtime plus a database connection for a site.
+/// A runtime plus a site's database connections.
 pub struct Conn {
     pub rt: tokio::runtime::Runtime,
+    /// The site's own database (`pools.site`).
     pub db: Db,
+    /// Both databases, when accounts have one of their own.
+    pub pools: Pools,
     pub site: PathBuf,
 }
 
-/// The site's database settings, if it names a database.
+/// The settings of the site's own database, if it names one.
 pub fn db_config(site: &Path) -> Result<Option<DbConfig>> {
+    Ok(databases(site)?.map(|d| d.site))
+}
+
+/// The settings of the site's databases, if it names one.
+pub fn databases(site: &Path) -> Result<Option<Databases>> {
     let (cfg, _) = builder::load_config(site)?;
-    DbConfig::from_site(cfg.database.as_ref())
+    Databases::from_site(cfg.database.as_ref())
 }
 
 pub fn connect(site: &Path) -> Result<Conn> {
@@ -80,9 +94,9 @@ fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
     }
     let section = cfg.database.as_ref();
     let dbc = if owner {
-        DbConfig::owner_from_site(section)?
+        Databases::owner_from_site(section)?
     } else {
-        DbConfig::from_site(section)?
+        Databases::from_site(section)?
     };
     let dbc = dbc.with_context(|| {
         format!(
@@ -91,13 +105,14 @@ fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
         )
     })?;
     let rt = crate::runtime()?;
-    let db = rt
-        .block_on(Db::connect(&dbc))
+    let pools = rt
+        .block_on(Pools::connect(&dbc))
         .map_err(|e| with_start_hint(e, site))?;
-    crate::life::attach(site, &cfg, &db)?;
+    crate::life::attach(site, &cfg, &pools.site)?;
     Ok(Conn {
         rt,
-        db,
+        db: pools.site.clone(),
+        pools,
         site: site.to_path_buf(),
     })
 }
@@ -126,7 +141,7 @@ pub struct AsleepStart<'a> {
     pub idle_exit: Option<std::time::Duration>,
 }
 
-/// Connect to the site's database and check its migrations, waiting as long
+/// Connect to the site's databases and check their migrations, waiting as long
 /// as it takes while the server is unreachable (asleep, starting, down):
 /// listen first, the engine serves published pages meanwhile
 /// (`Starting::early`). `None` if a shutdown came first. A database that
@@ -142,12 +157,12 @@ pub fn connect_when_reachable(
     rt: &tokio::runtime::Runtime,
     starting: &engine_core::serve::Starting,
     asleep: Option<AsleepStart<'_>>,
-) -> Result<Option<Db>> {
+) -> Result<Option<Pools>> {
     let (cfg, warnings) = builder::load_config(site)?;
     for w in warnings {
         eprintln!("warning: {w}");
     }
-    let dbc = DbConfig::from_site(cfg.database.as_ref())?.with_context(|| {
+    let dbc = Databases::from_site(cfg.database.as_ref())?.with_context(|| {
         format!(
             "this command needs the site's database: set {} or `[database] url` in site.toml",
             engine_db::config::URL_ENV
@@ -196,17 +211,17 @@ pub fn connect_when_reachable(
         let mut woken_at: Option<std::time::Instant> = None;
         loop {
             let attempt = async {
-                if !engine_db::reachable(&dbc).await? {
+                if !engine_db::pools::reachable(&dbc).await? {
                     return Ok(None);
                 }
-                let db = match Db::connect(&dbc).await {
+                let db = match Pools::connect(&dbc).await {
                     Ok(db) => db,
                     Err(e) if engine_db::health::is_unavailable_any(&e) => return Ok(None),
                     Err(e) => return Err(e),
                 };
-                crate::life::attach(site, &cfg, &db)?;
+                crate::life::attach(site, &cfg, &db.site)?;
                 let all = migrations_for(site)?;
-                let pending = match migrate::pending(&db, &all).await {
+                let pending = match db.pending(&all).await {
                     Ok(p) => p,
                     Err(e) if engine_db::health::is_unavailable_any(&e) => return Ok(None),
                     Err(e) => return Err(e),
@@ -234,12 +249,18 @@ pub fn connect_when_reachable(
                 // console says it isn't met (one connection, off the start
                 // path). "Can't tell" stays quiet here; `engine doctor`
                 // says it.
-                if dbc.pooler == engine_db::config::Pooler::Transaction {
+                if dbc.site.pooler == engine_db::config::Pooler::Transaction {
                     let dbc = dbc.clone();
                     tokio::spawn(async move {
-                        let v = engine_db::pooler::check(&dbc).await;
-                        if let engine_db::pooler::Verdict::Unmet { .. } = v {
-                            eprintln!("warning: {}", v.doctor_line());
+                        for c in dbc.each() {
+                            let v = engine_db::pooler::check(c).await;
+                            if let engine_db::pooler::Verdict::Unmet { .. } = v {
+                                eprintln!(
+                                    "warning: the {} database: {}",
+                                    c.target.as_str(),
+                                    v.doctor_line()
+                                );
+                            }
                         }
                     });
                 }
@@ -263,7 +284,7 @@ pub fn connect_when_reachable(
                 let woke = tokio::select! {
                     r = tokio::time::timeout(a.wake_timeout, async {
                         (a.wake)().await?;
-                        while !engine_db::reachable(&dbc).await? {
+                        while !engine_db::pools::reachable(&dbc).await? {
                             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                         }
                         anyhow::Ok(())
@@ -291,9 +312,10 @@ pub fn connect_when_reachable(
                 engine_db::sleep::note_wake_error(a.state_file, &failed);
             }
             if !waited {
+                let urls: Vec<String> = dbc.each().map(|c| c.redacted_url()).collect();
                 eprintln!(
                     "The database ({}) is not reachable: serving published pages, trying again",
-                    dbc.redacted_url()
+                    urls.join(" or ")
                 );
                 waited = true;
             }
@@ -316,7 +338,7 @@ impl Conn {
     #[allow(dead_code)]
     pub fn ensure_migrated(&self) -> Result<()> {
         let all = migrations_for(&self.site)?;
-        let pending = self.rt.block_on(migrate::pending(&self.db, &all))?;
+        let pending = self.rt.block_on(self.pools.pending(&all))?;
         if !pending.is_empty() {
             anyhow::bail!(
                 "the database is missing {} migration(s) ({}); run `engine migrate`",
@@ -340,8 +362,11 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
     }
     let all = migrations_for(site)?;
     if status_only {
-        for s in c.rt.block_on(migrate::status(&c.db, &all))? {
+        for s in c.rt.block_on(c.pools.status(&all))? {
             let mut notes = Vec::new();
+            if s.target == migrate::Target::Users {
+                notes.push("users".to_string());
+            }
             if s.batched {
                 notes.push("batched".to_string());
             }
@@ -365,13 +390,15 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let ran = c.rt.block_on(migrate::apply(&c.db, &all))?;
+    let ran = c.rt.block_on(c.pools.apply(&all))?;
     // With a login of its own for migrations, the request role may use
     // every table, including those just made (DECISIONS.md, "Two database
     // logins").
-    if let Some(app) = request_role(site)? {
-        c.rt.block_on(engine_db::roles::grant(&c.db, &app))
-            .with_context(|| format!("granting the request role {app} its rows"))?;
+    for (db, app) in c.pools.each().zip(request_roles(site)?) {
+        if let Some(app) = app {
+            c.rt.block_on(engine_db::roles::grant(db, &app))
+                .with_context(|| format!("granting the request role {app} its rows"))?;
+        }
     }
     // Secrets the engine keeps in the database are made here, once, so a
     // build or a server start never has to write (and wait for a sync).
@@ -407,18 +434,22 @@ pub enum MigrateCmd {
     /// Check migration files against the expand/contract rule of rolling
     /// deploys: the previous release's nodes keep running against the new
     /// schema, so a migration may only add. Prints each statement that
-    /// drops, renames, retypes or newly requires something, and fails if
-    /// there is one. A later release's contract step is marked
+    /// drops, renames, retypes or newly requires something, or that names a
+    /// table of the other database (`-- migrate:target users`), and fails
+    /// if there is one. A later release's contract step is marked
     /// `-- migrate:contract`. Needs no database.
     Lint {
         /// SQL migration files.
         #[arg(required = true)]
         files: Vec<std::path::PathBuf>,
     },
-    /// Print the SQL a PostgreSQL superuser runs once to give a site two
-    /// logins: `<name>_owner`, which owns the schema and runs migrations
-    /// (ENGINE_DATABASE_OWNER_URL), and `<name>_app`, which reads and
-    /// writes rows and nothing else (ENGINE_DATABASE_URL). Changes nothing.
+    /// Print the SQL a PostgreSQL superuser runs once to give a site its
+    /// databases, `<name>` and `<name>_users` (accounts, used once
+    /// ENGINE_DATABASE_USERS_URL is set), each with two logins: `_owner`,
+    /// which owns the schema and runs migrations
+    /// (ENGINE_DATABASE_OWNER_URL, ENGINE_DATABASE_USERS_OWNER_URL), and
+    /// `_app`, which reads and writes rows and nothing else
+    /// (ENGINE_DATABASE_URL, ENGINE_DATABASE_USERS_URL). Changes nothing.
     Roles {
         /// The site's database name (and the roles' prefix).
         #[arg(long)]
@@ -426,24 +457,26 @@ pub enum MigrateCmd {
     },
 }
 
-/// The request role's name, when migrations run as another login.
-fn request_role(site: &Path) -> Result<Option<String>> {
+/// Each database's request role, when its migrations run as another login
+/// (the site's, then the users database's).
+fn request_roles(site: &Path) -> Result<Vec<Option<String>>> {
     let (cfg, _) = builder::load_config(site)?;
     let section = cfg.database.as_ref();
-    let (Some(app), Some(owner)) = (
-        DbConfig::from_site(section)?,
-        DbConfig::owner_from_site(section)?,
+    let (Some(apps), Some(owners)) = (
+        Databases::from_site(section)?,
+        Databases::owner_from_site(section)?,
     ) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let (app, owner) = (
-        engine_db::roles::url_user(&app.url),
-        engine_db::roles::url_user(&owner.url),
-    );
-    Ok(app.filter(|a| Some(a) != owner.as_ref()))
+    let user = |c: &DbConfig| engine_db::roles::url_user(&c.url);
+    Ok(apps
+        .each()
+        .zip(owners.each())
+        .map(|(app, owner)| user(app).filter(|a| Some(a) != user(owner).as_ref()))
+        .collect())
 }
 
-/// `engine migrate roles`: the SQL that makes a site's two logins.
+/// `engine migrate roles`: the SQL that makes a site's databases and logins.
 pub fn roles_cmd(name: &str) -> Result<()> {
     print!("{}", engine_db::roles::setup_script(name)?);
     Ok(())
@@ -453,7 +486,7 @@ pub fn rollback_cmd(site: &Path, to: Option<String>) -> Result<()> {
     let c = connect_owner(site)?;
     let all = migrations_for(site)?;
     let undone =
-        c.rt.block_on(migrate::rollback(&c.db, &all, to.as_deref()))?;
+        c.rt.block_on(c.pools.rollback(&all, to.as_deref(), false))?;
     for id in &undone {
         println!("rolled back {id}");
     }
@@ -585,12 +618,25 @@ pub fn audit_cmd(cmd: AuditCmd) -> Result<()> {
 /// `engine migrate lint`.
 pub fn lint_cmd(files: &[std::path::PathBuf]) -> anyhow::Result<()> {
     let mut found = 0;
+    // The tables of the engine and the site crate, then the files': what a
+    // file may name depends on the database each was made in.
+    let mut all = embedded_migrations();
+    let known = all.len();
     for f in files {
         let text = std::fs::read_to_string(f)
             .map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?;
         for x in engine_db::migrate::lint(&text) {
             println!("{}: {}: {}", f.display(), x.why, x.statement);
             found += 1;
+        }
+        all.push(Migration::parse(f.display().to_string(), &text)?);
+    }
+    let mut across = 0;
+    for (id, x) in migrate::lint_targets(&all) {
+        // The embedded ones are checked by the engine's own tests.
+        if all[known..].iter().any(|m| m.id == id) {
+            println!("{id}: {}: {}", x.why, x.statement);
+            across += 1;
         }
     }
     if found > 0 {
@@ -599,6 +645,25 @@ pub fn lint_cmd(files: &[std::path::PathBuf]) -> anyhow::Result<()> {
              contract in a later release (`-- migrate:contract`); see docs/scale-out"
         );
     }
+    if across > 0 {
+        anyhow::bail!(
+            "{across} statement(s) across the site's and the users database: they fail on a \
+             site with [database] users_url; see docs/databases"
+        );
+    }
     println!("{} file(s): additive only", files.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A migration embedded in the binary names no table of the other
+    /// database: it would fail on a site with `users_url`.
+    #[test]
+    fn embedded_migrations_stay_in_their_database() {
+        let found = migrate::lint_targets(&embedded_migrations());
+        assert!(found.is_empty(), "{found:#?}");
+    }
 }
