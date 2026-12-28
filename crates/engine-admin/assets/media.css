@@ -25,3 +25,4 @@
 .media-bulk details[open]{flex-basis:100%}
 .media-bulk p{margin-block:.25rem}
 html:has(.media-bulk){scroll-padding-block-end:11rem}
+.media-bulk fieldset{display:flex;flex-wrap:wrap;gap:0 1rem;flex-basis:100%;margin:0;padding:0;border:0}
