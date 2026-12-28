@@ -1039,6 +1039,14 @@ async fn save_to(
             .save(&t.name, id, version, &p.changes, &actor)
             .await
     };
+    // A review with steps starts again: its approvals were of the text
+    // before this save.
+    #[cfg(feature = "workflow")]
+    if saved.is_ok()
+        && let Err(e) = crate::workflow::edited(&a, &t.name, id).await
+    {
+        return a.error(&s, e);
+    }
     let tr = |id: &str| engine_core::i18n::t(id, &[]);
     match saved {
         Ok(Saved::Staged(_)) => a.flash_to(

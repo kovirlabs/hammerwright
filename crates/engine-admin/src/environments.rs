@@ -165,6 +165,9 @@ pub struct MediaRecord {
     pub sha256: String,
     pub name: String,
     pub ext: String,
+    /// Served to nobody but the admin on the source: the same here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     #[serde(default)]
     pub alt: String,
     /// What the library says about the file; its folder is the site's own.
@@ -301,6 +304,77 @@ fn split_ui(site_toml: &str) -> (String, String) {
     (ui.trim().to_string(), rest)
 }
 
+/// `site_toml` with its `[ui]` tables replaced by `ui`, a bundle's. Refused
+/// unless that changes the design tokens and nothing else: the file also
+/// holds the site's security settings, which are not the build part's.
+fn with_ui(site_toml: &str, ui: &str) -> anyhow::Result<String> {
+    let (_, rest) = split_ui(site_toml);
+    let next = format!("{}\n{ui}\n", rest.trim_end());
+    let others = |text: &str, what: &str| -> anyhow::Result<toml::Table> {
+        let mut t: toml::Table = text.parse().map_err(|e| anyhow::anyhow!("{what}: {e}"))?;
+        t.remove("ui");
+        Ok(t)
+    };
+    anyhow::ensure!(
+        others(ui, "build/site-ui.toml")?.is_empty()
+            && split_ui(ui).1.trim().is_empty()
+            && others(&next, "site.toml with the bundle's [ui]")?
+                == others(site_toml, "site.toml")?,
+        "build/site-ui.toml: only the [ui] tables of site.toml are carried"
+    );
+    Ok(next)
+}
+
+/// A bundle's hand-made redirects, checked as the redirects page checks
+/// them, together with the `auto` ones (source, target) that stay here.
+fn checked_redirects(
+    list: Vec<RedirectRecord>,
+    auto: Vec<(String, String)>,
+) -> anyhow::Result<BTreeMap<String, RedirectRecord>> {
+    let mut out = BTreeMap::new();
+    for r in list {
+        let input = engine_content::redirects::Input {
+            from: r.from.clone(),
+            to: r.to,
+            status: r.status.to_string(),
+            note: r.note,
+        };
+        let c = input
+            .check()
+            .map_err(|e| anyhow::anyhow!("redirect {}: {e}", r.from))?;
+        let r = RedirectRecord {
+            from: c.from.clone(),
+            to: c.to,
+            status: i32::from(c.status),
+            note: c.note,
+        };
+        anyhow::ensure!(
+            out.insert(c.from.clone(), r).is_none(),
+            "redirect {}: it is in the bundle twice",
+            c.from
+        );
+    }
+    let mut pairs: HashMap<String, String> = auto.into_iter().collect();
+    pairs.extend(out.values().map(|r| (r.from.clone(), r.to.clone())));
+    for r in out.values() {
+        anyhow::ensure!(
+            engine_core::redirects::find_loop(&pairs, &r.from, &r.to).is_none(),
+            "redirect {}: it makes a loop or too long a chain",
+            r.from
+        );
+    }
+    Ok(out)
+}
+
+/// A bundle's form definition, checked as the forms page checks one.
+fn check_form(name: &str, def: &Json) -> anyhow::Result<()> {
+    #[cfg(feature = "forms")]
+    engine_forms::FormDef::from_json(name, def)?;
+    #[cfg(not(feature = "forms"))]
+    let _ = (name, def);
+    Ok(())
+}
+
 /// Build files under the site folder, by bundle-relative path.
 fn build_files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     let mut out = BTreeMap::new();
@@ -358,6 +432,8 @@ pub(crate) async fn portable(
                 (Some(to), Some(id)) => store
                     .get(to, &engine_content::store::Key::Id(id), None)
                     .await?
+                    // Another site is not told of what is not published.
+                    .filter(|i| !public || i.status == Status::Published)
                     .map_or(Json::Null, |i| Json::String(i.slug)),
                 _ => v,
             },
@@ -595,6 +671,7 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
                     sha256: sha.clone(),
                     name: m.name.clone(),
                     ext: m.ext.clone(),
+                    private: m.private,
                     alt: m.alt.clone(),
                     title: m.title.clone(),
                     caption: m.caption.clone(),
@@ -611,6 +688,16 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
         files.push(("content/media.json".into(), json(&list)?));
     }
     anyhow::ensure!(!parts.is_empty(), "choose --config and/or --content");
+    // What an import refuses never leaves the site either (D001).
+    for (path, data) in &files {
+        if (path.starts_with("config/") || path == "build/forms.json")
+            && let Some(k) = secret_key(&serde_json::from_slice(data)?)
+        {
+            anyhow::bail!(
+                "{path}: the field `{k}` looks like a secret; secrets are never exported (D001)"
+            );
+        }
+    }
     let source = std::fs::read_to_string(site.dir.join("site.toml"))
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())
@@ -858,6 +945,10 @@ pub struct Plan {
     release: Option<String>,
     /// The content types it writes.
     pub types: BTreeSet<String>,
+    /// The fields it writes: type, field, and whether in a new item.
+    pub writes: BTreeSet<(String, String, bool)>,
+    /// The content types its difference names, written or not.
+    pub named: BTreeSet<String>,
     /// A library's share (D055): the origin markers to write with it.
     pub(crate) share: Option<crate::sharing::SharePlan>,
 }
@@ -975,9 +1066,8 @@ async fn plan_inner(site: &Site<'_>, b: &Bundle, overwrite: bool) -> anyhow::Res
         }
         if let Some(ui) = b.entries.get("build/site-ui.toml") {
             let ui = std::str::from_utf8(ui)?.trim().to_string();
-            ui.parse::<toml::Table>()
-                .map_err(|e| anyhow::anyhow!("build/site-ui.toml: {e}"))?;
             let toml = std::fs::read_to_string(site.dir.join("site.toml")).unwrap_or_default();
+            with_ui(&toml, &ui)?;
             if split_ui(&toml).0 != ui {
                 p.changes.push(ch(
                     Part::Build,
@@ -1001,6 +1091,9 @@ async fn plan_inner(site: &Site<'_>, b: &Bundle, overwrite: bool) -> anyhow::Res
                     .fetch_all(store.db())
                     .await?;
             let here: BTreeMap<String, Json> = rows.into_iter().collect();
+            for (name, def) in &forms {
+                check_form(name, def)?;
+            }
             diff_map(&mut p, Part::Build, "form", &here, &forms, |n, v| {
                 Act::Form(n, v)
             });
@@ -1041,8 +1134,11 @@ async fn plan_inner(site: &Site<'_>, b: &Bundle, overwrite: bool) -> anyhow::Res
                     )
                 })
                 .collect();
-            let theirs: BTreeMap<String, RedirectRecord> =
-                list.into_iter().map(|r| (r.from.clone(), r)).collect();
+            let auto: Vec<(String, String)> =
+                engine_db::query("SELECT from_path, to_url FROM engine_redirects WHERE auto")
+                    .fetch_all(store.db())
+                    .await?;
+            let theirs = checked_redirects(list, auto)?;
             diff_map(
                 &mut p,
                 Part::Config,
@@ -1193,6 +1289,7 @@ async fn plan_content(
             ));
             continue;
         };
+        p.named.insert(rec.ty.clone());
         for name in rec.fields.keys() {
             match t.fields.iter().find(|f| f.name == *name) {
                 Some(f) if f.sensitive => anyhow::bail!(
@@ -1222,6 +1319,9 @@ async fn plan_content(
         let idx = p.items.len();
         match here {
             None => {
+                for (name, _) in rec.fields.iter().filter(|(_, v)| !v.is_null()) {
+                    p.writes.insert((rec.ty.clone(), name.clone(), true));
+                }
                 p.changes
                     .push(ch(Part::Content, Kind::Added, label, "as a draft"));
                 p.acts.push(Act::Item(idx, None));
@@ -1257,6 +1357,11 @@ async fn plan_content(
                 } else {
                     "as a draft"
                 };
+                for (name, v) in &rec.fields {
+                    if mine.get(name).unwrap_or(&Json::Null) != v {
+                        p.writes.insert((rec.ty.clone(), name.clone(), false));
+                    }
+                }
                 p.changes.push(ch(Part::Content, Kind::Changed, label, how));
                 p.acts.push(Act::Item(idx, Some((h.id, h.version))));
             }
@@ -1305,10 +1410,11 @@ pub async fn apply(
     if needs_media {
         for m in &plan.media {
             let id: Option<i64> = engine_db::query(
-                "SELECT id FROM engine_media WHERE NOT private
+                "SELECT id FROM engine_media WHERE private = $2
                  AND (upload_id = 'bundle:' || $1 OR sha256 = $1) ORDER BY id LIMIT 1",
             )
             .bind(m.sha256.as_str())
+            .bind(m.private)
             .scalar_opt(store.db())
             .await?;
             if let Some(id) = id {
@@ -1324,7 +1430,7 @@ pub async fn apply(
                     bytes,
                     filename: &filename,
                     alt: &m.alt,
-                    private: false,
+                    private: m.private,
                     uploaded_by: None,
                     upload_id: Some(&upload_id),
                 };
@@ -1431,8 +1537,7 @@ async fn apply_tx(
             Act::SiteUi(ui) => {
                 let path = site.dir.join("site.toml");
                 let toml = std::fs::read_to_string(&path)?;
-                let (_, rest) = split_ui(&toml);
-                let next = format!("{}\n{ui}\n", rest.trim_end());
+                let next = with_ui(&toml, ui)?;
                 let tmp = temp_of(&path);
                 std::fs::write(&tmp, next)?;
                 staged.push((path, Some(tmp)));
@@ -1762,6 +1867,63 @@ mod tests {
             "[ui]\ncss = \"tagbrush\"\n[ui.tokens]\naccent = \"#123\""
         );
         assert!(rest.contains("[site]") && rest.contains("[database]") && !rest.contains("accent"));
+    }
+
+    /// A developer may apply the build part, not the site's settings.
+    #[test]
+    fn design_tokens_carry_no_other_setting() {
+        let site = "[site]\nname = \"x\"\n[ui]\ncss = \"a\"\n[auth]\nadmin_passkeys = true\n";
+        let next = with_ui(site, "[ui]\ncss = \"b\"\n[ui.tokens]\naccent = \"#123\"").unwrap();
+        assert!(next.contains("admin_passkeys = true") && next.contains("css = \"b\""));
+        assert!(!next.contains("css = \"a\""));
+        assert!(with_ui(site, "").is_ok());
+        for bad in [
+            "[ui]\ncss = \"b\"\n[auth.oidc]\nissuer = \"https://evil.example\"",
+            "[database]\nurl = \"postgres://evil\"\n[ui]\ncss = \"b\"",
+            // Would land in the last table of the site's own.
+            "admin_passkeys = false",
+            "ui.css = \"b\"",
+            // Read as one value here, and as a table by the next split.
+            "[ui]\ncss = \"\"\"\n[mail]\nhost = 'evil'\n\"\"\"",
+            "[ui",
+        ] {
+            assert!(with_ui(site, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn redirects_and_forms_are_checked_as_in_the_admin() {
+        let r = |from: &str, to: &str, status| RedirectRecord {
+            from: from.into(),
+            to: to.into(),
+            status,
+            note: String::new(),
+        };
+        let ok = checked_redirects(vec![r("/a/", "/b/", 301), r("/c/", "", 410)], vec![]);
+        assert_eq!(ok.unwrap().len(), 2);
+        for bad in [
+            r("/a/", "javascript:alert(1)", 301),
+            r("/a/", "/b/\n301\t/x/\t//evil.example", 301),
+            r("/a/", "/b/", 200),
+            r("/a/", "/a/", 301),
+        ] {
+            assert!(
+                checked_redirects(vec![bad.clone()], vec![]).is_err(),
+                "{bad:?}"
+            );
+        }
+        let two = vec![r("/a/", "/b/", 301), r("/b/", "/a/", 301)];
+        assert!(checked_redirects(two, vec![]).is_err(), "a loop");
+        let auto = vec![("/b/".to_string(), "/a/".to_string())];
+        assert!(
+            checked_redirects(vec![r("/a/", "/b/", 301)], auto).is_err(),
+            "a loop with what is here"
+        );
+        #[cfg(feature = "forms")]
+        {
+            assert!(check_form("contact", &serde_json::json!({"title": "x"})).is_err());
+            assert!(check_form("../contact", &serde_json::json!({})).is_err());
+        }
     }
 
     #[test]

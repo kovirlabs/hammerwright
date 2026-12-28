@@ -8,6 +8,15 @@ change are in [DECISIONS.md](DECISIONS.md).
 
 ## [Unreleased] - v0.1.2 editorial at scale
 
+### Security
+- Review gate for v0.1.2 (`docs/security-reviews/`): an edit during a
+  stepped review starts its steps again (migration
+  `workflow/0007_version`); environment bundles pass the admin's own
+  checks and change no setting outside `[ui]`; private files stay private
+  in a bundle; share bundles do not name unpublished items; releases
+  publish only the versions their checks read; XLIFF exports leave out
+  fields hidden from the role and `sensitive` ones.
+
 ### Added
 - **Drafts over live pages** (D053; docs: "The admin", "Content
   releases"). A published item can hold one staged draft beside its live

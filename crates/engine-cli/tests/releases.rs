@@ -29,6 +29,118 @@ use engine_db::testing::TestDb;
 const ADMIN_PW: &str = "admin password, long enough";
 const ED_PW: &str = "editor password, long enough";
 
+/// A checker during whose work the member is edited and approved again.
+struct Racing {
+    store: engine_content::store::Store,
+    release: i64,
+    item: i64,
+}
+
+type Fut<'a, T> = engine_admin::preview::BoxFuture<'a, anyhow::Result<T>>;
+
+impl engine_admin::preview::Preview for Racing {
+    fn render<'a>(
+        &'a self,
+        _: &'a engine_content::store::Item,
+        _: &'a axum::http::HeaderMap,
+        _: bool,
+    ) -> Fut<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn render_site<'a>(
+        &'a self,
+        _: String,
+        _: Vec<engine_content::store::Item>,
+        _: &'a str,
+        _: &'a axum::http::HeaderMap,
+    ) -> Fut<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn quality<'a>(
+        &'a self,
+        _: Option<String>,
+        _: Vec<engine_content::store::Item>,
+        check: Vec<(usize, engine_content::quality::Rules)>,
+    ) -> Fut<'a, Vec<Option<engine_content::quality::Report>>> {
+        Box::pin(async move {
+            use engine_content::store::{Actor, Changes};
+            let ch = Changes::default().set("body", "Never checked.");
+            let done = self
+                .store
+                .update("article", self.item, 1, &ch, &Actor::cli(None))
+                .await?;
+            engine_db::testing::exec_sql(
+                self.store.db(),
+                &format!(
+                    "UPDATE engine_release_items SET draft_version = {0}, approved_version = {0}
+                     WHERE release_id = {1}",
+                    done.version, self.release
+                ),
+            )
+            .await?;
+            Ok(check.iter().map(|_| None).collect())
+        })
+    }
+}
+
+/// What a release publishes is what its checks saw, not a version approved
+/// while they ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_changed_during_the_checks_is_not_published() {
+    let Some(t) = TestDb::create("releases_race").await else {
+        return;
+    };
+    let (url, dir) = (t.url.clone(), tempfile::tempdir().unwrap());
+    let site = dir.path().join("site");
+    let at = site.clone();
+    tokio::task::spawn_blocking(move || {
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cms-site"),
+            &at,
+        );
+        let s = at.to_str().unwrap();
+        engine(&url, &["migrate", "--site", s], None);
+        let new = ["content", "create", "--site", s, "article"];
+        let set = ["--set", "title=Raced", "--set", "body=Checked."];
+        engine(&url, &[&new[..], &set[..]].concat(), None);
+        db_exec(
+            &url,
+            "INSERT INTO engine_releases (name) VALUES ('Raced');
+             INSERT INTO engine_release_items
+                (release_id, item_type, item_id, draft_version, approved_version)
+             SELECT r.id, 'article', a.id, a.version, a.version
+             FROM engine_releases r, content_article a WHERE a.slug = 'raced'",
+        );
+    })
+    .await
+    .unwrap();
+    let mut c = engine_db::DbConfig::new(t.url.clone());
+    c.max_connections = 3;
+    let d = engine_db::Db::connect(&c).await.unwrap();
+    let one = async |sql: &str| engine_db::testing::query_i64(&d, sql).await.unwrap();
+    let release = one("SELECT id FROM engine_releases").await;
+    let item = one("SELECT id FROM content_article WHERE slug = 'raced'").await;
+    let reg = engine_content::Registry::load(&site).unwrap();
+    let store = engine_content::store::Store::new(d.clone(), std::sync::Arc::new(reg));
+    let racing = Racing {
+        store: store.clone(),
+        release,
+        item,
+    };
+    let actor = engine_content::store::Actor::cli(None);
+    let r = engine_admin::releases::publish(&store, Some(&racing), release, &actor, false).await;
+    assert!(
+        matches!(r, Ok(engine_admin::releases::Published::Failed(_))),
+        "{r:?}"
+    );
+    assert_eq!(
+        one("SELECT count(*) FROM content_article WHERE status = 'published'").await,
+        0
+    );
+    d.close().await;
+    t.cleanup().await;
+}
+
 fn db_exec(db: &str, sql: &str) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -151,6 +263,20 @@ fn scenario(db: &str) {
         )
     };
     assert_eq!(published(), 0, "drafts to begin with");
+    // Edits another type only: builds releases too, but may not see articles.
+    db_exec(
+        db,
+        r#"INSERT INTO engine_roles (name, label, grants) VALUES ('people', 'People',
+           '{"types": {"author": {"view": true, "edit": true}}}')"#,
+    );
+    let new = ["user", "create", "--site", s, "--email", "pe@example.org"];
+    let who = ["--name", "pe", "--role", "people", "--password-stdin"];
+    engine(
+        db,
+        &[&new[..], &who[..]].concat(),
+        Some(&format!("{ED_PW}\n")),
+    );
+    passwords_on(db, Path::new(s));
 
     let (server, port) = serve(db, Path::new(s), &dir.path().join("serve-a.log"), &[]);
     let mut ed = Browser::new(port);
@@ -242,6 +368,16 @@ fn scenario(db: &str) {
         r.header("x-robots-tag")
             .is_some_and(|v| v.contains("noindex"))
     );
+    let mut people = Browser::new(port);
+    assert_eq!(people.login("pe@example.org", ED_PW).status, 303);
+    let r = people.get(&here);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        !r.body.contains("Launch one"),
+        "a draft's title is for who may view its type: {}",
+        r.body
+    );
+    assert_eq!(people.get(&preview).status, 403, "and so is its page");
     let list = ed.get(&format!("{here}preview/articles/"));
     assert_eq!(list.status, 200, "{}", list.body);
     assert!(

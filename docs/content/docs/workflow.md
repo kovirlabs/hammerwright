@@ -53,6 +53,11 @@ and when it is due.
   the next step starts: approvals are cleared, the new step's people are
   notified and a new due date is set. The person who sent the item cannot
   approve it.
+- **An edit starts the steps again.** An approval is of the text the
+  approver saw. When the draft is saved after a step was approved, the
+  review goes back to its first step, the approvals given so far no longer
+  count, and the first step's people are notified. An approval sent from a
+  page opened before the edit is refused.
 - **Send back for changes** ends the review at any step. The author is
   told at which step, with the note.
 - **Reassign** gives the current step to one of its people. That person is

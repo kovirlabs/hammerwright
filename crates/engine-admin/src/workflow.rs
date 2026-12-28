@@ -63,7 +63,7 @@ pub mod sql {
     engine_db::statements! {
         WAITING = "SELECT w.submitted_by, coalesce(nullif(u.name, ''), u.email) AS by,
                 w.submitted_at, w.note, w.def_id, w.step, w.assignee,
-                coalesce(nullif(v.name, ''), v.email) AS assignee_name, w.due_at, w.staged
+                coalesce(nullif(v.name, ''), v.email) AS assignee_name, w.due_at, w.staged, w.version
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
             LEFT JOIN engine_users v ON v.id = w.assignee
             WHERE w.item_type = $1 AND w.item_id = $2";
@@ -76,23 +76,34 @@ pub mod sql {
             WHERE l.item_type = $1 AND l.item_id = $2 ORDER BY l.id DESC LIMIT 20";
         SUBMIT = "INSERT INTO engine_workflow (item_type, item_id, submitted_by, note, submitted_at,
                 def_id, step, assignee, due_at, title, due_soon_sent, overdue_sent,
-                staged)
+                staged, version)
             VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8,
-                $5::timestamptz + make_interval(hours => $9::int), $10, false, false, $11)
+                $5::timestamptz + make_interval(hours => $9::int), $10, false, false, $11, $12)
             ON CONFLICT (item_type, item_id) DO UPDATE
             SET submitted_by = excluded.submitted_by, note = excluded.note,
                 submitted_at = excluded.submitted_at, def_id = excluded.def_id,
                 step = excluded.step, assignee = excluded.assignee, due_at = excluded.due_at,
                 title = excluded.title, due_soon_sent = false, overdue_sent = false,
-                staged = excluded.staged";
+                staged = excluded.staged, version = excluded.version";
+        // The draft was edited since the review's approvals were given.
+        RESTART = "UPDATE engine_workflow SET step = 1, version = $3, assignee = $4,
+                due_at = $5::timestamptz + make_interval(hours => $6::int), title = $7,
+                due_soon_sent = false, overdue_sent = false
+            WHERE item_type = $1 AND item_id = $2 AND def_id IS NOT NULL
+                AND version IS DISTINCT FROM $3";
         ADVANCE = "UPDATE engine_workflow SET step = $4, assignee = $5,
                 due_at = $6::timestamptz + make_interval(hours => $7::int), title = $8,
                 due_soon_sent = false, overdue_sent = false
-            WHERE item_type = $1 AND item_id = $2 AND step = $3";
+            WHERE item_type = $1 AND item_id = $2 AND step = $3 AND version = $9";
         REASSIGN = "UPDATE engine_workflow SET assignee = $4
             WHERE item_type = $1 AND item_id = $2 AND step = $3";
+        // Of the version the approver saw: none is recorded once the
+        // review stands on another (the row is locked against RESTART).
         APPROVE = "INSERT INTO engine_workflow_approval (item_type, item_id, step, user_id, at)
-            VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING";
+            SELECT $1, $2, $3, $4, $5
+            WHERE EXISTS (SELECT 1 FROM engine_workflow
+                WHERE item_type = $1 AND item_id = $2 AND version = $6 FOR SHARE)
+            ON CONFLICT DO NOTHING";
         APPROVALS = "SELECT count(*) FROM engine_workflow_approval
             WHERE item_type = $1 AND item_id = $2 AND step = $3";
         APPROVED_BY = "SELECT user_id FROM engine_workflow_approval
@@ -100,7 +111,7 @@ pub mod sql {
         QUEUE = "SELECT w.item_type, w.item_id, w.submitted_by,
                 coalesce(nullif(u.name, ''), u.email) AS by, w.submitted_at, w.note,
                 w.def_id, w.step, w.assignee, coalesce(nullif(v.name, ''), v.email) AS assignee_name,
-                w.due_at, w.staged
+                w.due_at, w.staged, w.version
             FROM engine_workflow w LEFT JOIN engine_users u ON u.id = w.submitted_by
             LEFT JOIN engine_users v ON v.id = w.assignee
             ORDER BY w.due_at NULLS LAST, w.submitted_at";
@@ -255,6 +266,8 @@ struct Row {
     /// The review is about a draft staged over the live version (D053),
     /// not about the item's own row.
     staged: bool,
+    /// The draft's version the review (and every approval in it) is about.
+    version: Option<i32>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -299,6 +312,78 @@ async fn waiting(a: &Admin, ty: &str, item: &Working) -> anyhow::Result<Option<R
 
 fn under_review(r: &Row, item: &Working) -> bool {
     item.draft().status == Status::Draft && r.staged == item.is_staged()
+}
+
+/// `w` as it stands for `item`'s draft: a review with steps whose draft was
+/// edited since starts at its first step again, without the approvals the
+/// earlier version was given, and that step's people are told.
+async fn settled(
+    a: &Admin,
+    defs: &[Def],
+    ty: &str,
+    item: &Working,
+    w: Row,
+) -> anyhow::Result<Option<Row>> {
+    let draft = item.draft();
+    let Some(def) = at(defs, &w).map(|at| at.def) else {
+        return Ok(Some(w));
+    };
+    if w.version == Some(draft.version) {
+        return Ok(Some(w));
+    }
+    let Some(t) = a.store().registry().get(ty) else {
+        return Ok(Some(w));
+    };
+    let title = crate::content::title_of(t, draft);
+    let first = &def.steps[0];
+    let now = engine_db::Timestamp::now();
+    let mut tx = db(a).begin().await?;
+    let n = sql::RESTART
+        .bind(ty)
+        .bind(item.live.id)
+        .bind(draft.version)
+        .bind(first.user_id)
+        .bind(now)
+        .bind(first.due_hours)
+        .bind(title.as_str())
+        .execute(&mut tx)
+        .await?;
+    if n == 1 {
+        sql::CLEAR_APPROVALS
+            .bind(ty)
+            .bind(item.live.id)
+            .execute(&mut tx)
+            .await?;
+    }
+    tx.commit().await?;
+    // Once, by whoever noticed first; not when it is at the first step
+    // still, whose people have it already.
+    if n == 1 && w.step.unwrap_or(1) > 1 {
+        let at = At {
+            def,
+            step: first,
+            n: 1,
+            last: def.steps.len() == 1,
+        };
+        let due = now.plus_seconds(i64::from(first.due_hours) * 3600);
+        let id = item.live.id;
+        let (to, by) = (first.user_id, w.submitted_by);
+        announce(a.auth(), ty, &t.label, id, &title, &at, to, by, &due).await;
+    }
+    waiting(a, ty, item).await
+}
+
+/// An item's draft was saved: its review, if it is in one, starts again
+/// ([`settled`]). A save by another way (API, command line, an import) is
+/// noticed when the review is next opened, listed or decided.
+pub(crate) async fn edited(a: &Admin, ty: &str, id: i64) -> anyhow::Result<()> {
+    let Some(item) = a.store().working(ty, &Key::Id(id)).await? else {
+        return Ok(());
+    };
+    if let Some(w) = waiting(a, ty, &item).await? {
+        settled(a, &definitions(db(a)).await?, ty, &item, w).await?;
+    }
+    Ok(())
 }
 
 /// End an item's review without a decision (its draft was published or
@@ -496,8 +581,11 @@ pub(crate) async fn item_state(
         // the review is over.
         end_review(a, ty, item.id).await?;
     }
-    let w = w.filter(|w| under_review(w, working));
     let defs = definitions(db(a)).await?;
+    let w = match w.filter(|w| under_review(w, working)) {
+        Some(w) => settled(a, &defs, ty, working, w).await?,
+        None => None,
+    };
     let t = a.store().registry().get(ty).cloned();
     let can_publish = s.access.can(ty, Action::Publish);
     let can_edit = s.access.can(ty, Action::Edit);
@@ -758,6 +846,13 @@ pub(crate) async fn review(
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
+    let w = match w {
+        Some(w) => match settled(&a, &defs, &ty, &working, w).await {
+            Ok(w) => w,
+            Err(e) => return a.error(&s, e),
+        },
+        None => None,
+    };
     let me = s.user.display_name().to_string();
     let now = engine_db::Timestamp::now();
     let auth = a.auth();
@@ -789,6 +884,7 @@ pub(crate) async fn review(
                 .bind(first.map(|st| st.due_hours))
                 .bind(title.as_str())
                 .bind(working.is_staged())
+                .bind(item.version)
                 .execute(db(&a))
                 .await;
             if let Err(e) = r {
@@ -856,6 +952,28 @@ pub(crate) async fn review(
             };
             let stepped = at(&defs, &w);
             let last = stepped.as_ref().is_none_or(|at| at.last);
+            // An approval is of the version its page showed.
+            if action == "approve" && stepped.is_some() {
+                let seen = form.get("_version").and_then(|v| v.parse::<i32>().ok());
+                if seen.is_some_and(|v| v != item.version) {
+                    return say(
+                        &a,
+                        &s,
+                        StatusCode::CONFLICT,
+                        "admin-wf-changed-meanwhile",
+                        "admin-wf-changed-meanwhile-text",
+                    );
+                }
+                if seen.is_none() {
+                    return say(
+                        &a,
+                        &s,
+                        StatusCode::BAD_REQUEST,
+                        "admin-wf-form-incomplete",
+                        "admin-wf-reload-and-retry",
+                    );
+                }
+            }
             match &stepped {
                 Some(at) => {
                     if !may_act(&s.access, s.user.id, &ty, at.step, at.last) {
@@ -919,6 +1037,7 @@ pub(crate) async fn review(
                     .bind(at.n)
                     .bind(s.user.id)
                     .bind(now)
+                    .bind(item.version)
                     .execute(db(&a))
                     .await;
                 let count: Result<(i64,), _> = match r {
@@ -951,6 +1070,7 @@ pub(crate) async fn review(
                         .bind(now)
                         .bind(next.due_hours)
                         .bind(title.as_str())
+                        .bind(item.version)
                         .execute(db(&a))
                         .await;
                     match moved {
@@ -1330,24 +1450,22 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
     let now = engine_db::Timestamp::now().unix();
     let (mut assigned, mut team, mut overdue, mut sent) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for r in rows {
+    for mut r in rows {
         let Some(t) = a.store().registry().get(&r.item_type).cloned() else {
             continue;
         };
         let mine = r.w.submitted_by == Some(me);
-        let stepped = at(&defs, &r.w);
-        let (to_me, of_team) = match &stepped {
+        let whose = |w: &Row| match at(&defs, w) {
             Some(at) => {
                 let acts = !mine && may_act(&s.access, me, &t.name, at.step, at.last);
                 let to_me = acts
-                    && (r.w.assignee == Some(me)
-                        || (r.w.assignee.is_none()
-                            && !at.step.unfit
-                            && at.step.user_id == Some(me)));
+                    && (w.assignee == Some(me)
+                        || (w.assignee.is_none() && !at.step.unfit && at.step.user_id == Some(me)));
                 (to_me, acts && !to_me)
             }
             None => (false, !mine && s.access.can(&t.name, Action::Publish)),
         };
+        let (to_me, of_team) = whose(&r.w);
         if !(to_me || of_team || mine) {
             continue;
         }
@@ -1357,6 +1475,17 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
         if !under_review(&r.w, &working) {
             continue;
         }
+        // Edited since: at its first step again, perhaps someone else's.
+        r.w = match settled(&a, &defs, &t.name, &working, r.w).await {
+            Ok(Some(w)) => w,
+            Ok(None) => continue,
+            Err(e) => return a.error(&s, e),
+        };
+        let (to_me, of_team) = whose(&r.w);
+        if !(to_me || of_team || mine) {
+            continue;
+        }
+        let stepped = at(&defs, &r.w);
         let item = working.draft();
         let late = stepped.is_some() && r.w.due_at.as_ref().is_some_and(|d| d.unix() <= now);
         let card = context! {
@@ -1430,6 +1559,7 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
                 assignee_name: None,
                 due_at: Some(*due),
                 staged: false,
+                version: None,
             };
             let Some(at) = at(&defs, &w) else { continue };
             let people = match step_people(auth, ty, at.step, at.last, *assignee, *submitter).await

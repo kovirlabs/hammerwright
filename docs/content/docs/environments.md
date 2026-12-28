@@ -133,6 +133,12 @@ you may apply follows your role, as in the table above. A bundle with a
 part your role does not cover shows the diff and says which part, but
 cannot be applied by you. The checked bundle is kept for your account for
 a day, so applying it needs no second upload. It is applied once.
+An account has one bundle waiting; a new upload replaces it.
+
+The import checks what it carries as the admin does: redirects and form
+definitions by the same rules, the design tokens as `[ui]` tables and
+nothing else of `site.toml`, and content field by field against your
+role. A private file stays private on the target.
 
 To keep one item in several different sites, use [shared
 content](/docs/shared-content/) instead: a bundle is a copy made once.

@@ -9859,3 +9859,42 @@ The translation workflow's second half (`engine_content::xliff`,
 - **From the table, not the published file:** the file is written a moment
   after a redirect is saved. It is one indexed lookup, only for a link that
   has no page.
+
+## v0.1.2 review gate (2026-12-28)
+
+The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
+
+### An approval is of one version of the draft
+
+- **Context:** a stepped review kept its step and approvals when the draft
+  was edited, so a last approver could publish text the earlier steps had
+  not seen.
+- **Decision:** a review records the draft version it is about
+  (`workflow/0007_version`, expand-only). An edit sends it back to the
+  first step without its approvals. The admin's save does that at once; a
+  save by the API, command line or an import is noticed when the review is
+  next opened, listed or decided, so no save path has to know the
+  workflow. The approval's own statement names the version, so an edit
+  between the page and the click counts for nothing.
+- **Default, reversible:** any edit restarts all steps, also a reviewer's
+  own correction. **Rejected:** keeping approvals for small changes (who
+  says what is small), and freezing the draft during a review.
+
+### A bundle goes through the admin's own checks
+
+- **Decision:** the build part may replace the `[ui]` tables only: the
+  resulting `site.toml` is parsed and must equal the old one in everything
+  else. Redirects and form definitions pass the checks of their admin
+  pages, and content the role's rights field by field. The difference
+  shows an account only the parts it may read.
+- **Decision:** a private file is carried as private. A configuration
+  export with a secret-like key is refused, as its import already was.
+- **Decision:** a share bundle leaves out a relation to an item that is not
+  published: its slug is not another site's to know.
+
+### A release publishes what its checks saw
+
+- **Decision:** each member's version must be the one the quality checks
+  read; one approved at another version meanwhile fails the release, which
+  can be published again. Its drafts' titles, findings and preview are
+  shown to admins and to accounts that may view the types in it.

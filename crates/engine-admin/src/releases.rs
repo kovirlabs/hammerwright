@@ -232,6 +232,12 @@ fn sees(a: &Admin, s: &Session) -> bool {
     s.access.is_admin() || builds(a, s)
 }
 
+/// Who sees a member's draft (its title, its page in the preview, what the
+/// checks found): who may view its type, and admins, who publish releases.
+fn sees_member(s: &Session, ty: &str) -> bool {
+    s.access.is_admin() || s.access.can(ty, Action::View)
+}
+
 /// The published version `w`'s draft replaces, if it ever had one.
 async fn live_version(ex: impl engine_db::Exec, w: &Working) -> Result<Option<i32>, sqlx::Error> {
     if let Some(s) = w.staged.as_ref().filter(|_| w.is_staged()) {
@@ -425,6 +431,12 @@ pub async fn publish(
         .await;
     };
     let (key, drafts) = site_drafts(store, id).await?;
+    // What the checks see: a member approved at another version while they
+    // ran is not published unchecked.
+    let seen: Vec<(String, i64, i32)> = drafts
+        .iter()
+        .map(|d| (d.content_type.clone(), d.id, d.version))
+        .collect();
     let defs = crate::workflow::definitions(store.db()).await?;
     let checked = quality::check(p, store.registry(), &defs, Some(key), drafts, None).await?;
     if quality::blocks(&checked) {
@@ -467,6 +479,15 @@ pub async fn publish(
             if m.approved_version != Some(m.draft_version) {
                 return Err(engine_core::i18n::t(
                     "admin-rel-err-unapproved",
+                    &[("item", Arg::Str(format!("{} #{}", m.item_type, m.item_id)))],
+                ));
+            }
+            if !seen
+                .iter()
+                .any(|(t, i, v)| *t == m.item_type && *i == m.item_id && *v == m.draft_version)
+            {
+                return Err(engine_core::i18n::t(
+                    "admin-rel-err-changed",
                     &[("item", Arg::Str(format!("{} #{}", m.item_type, m.item_id)))],
                 ));
             }
@@ -1070,7 +1091,9 @@ pub(crate) async fn detail(
             ready &= *st == Standing::Ready;
             let t = reg.get(&m.item_type);
             let title = match (t, item) {
-                (Some(t), Some(w)) => crate::content::title_of(t, w.draft()),
+                (Some(t), Some(w)) if sees_member(&s, &m.item_type) => {
+                    crate::content::title_of(t, w.draft())
+                }
                 _ => format!("{} #{}", m.item_type, m.item_id),
             };
             context! {
@@ -1106,7 +1129,10 @@ pub(crate) async fn detail(
             }
             .await;
             match r {
-                Ok(list) => Some(quality::panel(&list)),
+                Ok(mut list) => {
+                    list.retain(|c| sees_member(&s, &c.item_type));
+                    Some(quality::panel(&list))
+                }
                 Err(e) => return a.error(&s, e),
             }
         }
@@ -1977,6 +2003,10 @@ pub(crate) async fn preview(
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
+    // Every page may show any member (a list, a menu), so all or nothing.
+    if rows.iter().any(|(m, ..)| !sees_member(&s, &m.item_type)) {
+        return a.forbidden(&s, &tr("admin-rel-forbidden"));
+    }
     // The drafts as stored now; a member published or deleted meanwhile
     // shows as it is.
     let drafts: Vec<Item> = rows

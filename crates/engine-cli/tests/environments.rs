@@ -136,6 +136,11 @@ fn scenario(db_a: &str, db_b: &str) {
              rights_expires = '2099-01-31', keywords = 'sea, dusk', focal_x = 0.1, focal_y = 0.2
          WHERE id = 1",
     );
+    // A private file stays private on the other side.
+    sql_exec(db_a, "UPDATE engine_media SET private = true WHERE id = 2");
+    let files = site_a.join("data/media");
+    std::fs::create_dir_all(files.join("private")).unwrap();
+    std::fs::rename(files.join("public/2"), files.join("private/2")).unwrap();
     let bundle = root.path().join("bundle.zip");
     let bs = bundle.to_str().unwrap();
     let out = engine(
@@ -207,6 +212,14 @@ fn scenario(db_a: &str, db_b: &str) {
         ),
         "0",
         "an import never publishes"
+    );
+    assert_eq!(
+        sql_text(
+            db_b,
+            "SELECT string_agg(private::text, ',' ORDER BY id) FROM engine_media"
+        ),
+        "false,true",
+        "the public file and the private one"
     );
     // A cover came across with its file, matched by hash.
     assert_eq!(
@@ -502,8 +515,66 @@ fn web_scenario(db_a: &str, db_b: &str) {
         std::fs::read(out).unwrap()
     };
     let (build, operate) = (bundle("build"), bundle("operate"));
+    // A secret by its name stays: the export is refused, as its import is.
+    sql_exec(
+        db_a,
+        "INSERT INTO engine_flags (name, enabled) VALUES ('client_secret', true)",
+    );
+    let out = root.path().join("secret.zip");
+    let args = ["env", "export", "--site", sa, "--config=operate", "--out"];
+    let text = engine_fails(db_a, &[&args[..], &[out.to_str().unwrap()]].concat());
+    assert!(text.contains("never exported"), "{text}");
+    assert!(!out.exists());
+    sql_exec(
+        db_a,
+        "DELETE FROM engine_flags WHERE name = 'client_secret'",
+    );
+    // One article, for a role that may not change its summary.
+    engine(
+        db_a,
+        &[
+            "content",
+            "create",
+            "--site",
+            sa,
+            "article",
+            "--set",
+            "title=From the copy",
+            "--set",
+            "summary=Not theirs to write.",
+            "--set",
+            "body=Text.",
+        ],
+        None,
+    );
+    let out = root.path().join("content.zip");
+    let out = out.to_str().unwrap();
+    engine(
+        db_a,
+        &[
+            "env",
+            "export",
+            "--site",
+            sa,
+            "--content=article",
+            "--out",
+            out,
+        ],
+        None,
+    );
+    let content = std::fs::read(out).unwrap();
+    sql_exec(
+        db_b,
+        r#"INSERT INTO engine_roles (name, label, is_admin, grants) VALUES
+           ('writer', 'Writer', false, '{"types": {"article": {"view": true, "create": true,
+             "edit": true, "fields": {"summary": "read"}}}}')"#,
+    );
 
-    for (who, role) in [("admin", None), ("dev", Some("developer"))] {
+    for (who, role) in [
+        ("admin", None),
+        ("dev", Some("developer")),
+        ("writer", Some("writer")),
+    ] {
         let email = format!("{who}@example.org");
         let mut args = vec![
             "user", "create", "--site", sb, "--email", &email, "--name", who,
@@ -581,12 +652,30 @@ fn web_scenario(db_a: &str, db_b: &str) {
     );
     assert!(!r.body.contains(APPLY), "no way to apply it is offered");
     assert_eq!(kept(), "0", "a refused bundle is not kept");
+    assert!(
+        !r.body.contains("flag beta"),
+        "nor told what is there: {}",
+        r.body
+    );
+
+    // --- A writer: content, but only the fields the role may write ----------
+    let mut writer = Browser::new(port);
+    assert_eq!(writer.sign_in("writer@example.org").status, 303);
+    let wcsrf = hidden(&writer.get(PAGE).body, "_csrf");
+    let r = upload(&mut writer, &wcsrf, &content);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("article.summary"), "{}", r.body);
+    assert!(!r.body.contains(APPLY), "no way to apply it is offered");
+    assert_eq!(kept(), "0");
 
     assert_eq!(upload(&mut dev, "wrong", &build).status, 403);
+    // One waiting bundle an account: the later upload replaces the earlier.
+    assert_eq!(upload(&mut dev, &csrf, &build).status, 200);
     let r = upload(&mut dev, &csrf, &build);
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("templates/env-note.html"), "the diff");
     assert!(!note.exists(), "checking changes nothing");
+    assert_eq!(kept(), "1", "the later upload only");
     let token = hidden(&r.body, "token");
     let form = [("_csrf", csrf.as_str()), ("token", token.as_str())];
     checked("1 hour");

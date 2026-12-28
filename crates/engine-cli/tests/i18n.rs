@@ -631,6 +631,25 @@ async fn xliff_export_and_import() {
     let doc = xliff::parse(r.body(), &limits).expect("the export parses");
     assert_eq!((doc.src_lang.as_str(), doc.trg_lang.as_str()), ("en", "pl"));
     assert_eq!(doc.units.len(), 4, "{doc:?}");
+    // A role gets the fields its edit form shows, no hidden one.
+    engine_db::testing::exec_sql(
+        app.db(),
+        r#"INSERT INTO engine_roles (name, label, grants) VALUES ('desk', 'Desk',
+           '{"types": {"article": {"view": true, "edit": true, "fields": {"body": "none"}}}}')"#,
+    )
+    .await
+    .unwrap();
+    let desk = app.client();
+    desk.login_as(&["desk"]).await;
+    let r = desk
+        .get("/admin/translations/export/?lang=pl&select=needs&type=article&format=xlf")
+        .await;
+    r.assert_status(200);
+    let theirs = xliff::parse(r.body(), &limits).unwrap();
+    assert!(
+        theirs.units.len() == 2 && theirs.units.iter().all(|u| u.field == "title"),
+        "{theirs:?}"
+    );
     // The zip holds the same file.
     let z = editor
         .get("/admin/translations/export/?lang=pl&select=needs&format=zip")
@@ -760,6 +779,20 @@ async fn xliff_export_and_import() {
         .get("/admin/translations/?lang=pl")
         .await
         .assert_contains("live, with staged changes");
+
+    // One waiting file an account: a later upload replaces the earlier.
+    for _ in 0..2 {
+        let (body, ct) = upload(&csrf, "again.xlf", file.as_bytes());
+        editor
+            .post("/admin/translations/import/")
+            .body(body, &ct)
+            .send()
+            .await
+            .assert_status(200);
+    }
+    let waiting =
+        engine_db::testing::query_i64(app.db(), "SELECT count(*) FROM engine_translation_imports");
+    assert_eq!(waiting.await.unwrap(), 1);
 
     // Untrusted files are refused whole.
     let refused = async |name: &str, bytes: &[u8], why: &str| {

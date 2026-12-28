@@ -42,11 +42,11 @@ use serde_json::Value as Json;
 
 use crate::Admin;
 
-/// The fields a vendor translates: text and Markdown.
+/// The fields a vendor translates: text and Markdown, never `sensitive` ones.
 fn text_fields(t: &TypeDef) -> impl Iterator<Item = &engine_content::types::FieldDef> {
     t.fields
         .iter()
-        .filter(|f| matches!(f.kind, FieldKind::Text | FieldKind::Markdown))
+        .filter(|f| matches!(f.kind, FieldKind::Text | FieldKind::Markdown) && !f.sensitive)
 }
 
 fn text_of<'j>(row: &'j Json, field: &str) -> Option<&'j str> {
@@ -158,6 +158,8 @@ pub(crate) async fn export(
         let mut items = Vec::with_capacity(pairs.len());
         for p in &pairs {
             let us: Vec<ExportUnit> = text_fields(t)
+                // As the edit form: not the fields hidden from this role.
+                .filter(|f| s.access.field(&t.name, &f.name, Action::Edit) != FieldAccess::None)
                 .filter_map(|f| {
                     let src = text_of(&p.source, &f.name).filter(|x| !x.is_empty())?;
                     Some(ExportUnit {
@@ -563,8 +565,10 @@ pub(crate) async fn import_preview(
     let db = a.store().db();
     let kept = async {
         engine_db::query(
-            "DELETE FROM engine_translation_imports WHERE created_at < now() - interval '1 day'",
+            "DELETE FROM engine_translation_imports \
+             WHERE created_at < now() - interval '1 day' OR user_id = $1",
         )
+        .bind(s.user.id)
         .execute(db)
         .await?;
         engine_db::query(
@@ -805,4 +809,27 @@ pub(crate) async fn import_apply(
         &format!("/admin/translations/?lang={}#tr-list", p.lang),
         engine_core::flash::Flash::success("admin-xl-imported"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A vendor's file holds no `sensitive` value.
+    #[test]
+    fn sensitive_fields_are_not_for_vendors() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("types")).unwrap();
+        std::fs::write(
+            dir.path().join("types/person.toml"),
+            "label = \"Person\"\n[[fields]]\nname = \"title\"\ntype = \"text\"\n\
+             [[fields]]\nname = \"note\"\ntype = \"text\"\nsensitive = true\n",
+        )
+        .unwrap();
+        let reg = engine_content::Registry::load(dir.path()).unwrap();
+        let names: Vec<_> = text_fields(reg.get("person").unwrap())
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["title"]);
+    }
 }

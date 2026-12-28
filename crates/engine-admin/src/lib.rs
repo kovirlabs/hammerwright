@@ -245,6 +245,10 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
             "workflow/0006_staged",
             include_str!("../migrations/postgres/workflow_0006_staged.sql"),
         ),
+        engine_db::Migration::new(
+            "workflow/0007_version",
+            include_str!("../migrations/postgres/workflow_0007_version.sql"),
+        ),
     ]
 }
 

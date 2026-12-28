@@ -276,6 +276,43 @@ fn scenario(da: &str, db: &str) {
     assert_eq!(of(db, "title"), "Theirs again");
     assert_eq!(of(db, "summary"), "A third summary.");
 
+    // Another site is not told of an item that is not published, not even
+    // by a relation that names it.
+    engine(
+        da,
+        &[
+            "content",
+            "create",
+            "--site",
+            sa,
+            "author",
+            "--set",
+            "name=Secret Hire",
+        ],
+        None,
+    );
+    set(da, sa, "author=secret-hire", true);
+    assert_eq!(related(da), "secret-hire");
+    room.round();
+    assert_eq!(
+        sql_text(
+            db,
+            &format!(
+                "SELECT count(*) FROM engine_share_items
+                 WHERE item_id = {id} AND item_type = 'article' AND fields->>'author' IS NULL"
+            )
+        ),
+        "1",
+        "imported, without the name"
+    );
+    assert_eq!(
+        sql_text(
+            db,
+            "SELECT count(*) FROM engine_share_libraries WHERE notes::text LIKE '%secret-hire%'"
+        ),
+        "0"
+    );
+
     // No longer shared: the copy stays, marked.
     act(
         &mut lib,

@@ -1310,6 +1310,71 @@ fn workflow_scenario(db: &str) {
         notices("workflow_assigned", "ed1") == 1 && notices("workflow_assigned", "ed2") == 1
     });
 
+    // --- Edited after an approval: the steps start again ------------------
+    // What legal approved is not what the editor would publish now.
+    let state = || {
+        db_i64(
+            db,
+            &format!(
+                "SELECT step * 10 + (SELECT count(*) FROM engine_workflow_approval)
+                 FROM engine_workflow WHERE item_id = {id}"
+            ),
+        )
+    };
+    let page = ed1.get(&edit_url).body;
+    let (ecsrf, seen) = (hidden(&page, "_csrf"), hidden(&page, "_version"));
+    let page = w1.get(&edit_url).body;
+    let (csrf, version) = (hidden(&page, "_csrf"), hidden(&page, "_version"));
+    let r = w1.post(
+        &edit_url,
+        &[
+            ("_csrf", &csrf),
+            ("_version", &version),
+            ("title", "Quarterly results"),
+            ("body", "Other numbers."),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(state(), 10, "at the first step, with no approvals");
+    let r = ed1.post(
+        &review_url,
+        &[
+            ("_csrf", &ecsrf),
+            ("_version", &seen),
+            ("action", "approve"),
+        ],
+    );
+    assert_eq!(r.status, 409, "of the version before the edit: {}", r.body);
+    let r = act(&mut ed1, &[("action", "approve")]);
+    assert_eq!(r.status, 403, "it is legal's again: {}", r.body);
+    // Also in the middle of a quorum, and by a way that is not the admin.
+    let r = act(&mut l1, &[("action", "approve")]);
+    assert!(r.location().contains("notice=step-approved"));
+    engine(
+        db,
+        &[
+            "content",
+            "set",
+            "--site",
+            s,
+            "article",
+            "quarterly-results",
+            "--set",
+            "body=Final numbers.",
+        ],
+        None,
+    );
+    let r = act(&mut l2, &[("action", "approve")]);
+    assert!(
+        r.location().contains("notice=step-approved"),
+        "l1's approval was of the text before: {}",
+        r.location()
+    );
+    assert_eq!(state(), 11);
+    let r = act(&mut l1, &[("action", "approve")]);
+    assert!(r.location().contains("notice=advanced"), "{}", r.location());
+    assert_eq!(state(), 20);
+
     // --- Comments, threaded and length-checked ----------------------------
     let r = act(
         &mut ed1,
@@ -1400,7 +1465,7 @@ fn workflow_scenario(db: &str) {
             db,
             "SELECT count(*) FROM engine_workflow_log WHERE action = 'approve-step'"
         ),
-        2
+        5
     );
     wait_for("the writer to hear", || {
         notices("workflow_decision", "w1") == 1

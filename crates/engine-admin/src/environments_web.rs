@@ -13,13 +13,16 @@ use axum::extract::{Multipart, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::web::FormData;
-use engine_auth::{Access, Action, Session};
+use engine_auth::{Access, Action, FieldAccess, Session};
 use minijinja::{Value, context};
 
 use crate::Admin;
 use crate::environments::{self, Bundle, Kind, Limits, Part, Plan, Site};
 
 const HERE: &str = "/admin/environments/";
+
+/// Held while a bundle is checked or applied.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// May the account use the page at all: some part it could apply.
 pub(crate) fn may_use(a: &Admin, acc: &Access) -> bool {
@@ -47,7 +50,27 @@ fn refused_parts(s: &Session, p: &Plan) -> Vec<String> {
             out.push(ty.clone());
         }
     }
+    // Field by field too, as the forms and the other imports.
+    for (ty, field, new) in &p.writes {
+        let right = if *new { Action::Create } else { Action::Edit };
+        if !out.contains(ty) && acc.field(ty, field, right) != FieldAccess::Write {
+            let name = format!("{ty}.{field}");
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
     out
+}
+
+/// Whether the account may read `part` of the difference: it names what
+/// this site has (files, flags, redirects, items).
+fn may_read(acc: &Access, p: &Plan, part: Part) -> bool {
+    match part {
+        Part::Build => acc.can_develop(),
+        Part::Config => acc.can_operate(),
+        Part::Content => p.named.iter().all(|t| acc.can(t, Action::View)),
+    }
 }
 
 fn site<'a>(a: &'a Admin) -> Option<Site<'a>> {
@@ -94,8 +117,9 @@ pub(crate) async fn form(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
     }
 }
 
-fn diff_ctx(p: &Plan) -> Vec<Value> {
+fn diff_ctx(acc: &Access, p: &Plan) -> Vec<Value> {
     let mut changes = p.changes.clone();
+    changes.retain(|c| may_read(acc, p, c.part));
     changes.sort_by_key(|c| (c.kind, c.part));
     changes
         .iter()
@@ -136,6 +160,8 @@ pub(crate) async fn preview(
         Ok(b) => b,
         Err(e) => return bad(e),
     };
+    // One bundle at a time: unpacked, it takes several times its size.
+    let _one = ONE.lock().await;
     let Some(site) = site(&a) else {
         return bad(engine_core::i18n::t("admin-env-forbidden", &[]));
     };
@@ -153,8 +179,10 @@ pub(crate) async fn preview(
         let db = a.store().db();
         let kept = async {
             engine_db::query(
-                "DELETE FROM engine_bundle_imports WHERE created_at < now() - interval '1 day'",
+                "DELETE FROM engine_bundle_imports
+                 WHERE created_at < now() - interval '1 day' OR user_id = $1",
             )
+            .bind(s.user.id)
             .execute(db)
             .await?;
             engine_db::query(
@@ -184,7 +212,7 @@ pub(crate) async fn preview(
             removed => p.count(Kind::Removed), conflicting => p.count(Kind::Conflicting),
             refused => refused.join(", "),
             acts => p.acts(),
-            changes => diff_ctx(&p),
+            changes => diff_ctx(&s.access, &p),
         },
     )
 }
@@ -207,6 +235,7 @@ pub(crate) async fn apply(
         return r;
     }
     let bad = |e: String| page(&a, &s, StatusCode::UNPROCESSABLE_ENTITY, form_ctx(Some(e)));
+    let _one = ONE.lock().await;
     let token = form.get("token").unwrap_or_default().to_string();
     let overwrite = form.get("overwrite").is_some_and(|v| !v.is_empty());
     // Taken at once: a second apply of the same upload finds nothing.

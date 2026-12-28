@@ -1186,6 +1186,8 @@ fn staged_edits_scenario(db: &str) {
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
+    // The text legal approved was another: both steps again.
+    act(&mut l1, kept, "approve");
     let to = act(&mut ed2, kept, "approve");
     assert!(!to.contains("quality-"), "{to}");
     assert_eq!(approved(), 2, "both pages are cleared for the release");
