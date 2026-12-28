@@ -83,7 +83,7 @@ impl Editor {
             "POST",
             &format!("{at}finish/"),
             &[],
-            Some(br#"{"alt": "The harbour"}"#),
+            Some(br#"{"alt": "The harbour", "credit": "A. Painter", "rights_expires": "2099-01-31"}"#),
         )
     }
 }
@@ -216,11 +216,18 @@ fn scenario(db: &str) {
     // The rest in one request, far over axum's own 2 MB limit.
     let r = ed.patch(&at, cut, &file[cut..]);
     assert_eq!((r.status, offset(&r)), (204, LEN), "{}", r.body);
+    // Details that can't be: refused, and the upload stays for another try.
+    let wrong = Some(&br#"{"folder": 77}"#[..]);
+    let r = ed.send("POST", &format!("{at}finish/"), &[], wrong);
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert_eq!(offset(&ed.head(&at)), LEN);
     let r = ed.finish(&at);
     assert_eq!(r.status, 200, "{}", r.body);
     let first: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(first["type"], "application/pdf");
     assert_eq!(first["alt"], "The harbour");
+    let page = ed.b.get(first["edit"].as_str().unwrap()).body;
+    assert!(page.contains("value=\"A. Painter\"") && page.contains("value=\"2099-01-31\""));
     // The answer was lost: the same file, not a second one.
     let r = ed.finish(&at);
     assert_eq!(

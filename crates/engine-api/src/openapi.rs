@@ -101,7 +101,9 @@ pub const ENDPOINTS: &[Endpoint] = &[
         path: ITEM,
         id: "updateItem",
         summary: "Change the given fields. Name the version it is based on \
-                  (`If-Match: \"3\"` or `\"version\": 3`).",
+                  (`If-Match: \"3\"` or `\"version\": 3`). A change to a published \
+                  item is staged as a draft (`\"staged\": true`); \
+                  `\"status\": \"published\"` publishes it.",
         token: true,
         answers: &[
             (200, "The saved item.", Some("Item")),
@@ -185,6 +187,14 @@ pub fn document() -> Json {
                     "description": about, "schema": { "type": ty },
                 }));
             }
+        }
+        if e.op == Op::Get {
+            params.push(json!({
+                "name": "draft", "in": "query", "required": false,
+                "description": "The draft a change is based on: the one staged over a \
+                                published item, if any (needs the right to edit).",
+                "schema": { "type": "boolean" },
+            }));
         }
         if matches!(e.op, Op::Update | Op::Delete) {
             params.push(json!({
@@ -295,6 +305,10 @@ pub fn document() -> Json {
                         "slug": { "type": ["string", "null"] },
                         "status": { "type": "string" },
                         "version": { "type": "integer" },
+                        "staged": { "type": "boolean",
+                                    "description": "A draft over a published item, whose live \
+                                                    version is unchanged (updates and \
+                                                    `?draft=true` only)." },
                         "created_at": { "type": ["string", "null"] },
                         "updated_at": { "type": ["string", "null"] },
                         "published_at": { "type": ["string", "null"] },

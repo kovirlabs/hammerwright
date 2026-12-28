@@ -547,16 +547,55 @@ async fn get_one(
     headers: HeaderMap,
     client: Client,
     Path((ty, key)): Path<(String, String)>,
+    Query(q): Query<DraftQ>,
 ) -> ApiResult {
     let c = caller(&api, &headers, &client).await?;
     let t = type_of(&api, &c, &ty, Action::View)?.clone();
     let item = find(&api, &t, &key).await?;
     let c = c.for_item(&api, &t.name, item.id).await?;
     c.check_item(&t.name, Action::View)?;
+    if q.draft {
+        // Work in progress: for those who may change the item.
+        c.check_item(&t.name, Action::Edit)?;
+        let w = api
+            .inner
+            .store
+            .working(&t.name, &Key::Id(item.id))
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(ApiError::not_found)?;
+        let d = w.draft();
+        return Ok(with_etag(
+            json_response(
+                StatusCode::OK,
+                &draft_json(&api, &c, &t, d, w.is_staged().then_some(&w.live)),
+            ),
+            d.version,
+        ));
+    }
     Ok(with_etag(
         json_response(StatusCode::OK, &item_json(&api, &c, &t, &item)),
         item.version,
     ))
+}
+
+/// `?draft=true` on an item: the draft a change is based on.
+#[derive(Deserialize)]
+struct DraftQ {
+    #[serde(default)]
+    draft: bool,
+}
+
+/// [`item_json`] of a draft or item as an editor sees it: `staged` says
+/// whether it waits over the live page, whose address `url` then is.
+fn draft_json(api: &Api, c: &Caller, t: &TypeDef, item: &Item, live: Option<&Item>) -> Json {
+    let staged = live.is_some();
+    let mut j = item_json(api, c, t, item);
+    if let Some(l) = live {
+        j["url"] = json!(api.inner.site.item_path(l));
+    }
+    j["staged"] = json!(staged);
+    j
 }
 
 /// A write's body: `{"fields": {...}, "slug": ..., "status": ..., "version": ...}`.
@@ -686,6 +725,7 @@ fn changes(c: &Caller, t: &TypeDef, b: Body, a: Action) -> Result<Changes, ApiEr
         locale: b.locale,
         group: b.group,
         source_version: None,
+        rebase: None,
     })
 }
 
@@ -715,7 +755,8 @@ fn save_error(e: SaveError) -> ApiError {
             "conflict",
             format!(
                 "The item was changed by someone else: you sent version {expected}, it is now at \
-                 version {current}. Read it again and apply your change to the new version."
+                 version {current}. Read it again (with ?draft=true: a draft may be staged over it) and \
+                 apply your change to the new version."
             ),
         )
         .with("current_version", json!(current)),
@@ -769,12 +810,16 @@ async fn update(
     let saved = api
         .inner
         .store
-        .update(&t.name, item.id, expected, &ch, &c.actor(&headers))
+        .save(&t.name, item.id, expected, &ch, &c.actor(&headers))
         .await
         .map_err(save_error)?;
+    // Over a live page the change waits (`staged`) unless the body asked to
+    // publish it (`"status": "published"`, checked above).
+    let live = saved.is_staged().then_some(&item);
+    let item = saved.item();
     Ok(with_etag(
-        json_response(StatusCode::OK, &item_json(&api, &c, &t, &saved)),
-        saved.version,
+        json_response(StatusCode::OK, &draft_json(&api, &c, &t, item, live)),
+        item.version,
     ))
 }
 

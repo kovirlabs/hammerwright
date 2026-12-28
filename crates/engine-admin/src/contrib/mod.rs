@@ -8,7 +8,7 @@
 //! bulk action or an import shares one batch id across its items' audit
 //! rows and events.
 
-mod bulk;
+pub(crate) mod bulk;
 mod exchange;
 #[cfg(feature = "roles")]
 mod grants;

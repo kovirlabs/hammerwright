@@ -588,6 +588,51 @@ mod tests {
         assert_eq!(b.lost(t), 0);
     }
 
+    /// The documented bound on a flood: a burst at every door inside one
+    /// sync round passes once per door, and the doors then pay it back.
+    #[test]
+    fn a_burst_at_both_doors_in_one_round_is_paid_back() {
+        let mut a = door("127.0.0.1:7001", &["127.0.0.1:7002"], LIM.burst);
+        let mut b = door("127.0.0.1:7002", &["127.0.0.1:7001"], LIM.burst);
+        // Freshness goes by the wall clock; a stalled run must not matter.
+        a.max_age_ms = u64::MAX;
+        b.max_age_ms = u64::MAX;
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        // Ten bursts' worth of requests at one door; how many pass.
+        let flood = |d: &SharedStore, now| {
+            (0..10 * LIM.burst)
+                .filter(|_| d.take(key(), LIM, now) == Ok(Take::Allowed))
+                .count() as u32
+        };
+        // Both doors' notes are taken before either is delivered, as when
+        // they cross on the wire.
+        let exchange = |now| {
+            let from_a = a.datagram(&a.local.drain_taken());
+            let from_b = b.datagram(&b.local.drain_taken());
+            a.receive(&from_b, now).unwrap();
+            b.receive(&from_a, now).unwrap();
+        };
+
+        let mut passed = flood(&a, t) + flood(&b, t);
+        assert_eq!(passed, 2 * LIM.burst, "one burst per door, no more");
+        exchange(t);
+
+        // Both buckets are now a whole burst below zero. At one token per
+        // second nothing passes at either door until that is paid back.
+        let debt = u64::from(LIM.burst);
+        for s in 0..=debt {
+            assert_eq!(flood(&a, at(s)) + flood(&b, at(s)), 0, "after {s} s");
+            exchange(at(s));
+        }
+        // The next token is one for both doors together.
+        passed += flood(&a, at(debt + 1));
+        exchange(at(debt + 1));
+        passed += flood(&b, at(debt + 1));
+        // In all, what a single door would have let through by now.
+        assert_eq!(passed, LIM.burst + debt as u32 + 1);
+    }
+
     #[test]
     fn tampered_stale_and_foreign_datagrams_are_dropped() {
         let a = door("127.0.0.1:7001", &["127.0.0.1:7002"], 5);

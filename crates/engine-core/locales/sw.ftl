@@ -346,3 +346,26 @@ remove = Ondoa
 status = Hali
 status-draft = rasimu
 status-published = imechapishwa
+
+## Translation status (/admin/translations/)
+admin-translations = Tafsiri
+admin-tr-forbidden = kuona hali ya tafsiri: inahitaji tovuti yenye lugha zaidi ya moja na ruhusa ya kuona aina inayotafsirika
+admin-tr-intro = Kila nambari ni idadi ya vipengee vya { $source } vilivyo katika hali hiyo kwa lugha hiyo. Chagua moja uvione.
+admin-tr-by-language = Kwa lugha
+admin-tr-list = Vipengee na tafsiri zake
+admin-tr-language = Lugha
+admin-tr-all-languages = Lugha zote
+admin-tr-type = Aina ya maudhui
+admin-tr-state = Hali
+admin-tr-all-states = Hali zote
+admin-tr-filter = Onyesha
+admin-tr-open = Fungua tafsiri za { $title }
+admin-tr-edit-translation = Hariri tafsiri
+admin-tr-pages = Kurasa za orodha
+admin-tr-newer = Mpya zaidi
+admin-tr-older = Za zamani
+admin-tr-none = Hakuna kipengee kinacholingana.
+admin-tr-state-missing = haipo
+admin-tr-state-draft = rasimu
+admin-tr-state-out-of-date = imepitwa na wakati
+admin-tr-state-up-to-date = iko sawa

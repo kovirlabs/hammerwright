@@ -179,7 +179,7 @@ run() {
   before=$(curl -fs "$B$ART" | grep -o 'css/check\.[0-9a-f]*\.css' | head -1)
   cat >"$WORK/edit-article.sh" <<EOF
 set -eu
-"$E" content set --site "$S" article 1 --set "title=$TITLE ($2)" >/dev/null
+"$E" content set --publish --site "$S" article 1 --set "title=$TITLE ($2)" >/dev/null
 printf 'h1 { color: rgb($4); }\n' >"$S/static/css/check.css"
 . "$WORK/wait.sh"
 wait_for "$B$ART" "$TITLE ($2)" "$before"
@@ -189,7 +189,7 @@ wait_for "$B$ART" "$TITLE ($2)" '/css/check.css"'
 EOF
   cat >"$WORK/edit-search.sh" <<EOF
 set -eu
-"$E" content set --site "$S" article 2 --set "title=The $5 note" >/dev/null
+"$E" content set --publish --site "$S" article 2 --set "title=The $5 note" >/dev/null
 . "$WORK/wait.sh"
 wait_for "$B/search/?q=$5" "The $5 note"
 EOF
@@ -235,7 +235,7 @@ cdn_phase() {
   [ -d "$S/public/.engine-keys" ] || fail "the build wrote no markers"
   start_serve
   cdn_headers "http://127.0.0.1:$PORT" "engine serve"
-  "$E" content set --site "$S" article 1 --set "title=$TITLE (cdn)" >/dev/null
+  "$E" content set --publish --site "$S" article 1 --set "title=$TITLE (cdn)" >/dev/null
   wait_for "http://127.0.0.1:$PORT$ART" "$TITLE (cdn)"
   cdn_headers "http://127.0.0.1:$PORT" "engine serve, after an edit"
   [ "${1:-}" = no-caddy ] && return 0

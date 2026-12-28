@@ -38,6 +38,241 @@ change are in [DECISIONS.md](DECISIONS.md).
   release, or a dry run, whose SBOM is missing, invalid or does not match
   `cargo tree`.
 
+## [Unreleased] - v0.1.2 editorial at scale
+
+### Security
+- Review gate for v0.1.2 (`docs/security-reviews/`): an edit during a
+  stepped review starts its steps again (migration
+  `workflow/0007_version`); environment bundles pass the admin's own
+  checks and change no setting outside `[ui]`; private files stay private
+  in a bundle; share bundles do not name unpublished items; releases
+  publish only the versions their checks read; XLIFF exports leave out
+  fields hidden from the role and `sensitive` ones.
+
+### Added
+- **Drafts over live pages** (D053; docs: "The admin", "Content
+  releases"). A published item can hold one staged draft beside its live
+  version: save it, then
+  preview, review, publish or discard it. The live page, feeds, sitemap,
+  search, API and webhooks do not change until it is published, through
+  the same versioned save as ever (embargoes hold it; a live version that
+  moved meanwhile is a conflict). Releases accept published items that
+  have one. A rollback also restores an item's slug and keeps a newer
+  staged draft; copying a rolled-back release stages the replaced pages'
+  drafts again. `Store::{working, stage, discard_staged, publish_staged}`
+  (and on `Batch`). Migrations `content/0008_staged_drafts`,
+  `workflow/0006_staged`.
+- **Content shared between sites** (spec v1.2, D055; docs: "Shared
+  content", "The control room"). A site can be its organisation's
+  library: its admins offer types or single items, other sites' admins
+  subscribe, and the control room moves the bundles, signed with the
+  library cell's key, over each site's own control socket. No site reads
+  another's database, files or socket. Shared items arrive as drafts
+  (staged over a published copy), read-only until a field is overridden;
+  a library's update fills the other fields and flags the overridden ones
+  it changed. Forged, unsigned, altered, replayed and other
+  organisations' bundles change nothing. Admin pages `/admin/sharing/`
+  and `/admin/sharing/{type}/{id}/`; commands `engine control-room share`,
+  `site organisation`, `site forget-cell` and `site add --organisation`.
+  Each cell's Ed25519 key is made and kept in the control room's state
+  folder (D017). Migration `content/0010_sharing`.
+- **Environments** (spec v1.2; docs: "Environments", "Command line").
+  `engine env export [--config [all|build|operate]] [--content
+  <type|type:slugs|release:id>]` writes a versioned bundle (zip with a
+  manifest naming the source's migrations and a SHA-256 per entry) of the
+  site's build files and design tokens, forms made in the admin, flags,
+  hand-made redirects, workflow definitions, and chosen items or a
+  release's with their translations, relations by slug and media by hash.
+  Credentials, secrets, sessions, users, the audit log, submissions and
+  `sensitive` fields are never exported and are refused on import.
+  `engine env import <bundle> --dry-run|--apply [--overwrite]` prints the
+  diff (added, changed, removed, conflicting) and applies it in one
+  transaction after checking migrations; content lands as drafts or a new
+  draft release, never published; the target's newer edit wins unless
+  `--overwrite`. Admin page `/admin/environments/` (upload, diff, apply;
+  passkey re-check, D039 roles per part, audited). Migration
+  `content/0007_bundle_imports`.
+- **Quality checks before publish** (spec v1.2; docs: "Review
+  workflows", "Quality checks before publish"). The workflow's last
+  approval and every release publish (now or scheduled) check the page as
+  the public would see it: broken internal links (a release is checked as
+  a whole site, so links between its drafts resolve), images without alt
+  text, skipped heading levels, title and description present and within
+  60 and 160 characters, and the page's language. External links are
+  listed, never fetched. Each check blocks or warns, set per type and
+  section on the workflow definition (default: links and alt text block,
+  the rest warn). Nobody waives a block; an editor who may publish
+  overrides warnings with a reason, kept in the audit log. A scheduled
+  release that fails a block is held (marked failed) and its owners are
+  emailed (`release_held`). Results panel on the item's edit page and the
+  release page (text labels, catalogue strings). Migration
+  `workflow/0005_quality` (one defaulted column).
+- **XLIFF 2.0 export and import for translation vendors** (spec v1.2
+  translation workflow; docs: "Languages", "Working with a translation
+  vendor"). From `/admin/translations/`: export a language's missing and
+  out-of-date items, every item, or a content release's items, as one
+  `.xlf` file or a zip per type; import a file (or a zip) with a preview
+  first, then save it all or nothing in one transaction. Units whose
+  source changed since the export are flagged and left out unless asked
+  for; items are marked up to date only when every unit matches the
+  current source. Files are read without DTDs or entity expansion,
+  bounded in size and units, and unknown items, types or fields refuse
+  the file. Content roles only; one audit entry per import. Migration
+  `content/0006_translation_imports` (a new table).
+- **Translation status and language fallbacks** (spec v1.2 translation
+  workflow; docs: "Languages"). `/admin/translations/` counts, per site
+  language and translatable type, the items missing, draft, out of date
+  and up to date, with a list filtered by language, type and state (two
+  statements per type; cards at 360 px; content roles only). `[i18n]
+  fallback` sets each language's ordered fallback chain (default: the
+  default language) and `fallback_pages = true` shows the fallback's
+  content at the missing translation's address (default: `404` as
+  before), marked with its own `lang`, canonical to the source, without
+  `hreflang` and out of the sitemap. Unknown languages and cycles are
+  refused; `engine doctor` prints the chains.
+- **Configurable approvals** (spec v1.2; docs: "Review workflows").
+  Workflows per content type and optional section (`path:` prefix or
+  `term:`), with ordered steps, each for a role or one named person, a
+  quorum and a due time. Items get a current step, an assignee and a due
+  date; steps can be reassigned; threaded comments (up to 4000
+  characters, in the history and the audit log). Notices by mail (or the
+  log) for assignment, due soon, overdue (job `engine.workflow.due`, once
+  across nodes) and sending back. The last step publishes through the
+  versioned save with the publish re-check. `/admin/workflows/` (admins)
+  and a card-based `/admin/review/` (assigned to me, my team, overdue,
+  sent by me). Migration `workflow/0002_steps` is expand-only.
+- **Content releases** (spec v1.2; docs: "Content releases"). A set of
+  drafts across items, built by editors at `/admin/releases/` (cards),
+  previewed as the whole site (drafts shown as published, links kept
+  inside the preview, admin origin only, behind the session, `no-store`,
+  `noindex`, never written) and published together by admins, now or at
+  a set time, after the publish re-check and audited. Every member is
+  written in one transaction (all or nothing; a failure marks the release
+  failed with the reason). Scheduled releases are published by
+  `engine.releases.due` (every minute, once across nodes); a time missed
+  while every node was down is published at the next start and logged.
+  An item is in one open release at a time; members must clear their
+  approval, and editing one marks the release "changed since approval".
+  Migration `workflow/0003_releases` is expand-only.
+- **Release rollback, scheduled unpublish and embargoes** (spec v1.2;
+  docs: "Content releases"). An admin rolls a published release back in
+  one action (one transaction, one rebuild, after the publish re-check,
+  audited): replaced versions are live again, items new in it go back to
+  draft; items edited since are listed for confirmation first. A
+  rolled-back release can be copied into a new draft release, not
+  republished. Releases and single items can be unpublished at a set
+  time by `engine.releases.due`. An embargo on an item or a release is
+  enforced by the content store on every publishing save, so nothing of
+  it reaches pages, feeds, the sitemap, search or webhooks early (webhook
+  events wait in the delivery log until it ends). Migrations
+  `content/0005_holds` and `workflow/0004_rollback` are expand-only.
+- `scripts/check-campaign.sh` (ci): a twenty-page campaign in two
+  languages through a two-step, two-role workflow, previewed whole,
+  published at a set time and rolled back, checking the published output
+  at each stage; plus embargo leaks and scheduled unpublish.
+- **The health detail says whether a node has reached the primary** (docs:
+  "Several engine nodes", "Operations"). `database.primary_reachable` is
+  `false` from the moment the node loses the primary until it reaches a
+  server that takes writes, and `database.primary_losses` counts the
+  losses, so a failover drill has something to wait on. `/_engine/ready` is
+  unchanged: still `200` on the published copy.
+- **Engine migrations need a down step**: a test fails, naming the file,
+  when one has no `-- migrate:down` part. Migrations released without one
+  are listed in the test.
+- **Asset library, part 1** (spec v1.2; docs: "Media"). Files have a title,
+  caption, credit, keywords, a rights note and a last day of use.
+  - **Focal point**: tap the picture or type two numbers;
+    `media(id, ratio="16:9")` gives copies cropped around it.
+  - **Rights that end**: expired and soon-to-expire files are marked in the
+    library and the picker, and listed under "Expiring". They stay on the
+    site by default; `[media] withdraw_expired = true` answers 410 for them.
+  - **Where a file is used**: each file's page lists the content items that
+    use it, kept current by every save; deleting a used file asks first.
+    `engine media reindex` rebuilds the list after direct SQL changes.
+- **Asset library, part 2** (docs: "Media").
+  - **Renditions**: name a site's sizes and crops in `[media.renditions]` and
+    use them with `media(id, rendition="card")`. Made when first asked for,
+    kept by content hash, listed on each picture's page.
+  - **Several files in one upload**, up to 100, one after the other over the
+    resumable uploads, with one folder, credit, rights and set of keywords.
+  - **Folders** with move and rename, and a **search** by name, description,
+    keyword, folder, rights and their last day.
+  - **Select files** moves, tags or sets the rights of the ticked files or of
+    everything that matches.
+  - `finish/` of the upload API takes the new details too.
+- **Asset library with drafts over live pages and bundles**: a file only a
+  staged draft uses counts as used (its page says "staged, not live yet",
+  and deleting it asks first). Environment and share bundles carry a file's
+  title, caption, credit, keywords, rights and focal point.
+- **The v0.1.2 acceptance** (docs: "Content releases"):
+  `scripts/check-acceptance-v012.sh` runs a step per v1.2 deliverable, side
+  by side, and lists every failure at the end (host job `acceptance-v012`).
+  `scripts/check-campaign.sh` gains a scenario that crosses the features:
+  edits staged over live pages go through a two-role workflow and the
+  quality checks, a whole-site preview, a set publish time and one
+  rollback, with only the live version public until their time. The admin's
+  environments page has an HTTP test.
+
+### Changed
+- **Breaking: saving a published item no longer changes the live page**
+  (D053, D054; docs: "The admin", "API", "Command line"). Every save
+  stages a draft over it: the edit form, visual editor, list editing, bulk
+  changes, revision restore, CSV and XLIFF imports, the API and
+  `engine content set|restore|import`. The page changes on an explicit
+  publish: "Save and publish", `"status": "published"` in an API `PATCH`,
+  `--publish` or `engine content publish`, which publish the change with
+  everything staged in one transaction. **Scripts** that relied on
+  `content set` or `PATCH` to update a live page must add this.
+  API answers to changes say `"staged": true|false`, and
+  `GET ...?draft=true` reads the staged draft; `content show --draft`
+  does on the command line. A change or delete based on the live version
+  while a draft is staged is a conflict (409). Unpublishing turns a staged
+  draft into the item's draft. An environment import stages over published
+  items instead of reporting a conflict, and its release takes those
+  drafts. In Rust: `Store::save` (and `Batch::save`) is the writers' path;
+  `Store::update` still saves in place; `Store::restore` returns `Saved`;
+  `Store::delete` takes the draft's version. Migration
+  `content/0009_staged_versions` (staged drafts get new versions, so
+  approvals of those from a pre-release build ask again).
+- A workflow step that names one user must name an account with a content
+  role (D052): an admin, super-admin or developer account, or one with no
+  role, is refused with the user error when the definition is saved. A
+  step saved earlier with such an account shows on `/admin/workflows/` as
+  needing a new user, and items waiting at it fall to anyone who may
+  publish the type (who can approve or reassign them) instead of stalling.
+- Review comments keep their line breaks (`white-space: pre-line`). The
+  content preview's banner and its "No preview" page come from the message
+  catalogue.
+- The last approval of an item that is in an open release marks it
+  approved for the release instead of publishing it.
+- Items no workflow covers keep the one-step review unchanged. The review
+  history on the edit page names each action in the site's language.
+- The XLIFF reader uses quick-xml 0.41 (was 0.38), which fixes
+  RUSTSEC-2026-0194 and RUSTSEC-2026-0195. The migration
+  `content/0006_translation_imports` gained its down step, so
+  `engine migrate rollback` can undo the content records again.
+- A change of a file's folder, keywords or rights note no longer writes the
+  pages that show it again: none of them is on a page.
+- Deleting a media file that content uses needs the page's new box ticked;
+  a script posting the old form gets a 409.
+
+### Fixed
+- The broken-link check no longer reports a link to a path that has a
+  redirect. A `410 Gone` path still counts as broken.
+- `engine-cli` builds again without warnings when `roles` is off.
+- The load generator's editors and the benchmark's edit timing publish
+  their edits instead of only staging them (D053). The generator's editors
+  open published items only, and sign in again when publishing asks for a
+  fresh credential check. The benchmark's account is now an editor, since a
+  super-admin holds no content rights.
+- `engine-admin` builds again without the `media` feature (environment
+  bundles; such a bundle carries an empty media list).
+- Phones: the bulk-action bar on `/admin/jobs/` no longer covers job cards
+  before a job is ticked. It stays at the end of the list until then, and
+  follows the screen once one is.
+- Phones: the item links on `/admin/translations/` are 44 px tall.
+- The workflow and release migrations of v0.1.2 have down steps.
+
 ## [Unreleased] - v0.1.1 capsule (roadmap item 14)
 
 The control room as its own host process (the capsule, D010), reached
@@ -223,7 +458,12 @@ only over WireGuard; each site keeps a read-only readings page (D032).
 ### Fixed
 - `check-control-room.sh` and `check-speed.sh` build their wrk image under
   tags of their own instead of reusing `wrought-bench-loadgen`, which on a
-  bench host can name the proving ground's generator.
+  bench host can name the proving ground's generator. `bench/allocator.sh`
+  does the same (`wrought-bench-alloc-wrk`).
+- `scripts/test-postgres.sh -p <crate>` tests only that crate; it used to
+  run the whole workspace all the same.
+- engine-cli's `control` test names the features it needs instead of
+  running 0 tests, and says why when it is skipped for want of a database.
 
 ### Security
 - **Client address behind a proxy.** From a trusted proxy, only the

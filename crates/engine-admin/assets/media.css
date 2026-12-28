@@ -1,0 +1,28 @@
+/* The media library's list and a file's page (templates/admin/media.html,
+   media_item.html), loaded by those two only.
+
+   The mark on the picture's focal point: its place is in the SVG's own
+   attributes, so no style is written inline. */
+.focal{position:relative;display:inline-block;max-inline-size:100%;touch-action:manipulation}
+.focal img{display:block;max-inline-size:100%;block-size:auto}
+.focal>svg{position:absolute;inset:0;inline-size:100%;block-size:100%;pointer-events:none;overflow:hidden}
+.focal circle{fill:none;stroke:#fff;stroke-width:3}
+.focal circle+circle{stroke:#000;stroke-width:1.5}
+.focal-tap{display:none}
+@media (scripting:enabled){.focal-tap{display:block}.focal{cursor:crosshair}}
+
+.renditions{list-style:none;padding:0;display:grid;gap:.75rem;grid-template-columns:repeat(auto-fill,minmax(min(9rem,100%),1fr))}
+.renditions a{display:grid;gap:.25rem;min-block-size:2.75rem}
+.renditions img{max-inline-size:100%;max-block-size:9rem;block-size:auto}
+
+/* A long folder path never widens a phone's page. */
+.media-find :is(input,select),.media-bulk :is(input:not([type=radio]),select,textarea),form[data-upload] select{inline-size:100%;max-inline-size:100%;min-inline-size:0}
+
+/* Select mode: the bar holds forms that open, so it may grow, never past
+   most of the screen. */
+.media-bulk{max-block-size:70vh;max-block-size:70dvh;overflow:auto;min-block-size:0}
+.media-bulk details{margin:0}
+.media-bulk details[open]{flex-basis:100%}
+.media-bulk p{margin-block:.25rem}
+html:has(.media-bulk){scroll-padding-block-end:11rem}
+.media-bulk fieldset{display:flex;flex-wrap:wrap;gap:0 1rem;flex-basis:100%;margin:0;padding:0;border:0}

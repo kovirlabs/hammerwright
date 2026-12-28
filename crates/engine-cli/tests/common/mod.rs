@@ -727,3 +727,50 @@ pub fn served(port: u16, db: &str, site: &Path) {
     // A new server on this port has new accounts.
     KEYS.lock().unwrap().retain(|(p, _), _| *p != port);
 }
+
+/// A control room of its own under `root`, on no interface: tests make its
+/// rounds with `engine control-room share` (D055).
+#[allow(dead_code)]
+pub struct TestRoom(pub std::path::PathBuf);
+
+#[allow(dead_code)]
+impl TestRoom {
+    pub fn new(root: &Path) -> TestRoom {
+        let r = TestRoom(root.join("room"));
+        r.cmd(&[
+            "init",
+            "--origin",
+            "http://localhost:8443",
+            "--endpoint",
+            "host.example.org:51820",
+        ]);
+        r
+    }
+
+    pub fn cmd(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new(ENGINE)
+            .args(["control-room", "--state", self.0.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "control-room {args:?}: {err}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    pub fn add_site(&self, name: &str, path: &Path, organisation: &str) {
+        self.cmd(&[
+            "site",
+            "add",
+            name,
+            path.to_str().unwrap(),
+            "--organisation",
+            organisation,
+        ]);
+    }
+
+    /// One round: what happened, a line each.
+    pub fn round(&self) -> String {
+        self.cmd(&["share"])
+    }
+}

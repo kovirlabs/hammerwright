@@ -16,11 +16,13 @@
 
 pub mod csv;
 pub mod exchange;
+pub mod quality;
 pub mod redirects;
 pub mod render;
 pub mod sanitize;
 pub mod schema;
 pub mod seed;
+pub mod shared;
 pub mod site;
 pub mod slug;
 pub mod sql;
@@ -28,6 +30,7 @@ pub mod store;
 pub mod types;
 pub mod value;
 pub mod values;
+pub mod xliff;
 
 use engine_db::Migration;
 
@@ -37,7 +40,7 @@ use engine_db::Migration;
 pub use engine_lifecycle as lifecycle;
 pub use render::ContentSite;
 pub use site::ContentApp;
-pub use store::{Changes, Item, Key, ListQuery, SaveError, Status, Store};
+pub use store::{Changes, Item, Key, ListQuery, SaveError, Saved, Status, Store};
 pub use types::Registry;
 
 /// The `content` feature's own schema (revisions, terms, change log).
@@ -62,6 +65,30 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "content/0004_records",
             include_str!("../migrations/postgres/0004_records.sql"),
+        ),
+        Migration::new(
+            "content/0005_holds",
+            include_str!("../migrations/postgres/0005_holds.sql"),
+        ),
+        Migration::new(
+            "content/0006_translation_imports",
+            include_str!("../migrations/postgres/0006_translation_imports.sql"),
+        ),
+        Migration::new(
+            "content/0007_bundle_imports",
+            include_str!("../migrations/postgres/0007_bundle_imports.sql"),
+        ),
+        Migration::new(
+            "content/0008_staged_drafts",
+            include_str!("../migrations/postgres/0008_staged_drafts.sql"),
+        ),
+        Migration::new(
+            "content/0009_staged_versions",
+            include_str!("../migrations/postgres/0009_staged_versions.sql"),
+        ),
+        Migration::new(
+            "content/0010_sharing",
+            include_str!("../migrations/postgres/0010_sharing.sql"),
         ),
     ]);
     all

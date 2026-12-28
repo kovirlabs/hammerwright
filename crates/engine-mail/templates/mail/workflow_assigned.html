@@ -1,0 +1,7 @@
+{% extends "mail/base.html" %}
+{% block content %}
+<h1 style="font-size:20px">{{ t("mail-assigned-title") }}</h1>
+<p>{% if to_name %}{{ t("mail-hello-name", name=to_name) }}{% else %}{{ t("mail-hello") }}{% endif %}</p>
+<p>{{ t("mail-assigned-text", step=step_name, kind=type_label | lower, title=('<strong>' ~ (item_title | e) ~ '</strong>') | safe, due=due) }}</p>
+<p><a href="{{ review_url }}">{{ t("mail-review-in-admin") }}</a></p>
+{% endblock %}

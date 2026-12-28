@@ -15,6 +15,8 @@ export class Editor {
   selectedId = $state<string | null>(null);
   version = $state(0);
   status = $state<"draft" | "published">("draft");
+  /** The draft is staged over a published page. */
+  staged = $state(false);
   url = $state<string | null>(null);
   dirty = $state(false);
   saving = $state(false);
@@ -62,6 +64,7 @@ export class Editor {
     this.fields = withIds(fields);
     this.version = item.version;
     this.status = item.status;
+    this.staged = item.staged;
     this.url = item.url;
     this.dirty = false;
     this.undoStack = [];
@@ -222,13 +225,18 @@ export class Editor {
       const r = await this.api.save(overVersion ?? this.version, this.snapshot(), publish ? "published" : undefined);
       this.version = r.version;
       this.status = r.status;
-      this.url = r.url;
+      this.staged = r.staged;
+      if (!r.staged) this.url = r.url;
       this.dirty = false;
       this.conflict = null;
       this.announce(
         publish
           ? `Published as version ${r.version}. The page on the site is rewritten in a moment.`
-          : `Saved as version ${r.version}.${r.status === "published" ? " The page on the site is rewritten in a moment." : ""}`,
+          : r.staged
+            ? "Draft saved. The live page has not changed."
+            : r.status === "published"
+              ? "Nothing to save: the live page already has these values."
+              : `Saved as version ${r.version}.`,
       );
       return true;
     } catch (e) {
@@ -248,7 +256,7 @@ export class Editor {
     const item = await this.api.item();
     this.apply(item);
     this.conflict = null;
-    this.announce(`Loaded version ${item.version}. Your changes were discarded.`);
+    this.announce("Loaded the current version. Your changes were discarded.");
   }
 
   /** Conflict: after review, save mine over the current version. */

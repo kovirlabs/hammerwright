@@ -347,3 +347,26 @@ remove = हटाएँ
 status = स्थिति
 status-draft = ड्राफ़्ट
 status-published = प्रकाशित
+
+## Translation status (/admin/translations/)
+admin-translations = अनुवाद
+admin-tr-forbidden = अनुवाद की स्थिति देखना: इसके लिए एक से अधिक भाषाओं वाली साइट और किसी अनुवाद-योग्य प्रकार को देखने का अधिकार चाहिए
+admin-tr-intro = हर संख्या उस भाषा में उस स्थिति वाले { $source } आइटम की गिनती है। सूची देखने के लिए एक चुनें।
+admin-tr-by-language = भाषा के अनुसार
+admin-tr-list = आइटम और उनके अनुवाद
+admin-tr-language = भाषा
+admin-tr-all-languages = सभी भाषाएँ
+admin-tr-type = सामग्री का प्रकार
+admin-tr-state = स्थिति
+admin-tr-all-states = सभी स्थितियाँ
+admin-tr-filter = दिखाएँ
+admin-tr-open = { $title } के अनुवाद खोलें
+admin-tr-edit-translation = अनुवाद संपादित करें
+admin-tr-pages = सूची के पृष्ठ
+admin-tr-newer = नए
+admin-tr-older = पुराने
+admin-tr-none = कोई आइटम मेल नहीं खाता।
+admin-tr-state-missing = अनुपलब्ध
+admin-tr-state-draft = ड्राफ़्ट
+admin-tr-state-out-of-date = पुराना
+admin-tr-state-up-to-date = अद्यतन

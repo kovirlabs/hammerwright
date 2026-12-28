@@ -5,6 +5,11 @@ engine_db::statements! {
     TAGS_OF = "SELECT tag FROM engine_page_tags WHERE path = $1 ORDER BY tag";
     PAGE_SHA256 = "SELECT sha256 FROM engine_pages WHERE path = $1";
     ALL_PAGES ="SELECT path, output FROM engine_pages ORDER BY path";
+    // The sitemap's pages: every page but fallback pages (`s:_fallback`,
+    // engine_core::tags::FALLBACK_TAG).
+    SITEMAP_PAGES = "SELECT p.path FROM engine_pages p WHERE NOT EXISTS
+        (SELECT 1 FROM engine_page_tags t WHERE t.path = p.path AND t.tag = 's:_fallback')
+        ORDER BY p.path";
     ALL_PAGES_HASHED = "SELECT path, output, sha256 FROM engine_pages ORDER BY path";
     COUNT_UNKNOWN_PATHS = "SELECT count(*) FROM unnest($1::text[]) AS p(path)
         WHERE NOT EXISTS (SELECT 1 FROM engine_pages e WHERE e.path = p.path)";

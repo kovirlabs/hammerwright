@@ -252,7 +252,8 @@ engine content restore article 12 --version 3
 (or `\content restore article 12 --version 3` in the console) saves the
 fields of version 3 as a new version, through the same checks and hooks,
 recorded in the audit log as an update with the note `restored version 3`.
-Slug and status stay as they are; nothing is lost.
+Slug and status stay as they are; nothing is lost. On a published item the
+restored fields are staged as a draft; publish it to change the page.
 
 ## Outbound webhooks
 

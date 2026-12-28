@@ -347,3 +347,26 @@ remove = সরান
 status = অবস্থা
 status-draft = খসড়া
 status-published = প্রকাশিত
+
+## Translation status (/admin/translations/)
+admin-translations = অনুবাদ
+admin-tr-forbidden = অনুবাদের অবস্থা দেখা: এর জন্য একাধিক ভাষার সাইট এবং অনুবাদযোগ্য কোনো ধরন দেখার অধিকার দরকার
+admin-tr-intro = প্রতিটি সংখ্যা সেই ভাষায় সেই অবস্থায় থাকা { $source } আইটেমের সংখ্যা। তালিকা দেখতে একটি বেছে নিন।
+admin-tr-by-language = ভাষা অনুযায়ী
+admin-tr-list = আইটেম ও তাদের অনুবাদ
+admin-tr-language = ভাষা
+admin-tr-all-languages = সব ভাষা
+admin-tr-type = কনটেন্টের ধরন
+admin-tr-state = অবস্থা
+admin-tr-all-states = সব অবস্থা
+admin-tr-filter = দেখান
+admin-tr-open = { $title }-এর অনুবাদ খুলুন
+admin-tr-edit-translation = অনুবাদ সম্পাদনা করুন
+admin-tr-pages = তালিকার পাতা
+admin-tr-newer = নতুন
+admin-tr-older = পুরোনো
+admin-tr-none = কোনো আইটেম মেলেনি।
+admin-tr-state-missing = নেই
+admin-tr-state-draft = খসড়া
+admin-tr-state-out-of-date = পুরোনো হয়ে গেছে
+admin-tr-state-up-to-date = হালনাগাদ

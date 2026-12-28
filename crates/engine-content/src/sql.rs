@@ -2,6 +2,41 @@
 //! `engine_db::sql`). Times are bound by the caller (`$n` = now).
 
 engine_db::statements! {
+    // Embargoes (content/0005_holds): the latest hold on an item that has
+    // not ended (by the transaction's clock), read by every save that
+    // publishes it; ended holds are removed when it is published.
+    HELD_UNTIL = "SELECT max(until) FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND until > now()";
+    HOLDS_ENDED = "DELETE FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND until <= now()";
+    HOLD_SET = "INSERT INTO engine_publish_holds (item_type, item_id, source, until)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (item_type, item_id, source) DO UPDATE SET until = EXCLUDED.until";
+    HOLD_CLEAR = "DELETE FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND source = $3";
+    HOLDS_OF_SOURCE_CLEAR = "DELETE FROM engine_publish_holds WHERE source = $1";
+    // Drafts staged over a live version (content/0008_staged_drafts). Every
+    // writer locks the item's row first, so these need no lock of their own.
+    STAGED = "SELECT version, base_version, slug, fields, source_version, author,
+            created_at, updated_at
+        FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    STAGED_VERSIONS = "SELECT item_id, version FROM engine_staged_drafts
+        WHERE item_type = $1 AND item_id = ANY($2)";
+    STAGED_SAVE = "INSERT INTO engine_staged_drafts
+            (item_type, item_id, base_version, slug, fields, source_version, author)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (item_type, item_id) DO UPDATE
+        SET version = EXCLUDED.version, base_version = EXCLUDED.base_version,
+            slug = EXCLUDED.slug, fields = EXCLUDED.fields,
+            source_version = EXCLUDED.source_version, author = EXCLUDED.author,
+            updated_at = now()";
+    STAGED_DELETE = "DELETE FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    STAGED_TERMS = "SELECT slug, id, name FROM engine_terms
+        WHERE vocabulary = $1 AND slug = ANY($2)";
+    REVISION_DATA = "SELECT op, data FROM engine_revisions
+        WHERE content_type = $1 AND item_id = $2 AND version = $3";
+    HOLD_OF = "SELECT until FROM engine_publish_holds
+        WHERE item_type = $1 AND item_id = $2 AND source = $3";
     ITEM_TERMS = "SELECT it.item_id, t.id, t.vocabulary, t.slug, t.name
                    FROM engine_item_terms it JOIN engine_terms t ON t.id = it.term_id
                    WHERE it.content_type = $1 AND it.item_id = ANY($2)
@@ -56,6 +91,8 @@ engine_db::statements! {
         FROM engine_redirects WHERE id = $1";
     LOCK_REDIRECT = "SELECT id, from_path, to_url, status, note, auto, version, updated_at
         FROM engine_redirects WHERE id = $1 FOR UPDATE";
+    REDIRECT_LEADS_ON = "SELECT EXISTS (SELECT 1 FROM engine_redirects
+        WHERE from_path = ANY($1) AND status <> 410)";
     REDIRECT_ID_OF = "SELECT id FROM engine_redirects WHERE from_path = $1";
     INSERT_REDIRECT = "INSERT INTO engine_redirects
             (from_path, to_url, status, note, auto, created_at, updated_at)

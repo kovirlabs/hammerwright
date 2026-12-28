@@ -1,0 +1,35 @@
+{% extends "admin/base.html" %}
+{#- One shared item: the library's values beside this site's, field by
+    field, a card each. -#}
+{% block content %}
+<h1>{{ name }}</h1>
+<p>{{ t("admin-share-from", library=library) }} {{ t("admin-share-item-intro") }}</p>
+{% if withdrawn %}<p>{{ t("admin-share-withdrawn") }}</p>{% endif %}
+{% if conflicts %}<p><strong>{{ t("admin-share-conflicts", n=conflicts) }}</strong></p>{% endif %}
+<p><a href="{{ edit }}">{{ t("admin-share-edit") }}</a> · <a href="/admin/sharing/">{{ t("admin-share-title") }}</a></p>
+<ul class="grid" role="list">
+{% for f in fields %}
+<li class="card">
+<h2>{{ f.label }}</h2>
+<p>{% if f.conflict %}<strong>{{ t("admin-share-field-conflict") }}</strong>{% elif f.overridden %}{{ t("admin-share-field-overridden") }}{% elif f.same %}{{ t("admin-share-field-same") }}{% else %}{{ t("admin-share-field-behind") }}{% endif %}</p>
+<dl>
+<dt>{{ t("admin-share-library-value") }}</dt><dd>{{ f.library }}</dd>
+{% if not f.same %}<dt>{{ t("admin-share-here-value") }}</dt><dd>{{ f.here }}</dd>{% endif %}
+</dl>
+{% if may_edit %}
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="version" value="{{ version }}">
+<input type="hidden" name="field" value="{{ f.name }}">
+{% if f.overridden %}
+{% if f.conflict %}<button type="submit" name="op" value="keep" aria-label="{{ t('admin-share-keep') }}: {{ f.label }}">{{ t("admin-share-keep") }}</button>{% endif %}
+<button type="submit" name="op" value="library" class="outline" aria-label="{{ t('admin-share-use-library') }}: {{ f.label }}">{{ t("admin-share-use-library") }}</button>
+{% else %}
+<button type="submit" name="op" value="override" class="outline" aria-label="{{ t('admin-share-override') }}: {{ f.label }}">{{ t("admin-share-override") }}</button>
+{% endif %}
+</form>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endblock %}

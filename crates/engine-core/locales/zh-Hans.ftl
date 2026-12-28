@@ -432,3 +432,26 @@ admin-maintenance-did-deleted = 已移除的页面：{ $n }
 admin-maintenance-did-indexed = 已为搜索建立索引的文档：{ $n }
 admin-maintenance-did-retried = 已重新加入队列的任务：{ $n }
 admin-maintenance-did-purged = 已清除的标签：{ $n }
+
+## Translation status (/admin/translations/)
+admin-translations = 翻译
+admin-tr-forbidden = 查看翻译状态：需要多语言网站，并有权查看可翻译的类型
+admin-tr-intro = 每个数字是该语言中处于该状态的{ $source }条目数。选择一个即可列出。
+admin-tr-by-language = 按语言
+admin-tr-list = 条目及其翻译
+admin-tr-language = 语言
+admin-tr-all-languages = 所有语言
+admin-tr-type = 内容类型
+admin-tr-state = 状态
+admin-tr-all-states = 所有状态
+admin-tr-filter = 显示
+admin-tr-open = 打开“{ $title }”的翻译
+admin-tr-edit-translation = 编辑翻译
+admin-tr-pages = 列表分页
+admin-tr-newer = 较新
+admin-tr-older = 较旧
+admin-tr-none = 没有符合条件的条目。
+admin-tr-state-missing = 缺失
+admin-tr-state-draft = 草稿
+admin-tr-state-out-of-date = 已过时
+admin-tr-state-up-to-date = 最新

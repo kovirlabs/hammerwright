@@ -777,8 +777,13 @@ fn databases_reachable(pools: &engine_db::Pools) -> bool {
 /// One database in the health detail.
 fn database_health(db: &engine_db::Db) -> serde_json::Value {
     let st = db.health().status();
+    // What connecting last found, for a failover drill: readiness stays
+    // 200 on the published copy while the primary is gone.
+    let primary = db.primary();
     serde_json::json!({
         "up": st.up,
+        "primary_reachable": primary.reachable,
+        "primary_losses": primary.losses,
         "down_for_s": st.down_for.map(|d| d.as_secs_f64()),
         "outages": st.outages,
         "probes": st.probes,
@@ -1269,9 +1274,15 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 cdn: cfg.cache.cdn.clone(),
                 flags: flags.clone(),
             })?;
+            let sharing = engine_admin::sharing::Sharing::new(store.clone(), site.clone());
+            #[cfg(feature = "media")]
+            let sharing = sharing.with_media(extras.media.clone());
+            c.set_sharing(sharing.clone(), rt.clone());
             #[allow(unused_mut)]
             let mut admin = engine_admin::Admin::new(web, store, content.clone())
+                .with_sharing(sharing)
                 .with_output(output.clone())
+                .with_site_dir(site.clone())
                 .with_design(engine_admin::design::Design {
                     components: crate::components::catalogue(&site)?.to_json(),
                     tokens: crate::components::tokens(&site)?,
@@ -1309,11 +1320,19 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             }
             #[cfg(any(feature = "workflow", feature = "visual-editor"))]
             {
-                admin = admin.with_preview(Arc::new(crate::preview::Preview {
-                    rm: rm.clone(),
-                    content,
-                    public_url: public_url.clone(),
-                }));
+                let preview: Arc<dyn engine_admin::preview::Preview> =
+                    Arc::new(crate::preview::Preview {
+                        rm: rm.clone(),
+                        content,
+                        public_url: public_url.clone(),
+                        overlays: Default::default(),
+                    });
+                // This server's job workers check due releases with it.
+                #[cfg(all(feature = "workflow", feature = "jobs"))]
+                if let Some(p) = &jobs_parts {
+                    let _ = p.preview.set(preview.clone());
+                }
+                admin = admin.with_preview(preview);
             }
             app = app.merge(cm::guard(
                 engine_admin::router(admin),

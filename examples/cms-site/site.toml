@@ -112,6 +112,12 @@ title = "Your account"
 dir = "data/media"
 max_mb = 10
 
+# Named sizes and crops: media(id, rendition="card").
+[media.renditions]
+card = { ratio = "4:3", width = 640 }
+hero = { ratio = "16:9" }
+thumb = { ratio = "1:1", width = 320 }
+
 [search]
 language = "english"
 

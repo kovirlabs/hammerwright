@@ -370,8 +370,10 @@ def setup_hammerwright(db_url, label):
     t0 = time.monotonic()
     engine_exec(["build"], db_url)
     build_s = time.monotonic() - t0
+    # An editor: the first account is a super-admin otherwise, which holds no
+    # content rights.
     engine_exec(
-        ["user", "create", "--email", "admin@bench.test", "--password-stdin"],
+        ["user", "create", "--email", "admin@bench.test", "--role", "editor", "--password-stdin"],
         db_url,
         input=ADMIN_PW + "\n",
     )
@@ -980,7 +982,9 @@ def edit_hammerwright(token, label):
         title = f"Edited {label} {i} {time.time_ns()}"
         start = time.monotonic()
         status, body, _ = http(
-            "PATCH", url, json.dumps({"fields": {"title": title}}).encode(),
+            "PATCH", url,
+            # Without the status the change is only staged over the live page.
+            json.dumps({"status": "published", "fields": {"title": title}}).encode(),
             {"Authorization": f"Bearer {token}", "If-Match": f'"{version}"',
              "Content-Type": "application/json"},
         )

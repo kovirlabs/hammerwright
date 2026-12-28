@@ -44,6 +44,21 @@ pub struct Target {
     pools: std::sync::Mutex<Vec<PgPool>>,
     /// One search at a time.
     finding: tokio::sync::Mutex<()>,
+    /// [`Target::primary`]: reached since the last failure, and how often
+    /// it was lost.
+    reached: AtomicBool,
+    losses: AtomicU64,
+}
+
+/// Whether this process has reached a writable primary since it last
+/// failed to ([`Target::primary`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Primary {
+    /// `None`: the URL doesn't ask for a writable server
+    /// (`target_session_attrs=read-write`), so nobody checks.
+    pub reachable: Option<bool>,
+    /// Times it went from reached to lost since the process started.
+    pub losses: u64,
 }
 
 impl std::fmt::Debug for Target {
@@ -67,6 +82,35 @@ impl Target {
             switched_at: AtomicU64::new(0),
             pools: std::sync::Mutex::new(Vec::new()),
             finding: tokio::sync::Mutex::new(()),
+            reached: AtomicBool::new(false),
+            losses: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether connecting passes over servers that can't take writes.
+    pub fn read_write(&self) -> bool {
+        self.read_write
+    }
+
+    /// What connecting last found (two atomic loads, never a query).
+    pub fn primary(&self) -> Primary {
+        Primary {
+            reachable: self
+                .read_write
+                .then(|| self.reached.load(Ordering::Acquire)),
+            losses: self.losses.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A connection to the primary was made, and checked to be writable.
+    pub(crate) fn note_reached(&self) {
+        self.reached.store(true, Ordering::Release);
+    }
+
+    /// A session on the primary broke, or no host answered as one.
+    pub(crate) fn note_lost(&self) {
+        if self.reached.swap(false, Ordering::AcqRel) {
+            self.losses.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -108,6 +152,15 @@ impl Target {
     /// host that does, which becomes current. Each attempt is bounded by
     /// `each`.
     pub async fn connect(&self, each: Duration) -> Result<PgConnection, sqlx::Error> {
+        let r = self.find(each).await;
+        match &r {
+            Ok(_) => self.note_reached(),
+            Err(_) => self.note_lost(),
+        }
+        r
+    }
+
+    async fn find(&self, each: Duration) -> Result<PgConnection, sqlx::Error> {
         if !self.searches() {
             return attempt(&self.cands[0], false, each).await;
         }
@@ -342,5 +395,37 @@ async fn lag(db: &crate::Db) -> Option<Duration> {
     match tokio::time::timeout(Duration::from_secs(2), q).await {
         Ok(Ok(s)) => Some(Duration::from_secs_f64(s.clamp(0.0, 1e9))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_primary_is_lost_once_and_reached_again() {
+        let t = Target::new(vec![PgConnectOptions::new_without_pgpass()], true);
+        let seen = |reachable, losses| Primary {
+            reachable: Some(reachable),
+            losses,
+        };
+        // Not reached yet: a failure now loses nothing.
+        t.note_lost();
+        assert_eq!(t.primary(), seen(false, 0));
+        t.note_reached();
+        assert_eq!(t.primary(), seen(true, 0));
+        // Everything that notices the same outage counts it once.
+        t.note_lost();
+        t.note_lost();
+        assert_eq!(t.primary(), seen(false, 1));
+        t.note_reached();
+        assert_eq!(t.primary(), seen(true, 1));
+    }
+
+    #[test]
+    fn without_read_write_nobody_knows() {
+        let t = Target::new(vec![PgConnectOptions::new_without_pgpass()], false);
+        t.note_reached();
+        assert_eq!(t.primary().reachable, None);
     }
 }

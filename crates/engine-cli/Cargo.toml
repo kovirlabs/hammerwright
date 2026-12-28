@@ -17,6 +17,12 @@ path = "src/lib.rs"
 name = "engine"
 path = "src/main.rs"
 
+# Named here for its features: `cargo test --test control` without them is an
+# error that lists them, not a run of 0 tests (tests/control.rs).
+[[test]]
+name = "control"
+required-features = ["testing", "app"]
+
 [features]
 # Each spec feature switches on its crate plus engine-core's marker feature.
 # Dependency chains (spec feature table): publish -> content -> the
@@ -34,7 +40,7 @@ publish = ["content", "dep:engine-publish", "engine-core/publish"]
 request = ["engine-core/request", "dep:blake2"]
 auth = ["db-postgres", "dep:engine-auth", "engine-core/auth", "request", "engine-mail?/auth"]
 roles = ["auth", "engine-auth/roles", "engine-core/roles", "engine-admin?/roles", "engine-api?/roles"]
-admin = ["auth", "content", "dep:engine-admin", "engine-core/admin", "dep:x25519-dalek", "dep:qrcode", "dep:socket2", "dep:base64", "dep:tokio-rustls", "dep:rustix"]
+admin = ["auth", "content", "dep:engine-admin", "engine-core/admin", "dep:x25519-dalek", "dep:qrcode", "dep:socket2", "dep:base64", "dep:tokio-rustls", "dep:rustix", "dep:ring"]
 workflow = ["admin", "engine-admin/workflow", "engine-core/workflow"]
 # With `admin` too, the admin gets its forms screens (`engine-admin?/forms`
 # only applies when the admin is compiled in).
@@ -134,6 +140,8 @@ sha2.workspace = true
 # peers (X25519, the audited dalek crate), their configs as a QR code
 # (already in the tree through engine-auth), and a listener bound to the
 # WireGuard interface (`SO_BINDTODEVICE`; already in the tree through tokio).
+# The cells' Ed25519 signing keys, in the control room's store (D017).
+ring = { workspace = true, optional = true }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"], optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 socket2 = { version = "0.6", features = ["all"], optional = true }

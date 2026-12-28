@@ -7,7 +7,7 @@
 # `wrought-test-oidc` (deploy/compose.oidc.yml; HAMMERWRIGHT_NO_OIDC=1 skips it).
 #
 #   scripts/test-postgres.sh                 # all crates, all features
-#   scripts/test-postgres.sh -p engine-publish
+#   scripts/test-postgres.sh -p engine-publish   # that crate only
 #
 # With HAMMERWRIGHT_PG_URL set (a PostgreSQL that is already running, such as a
 # CI `services: postgres` container), no container is started: the suite
@@ -37,10 +37,20 @@ MAILPIT_PORT="${HAMMERWRIGHT_MAILPIT_PORT:-58025}"
 . scripts/lib.sh
 exec_tmpdir
 
+# The whole workspace, unless the arguments name packages: cargo runs every
+# crate when it gets both. What follows `--` is for the test binaries.
+SCOPE=--workspace
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -p* | --package | --package=*) SCOPE="" ;;
+  esac
+done
+
 if [ -n "${HAMMERWRIGHT_PG_URL:-}" ]; then
   # DATABASE_URL is not needed (queries are checked by the catalogue test).
   exec env -u DATABASE_URL ENGINE_TEST_DATABASE_URL="$HAMMERWRIGHT_PG_URL" \
-    cargo test --workspace --all-features "$@"
+    cargo test ${SCOPE:+"$SCOPE"} --all-features "$@"
 fi
 
 start_postgres
@@ -54,4 +64,4 @@ env -u DATABASE_URL \
   ENGINE_TEST_SMTP_URL="smtp://127.0.0.1:${SMTP_PORT}" \
   ENGINE_TEST_MAILPIT_URL="http://127.0.0.1:${MAILPIT_PORT}" \
   $(minio_env) \
-  cargo test --workspace --all-features "$@"
+  cargo test ${SCOPE:+"$SCOPE"} --all-features "$@"

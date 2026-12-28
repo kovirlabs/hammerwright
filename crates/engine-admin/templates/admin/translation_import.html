@@ -1,0 +1,51 @@
+{% extends "admin/base.html" %}
+{#- XLIFF import (DECISIONS.md, "XLIFF for translation vendors"): the
+    upload form, then a preview of every item it would change, one card
+    each, one column at 360 px; a stale unit is said in words, not only
+    shown by colour (D005). -#}
+{% block content %}
+<h1>{{ t("admin-xl-import") }}</h1>
+<p><a href="/admin/translations/">{{ t("admin-xl-back") }}</a></p>
+{% if error %}<div class="card" role="alert"><p><strong>{{ t("admin-xl-refused") }}</strong> {{ error }}</p></div>{% endif %}
+{% if form %}
+<form method="post" action="/admin/translations/import/" enctype="multipart/form-data" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="xl-file">{{ t("admin-xl-file") }}</label>
+<input type="file" id="xl-file" name="file" accept=".xlf,.xliff,.zip,application/xliff+xml,application/zip" required aria-describedby="xl-file-help"></p>
+<p id="xl-file-help">{{ t("admin-xl-file-help", kib=max_kib, units=max_units) }}</p>
+<p><button type="submit">{{ t("admin-xl-check") }}</button></p>
+</form>
+{% endif %}
+{% if preview %}
+<section aria-labelledby="xl-sum">
+<h2 id="xl-sum">{{ t("admin-xl-preview") }}</h2>
+<p>{{ t("admin-xl-summary", units=units, items=n_items, new=n_new) }} <span lang="{{ lang }}" dir="{{ dir }}">{{ lang_name }}</span> ({{ lang }})</p>
+{% if stale %}<p role="note"><strong>{{ t("admin-xl-stale-count", n=stale) }}</strong></p>{% endif %}
+<form method="post" action="/admin/translations/import/apply/" class="card">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="token" value="{{ token }}">
+{% if stale %}<p><input type="checkbox" id="xl-stale" name="stale" value="1"> <label for="xl-stale">{{ t("admin-xl-include-stale") }}</label></p>{% endif %}
+<p><button type="submit"{% if not items %} disabled{% endif %}>{{ t("admin-xl-apply") }}</button></p>
+</form>
+{% if items %}
+<div class="grid">
+{% for i in items %}
+<article class="card">
+<h3>{{ i.label }}</h3>
+<p>{{ i.ty }} #{{ i.id }} · {% if i.creates %}{{ t("admin-xl-creates") }}{% else %}{{ t("admin-xl-updates") }}{% endif %}{% if i.up_to_date %} · {{ t("admin-xl-marks-current") }}{% endif %}</p>
+{% for f in i.fields %}
+<h4>{{ f.field }}{% if f.stale %} <strong>({{ t("admin-xl-stale") }})</strong>{% endif %}</h4>
+<dl>
+{% if f.current is not none %}<dt>{{ t("admin-xl-now") }}</dt><dd lang="{{ lang }}" dir="{{ dir }}">{{ f.current }}</dd>{% endif %}
+<dt>{{ t("admin-xl-new") }}</dt><dd lang="{{ lang }}" dir="{{ dir }}">{{ f.new }}</dd>
+</dl>
+{% endfor %}
+</article>
+{% endfor %}
+</div>
+{% else %}
+<p>{{ t("admin-xl-no-changes") }}</p>
+{% endif %}
+</section>
+{% endif %}
+{% endblock %}

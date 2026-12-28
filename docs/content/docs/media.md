@@ -16,6 +16,7 @@ max_mb = 10            # largest upload
 max_megapixels = 40    # largest image (decompression bombs are refused)
 widths = [320, 640, 960, 1280, 1920]   # resized copies for srcset
 jpeg_quality = 82
+withdraw_expired = false   # true: take files off the site when their rights end
 ```
 
 ## What happens to an upload
@@ -39,6 +40,117 @@ jpeg_quality = 82
 - **Resized copies** for each of `widths` smaller than the original are
   written next to it at upload time (GIF copies are PNG).
 
+## What you can say about a file
+
+Each file's page in the library has a description (alt text), a title, a
+caption, a credit, keywords, a licence or rights note, the last day it may be
+used, and a focal point. Templates get the description, title, caption and
+credit; the rights note and the keywords are for editors only.
+
+### The focal point
+
+The focal point is the part of a picture that stays in view when a template
+crops it. Tap the picture to set it, or type the two numbers (percent from the
+left and from the top). Without one, the centre is used. Changing it rewrites
+the published pages that show the file.
+
+A template asks for a shape with `ratio`, see [in templates](#in-templates).
+
+### Renditions
+
+A site can name the sizes and crops it uses, so templates and editors speak of
+a "card" and not of numbers:
+
+```toml
+[media.renditions]
+card = { ratio = "4:3", width = 640 }
+hero = { ratio = "16:9" }
+logo = { width = 400 }
+```
+
+`ratio` is the shape, cut around the focal point (left out: the whole picture);
+`width` is the widest copy (left out: the widest of `widths`). Give at least
+one. Smaller copies are made at each of `widths` below that. A site can have 24
+renditions; a name is up to 40 of `a-z`, `0-9`, `-` and `_`.
+
+A picture's page lists the site's renditions. Each is made the first time a
+page or that list asks for it, and kept under a name with a hash of the file's
+contents, the shape, the focal point and the `[media]` settings that shape it.
+So nothing is made twice, an address never changes its contents, and moving the
+focal point gives new copies. The old ones are removed a day later.
+
+### When the rights end
+
+A file with a **May be used until** date is usable through that day (UTC).
+Files whose rights have ended, or end within 30 days, are marked in the
+library and in the picker of a `media` field, and listed under **Expiring**
+(`/admin/media/?filter=expiring`).
+
+**By default that is all that happens**: an expired file stays on the site
+until someone acts, so a wrong date never breaks a page. To take such files
+off the site by themselves:
+
+```toml
+[media]
+withdraw_expired = true
+```
+
+`engine serve` then looks every ten minutes, and at once when a file is saved.
+An expired public file's address and all its copies answer `410 Gone`,
+`media()` returns nothing for it (its pages are written again without it), its
+copies are removed from the bucket, and each withdrawal is written to the
+server's log. The file itself is kept in `withdrawn/` in the media folder and
+can still be downloaded in the admin. A later date, an empty one, or turning
+the setting off puts it back. Browsers and proxies may keep a copy they
+already have, since files are cached for a year.
+
+### Where a file is used
+
+A file's page lists the content items that use it: in a `media` field (the
+item's own or a block's), or by its address (`/media/<id>/...`) in any text.
+Drafts count, also one staged over a published page (the list then says
+"staged, not live yet"); older revisions don't, and neither do templates that
+name a file themselves. Deleting a file that is in use asks first.
+
+The list is updated with every save, in the same transaction, and built by
+`engine serve` the first time and when the content types change. After
+changing items directly in SQL, run `engine media reindex`.
+
+## Finding files
+
+**Media** has a search over names, titles, descriptions, keywords, captions
+and credits. All words must match, and the start of a word is enough. The
+filters narrow it further: folder (with the folders in it), one whole keyword,
+type, where the rights stand (ended, ending in the next 30 days, no end), and
+rights that end on or before a day. The address holds the filters, so a search
+can be bookmarked. This search is separate from the site's own: what editors
+write about files is never found by visitors.
+
+### Folders
+
+**Folders** shows the tree. A folder can be renamed or moved with everything in
+it, up to 8 deep and 1,000 in all, and deleted once it is empty. Folders are for
+editors only: moving a file changes neither its address nor any page.
+
+### Changing many files
+
+**Select files** puts a box on each file and a bar at the bottom of the screen:
+move to a folder, add or remove a keyword, set the end of the rights, the
+rights note and the credit. A change goes to **the ticked files** on the page
+or to **all files that match** the search, on every page of it. The bar shows
+how many those are; if that number has changed by the time you press the
+button, nothing is changed and the new list is shown. One change takes at most
+5,000 files, and applies to all of them or none.
+
+## Uploading several files
+
+Choose up to 100 files at once. They go one after the other, each checked like
+a single one. **Folder, keywords and rights** holds what every file gets,
+together with the description. A file the server refuses is listed at the end
+with the reason and doesn't hold up the others. Cancel stops the rest; files
+already uploaded stay. After a reload, choose the same files again: those that
+were done are skipped. Without JavaScript the form takes one file.
+
 ## Uploading from a phone
 
 The **Media** page is made for slow and broken connections:
@@ -57,7 +169,8 @@ The **Media** page is made for slow and broken connections:
   smaller, when the browser can't do it, or when you tick **Send the
   original**. GIFs and PDFs are always sent as they are.
 - **What the browser keeps:** one cookie (`hammerwright_upload`, 24 hours)
-  with the upload's number and a hash of what is being sent. No file name, no
+  with the upload's number and a hash of what is being sent, and with several
+  files a short hash for each one that is done. No file name, no
   picture, no token. Signing out clears it, so a shared phone keeps nothing.
   Continuing after a reload needs HTTPS (or `localhost`).
 
@@ -81,7 +194,7 @@ library, the session's CSRF token in `X-CSRF-Token` and, except for
 | `POST` | `Upload-Length` (bytes), `Upload-Metadata: filename <base64>` | `201`, `Location` |
 | `HEAD <id>/` | | `200`, `Upload-Offset`, `Upload-Length`, `Upload-Expires` |
 | `PATCH <id>/` | `Upload-Offset`, `Content-Type: application/offset+octet-stream`, the bytes | `204`, the new `Upload-Offset` |
-| `POST <id>/finish/` | `{"alt": "..."}` or nothing | `200`, the file as JSON (`id`, `url`, `edit`, ...) |
+| `POST <id>/finish/` | `{"alt": "..."}`, also `title`, `caption`, `credit`, `keywords`, `rights_note`, `rights_expires`, `folder` (its number); or nothing | `200`, the file as JSON (`id`, `url`, `edit`, ...) |
 | `DELETE <id>/` | | `204` |
 
 - **The answer's `Upload-Offset` counts**, not what was sent: a request is
@@ -168,7 +281,8 @@ headers: a `sandbox` Content-Security-Policy, `nosniff` and
 ## In templates
 
 `media(id)` returns the file (or nothing for a missing or private one):
-`url`, `srcset`, `width`, `height`, `alt`, `mime`, `variants`. A content
+`url`, `srcset`, `width`, `height`, `alt`, `title`, `caption`, `credit`,
+`mime`, `variants`. A content
 type can have a `media` field (a library number, chosen from a list in the
 admin):
 
@@ -184,6 +298,21 @@ type = "media"
 {{ component("gallery", images=[media(3), media(4), media(5)]) }}
 ```
 
+`media(id, rendition="card")` returns the picture as one of the site's
+[renditions](#renditions); a name the site doesn't have is an error.
+`media(id, ratio="16:9")` returns the picture cropped to that shape around its
+[focal point](#the-focal-point), with a `srcset` of its own:
+
+```jinja
+{{ component("image", image=media(page.cover, ratio="16:9"), sizes="100vw") }}
+```
+
+A ratio is two whole numbers from 1 to 100. The copies are made when a page
+first asks for them and kept next to the original; pictures are never
+enlarged. A file can have crops in up to 24 ratios, so write the ratio in the
+template and never take it from a request. If a crop can't be made, the whole
+picture is shown and the reason is in the server's log. PDFs ignore `ratio`.
+
 `image` writes one `<img>` with `srcset`, `sizes`, `width`, `height`,
 `loading="lazy"` and `decoding="async"` (in a `<figure>` with a `caption`);
 `alt` defaults to the file's description, and `alt=""` marks decoration.
@@ -198,4 +327,5 @@ deleting it rewrites the published pages that show it.
 ```sh
 engine media add --site . photo.jpg --alt "The forge at dusk"   # prints its number
 engine media list --site .
+engine media reindex --site .     # after changing content directly in SQL
 ```

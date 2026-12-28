@@ -149,3 +149,26 @@ admin-maintenance-did-deleted = الصفحات التي أُزيلت: { $n }
 admin-maintenance-did-indexed = المستندات التي فُهرست للبحث: { $n }
 admin-maintenance-did-retried = المهام التي أُعيدت إلى الطابور: { $n }
 admin-maintenance-did-purged = الوسوم التي مُسحت: { $n }
+
+## Translation status (/admin/translations/)
+admin-translations = الترجمات
+admin-tr-forbidden = عرض حالة الترجمات: يلزم موقع بأكثر من لغة وصلاحية عرض نوع قابل للترجمة
+admin-tr-intro = كل رقم هو عدد العناصر بلغة { $source } في تلك الحالة في هذه اللغة. اختر رقمًا لعرضها.
+admin-tr-by-language = حسب اللغة
+admin-tr-list = العناصر وترجماتها
+admin-tr-language = اللغة
+admin-tr-all-languages = كل اللغات
+admin-tr-type = نوع المحتوى
+admin-tr-state = الحالة
+admin-tr-all-states = كل الحالات
+admin-tr-filter = عرض
+admin-tr-open = فتح ترجمات { $title }
+admin-tr-edit-translation = تحرير الترجمة
+admin-tr-pages = صفحات القائمة
+admin-tr-newer = الأحدث
+admin-tr-older = الأقدم
+admin-tr-none = لا توجد عناصر مطابقة.
+admin-tr-state-missing = مفقودة
+admin-tr-state-draft = مسودة
+admin-tr-state-out-of-date = قديمة
+admin-tr-state-up-to-date = محدّثة

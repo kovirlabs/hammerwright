@@ -211,6 +211,7 @@ fn scenario(db: &str) {
         &[
             "content",
             "set",
+            "--publish",
             "article",
             "1",
             "--site",

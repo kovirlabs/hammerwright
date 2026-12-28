@@ -42,7 +42,20 @@ impl CacheTag {
     pub fn singleton(name: impl Into<String>) -> Self {
         CacheTag::Singleton { name: name.into() }
     }
+    /// The mark of a fallback page (`[i18n] fallback_pages`): another
+    /// language's content under a language's address, left out of the
+    /// sitemap. No change names it (type names do not start with `_`).
+    pub fn fallback() -> Self {
+        CacheTag::Singleton {
+            name: FALLBACK_NAME.into(),
+        }
+    }
 }
+
+const FALLBACK_NAME: &str = "_fallback";
+
+/// [`CacheTag::fallback`] as the tag index stores it.
+pub const FALLBACK_TAG: &str = "s:_fallback";
 
 impl fmt::Display for CacheTag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

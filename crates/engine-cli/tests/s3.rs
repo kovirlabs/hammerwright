@@ -266,6 +266,7 @@ fn run(db: &str, site: &Path, m: &Minio, s3: &S3) {
         s,
         "article",
         ARTICLE,
+        "--publish",
         "--set",
         "body=Rewritten: lap the sole on glass, then check it with a straightedge.",
     ]);

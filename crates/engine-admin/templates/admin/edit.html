@@ -81,6 +81,11 @@
 {% endif %}
 {% endmacro %}
 
+{% macro save_buttons() %}
+<p><button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% elif on_staged %}{{ t("admin-staged-save") }}{% elif live_page %}{{ t("admin-stage") }}{% else %}{{ t("admin-save") }}{% endif %}</button>
+{% if live_page and can_publish %}<button type="submit" name="_action" value="save_publish" class="outline">{{ t("admin-save-publish") }}</button>{% endif %}</p>
+{% endmacro %}
+
 {% block content %}
 <h1>{{ title }}</h1>
 {% if item %}
@@ -88,10 +93,52 @@
 {% if item.url %}<a href="{{ item.url }}">{{ t("admin-view-on-the-site") }}</a> · {% endif %}
 {% if visual_editor %}<a href="/admin/editor/{{ ty.name }}/{{ item.id }}/" hx-boost="false">{{ t("admin-open-in-the-visual-editor") }}</a> · {% endif %}
 <a href="/admin/content/{{ ty.name }}/{{ item.id }}/revisions/">{{ t("admin-history") }}</a>{% if nav.audit %} · <a href="/admin/audit/?object_type={{ ty.name }}&amp;object_id={{ item.id }}">{{ t("admin-audit-log") }}</a>{% endif %}
+{% if can_publish and nav.releases %} · <a href="/admin/schedule/{{ ty.name }}/{{ item.id }}/">{{ t("admin-sched-link") }}</a>{% endif %}
 {% if can_delete %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/delete/">{{ t("admin-delete") }}</a>{% endif %}
 {% if nav.users and nav.roles %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/permissions/">{{ t("admin-who-may-work-on-it") }}</a>{% endif %}
-· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} {{ item.updated_at | time }}</small>
+{% if not on_staged %}· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} {{ item.updated_at | time }}</small>{% endif %}
 </p>
+{% endif %}
+{% if shared %}
+{#- A local copy of a library's item (DECISIONS.md, "Content shared between
+    sites"): its fields are read-only above until they are overridden. -#}
+<section aria-labelledby="shared-heading" class="card">
+<h2 id="shared-heading">{{ t("admin-share-from", library=shared.library) }}</h2>
+<p>{{ t("admin-share-read-only") }}</p>
+{% if shared.withdrawn %}<p>{{ t("admin-share-withdrawn") }}</p>{% endif %}
+{% if shared.conflicts %}<p><strong>{{ t("admin-share-conflicts", n=shared.conflicts) }}</strong></p>{% endif %}
+<p><a href="{{ shared.url }}">{{ t("admin-share-compare") }}</a></p>
+</section>
+{% endif %}
+{% if staged %}
+{#- The draft staged over the live page (DECISIONS.md, "Draft-over-live
+    revisions"): what serves, what waits, and what can be done with it. -#}
+<section aria-labelledby="staged-heading" class="card">
+<h2 id="staged-heading">{% if on_staged %}{{ t("admin-staged-editing") }}{% else %}{{ t("admin-staged-has") }}{% endif %}</h2>
+<p>{% if staged.published %}{{ t("admin-staged-live", live=staged.live) }}{% else %}{{ t("admin-staged-not-live") }}{% endif %}</p>
+<p>{{ t("admin-staged-by", who=staged.by or t("admin-someone")) }} {{ staged.at | time }}.</p>
+{% if staged.moved %}<p role="alert"><strong>{{ t("admin-staged-moved", base=staged.base, live=staged.live) }}</strong> {{ t("admin-staged-moved-text") }}</p>{% endif %}
+{% if not on_staged %}<p><a href="{{ staged.url }}">{{ t("admin-staged-open") }}</a></p>{% endif %}
+{% if staged.can_preview and staged.published %}<p><a href="/admin/content/{{ ty.name }}/{{ item.id }}/preview/">{{ t("admin-staged-preview") }}</a></p>{% endif %}
+{% if can_publish and not staged.moved %}
+<form method="post" action="{{ staged.url }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ staged.version }}">
+{% if on_staged %}<p>{{ t("admin-staged-publish-help") }}</p>{% endif %}
+<p><button type="submit" name="_action" value="publish">{{ t("admin-staged-publish") }}</button></p>
+</form>
+{% endif %}
+{% if editable %}
+<details><summary>{{ t("admin-staged-discard-ask") }}</summary>
+<form method="post" action="{{ staged.url }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ staged.version }}">
+<p>{{ t("admin-staged-discard-help") }}</p>
+<p><button type="submit" name="_action" value="discard">{{ t("admin-staged-discard") }}</button></p>
+</form>
+</details>
+{% endif %}
+</section>
 {% endif %}
 {% if translations %}
 {#- Translations: each its own item, in one group (DECISIONS.md,
@@ -124,7 +171,18 @@
 {% elif workflow.state == "published" %}
 <p>{{ t("admin-published") }}</p>
 {% else %}
-<p>{% if workflow.can_submit %}{{ t("admin-draft-send") }}{% else %}{{ t("admin-draft-not-on-site") }}{% endif %}</p>
+<p>{% if workflow.staged %}{{ t("admin-staged-review") }}{% elif workflow.can_submit %}{{ t("admin-draft-send") }}{% else %}{{ t("admin-draft-not-on-site") }}{% endif %}</p>
+{% endif %}
+{% if workflow.steps %}
+<h3>{{ t("admin-wf-steps-of", name=workflow.workflow_name) }}</h3>
+<ol>
+{% for st in workflow.steps %}<li>{% if st.current %}<strong>{{ st.name }}</strong> ({{ t("admin-wf-current-step") }}){% else %}{{ st.name }}{% endif %}{% if st.done %} ({{ t("admin-wf-step-done") }}){% endif %}{% if st.quorum > 1 %}: {{ t("admin-wf-quorum-of", n=st.quorum) }}{% endif %}{% if st.current and st.quorum > 1 %}, {{ t("admin-wf-approvals-so-far", n=st.approvals) }}{% endif %}</li>
+{% endfor %}
+</ol>
+{% if workflow.state == "review" %}
+<p>{% if workflow.assignee %}{{ t("admin-wf-assigned-to", who=workflow.assignee) }}{% else %}{{ t("admin-wf-assigned-to-team") }}{% endif %}{% if workflow.due %} {% if workflow.overdue %}<strong>{{ t("admin-wf-overdue-since") }}</strong>{% else %}{{ t("admin-wf-due") }}{% endif %} {{ workflow.due | time }}.{% endif %}</p>
+{% if workflow.mine_approved %}<p>{{ t("admin-wf-you-approved", n=workflow.quorum_left) }}</p>{% endif %}
+{% endif %}
 {% endif %}
 <p><a href="{{ workflow.preview_url }}">{% if workflow.state != "published" %}{{ t("admin-preview-draft") }}{% else %}{{ t("admin-preview") }}{% endif %}</a></p>
 {% if workflow.can_submit %}
@@ -136,12 +194,28 @@
 </form>
 {% endif %}
 {% if workflow.can_review %}
+{% if workflow.quality %}{% with q = workflow.quality %}{% include "admin/_quality.html" %}{% endwith %}{% endif %}
 <form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="_version" value="{{ item.version }}">
+<input type="hidden" name="_version" value="{{ workflow.version }}">
 <p><label for="wf-decision-note">{{ t("admin-note-for-the-author-optional") }}</label>
 <textarea id="wf-decision-note" name="note" rows="2" maxlength="2000"></textarea></p>
-<p><button type="submit" name="action" value="approve">{{ t("admin-approve-and-publish") }}</button> <button type="submit" name="action" value="reject">{{ t("admin-send-back-for-changes") }}</button></p>
+{% if workflow.quality and workflow.quality.warns and not workflow.quality.blocks %}
+<p><label for="wf-quality-reason">{{ t("admin-q-reason") }}</label>
+<textarea id="wf-quality-reason" name="quality_reason" rows="2" maxlength="2000"></textarea></p>
+{% endif %}
+<p><button type="submit" name="action" value="approve">{% if workflow.last %}{{ t("admin-approve-and-publish") }}{% else %}{{ t("admin-wf-approve-step") }}{% endif %}</button> <button type="submit" name="action" value="reject">{{ t("admin-send-back-for-changes") }}</button></p>
+</form>
+{% endif %}
+{% if workflow.can_reassign %}
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="wf-assignee">{{ t("admin-wf-reassign-to") }}</label>
+<select id="wf-assignee" name="assignee">
+{% for c in workflow.candidates %}<option value="{{ c.id }}"{% if c.current %} selected{% endif %}>{{ c.name }}</option>
+{% endfor %}
+</select></p>
+<p><button type="submit" name="action" value="reassign">{{ t("admin-wf-reassign") }}</button></p>
 </form>
 {% endif %}
 {% if workflow.can_withdraw %}
@@ -150,11 +224,43 @@
 <p><button type="submit" name="action" value="withdraw">{{ t("admin-withdraw-the-review-request") }}</button></p>
 </form>
 {% endif %}
+{% if workflow.comments or workflow.can_comment %}
+<h3 id="wf-comments">{{ t("admin-wf-comments") }}</h3>
+{% if workflow.comments %}
+<ul class="wf-comments">
+{% for c in workflow.comments recursive %}
+<li id="c{{ c.id }}"><p><strong>{{ c.by or t("admin-someone") }}</strong>, {{ c.at | time }}</p>
+<p class="wf-comment-body">{{ c.body }}</p>
+{% if workflow.can_comment %}
+<details><summary>{{ t("admin-wf-reply") }}</summary>
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="parent" value="{{ c.id }}">
+<p><label for="wf-reply-{{ c.id }}">{{ t("admin-wf-your-reply") }}</label>
+<textarea id="wf-reply-{{ c.id }}" name="body" rows="2" maxlength="{{ workflow.max_comment }}" required></textarea></p>
+<p><button type="submit" name="action" value="comment">{{ t("admin-wf-send-reply") }}</button></p>
+</form>
+</details>
+{% endif %}
+{% if c.replies %}<ul>{{ loop(c.replies) }}</ul>{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if workflow.can_comment %}
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/review/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="wf-comment">{{ t("admin-wf-new-comment") }}</label>
+<textarea id="wf-comment" name="body" rows="3" maxlength="{{ workflow.max_comment }}" required></textarea></p>
+<p><button type="submit" name="action" value="comment">{{ t("admin-wf-add-comment") }}</button></p>
+</form>
+{% endif %}
+{% endif %}
 {% if workflow.history %}
 <details>
 <summary>{{ t("admin-review-history") }}</summary>
 <ul>
-{% for h in workflow.history %}<li>{{ h.at | time }}: {{ h.action }} by {{ h.by or "someone" }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
+{% for h in workflow.history %}<li>{{ h.at | time }}: {{ t("admin-wf-action-" ~ h.action) }}, {{ h.by or t("admin-someone") }}{% if h.note %}: “{{ h.note }}”{% endif %}</li>
 {% endfor %}
 </ul>
 </details>
@@ -186,7 +292,10 @@
 <form method="post" action="{{ action_url }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 {% if version %}<input type="hidden" name="_version" value="{{ version }}">{% endif %}
-<p><button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% else %}{{ t("admin-save") }}{% endif %}</button></p>
+{% if on_staged %}<input type="hidden" name="_base" value="{{ staged.base }}">
+{% if staged.moved %}<p><input id="f-rebase" name="_rebase" type="checkbox" value="{{ staged.live }}">
+<label for="f-rebase">{{ t("admin-staged-rebase", live=staged.live) }}</label></p>{% endif %}{% endif %}
+{{ save_buttons() }}
 {% if item and item.locale %}<div lang="{{ item.locale }}" dir="{{ item.locale_dir }}">{% endif %}
 {% for f in fields %}{{ field(f) }}{% endfor %}
 {% if item and item.locale %}</div>{% endif %}
@@ -198,7 +307,10 @@
 <label for="f-up-to-date">{{ t("admin-translation-mark-up-to-date", version=translations.up_to_date) }}</label>
 </p>
 {% endif %}
-{% if can_publish %}
+{% if live_page %}
+<p>{{ t("admin-live-save-help") }}</p>
+{% elif on_staged %}
+{% elif can_publish %}
 <p>
 <label for="f-status">{{ t("status") }}</label>
 <select id="f-status" name="_status">
@@ -218,8 +330,18 @@
 </p>
 {% endif %}
 </fieldset>
-<p><button type="submit" name="_action" value="save">{% if conflict %}{{ t("admin-save-my-version") }}{% else %}{{ t("admin-save") }}{% endif %}</button></p>
+{{ save_buttons() }}
 </form>
+{% if live_page and can_publish %}
+<details><summary>{{ t("admin-unpublish-ask") }}</summary>
+<form method="post" action="/admin/content/{{ ty.name }}/{{ item.id }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ version }}">
+<p>{{ t("admin-unpublish-help") }}{% if on_staged %} {{ t("admin-unpublish-staged") }}{% endif %}</p>
+<p><button type="submit" name="_action" value="unpublish">{{ t("admin-unpublish") }}</button></p>
+</form>
+</details>
+{% endif %}
 {% else %}
 <p>{{ t("admin-read-only-type", type=ty.label | lower) }}</p>
 {% for f in fields %}{{ input(f) }}{% endfor %}

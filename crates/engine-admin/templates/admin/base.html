@@ -23,6 +23,9 @@
 {% if nav.role_requests %}<li><a href="/admin/role-requests/">{{ t("admin-role-requests") }}</a></li>{% endif %}
 {% if nav.security %}<li><a href="/admin/security/">{{ t("admin-security") }}</a></li>{% endif %}
 {% if nav.review %}<li><a href="/admin/review/">{{ t("admin-review") }}</a></li>{% endif %}
+{% if nav.translations %}<li><a href="/admin/translations/">{{ t("admin-translations") }}</a></li>{% endif %}
+{% if nav.releases %}<li><a href="/admin/releases/">{{ t("admin-releases") }}</a></li>{% endif %}
+{% if nav.workflows %}<li><a href="/admin/workflows/">{{ t("admin-workflows") }}</a></li>{% endif %}
 {% if nav.forms %}<li><a href="/admin/forms/">{{ t("admin-forms") }}</a></li>{% endif %}
 {% if nav.moderation %}<li><a href="/admin/moderation/">{{ t("admin-moderation") }}</a></li>{% endif %}
 {% if nav.media %}<li><a href="/admin/media/" hx-boost="false">{{ t("admin-media") }}</a></li>{% endif %}
@@ -32,6 +35,8 @@
 {% if nav.models %}<li><a href="/admin/models/">{{ t("admin-app-models") }}</a></li>{% endif %}
 {% if nav.audit %}<li><a href="/admin/audit/">{{ t("admin-audit-log") }}</a></li>{% endif %}
 {% if nav.readings %}<li><a href="/admin/readings/">{{ t("admin-readings") }}</a></li>{% endif %}
+{% if nav.sharing %}<li><a href="/admin/sharing/">{{ t("admin-share-title") }}</a></li>{% endif %}
+{% if nav.environments %}<li><a href="/admin/environments/">{{ t("admin-env-title") }}</a></li>{% endif %}
 {% if nav.maintenance %}<li><a href="/admin/maintenance/">{{ t("admin-maintenance") }}</a></li>{% endif %}
 {% if nav.orders %}<li><a href="/admin/orders/">{{ t("admin-orders") }}</a></li>
 <li><a href="/admin/donations/">{{ t("admin-donations") }}</a></li>{% endif %}
@@ -64,8 +69,15 @@
   "totp-off": t("admin-notice-totp-off"),
   "submitted": t("admin-notice-submitted"),
   "approved": t("admin-notice-approved"),
+  "approved-for-release": t("admin-notice-approved-for-release"),
+  "quality-blocked": t("admin-q-err-blocked-text"),
+  "quality-reason": t("admin-q-err-reason-text"),
   "returned": t("admin-notice-returned"),
   "withdrawn": t("admin-notice-withdrawn"),
+  "step-approved": t("admin-notice-step-approved"),
+  "advanced": t("admin-notice-advanced"),
+  "reassigned": t("admin-notice-reassigned"),
+  "commented": t("admin-notice-commented"),
   "form-saved": t("admin-notice-form-saved"),
   "form-created": t("admin-notice-form-created"),
   "form-deleted": t("admin-notice-form-deleted"),

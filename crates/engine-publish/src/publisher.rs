@@ -299,14 +299,21 @@ impl Publisher {
         }
         self.sharing(|| {
             let mut paths: BTreeSet<String> = self
-                .block_on(self.index.all())?
+                .block_on(self.index.sitemap_paths())?
                 .into_iter()
-                .map(|(p, _)| p)
                 .collect();
             for g in gone {
                 paths.remove(g);
             }
-            paths.extend(add.iter().map(|e| e.path.clone()));
+            // Fallback pages are another language's content: not listed
+            // (and one that became a page of its own is listed again).
+            for e in add {
+                if e.tags.iter().any(|t| t == engine_core::tags::FALLBACK_TAG) {
+                    paths.remove(&e.path);
+                } else {
+                    paths.insert(e.path.clone());
+                }
+            }
             paths.extend(
                 renderer
                     .static_routes()?

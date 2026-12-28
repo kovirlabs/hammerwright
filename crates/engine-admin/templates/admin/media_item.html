@@ -1,42 +1,136 @@
 {% extends "admin/base.html" %}
+{% block head %}
+{{ super() }}
+<link rel="stylesheet" href="/_engine/ui/media-1.css">
+<script type="module" src="/_engine/ui/focal-1.mjs"></script>
+{% endblock %}
 {% block content %}
 <p><a href="/admin/media/" hx-boost="false">{{ t("admin-all-media") }}</a></p>
-<h1>{{ m.name }}</h1>
+<h1>{{ m.title or m.name }}</h1>
 {% if notice == "uploaded" %}<p role="status"><strong>{{ t("admin-uploaded-copies-for-small-screens") }}</strong></p>{% endif %}
 {% if notice == "saved" %}<p role="status"><strong>{{ t("admin-saved-pages-showing-this-file-are") }}</strong></p>{% endif %}
 {% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+{% if m.flag %}<p><strong><span aria-hidden="true">{{ m.flag.icon }}</span> {{ m.flag.text }}</strong>{% if m.withdrawn %} {{ t("admin-media-withdrawn-help") }}{% endif %}</p>{% endif %}
 {% if m.is_image and m.url %}
 <figure>
+<div class="focal" data-focal>
 <img src="{{ m.url }}" srcset="{{ m.srcset }}" sizes="(min-width: 60rem) 50rem, 100vw" alt="{{ m.alt }}"{% if m.width %} width="{{ m.width }}" height="{{ m.height }}"{% endif %}>
+<svg aria-hidden="true"><svg data-focal-mark x="{{ f.focal_x or 50 }}%" y="{{ f.focal_y or 50 }}%" overflow="visible"><circle r="14"/><circle r="14"/></svg></svg>
+</div>
 <figcaption>{{ m.width }}×{{ m.height }} pixels, {{ m.kb }} KB</figcaption>
 </figure>
+<p class="focal-tap">{{ t("admin-media-focal-tap") }}</p>
 {% endif %}
+<h2>{{ t("admin-media-details") }}</h2>
+<form method="post" action="/admin/media/{{ m.id }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ m.version }}">
+{% if m.is_image %}
+<fieldset>
+<legend>{{ t("admin-media-focal") }}</legend>
+<p>
+<label for="focal_x">{{ t("admin-media-focal-x") }}</label>
+<input id="focal_x" name="focal_x" type="number" min="0" max="100" step="1" inputmode="numeric" value="{{ f.focal_x }}" aria-describedby="focal-help">
+</p>
+<p>
+<label for="focal_y">{{ t("admin-media-focal-y") }}</label>
+<input id="focal_y" name="focal_y" type="number" min="0" max="100" step="1" inputmode="numeric" value="{{ f.focal_y }}" aria-describedby="focal-help">
+</p>
+<p><small id="focal-help">{{ t("admin-media-focal-help") }}</small></p>
+</fieldset>
+{% endif %}
+<p>
+<label for="alt">{{ t("admin-description-alt-text") }}</label>
+<input id="alt" name="alt" maxlength="500" value="{{ f.alt }}">
+</p>
+<p>
+<label for="title">{{ t("admin-media-title") }}</label>
+<input id="title" name="title" maxlength="200" value="{{ f.title }}">
+</p>
+<p>
+<label for="caption">{{ t("admin-media-caption") }}</label>
+<textarea id="caption" name="caption" rows="2" maxlength="1000">{{ f.caption }}</textarea>
+</p>
+<p>
+<label for="credit">{{ t("admin-media-credit") }}</label>
+<input id="credit" name="credit" maxlength="300" value="{{ f.credit }}">
+</p>
+<p>
+<label for="keywords">{{ t("admin-media-keywords") }}</label>
+<input id="keywords" name="keywords" maxlength="500" value="{{ f.keywords }}" aria-describedby="keywords-help">
+<small id="keywords-help">{{ t("admin-media-keywords-help") }}</small>
+</p>
+{% if tags %}<p>{% for x in tags %}<a href="/admin/media/?tag={{ x | urlencode }}" class="kit-tap" hx-boost="false">{{ x }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+<p>
+<label for="folder">{{ t("admin-media-folder") }}</label>
+<select id="folder" name="folder">
+<option value="">{{ t("admin-media-no-folder") }}</option>
+{% for x in folders %}<option value="{{ x.id }}"{% if f.folder == x.id %} selected{% endif %}>{{ x.path }}</option>
+{% endfor %}
+</select>
+</p>
+<p>
+<label for="rights_note">{{ t("admin-media-rights-note") }}</label>
+<textarea id="rights_note" name="rights_note" rows="3" maxlength="2000" aria-describedby="rights-note-help">{{ f.rights_note }}</textarea>
+<small id="rights-note-help">{{ t("admin-media-rights-note-help") }}</small>
+</p>
+<p>
+<label for="rights_expires">{{ t("admin-media-rights-until") }}</label>
+<input id="rights_expires" name="rights_expires" type="date" value="{{ f.rights_expires }}" aria-describedby="rights-until-help">
+<small id="rights-until-help">{{ t("admin-media-rights-until-help") }}</small>
+</p>
+<p><button type="submit">{{ t("admin-save") }}</button></p>
+</form>
+{% if used %}
+<h2 id="used">{{ t("admin-media-used") }}</h2>
+{% if used.total %}
+<p>{{ t("admin-media-used-count", count=used.total) }}</p>
+<ul>
+{% for u in used.items %}
+<li><a href="{{ u.url }}">{{ u.title }}</a> <small>{{ u.type }}{% if u.draft %}, {{ t("admin-draft") }}{% elif u.staged %}, {{ t("admin-staged-cell") }}{% endif %}, {{ u.fields }}</small></li>
+{% endfor %}
+{% if used.more %}<li>{{ t("admin-media-used-more", count=used.more) }}</li>{% endif %}
+</ul>
+{% else %}
+<p>{{ t("admin-media-used-none") }}</p>
+{% endif %}
+{% endif %}
+{% if renditions %}
+<h2>{{ t("admin-media-renditions") }}</h2>
+<p>{{ t("admin-media-renditions-help") }}</p>
+{#- Closed: lazy pictures in it neither load nor are made until it opens. -#}
+<details>
+<summary>{{ renditions | map(attribute="name") | join(", ") }}</summary>
+<ul class="renditions">
+{% for r in renditions %}
+<li><a href="{% if r.made %}{{ r.made.url }}{% else %}{{ r.make }}{% endif %}" hx-boost="false"><img src="{% if r.made %}{{ r.made.small }}{% else %}{{ r.make }}{% endif %}" alt="" loading="lazy"> {{ r.name }}</a>
+<small>{% if r.ratio %}{{ r.ratio }}{% else %}{{ t("admin-media-whole") }}{% endif %}{% if r.made %}, {{ r.made.width }}×{{ r.made.height }}{% elif r.width %}, {{ t("admin-media-up-to", width=r.width) }}{% endif %}</small></li>
+{% endfor %}
+</ul>
+</details>
+{% endif %}
+<h2>{{ t("admin-media-file") }}</h2>
 <dl>
 <dt>{{ t("admin-number") }}</dt><dd>{{ m.id }}</dd>
+<dt>{{ t("admin-media-file-name") }}</dt><dd>{{ m.name }}</dd>
 <dt>{{ t("admin-type") }}</dt><dd>{{ m.mime }}</dd>
 <dt>{{ t("admin-uploaded-as") }}</dt><dd>{{ m.original_name or "—" }}</dd>
 <dt>{{ t("admin-uploaded-2") }}</dt><dd>{{ m.created_at | time }}</dd>
-{% if m.url %}<dt>{{ t("admin-address") }}</dt><dd><a href="{{ m.url }}">{{ m.url }}</a></dd>{% else %}<dt>{{ t("admin-visibility") }}</dt><dd>{{ t("admin-private-a-form-attachment-only") }} <a href="/admin/media/{{ m.id }}/file" hx-boost="false">{{ t("admin-download") }}</a></dd>{% endif %}
+{% if m.url %}<dt>{{ t("admin-address") }}</dt><dd><a href="{{ m.url }}">{{ m.url }}</a></dd>{% elif m.withdrawn %}<dt>{{ t("admin-visibility") }}</dt><dd>{{ t("admin-media-withdrawn") }} <a href="/admin/media/{{ m.id }}/file" hx-boost="false">{{ t("admin-download") }}</a></dd>{% else %}<dt>{{ t("admin-visibility") }}</dt><dd>{{ t("admin-private-a-form-attachment-only") }} <a href="/admin/media/{{ m.id }}/file" hx-boost="false">{{ t("admin-download") }}</a></dd>{% endif %}
 {% if m.variants %}<dt>{{ t("admin-copies") }}</dt><dd>{% for v in m.variants %}<a href="{{ v.url }}">{{ v.width }} px</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
 </dl>
 {% if m.url and m.is_image %}
 <h2>{{ t("admin-use-it-in-a-template") }}</h2>
-<pre tabindex="0"><code>{{ "{{ component(\"image\", image=media(" ~ m.id ~ "), sizes=\"100vw\") }}" }}</code></pre>
+<pre tabindex="0"><code>{{ "{{ component(\"image\", image=media(" ~ m.id ~ ", " ~ ("rendition=\"" ~ renditions[0].name ~ "\"" if renditions else "ratio=\"16:9\"") ~ "), sizes=\"100vw\") }}" }}</code></pre>
 {% endif %}
-<h2>{{ t("admin-description") }}</h2>
-<form method="post" action="/admin/media/{{ m.id }}/">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="_version" value="{{ m.version }}">
-<p>
-<label for="alt">{{ t("admin-description-alt-text") }}</label>
-<input id="alt" name="alt" maxlength="500" value="{{ m.alt }}">
-</p>
-<p><button type="submit">{{ t("admin-save") }}</button></p>
-</form>
 <h2>{{ t("admin-delete") }}</h2>
 <form method="post" action="/admin/media/{{ m.id }}/delete/" hx-boost="false">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="_version" value="{{ m.version }}">
+{% if used and used.total %}
+<p><strong><span aria-hidden="true">⚠</span> {{ t("admin-media-used-count", count=used.total) }}</strong> <a href="#used">{{ t("admin-media-used") }}</a></p>
+<p><label><input type="checkbox" name="used" value="1" required> {{ t("admin-media-delete-used") }}</label></p>
+{% endif %}
 <p>{{ t("admin-pages-that-show-this-file-lose-it") }}</p>
 <p><button type="submit">{{ t("admin-delete-this-file") }}</button></p>
 </form>

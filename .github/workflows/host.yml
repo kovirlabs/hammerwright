@@ -251,12 +251,16 @@ jobs:
       - run: |
           sudo env "PATH=$PATH" HAMMERWRIGHT_NODES_SLICE=1 \
             "HAMMERWRIGHT_ENGINE=$PWD/target/debug/engine" scripts/check-nodes.sh
+      # The engine's `admin:` and `database:` lines (failover, sessions)
+      # first: under load, errors from the search page fill the tail.
       - name: The check's logs (nodes, databases, Caddy, load)
         if: failure()
         run: |
           for f in target/check-nodes-logs/*; do
             [ -f "$f" ] || continue
-            echo "== $f"; tail -n 60 "$f"
+            echo "== $f: admin and database lines (first 200)"
+            grep -aE '^(admin|database): ' "$f" | head -n 200 || true
+            echo "== $f: the last 60 lines"; tail -n 60 "$f"
           done
 
   # Zero-downtime deploys: the migrations added since the merge-base with
@@ -582,3 +586,22 @@ jobs:
         with:
           cache-key: host-test-all
       - run: scripts/check-acceptance-v011.sh --in-host
+
+  # v0.1.2 acceptance (roadmap item 15, spec v1.2): approvals, releases and
+  # the campaign, drafts over live pages, translation, the asset library,
+  # shared content, environments and the quality checks in one run
+  # (scripts/check-acceptance-v012.sh --in-host). The checks that already
+  # have a job here run there once; this job waits for them, so it is green
+  # only when they are.
+  acceptance-v012:
+    name: v0.1.2 acceptance (roadmap item 15)
+    needs: [browser-checks, containment]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-acceptance-v012.sh --in-host

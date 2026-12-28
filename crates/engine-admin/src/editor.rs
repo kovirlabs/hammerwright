@@ -171,8 +171,8 @@ async fn page(
     if !s.access.can(&t.name, Action::View) {
         return a.not_found(&s);
     }
-    let item = match a.store().get(&t.name, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let item = match a.store().working(&t.name, &Key::Id(id)).await {
+        Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     };
@@ -253,8 +253,8 @@ async fn frame(
     {
         return frame_response(html.as_ref().clone());
     }
-    let item = match a.store().get(&t.name, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let item = match a.store().working(&t.name, &Key::Id(id)).await {
+        Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     };
@@ -394,8 +394,8 @@ async fn preview(
         }
         Err(e) => return server_error(e),
     };
-    let mut item = match a.store().get(&t.name, &Key::Id(id), None).await {
-        Ok(Some(i)) => i,
+    let mut item = match a.store().working(&t.name, &Key::Id(id)).await {
+        Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such item"),
         Err(e) => return server_error(e),
     };
@@ -501,10 +501,12 @@ async fn save(
     }
     match a
         .store()
-        .update(&t.name, id, version, &ch, &Admin::actor(&s, &headers))
+        .save(&t.name, id, version, &ch, &Admin::actor(&s, &headers))
         .await
     {
-        Ok(item) => {
+        Ok(done) => {
+            let staged = done.is_staged();
+            let item = done.into_item();
             let saved: Map<String, Json> = ch
                 .fields
                 .iter()
@@ -516,6 +518,7 @@ async fn save(
                     "id": item.id,
                     "version": item.version,
                     "status": item.status.as_str(),
+                    "staged": staged,
                     "url": a.site().item_path(&item),
                     "fields": saved,
                 }),
