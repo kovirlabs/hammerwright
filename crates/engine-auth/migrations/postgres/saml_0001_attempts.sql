@@ -1,3 +1,4 @@
+-- migrate:target users
 -- `saml` feature: sign-ins at SAML identity providers. Linked identities are
 -- in `engine_oidc_identities` with those of OpenID Connect, their issuer
 -- `saml:` and the provider's entity id.

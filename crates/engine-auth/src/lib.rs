@@ -661,6 +661,49 @@ mod tests {
         assert!(AuthConfig::from_site(Some(&t)).is_err());
     }
 
+    /// `engine migrate lint` and `scripts/check-rolling.sh` read the files,
+    /// not the list in [`migrations`], so a users migration says so in its
+    /// file too (DECISIONS.md, "New users migrations say so in the file").
+    #[test]
+    fn users_migrations_say_so_in_the_file() {
+        // Shipped before the rule, and a shipped file must not change. This
+        // list never grows: a new migration gets the line instead.
+        const BEFORE_THE_RULE: [&str; 20] = [
+            "auth/0001_accounts",
+            "auth/0002_verification",
+            "auth/0003_preferences",
+            "auth/0004_passkeys",
+            "auth/0005_signin",
+            "auth/0006_policy",
+            "auth/0007_control_challenges",
+            "auth/0008_recovery_backup",
+            "auth/0009_recheck",
+            "auth/0010_door",
+            "auth/0011_notify",
+            "auth/0012_uniform_signin",
+            "roles/0001_roles",
+            "roles/0003_role_set",
+            "roles/0004_one_role",
+            "roles/0005_host_code",
+            "oidc/0001_identities",
+            "organisations/0001_organisations",
+            "organisations/0002_row_security",
+            "organisations/0003_records",
+        ];
+        let marker = format!("{} users", engine_db::migrate::TARGET_MARKER);
+        let missing: Vec<String> = migrations()
+            .into_iter()
+            .filter(|m| m.target == Target::Users)
+            .filter(|m| !BEFORE_THE_RULE.contains(&m.id.as_str()))
+            .filter(|m| !m.sql.lines().any(|l| l.trim() == marker))
+            .map(|m| m.id)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "no line `{marker}` in the file of {missing:?}"
+        );
+    }
+
     /// One role per account (D039): registration gives at most one role,
     /// never a privileged one.
     #[cfg(feature = "roles")]
