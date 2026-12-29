@@ -109,7 +109,7 @@ fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
     let pools = rt
         .block_on(Pools::connect(&dbc))
         .map_err(|e| with_start_hint(e, site))?;
-    // Not for the owners: `engine migrate` runs before a first account.
+    // The owners' commands move the accounts, or check this themselves.
     if !owner {
         rt.block_on(engine_db::accounts::check_place(&pools))?;
     }
@@ -382,6 +382,14 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
         }
     }
     let all = migrations_for(site)?;
+    if let Err(e) = c.rt.block_on(engine_db::accounts::check_place(&c.pools)) {
+        // Two databases set and the accounts not moved yet: this only makes
+        // empty tables. The reverse would migrate tables that are gone.
+        if c.pools.split().is_none() {
+            return Err(e);
+        }
+        eprintln!("warning: {e:#}");
+    }
     if status_only {
         for s in c.rt.block_on(c.pools.status(&all))? {
             let mut notes = Vec::new();

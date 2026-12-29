@@ -10078,8 +10078,9 @@ Chunk 3 of the split: `engine db split`, `unsplit` and `drop-old-accounts`
 - **Comparison:** row count and the sum of a 64-bit hash of each row's text, per
   table, plus the sequences. It finds accidents, not forgery.
 - **Settings and place must agree.** `users_url` set with accounts in the site's
-  database, or the reverse, stops the start and every command except
-  `engine migrate`.
+  database, or the reverse, stops the start and every command that uses the
+  accounts. `engine migrate` only warns in the first case, where it makes empty
+  tables.
 - **`ENGINE_DATABASE_URL` replaces both of `site.toml`'s databases.** A new
   site's file names its own `compose.yml`'s two; overriding one alone would mix
   a production site with local accounts. It warns.

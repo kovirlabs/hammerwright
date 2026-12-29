@@ -250,6 +250,8 @@ async fn a_signed_in_user_a_passkey_and_a_token_survive_the_split() {
     assert_eq!(Browser::new(old).get("/").status, 200);
     let out = f.two(&["doctor"]);
     assert!(out.contains("engine db drop-old-accounts"), "{out}");
+    let out = f.refused(&["migrate"], false);
+    assert!(out.contains("ENGINE_DATABASE_USERS_URL"), "{out}");
     // It can't start again without the new setting.
     let out = f.refused(&["serve", "--port", &free_port().to_string()], false);
     assert!(out.contains("ENGINE_DATABASE_USERS_URL"), "{out}");
