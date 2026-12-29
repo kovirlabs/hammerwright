@@ -1,3 +1,4 @@
+-- migrate:target users
 -- A deleted role leaves a notice (0013_outbox.sql): its grants on single
 -- items are in the site's database.
 CREATE FUNCTION engine_role_deleted() RETURNS trigger

@@ -1,3 +1,4 @@
+-- migrate:target users
 -- What a change to accounts owes the site's database: an audit row, or the
 -- clean-up after a deleted account or role. Written in the change's own
 -- transaction, so it is there exactly when the change is; relayed after the

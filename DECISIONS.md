@@ -10014,6 +10014,9 @@ nothing copies an existing site's yet (chunk 3).
   an edited migration from the runner, and `scripts/check-rolling.sh`
   refuses it; accepting several checksums, because an older binary would
   then refuse a new site's database; guessing a split from a missing table.
+- **New users migrations say so in the file** (`-- migrate:target users`),
+  embedded ones too: `engine migrate lint` and `scripts/check-rolling.sh`
+  read the files, not the Rust list. Shipped ones get it from Rust alone.
 - **`Target::Both`** for `records/0001_cell`: organisations are records and
   need its functions. The two databases are one cell, so `engine migrate`
   gives the users database the site's id. Each has its own clock.
