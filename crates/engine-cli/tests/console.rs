@@ -25,6 +25,7 @@ fn try_engine(db: &str, args: &[&str], stdin: Option<&str>) -> (bool, String) {
     let mut c = Command::new(ENGINE)
         .args(args)
         .env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db))
         .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
         .env("ENGINE_SECRET_KEY", SITE_KEY)
         .stdin(Stdio::piped())

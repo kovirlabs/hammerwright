@@ -80,14 +80,14 @@ async fn media_search_api_and_uploads() {
     let db = t.url.clone();
     let dir = tempfile::tempdir().unwrap();
     let site = site(dir.path());
-    let t_db = t.db.clone();
-    tokio::task::spawn_blocking(move || run(&db, &site, t_db))
+    let (t_db, users) = (t.db.clone(), t.users().clone());
+    tokio::task::spawn_blocking(move || run(&db, &site, t_db, users))
         .await
         .unwrap();
     t.cleanup().await;
 }
 
-fn run(db: &str, site: &Path, tdb: engine_db::Db) {
+fn run(db: &str, site: &Path, tdb: engine_db::Db, users: engine_db::Db) {
     let s = site.to_str().unwrap();
     engine(db, &["migrate", "--site", s], None);
     // Media first, so the seeded articles' covers (#1, #2) exist.
@@ -160,7 +160,7 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
     // see their cover at all.
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(engine_db::testing::exec_sql(
-        &tdb,
+        &users,
         r#"INSERT INTO engine_roles (name, label, grants) VALUES ('writer', 'Writer',
            '{"types": {"article": {"view": true, "create": true, "edit": true,
              "fields": {"summary": "read", "cover": "none"}}}}')"#,

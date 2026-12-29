@@ -38,6 +38,7 @@ fn site(db: &str, dir: &Path) -> std::path::PathBuf {
 fn command(db: &str, site: &Path, env: &[(&str, &str)]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_engine"));
     c.env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db))
         .env("ENGINE_DATABASE_MAX_CONNECTIONS", "3")
         .env("ENGINE_SECRET_KEY", "0123456789abcdef0123456789abcdef")
         .env("ENGINE_SMTP_URL", "smtp://127.0.0.1:9")

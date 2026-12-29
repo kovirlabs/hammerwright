@@ -29,7 +29,7 @@ fn run(args: &[&str], db: Option<&str>) -> (bool, String) {
     let mut c = std::process::Command::new(ENGINE);
     c.args(args).env("ENGINE_SECRET_KEY", SITE_KEY);
     match db {
-        Some(u) => c.env("ENGINE_DATABASE_URL", u),
+        Some(u) => c.env("ENGINE_DATABASE_URL", u).envs(users_env(u)),
         None => c.env_remove("ENGINE_DATABASE_URL"),
     };
     let o = c.output().unwrap();
@@ -139,6 +139,7 @@ fn dashboard_signed_in(site: &Path, db: &str) {
         "--password-stdin",
     ])
     .env("ENGINE_DATABASE_URL", db)
+    .envs(users_env(db))
     .env("ENGINE_SECRET_KEY", SITE_KEY)
     .stdin(std::process::Stdio::piped())
     .stdout(std::process::Stdio::null());

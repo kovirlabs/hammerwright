@@ -56,6 +56,7 @@ fn dev(db: &str, site: &Path, log: &Path) -> (Server, u16) {
             "4",
         ])
         .env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db))
         .env("ENGINE_DATABASE_MAX_CONNECTIONS", "4")
         .env("ENGINE_SECRET_KEY", SITE_KEY)
         .env("ENGINE_PUBLIC_URL", format!("http://localhost:{port}"))
