@@ -784,6 +784,9 @@ pub(crate) async fn begin_session(
 
 pub(crate) fn server_error(web: &Web, e: anyhow::Error) -> Response {
     eprintln!("auth: {e:#}");
+    if engine_db::health::accounts_moving(&e) {
+        return engine_core::serve::unavailable(engine_core::serve::ACCOUNTS_MOVING);
+    }
     if engine_db::health::is_unavailable_any(&e) {
         return engine_core::serve::unavailable(
             "Signing in is not available right now. Please try again in a moment.\n",

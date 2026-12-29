@@ -10,6 +10,7 @@
 //! The database URL comes from `ENGINE_DATABASE_URL` or, failing that,
 //! `[database] url` in `site.toml` (see [`DbConfig`]).
 
+pub mod accounts;
 pub mod config;
 pub mod failover;
 pub mod health;

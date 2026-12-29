@@ -357,6 +357,11 @@ pub fn unavailable(body: &'static str) -> Response {
 pub const UNAVAILABLE_PAGE: &str =
     "This page is not available right now. Please try again in a moment.\n";
 
+/// The body of [`unavailable`] while the site's accounts are being moved to
+/// a users database (`engine db split`).
+pub const ACCOUNTS_MOVING: &str = "Maintenance: signing in and account changes are paused for a few \
+     minutes while this site's accounts are moved. Nothing was changed. Please try again shortly.\n";
+
 /// Serve until `shutdown` resolves (a server with nothing to wait for: no
 /// database). The socket is the one systemd passed (socket activation) or
 /// bound here.

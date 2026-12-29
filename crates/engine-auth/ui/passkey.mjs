@@ -24,6 +24,7 @@ for (const form of document.querySelectorAll("form[data-passkey]")) {
     const button = form.querySelector("button");
     const status = form.querySelector("[data-passkey-status]");
     button.disabled = true;
+    let say;
     try {
       const purpose = form.dataset.passkey;
       const body = new URLSearchParams({
@@ -33,6 +34,8 @@ for (const form of document.querySelectorAll("form[data-passkey]")) {
       });
       const url = form.dataset.passkeyOptions ?? "/account/passkey/options/";
       const r = await fetch(url, { method: "POST", body });
+      // 503: the accounts can't be reached, or are being moved. It says which.
+      if (r.status === 503) say = await r.text();
       if (!r.ok) throw new Error(`options: ${r.status}`);
       const pk = (await r.json()).publicKey;
       pk.challenge = bin(pk.challenge);
@@ -57,7 +60,10 @@ for (const form of document.querySelectorAll("form[data-passkey]")) {
       form.submit();
     } catch (e) {
       console.warn("passkey:", e);
-      if (status) status.hidden = false;
+      if (status) {
+        if (say) status.textContent = say;
+        status.hidden = false;
+      }
       button.disabled = false;
     }
   });

@@ -106,6 +106,8 @@ async fn options_post(
     };
     match opts {
         Ok(v) => json(StatusCode::OK, v),
+        // The page's script shows the body to the visitor.
+        Err(e) if engine_db::health::is_unavailable_any(&e) => crate::web::server_error(&web, e),
         Err(e) => {
             eprintln!("auth: passkey options: {e:#}");
             json(

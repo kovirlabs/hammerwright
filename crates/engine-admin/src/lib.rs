@@ -714,6 +714,9 @@ impl Admin {
     pub(crate) fn error(&self, s: &Session, e: impl Into<anyhow::Error>) -> Response {
         let e = e.into();
         eprintln!("admin: {e:#}");
+        if engine_db::health::accounts_moving(&e) {
+            return engine_core::serve::unavailable(engine_core::serve::ACCOUNTS_MOVING);
+        }
         if engine_db::health::is_unavailable_any(&e) {
             return self.unavailable(s);
         }

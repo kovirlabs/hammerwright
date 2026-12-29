@@ -219,12 +219,13 @@ impl TokenStore {
         let Some(t) = row.map(Token::from) else {
             return Ok(None);
         };
-        sql::TOUCH
+        let touched = sql::TOUCH
             .bind(t.id)
             .bind(now)
             .bind(now.minus_seconds(60))
             .execute(&self.db)
-            .await?;
+            .await;
+        engine_db::health::unless_moving(touched)?;
         Ok(Some(t))
     }
 

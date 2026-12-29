@@ -297,6 +297,8 @@ pub(crate) enum DbCmd {
         #[command(subcommand)]
         cmd: FixturesCmd,
     },
+    #[command(flatten)]
+    Accounts(crate::db::AccountsCmd),
 }
 
 #[derive(clap::Subcommand)]
@@ -322,6 +324,7 @@ pub(crate) enum FixturesCmd {
 
 pub(crate) fn db_cmd(cmd: DbCmd) -> Result<()> {
     match cmd {
+        DbCmd::Accounts(cmd) => crate::db::accounts_cmd(cmd)?,
         DbCmd::Seed { site } => {
             let c = crate::db::connect(&site.site)?;
             c.ensure_migrated()?;

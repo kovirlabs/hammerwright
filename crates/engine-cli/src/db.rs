@@ -108,6 +108,10 @@ fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
     let pools = rt
         .block_on(Pools::connect(&dbc))
         .map_err(|e| with_start_hint(e, site))?;
+    // Not for the owners: `engine migrate` runs before a first account.
+    if !owner {
+        rt.block_on(engine_db::accounts::check_place(&pools))?;
+    }
     crate::life::attach(site, &cfg, &pools.site)?;
     Ok(Conn {
         rt,
@@ -229,6 +233,11 @@ pub fn connect_when_reachable(
                 // A feature at the edge whose own migrations are pending
                 // starts off and the rest starts (`crate::compartments`);
                 // the core's and the site's are still needed.
+                match engine_db::accounts::check_place(&db).await {
+                    Ok(()) => {}
+                    Err(e) if engine_db::health::is_unavailable_any(&e) => return Ok(None),
+                    Err(e) => return Err(e),
+                }
                 let (core, _) = crate::compartments::split_pending(&pending);
                 if !core.is_empty() {
                     anyhow::bail!(
@@ -412,6 +421,253 @@ pub fn migrate_cmd(site: &Path, status_only: bool) -> Result<()> {
         }
         println!("Applied {} migration(s).", ran.len());
     }
+    Ok(())
+}
+
+/// `engine db`: where the accounts are (beside [`crate::fixtures`]).
+#[derive(clap::Subcommand)]
+pub enum AccountsCmd {
+    /// Move the accounts of a site with one database into a users database
+    /// of its own. Set ENGINE_DATABASE_USERS_URL and
+    /// ENGINE_DATABASE_USERS_OWNER_URL for this command only, not yet for
+    /// the site. Checks the logins, the free space and the migrations,
+    /// pauses account changes on every node, copies, compares each table's
+    /// rows and checksum, then closes the old tables. Published pages keep
+    /// serving. Run it again if it was interrupted.
+    Split {
+        #[command(flatten)]
+        site: crate::SiteArg,
+        /// Check everything and count the rows; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Delete the accounts the users database already has (from an
+        /// earlier split that was undone).
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Go back to one database: open the old account tables again, as they
+    /// were at the split. Every account change made since the split is lost.
+    Unsplit {
+        #[command(flatten)]
+        site: crate::SiteArg,
+        /// Yes, lose the account changes made since the split.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Drop the old account tables a split left in the site's database.
+    /// After this there is no way back but a backup.
+    DropOldAccounts {
+        #[command(flatten)]
+        site: crate::SiteArg,
+        /// Yes, drop them for good.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+pub fn accounts_cmd(cmd: AccountsCmd) -> Result<()> {
+    match cmd {
+        AccountsCmd::Split {
+            site,
+            dry_run,
+            replace,
+        } => split_cmd(&site.site, dry_run, replace),
+        AccountsCmd::Unsplit { site, yes } => unsplit_cmd(&site.site, yes),
+        AccountsCmd::DropOldAccounts { site, yes } => {
+            if !yes {
+                anyhow::bail!(
+                    "this drops the old account tables for good, and with them the way back: \
+                     take a backup, then add --yes"
+                );
+            }
+            let c = connect_owner(&site.site)?;
+            let n = c.rt.block_on(engine_db::accounts::drop_old(&c.pools))?;
+            println!("Dropped {n} old account table(s).");
+            Ok(())
+        }
+    }
+}
+
+fn mib(bytes: i64) -> String {
+    format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
+}
+
+/// What `engine db split` checks before it changes anything: the logins,
+/// and room for the copy.
+async fn preflight(owners: &Pools, apps: &Databases, bytes: i64) -> Result<()> {
+    let app = Pools::connect(apps)
+        .await
+        .context("connecting as the request logins")?;
+    for ((db, owner), cfg) in app.each().zip(owners.each()).zip(apps.each()) {
+        let what = cfg.target.as_str();
+        let (create, schema): (bool, bool) = engine_db::query(
+            "SELECT has_database_privilege(current_database(), 'CREATE'),
+                    has_schema_privilege('public', 'CREATE')",
+        )
+        .fetch_one(owner)
+        .await?;
+        if !create || !schema {
+            anyhow::bail!(
+                "the {what} database's owner login may not create in it: use the login that owns \
+                 the database (`engine migrate roles`)"
+            );
+        }
+        for p in engine_db::roles::inspect(db).await?.problems() {
+            println!("  warning: the {what} database's request login {p}");
+        }
+    }
+    let (foreign,): (i64,) = engine_db::query(
+        "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'
+           AND tablename LIKE 'engine\\_%' AND NOT pg_has_role(tableowner, 'USAGE')",
+    )
+    .fetch_one(&owners.site)
+    .await?;
+    if foreign > 0 {
+        anyhow::bail!(
+            "{foreign} of the site's tables belong to another login: set \
+             ENGINE_DATABASE_OWNER_URL to the login that runs its migrations"
+        );
+    }
+    app.close().await;
+    println!("  logins      all of them connect");
+    // The copy, its write-ahead log, and as much again to spare.
+    let need = bytes.saturating_mul(3);
+    let dir: Option<Option<String>> =
+        engine_db::query("SELECT setting FROM pg_settings WHERE name = 'data_directory'")
+            .fetch_optional(&owners.site)
+            .await?
+            .map(|(d,)| d);
+    let host = owners.site.target().current_host();
+    let here = ["localhost", "127.0.0.1", "::1", "/"]
+        .iter()
+        .any(|h| host.starts_with(h));
+    let room = dir
+        .flatten()
+        .filter(|_| here)
+        .and_then(|d| engine_core::storage::room(Path::new(&d)));
+    match room {
+        Some(r) if (r.headroom() as i64) < need => anyhow::bail!(
+            "the copy needs {} free on the database server's disk, which has {}",
+            mib(need),
+            mib(r.headroom() as i64)
+        ),
+        Some(r) => println!(
+            "  free space  {} of {} needed",
+            mib(r.headroom() as i64),
+            mib(need)
+        ),
+        None => println!(
+            "  free space  can't be seen from here: the database server needs {}",
+            mib(need)
+        ),
+    }
+    Ok(())
+}
+
+fn split_cmd(site: &Path, dry_run: bool, replace: bool) -> Result<()> {
+    use engine_db::accounts::{self, Phase};
+    let (cfg, _) = builder::load_config(site)?;
+    let section = cfg.database.as_ref();
+    let apps = Databases::from_site(section)?.context("no database is configured")?;
+    let Some(users) = &apps.users else {
+        anyhow::bail!(
+            "set {} and {} for this command: the users database to move the accounts to \
+             (`engine migrate roles` prints the SQL that makes it)",
+            engine_db::config::USERS_URL_ENV,
+            engine_db::config::USERS_OWNER_URL_ENV
+        );
+    };
+    let login = |c: &DbConfig| {
+        engine_db::roles::url_user(&c.url).context("the database URL names no login")
+    };
+    let logins = (login(&apps.site)?, login(users)?);
+    let c = connect_owner(site)?;
+    let all = migrations_for(site)?;
+    if c.rt.block_on(accounts::place(&c.db))? == accounts::Place::Site {
+        println!("Checking");
+        let pending = c.rt.block_on(migrate::pending(&c.db, &all))?;
+        if !pending.is_empty() {
+            anyhow::bail!(
+                "{} migration(s) are pending ({}): run `engine migrate` without the users \
+                 database's settings first",
+                pending.len(),
+                pending.join(", ")
+            );
+        }
+        println!("  migrations  current");
+        let plan = c.rt.block_on(accounts::plan(&c.db, &all))?;
+        c.rt.block_on(preflight(&c.pools, &apps, plan.bytes()))?;
+        println!("Tables to move");
+        for t in &plan.tables {
+            println!("  {:<32} {:>10} row(s)", t.name, t.rows);
+        }
+        println!(
+            "  {} row(s), {} with indexes",
+            plan.rows(),
+            mib(plan.bytes())
+        );
+        if dry_run {
+            println!("Dry run: nothing was changed.");
+            return Ok(());
+        }
+    } else if dry_run {
+        println!("The accounts are not in the site's database: nothing to move.");
+        return Ok(());
+    }
+    let mut on = |p: Phase| {
+        match &p {
+            Phase::Preparing => println!("Making the account tables in the users database"),
+            Phase::Held => println!("Account changes are paused on every node; copying"),
+            Phase::Copied { table, rows } => println!("  copied {table} ({rows} rows)"),
+            Phase::Verifying => println!("Comparing rows and checksums"),
+            Phase::Switching => println!("Every table is the same; closing the old ones"),
+            Phase::Switched => println!("The accounts are in the users database."),
+        }
+        #[cfg(all(feature = "fault-injection", debug_assertions))]
+        if std::env::var("ENGINE_TEST_SPLIT_PAUSE").is_ok_and(|at| at == p.name()) {
+            println!("paused at {}", p.name());
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+    };
+    let plan = c.rt.block_on(accounts::split(
+        &c.pools,
+        (&logins.0, &logins.1),
+        &all,
+        replace,
+        &mut on,
+    ))?;
+    if plan.tables.is_empty() {
+        println!("The accounts were moved already: nothing to do.");
+    }
+    println!(
+        "Now set {} on every node and restart them one by one. Until a node is restarted it \
+         answers sign-in and the admin with a maintenance message. The old tables stay, closed, \
+         until `engine db drop-old-accounts`.",
+        engine_db::config::USERS_URL_ENV
+    );
+    Ok(())
+}
+
+fn unsplit_cmd(site: &Path, yes: bool) -> Result<()> {
+    if !yes {
+        anyhow::bail!(
+            "going back loses every account change made since the split (new accounts, passwords, \
+             passkeys, roles, tokens, sign-ins): add --yes to do it"
+        );
+    }
+    let (cfg, _) = builder::load_config(site)?;
+    let app = Databases::from_site(cfg.database.as_ref())?
+        .and_then(|d| engine_db::roles::url_user(&d.site.url))
+        .context("the database URL names no login")?;
+    let c = connect_owner(site)?;
+    let n = c.rt.block_on(engine_db::accounts::unsplit(&c.db, &app))?;
+    println!(
+        "{n} account table(s) are back in the site's database, as they were at the split. Unset \
+         {}, run `engine migrate`, and restart every node.",
+        engine_db::config::USERS_URL_ENV
+    );
     Ok(())
 }
 

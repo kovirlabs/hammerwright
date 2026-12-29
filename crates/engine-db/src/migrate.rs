@@ -423,6 +423,20 @@ pub fn lint_targets(migrations: &[Migration]) -> Vec<(String, Finding)> {
     out
 }
 
+/// The tables made by the SQL of the migrations of exactly `target`, in
+/// their order.
+pub fn tables_made(migrations: &[Migration], target: Target) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in migrations.iter().filter(|m| m.target == target) {
+        for t in statements(&m.sql).iter().filter_map(|s| created_table(s)) {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
 /// The words of a statement, lower-case, without a `public.` in front.
 fn words(stmt: &str) -> Vec<String> {
     stmt.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))

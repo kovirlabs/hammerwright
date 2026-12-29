@@ -54,11 +54,20 @@ impl ApiError {
         let e = e.into();
         eprintln!("api: {e:#}");
         if engine_db::health::is_unavailable_any(&e) {
-            let mut r = ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                "The database is unavailable; try again shortly.",
-            );
+            let mut r = if engine_db::health::accounts_moving(&e) {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "maintenance",
+                    "Account changes are paused while this site's accounts are moved; try again \
+                     shortly.",
+                )
+            } else {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    "The database is unavailable; try again shortly.",
+                )
+            };
             r.retry_after = Some(30);
             return r;
         }

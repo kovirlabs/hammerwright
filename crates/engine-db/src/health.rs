@@ -127,8 +127,37 @@ pub fn is_unavailable(e: &sqlx::Error) -> bool {
     match e {
         sqlx::Error::Io(io) => is_unavailable_io(io),
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
-        other => disconnect(other).is_some(),
+        other => disconnect(other).is_some() || is_moving(other),
     }
+}
+
+/// Whether `e` says the accounts are being moved to a users database
+/// ([`crate::accounts`]). It counts as unavailable too: `503`, try again.
+fn is_moving(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d)
+        if crate::accounts::is_moving(d.code().as_deref().unwrap_or(""), d.message()))
+}
+
+/// The result of a write that only notes when something was last used: one
+/// refused while the accounts are being moved is no failure (whoever is
+/// signed in stays signed in), any other error is.
+pub fn unless_moving<T>(r: Result<T, sqlx::Error>) -> Result<(), sqlx::Error> {
+    match r {
+        Err(e) if !is_moving(&e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// [`is_moving`] anywhere in an error's chain, for an answer that says so.
+pub fn accounts_moving(e: &anyhow::Error) -> bool {
+    let e: &(dyn std::error::Error + 'static) = e.as_ref();
+    engine_core::templates::any_cause(e, &mut |e| {
+        if let Some(s) = e.downcast_ref::<sqlx::Error>() {
+            return is_moving(s);
+        }
+        e.downcast_ref::<sqlx::postgres::PgDatabaseError>()
+            .is_some_and(|d| crate::accounts::is_moving(d.code(), d.message()))
+    })
 }
 
 /// [`is_unavailable`] anywhere in an error's chain (through template errors
@@ -157,7 +186,9 @@ fn is_unavailable_link(e: &(dyn std::error::Error + 'static)) -> bool {
     }
     if let Some(d) = e.downcast_ref::<sqlx::postgres::PgDatabaseError>() {
         let c = d.code();
-        return matches!(c, "57P01" | "57P02" | "57P03") || c.starts_with("08");
+        return matches!(c, "57P01" | "57P02" | "57P03")
+            || c.starts_with("08")
+            || crate::accounts::is_moving(c, d.message());
     }
     e.is::<Unavailable>()
 }

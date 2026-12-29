@@ -526,7 +526,9 @@ enum Cmd {
         #[arg(long = "as", value_name = "EMAIL")]
         as_user: Option<String>,
     },
-    /// Development and test data: `seed`, `fixtures load|list`.
+    /// Development and test data (`seed`, `fixtures load|list`), and the
+    /// accounts' own database: move a site's accounts to it (`split`), go
+    /// back (`unsplit`), drop the old tables (`drop-old-accounts`).
     #[cfg(any(
         feature = "content",
         feature = "auth",

@@ -495,6 +495,11 @@ impl Tx {
         Ok(())
     }
 
+    /// The connection itself, for `COPY`.
+    pub(crate) fn conn(&mut self) -> &mut sqlx::PgConnection {
+        &mut self.inner
+    }
+
     /// The database this transaction belongs to.
     pub fn db(&self) -> &Db {
         &self.db

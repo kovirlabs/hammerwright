@@ -1100,11 +1100,12 @@ impl Auth {
             return Ok(None);
         };
         if stale {
-            sql::TOUCH_SESSION
+            let touched = sql::TOUCH_SESSION
                 .bind(hash.clone())
                 .bind(now)
                 .execute(self.db())
-                .await?;
+                .await;
+            engine_db::health::unless_moving(touched)?;
         }
         let Some(user) = self.user(user_id).await? else {
             return Ok(None);
