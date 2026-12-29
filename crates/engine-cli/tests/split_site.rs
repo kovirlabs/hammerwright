@@ -178,6 +178,18 @@ impl Drop for Paused {
     }
 }
 
+/// Wait until account writes are taken again after a killed command: the
+/// server ends its transaction when it finds the connection closed.
+async fn released(site_db: &engine_db::Db) {
+    let start = std::time::Instant::now();
+    let write = "UPDATE engine_sessions SET last_seen_at = last_seen_at";
+    while let Err(e) = exec_sql(site_db, write).await {
+        assert!(e.to_string().contains("being moved"), "{e:#}");
+        assert!(start.elapsed().as_secs() < 30, "still held");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 async fn count(db: &engine_db::Db, table: &str) -> i64 {
     query_i64(db, &format!("SELECT count(*) FROM {table}"))
         .await
@@ -353,11 +365,11 @@ async fn account_changes_pause_on_every_node_during_the_copy() {
     assert_eq!(count(site_db, "engine_sessions").await, sessions);
     // The command dies: signing in works again, with nothing to clean up.
     drop(paused);
+    // (as soon as the server notices that its client is gone).
+    released(site_db).await;
     ann.jar.clear();
     ann.port = port_a;
-    wait_for("the hold to end with the command", || {
-        ann.sign_in(ANN).status == 303
-    });
+    assert_eq!(ann.sign_in(ANN).status, 303, "{}", a.log());
     f.t.cleanup().await;
 }
 

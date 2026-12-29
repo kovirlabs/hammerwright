@@ -10094,3 +10094,6 @@ Chunk 3 of the split: `engine db split`, `unsplit` and `drop-old-accounts`
   db_failover, check-db-outage, check-restore and check-memory. check-rolling
   runs the old and new release on one database, then splits the site and runs
   the new one on two.
+- **Idle memory** (check-memory, cms preset, D024): 5,800 to 6,028 KiB with two
+  databases over four runs, 5,640 to 5,808 KiB with one over three; the budget
+  is 6,144 KiB.
