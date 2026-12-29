@@ -35,12 +35,21 @@ services:
       - "127.0.0.1:${PG_PORT:?set PG_PORT}:5432"
     volumes:
       - data:/var/lib/postgresql/data
+    # Run once, on an empty volume: the accounts' own database
+    # (ENGINE_DATABASE_USERS_URL). An existing volume keeps what it has.
+    configs:
+      - source: users-database
+        target: /docker-entrypoint-initdb.d/users-database.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER}"]
       interval: 1s
       timeout: 3s
       retries: 60
       start_period: 30s
+
+configs:
+  users-database:
+    content: CREATE DATABASE "${PG_DB:-hammerwright}_users";
 
 volumes:
   data:

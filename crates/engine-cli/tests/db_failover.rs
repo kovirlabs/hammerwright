@@ -7,7 +7,8 @@
 //! primary has the newer one); the lag guard leaves the replica out once it
 //! is further behind than the limit; after the primary is stopped and the
 //! replica promoted, the same process keeps serving, takes the publish lock
-//! on the new primary and publishes an edit.
+//! on the new primary and publishes an edit. The accounts are in a second
+//! database on the same pair and come back with it.
 //!
 //! Needs `docker`, the `postgres:17` image and `--all-features`; runs under
 //! scripts/test-postgres.sh (ENGINE_TEST_DATABASE_URL set), skipped
@@ -167,8 +168,8 @@ fn start_pair() -> Pair {
     pair
 }
 
-fn set_title(db: &str, s: &str, title: &str) {
-    engine(
+fn set_title(db: &str, users: &[(&str, &str)], s: &str, title: &str) {
+    engine_env(
         db,
         &[
             "content",
@@ -182,6 +183,7 @@ fn set_title(db: &str, s: &str, title: &str) {
             &format!("title={title}"),
         ],
         None,
+        users,
     );
 }
 
@@ -228,6 +230,9 @@ fn replica_reads_lag_guard_and_failover() {
         "postgres://postgres@127.0.0.1:{p1},127.0.0.1:{p2}/postgres?target_session_attrs=read-write"
     );
     let replica = format!("postgres://postgres@127.0.0.1:{p2}/postgres");
+    psql(&pair.primary, "CREATE DATABASE postgres_users").unwrap();
+    let users = db.replace("/postgres?", "/postgres_users?");
+    let users = [("ENGINE_DATABASE_USERS_URL", users.as_str())];
 
     let dir = tempfile::tempdir().unwrap();
     let site = dir.path().join("site");
@@ -246,15 +251,16 @@ fn replica_reads_lag_guard_and_failover() {
     )
     .unwrap();
     let s = site.to_str().unwrap();
-    engine(&db, &["migrate", "--site", s], None);
-    engine(&db, &["content", "seed", "--site", s], None);
-    engine(&db, &["build", "--site", s], None);
+    engine_env(&db, &["migrate", "--site", s], None, &users);
+    engine_env(&db, &["content", "seed", "--site", s], None, &users);
+    engine_env(&db, &["build", "--site", s], None, &users);
 
     let (srv, pa) = serve(
         &db,
         &site,
         &dir.path().join("serve.log"),
         &[
+            users[0],
             ("ENGINE_DATABASE_REPLICA_URLS", replica.as_str()),
             ("ENGINE_DATABASE_REPLICA_MAX_LAG", "8"),
         ],
@@ -266,7 +272,7 @@ fn replica_reads_lag_guard_and_failover() {
 
     // Reads come from the replica: with its replay paused, the page keeps
     // the title it had there while the primary has the new one.
-    set_title(&db, s, "Seen on both");
+    set_title(&db, &users, s, "Seen on both");
     wait(
         "the replica to replay the edit",
         Duration::from_secs(15),
@@ -274,7 +280,7 @@ fn replica_reads_lag_guard_and_failover() {
     );
     psql(&pair.replica, "SELECT pg_wal_replay_pause()").unwrap();
     let paused = Instant::now();
-    set_title(&db, s, "Only on the primary");
+    set_title(&db, &users, s, "Only on the primary");
     let body = list(pa, &mut n);
     assert!(
         paused.elapsed() < Duration::from_secs(8),
@@ -352,13 +358,29 @@ fn replica_reads_lag_guard_and_failover() {
         Duration::from_secs(30),
         || srv.log().matches("Publish lock taken").count() >= 2,
     );
-    set_title(&db, s, "Published after failover");
+    set_title(&db, &users, s, "Published after failover");
     wait(
         "a publish on the new primary",
         Duration::from_secs(30),
         || published(&site, "Published after failover"),
     );
     assert!(srv.log().contains("the primary is now"), "{}", srv.log());
+    // The accounts too: this challenge is a write to the users database.
+    wait(
+        "sign-in after the failover",
+        Duration::from_secs(30),
+        || {
+            let mut b = Browser::new(pa);
+            let page = b.get("/account/login/");
+            page.status == 200 && {
+                let form = [
+                    ("_csrf", &*hidden(&page.body, "_csrf")),
+                    ("purpose", "login"),
+                ];
+                b.post("/account/passkey/options/", &form).status == 200
+            }
+        },
+    );
     let r = Browser::new(pa).get("/_engine/ready");
     assert_eq!((r.status, r.body.as_str()), (200, "ready\n"));
     drop(srv);

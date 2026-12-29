@@ -6,7 +6,8 @@ weight = 33
 
 `engine backup` backs up the three things a site cannot rebuild from its
 folder: the **database** (a PostgreSQL base backup plus its archived WAL,
-so it can be restored to any moment), the **media store** and the
+so it can be restored to any moment; the site's own database and its users
+database together, always at the same moment), the **media store** and the
 **published output**. It uses PostgreSQL's own tools (`pg_basebackup`,
 `archive_command`, `restore_command`), with no third-party backup tool.
 Backups go to a local folder or an S3 bucket (the same client as

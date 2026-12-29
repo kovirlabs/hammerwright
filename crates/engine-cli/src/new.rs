@@ -257,8 +257,9 @@ fn new_preset(dest: &Path, preset: &str) -> Result<()> {
 const DB_PORTS: std::ops::RangeInclusive<u16> = 15432..=15531;
 
 /// A database site's own PostgreSQL: `compose.yml` (PostgreSQL 17 in Docker,
-/// on a free port of `127.0.0.1`, a password made for this folder) and
-/// `[database] url` in `site_toml` pointing at it. Returns the new
+/// on a free port of `127.0.0.1`, a password made for this folder, a second
+/// database for the accounts) and `[database] url` and `users_url` in
+/// `site_toml` pointing at it. Returns the new
 /// site.toml. `docker compose up -d --wait` in the folder starts it;
 /// `ENGINE_DATABASE_URL` still overrides the URL (production, or a server
 /// the user already runs).
@@ -296,10 +297,10 @@ fn local_database(dest: &Path, site_name: &str, site_toml: &str) -> Result<Strin
 # `docker compose down` (add `-v` to delete its data too).
 #
 # Made by `engine new`: the port ({port}) was free on 127.0.0.1 and the
-# password was generated for this folder; `[database] url` in site.toml
-# names both. In production, or with a PostgreSQL server you already run,
-# set ENGINE_DATABASE_URL instead (it overrides site.toml) and delete this
-# file.
+# password was generated for this folder; `[database] url` and `users_url`
+# in site.toml name them. In production, or with a PostgreSQL server you
+# already run, set ENGINE_DATABASE_URL and ENGINE_DATABASE_USERS_URL instead
+# (they override site.toml) and delete this file.
 name: hammerwright-site-{slug}
 
 services:
@@ -313,6 +314,10 @@ services:
       - "127.0.0.1:{port}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Run once, on an empty volume: the accounts' own database.
+    configs:
+      - source: users-database
+        target: /docker-entrypoint-initdb.d/users-database.sql
     # The image stops PostgreSQL cleanly on SIGINT (fast shutdown).
     stop_signal: SIGINT
     stop_grace_period: 2m
@@ -323,6 +328,10 @@ services:
       retries: 60
       start_period: 30s
 
+configs:
+  users-database:
+    content: CREATE DATABASE site_users;
+
 volumes:
   pgdata:
 "#
@@ -332,7 +341,8 @@ volumes:
     let url = format!("postgres://engine:{password}@127.0.0.1:{port}/site");
     let line = format!(
         "[database]\n# This site's PostgreSQL from compose.yml (`docker compose up -d --wait`).\n\
-         # ENGINE_DATABASE_URL overrides it.\nurl = \"{url}\"\n"
+         # ENGINE_DATABASE_URL and ENGINE_DATABASE_USERS_URL override it.\nurl = \"{url}\"\n\
+         # Accounts, sessions and API tokens.\nusers_url = \"{url}_users\"\n"
     );
     let text = match site_toml.find("\n[database]\n") {
         Some(i) => format!(
@@ -427,6 +437,12 @@ mod tests {
                 .unwrap();
             let port = rest.strip_suffix("/site").unwrap();
             assert_eq!(pw.len(), 36, "{url}");
+            // And its accounts' database, made when the volume is.
+            assert_eq!(
+                cfg["database"]["users_url"].as_str().unwrap(),
+                format!("{url}_users")
+            );
+            assert!(compose.contains("CREATE DATABASE site_users;"), "{compose}");
             assert!(
                 compose.contains(&format!("POSTGRES_PASSWORD: \"{pw}\"")),
                 "{compose}"

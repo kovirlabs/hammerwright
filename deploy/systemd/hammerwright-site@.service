@@ -38,7 +38,7 @@ OOMPolicy=kill
 # would keep counting in the slice: removed when the site's last unit stops.
 RemoveIPC=yes
 WorkingDirectory=/srv/hammerwright/%i
-# The site's secrets (ENGINE_DATABASE_URL, ENGINE_SECRET_KEY, SMTP, ...).
+# The site's secrets (ENGINE_DATABASE_URL, ENGINE_DATABASE_USERS_URL, ENGINE_SECRET_KEY, SMTP, ...).
 EnvironmentFile=/etc/hammerwright/sites/%i.env
 Environment=ENGINE_SITE_ID=%i
 ExecStart=/usr/local/bin/engine serve --site /srv/hammerwright/%i

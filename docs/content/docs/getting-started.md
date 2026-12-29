@@ -62,7 +62,8 @@ For content that editors change, build the engine with the `cms` preset and
 start from the CMS example. Its database is PostgreSQL: `engine new` writes
 a `compose.yml` that runs one for this site in Docker, and points
 `[database] url` at it ([databases](/docs/databases/); to use a server you
-already have, set `ENGINE_DATABASE_URL` instead):
+already have, set `ENGINE_DATABASE_URL` and `ENGINE_DATABASE_USERS_URL`
+instead):
 
 ```sh
 cargo build --release --features cms

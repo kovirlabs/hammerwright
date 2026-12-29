@@ -30,14 +30,17 @@ copies, and moves to the Ingotyard repository later (DECISIONS.md,
 
 ## Secrets
 
-Each site's two database passwords and its site key (`ENGINE_SECRET_KEY`)
+Each site's four database passwords (a login pair for its own database and
+one for its accounts') and its site key (`ENGINE_SECRET_KEY`)
 are made on the server, the first time the site is set up, by
 `roles/hammerwright/files/site-secrets.sh`. They are written only to
 `/etc/hammerwright/sites/<site>.env` and `<site>.owner.env` (root's, 0600),
 never printed, logged (`no_log`) or put on a command line, and never
 replaced by a later run. Back those files up: a site's sealed credentials
 can't be read without its key. A site whose database exists without its env
-files is refused rather than given new secrets; restore the files.
+files is refused rather than given new secrets; restore the files. A site made
+before sites had a users database keeps one database; "Move accounts to a
+users database" in the documentation moves it over.
 
 Nothing secret goes in the inventory or the cloud-init file. Other settings
 a site needs (SMTP, buckets, payment keys) go in its `.env` by hand
@@ -125,8 +128,8 @@ changes). For a site whose files you put there yourself, set `base_url`
 before making the link. The link is printed once; nothing is emailed.
 
 A site name may hold `-`; its database and logins use `_` there
-(`my-blog` gets the database `my_blog` and the logins `my_blog_owner` and
-`my_blog_app`), so two names that differ only there are refused.
+(`my-blog` gets the databases `my_blog` and `my_blog_users`, each with an
+`_owner` and an `_app` login), so two names that differ only there are refused.
 
 ## Checked by
 

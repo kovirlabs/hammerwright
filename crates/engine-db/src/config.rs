@@ -110,6 +110,17 @@ struct Section {
 }
 
 impl Section {
+    /// Without its users database when the environment names the site's
+    /// ([`users_url_ignored`]).
+    fn drop_replaced(&mut self, url_from_env: bool) {
+        if url_from_env {
+            self.users_url = None;
+            self.users_owner_url = None;
+            self.users_direct_url = None;
+            self.users_replica_urls = Vec::new();
+        }
+    }
+
     fn read(section: Option<&toml::Table>) -> Result<Section> {
         match section {
             Some(t) => t
@@ -122,6 +133,16 @@ impl Section {
 }
 
 /// An environment variable that is set and not blank.
+/// Whether the environment names the site's database and `site.toml` a users
+/// database: that `users_url` belongs to the `url` beside it, which the
+/// environment replaced, so it is not used (a new site's `site.toml` names
+/// both of the databases in its own `compose.yml`).
+pub fn users_url_ignored(section: Option<&toml::Table>) -> bool {
+    env(URL_ENV).is_some()
+        && env(USERS_URL_ENV).is_none()
+        && section.is_some_and(|s| s.contains_key("users_url"))
+}
+
 fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty())
 }
@@ -153,7 +174,8 @@ impl Databases {
     /// Read `[database]` plus the environment, as the request logins.
     /// `Ok(None)` when neither names a database.
     pub fn from_site(section: Option<&toml::Table>) -> Result<Option<Self>> {
-        let s = Section::read(section)?;
+        let mut s = Section::read(section)?;
+        s.drop_replaced(env(URL_ENV).is_some());
         let site = DbConfig::whole_from_site(section)?;
         let users_url = env(USERS_URL_ENV).or(s.users_url);
         let direct_url = env(USERS_DIRECT_URL_ENV).or(s.users_direct_url);
@@ -208,7 +230,8 @@ impl Databases {
         let Some(mut all) = Self::from_site(section)? else {
             return Ok(None);
         };
-        let s = Section::read(section)?;
+        let mut s = Section::read(section)?;
+        s.drop_replaced(env(URL_ENV).is_some());
         if let Some(url) = env(OWNER_URL_ENV).or(s.owner_url) {
             all.site.url = url;
             all.site.check_url()?;
@@ -674,6 +697,12 @@ mod tests {
         .unwrap();
         assert_eq!(o.site.url, "postgres://a@h/db");
         assert_eq!(o.users.unwrap().url, "postgres://uo@h/db_users");
+        // `url` from the environment replaces both databases of the file.
+        let mut s = Section::read(Some(&table(two))).unwrap();
+        s.drop_replaced(false);
+        assert!(s.users_url.is_some());
+        s.drop_replaced(true);
+        assert!(s.users_url.is_none() && s.url.is_some());
         for (bad, why) in [
             ("users_url = 'postgres://u@h/x'", "needs url"),
             (

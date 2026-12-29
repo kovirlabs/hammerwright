@@ -35,12 +35,14 @@ RSS_ADVISORY_KIB="${HAMMERWRIGHT_MEMORY_BUDGET_KIB:-28672}"
 
 start_postgres
 DB="hammerwright_memcheck_$$"
-psql_c -d wrought -c "CREATE DATABASE $DB" >/dev/null
+# Two databases, as a new site has: two pools cost a little more than one.
+psql_c -d wrought -c "CREATE DATABASE $DB" -c "CREATE DATABASE ${DB}_users" >/dev/null
 WORK="$(mktemp -d)"
 cleanup() {
   stop_pid "${PID:-}"
   stop_pid "${SUP_PID:-}"
-  psql_c -d wrought -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" >/dev/null || true
+  psql_c -d wrought -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" \
+    -c "DROP DATABASE IF EXISTS ${DB}_users WITH (FORCE)" >/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -53,6 +55,7 @@ fi
 cp -r examples/cms-site "$WORK/site"
 rm -rf "$WORK/site/public" "$WORK/site/data"
 export ENGINE_DATABASE_URL="postgres://wrought:wrought@127.0.0.1:${PORT}/$DB"
+export ENGINE_DATABASE_USERS_URL="${ENGINE_DATABASE_URL}_users"
 export ENGINE_SECRET_KEY="memory-check key, not a secret, 0123456789abcdef"
 "$ENGINE" migrate --site "$WORK/site" >/dev/null
 "$ENGINE" content seed --site "$WORK/site" >/dev/null
@@ -77,7 +80,7 @@ done
 sleep 3
 RSS=$(awk '/^VmRSS:/ {print $2}' "/proc/$PID/status")
 ANON=$(awk '/^RssAnon:/ {print $2}' "/proc/$PID/status")
-echo "engine serve (cms preset, PostgreSQL) idle after warm-up: anon ${ANON} KiB, budget ${ANON_BUDGET_KIB} KiB (RSS ${RSS} KiB, advisory ${RSS_ADVISORY_KIB} KiB)"
+echo "engine serve (cms preset, two databases) idle after warm-up: anon ${ANON} KiB, budget ${ANON_BUDGET_KIB} KiB (RSS ${RSS} KiB, advisory ${RSS_ADVISORY_KIB} KiB)"
 SUP_ANON=$(awk '/^RssAnon:/ {print $2}' "/proc/$SUP_PID/status" 2>/dev/null || true)
 SUP_RSS=$(awk '/^VmRSS:/ {print $2}' "/proc/$SUP_PID/status" 2>/dev/null || true)
 if [ -z "$SUP_ANON" ] || [ ! -s "$WORK/supervisor.json" ]; then

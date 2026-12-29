@@ -205,6 +205,8 @@ async fn a_signed_in_user_a_passkey_and_a_token_survive_the_split() {
     let handle = "SELECT string_agg(encode(passkey_handle, 'hex'), ',') FROM engine_users";
     let before = query_text(site_db, handle).await.unwrap();
 
+    let out = f.one(&["doctor"]);
+    assert!(out.contains("`engine db split`"), "{out}");
     // Two databases configured, accounts not moved: refused, not empty.
     let out = f.refused(&["user", "list"], true);
     assert!(out.contains("engine db split"), "{out}");
@@ -234,6 +236,8 @@ async fn a_signed_in_user_a_passkey_and_a_token_survive_the_split() {
     assert_eq!(r.status, 503, "{}", r.body);
     assert_eq!(f.token_works(old).status, 503);
     assert_eq!(Browser::new(old).get("/").status, 200);
+    let out = f.two(&["doctor"]);
+    assert!(out.contains("engine db drop-old-accounts"), "{out}");
     // It can't start again without the new setting.
     let out = f.refused(&["serve", "--port", &free_port().to_string()], false);
     assert!(out.contains("ENGINE_DATABASE_USERS_URL"), "{out}");

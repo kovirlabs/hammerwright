@@ -694,6 +694,10 @@ pub struct Manifest {
     /// The first WAL segment the base backup needs.
     pub start_wal: String,
     pub pg_version: String,
+    /// The site's databases in it: its own and the users' (a base backup is
+    /// the whole server, so both are there, at one point in time).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub databases: Vec<String>,
     pub dirs: Vec<Entry>,
     pub files: Vec<Entry>,
 }
@@ -756,6 +760,8 @@ pub struct Backup {
     cfg: Config,
     site: PathBuf,
     db_url: String,
+    /// The users database, when the site has one.
+    users_url: Option<String>,
     media: Option<PathBuf>,
     output: PathBuf,
 }
@@ -766,9 +772,12 @@ impl Backup {
         let site = fs::canonicalize(site).with_context(|| format!("{}", site.display()))?;
         let bc = Config::from_site(&site, &cfg)?
             .context("this site has no [backup] section in site.toml")?;
-        let db_url = engine_db::config::DbConfig::from_site(cfg.database.as_ref())?
-            .map(|d| d.direct().to_string())
-            .unwrap_or_default();
+        let dbs = engine_db::Databases::from_site(cfg.database.as_ref())?;
+        let users_url = dbs
+            .as_ref()
+            .and_then(|d| d.users.as_ref())
+            .map(|d| d.direct().to_string());
+        let db_url = dbs.map(|d| d.site.direct().to_string()).unwrap_or_default();
         #[cfg(feature = "media")]
         let media = Some(engine_media::MediaConfig::from_site(cfg.media.as_ref())?.dir_for(&site));
         #[cfg(not(feature = "media"))]
@@ -780,6 +789,7 @@ impl Backup {
             output,
             site,
             db_url,
+            users_url,
             media,
         })
     }
@@ -803,6 +813,7 @@ impl Backup {
         if let Some(why) = self.refusal() {
             bail!("backup refused: {why}");
         }
+        let databases = self.databases().await?;
         let _lock = self.cfg.to.lock()?;
         let started = Utc::now();
         let id = started.format("%Y%m%dT%H%M%SZ").to_string();
@@ -817,12 +828,46 @@ impl Backup {
             fs::remove_dir_all(&stage)?;
         }
         private_dir(&stage)?;
-        let result = self.run_in(&id, started, &stage).await;
+        let result = self.run_in(&id, started, &stage, databases).await;
         let _ = fs::remove_dir_all(&stage);
         result
     }
 
-    async fn run_in(&self, id: &str, started: DateTime<Utc>, stage: &Path) -> Result<String> {
+    /// The names of the site's databases. A base backup copies one server,
+    /// so a users database on another one would be missing from it: refused.
+    async fn databases(&self) -> Result<Vec<String>> {
+        let mut servers = Vec::new();
+        let mut names = Vec::new();
+        for url in std::iter::once(&self.db_url).chain(&self.users_url) {
+            let mut c = engine_db::DbConfig::new(url.clone());
+            c.max_connections = 1;
+            let db = engine_db::Db::connect(&c).await?;
+            let (server, name): (i64, String) = engine_db::query(
+                "SELECT system_identifier, current_database()::text FROM pg_control_system()",
+            )
+            .fetch_one(&db)
+            .await
+            .context("asking which server a database is on")?;
+            db.close().await;
+            servers.push(server);
+            names.push(name);
+        }
+        if servers.iter().any(|s| *s != servers[0]) {
+            bail!(
+                "backup refused: users_url is on another PostgreSQL server than url, so a backup \
+                 of the site's server would hold no accounts; keep both databases on one server"
+            );
+        }
+        Ok(names)
+    }
+
+    async fn run_in(
+        &self,
+        id: &str,
+        started: DateTime<Utc>,
+        stage: &Path,
+        databases: Vec<String>,
+    ) -> Result<String> {
         let db = stage.join("db");
         self.base_backup(&db, id)?;
         let finished = Utc::now();
@@ -852,6 +897,7 @@ impl Backup {
             finished: finished.to_rfc3339_opts(SecondsFormat::Millis, true),
             start_wal,
             pg_version,
+            databases,
             dirs: Vec::new(),
             files: Vec::new(),
         };
@@ -1131,11 +1177,16 @@ impl Backup {
         set_mode(&db.join("postgresql.auto.conf"), 0o600)?;
         let size: u64 = m.files.iter().map(|f| f.size).sum();
         Ok(format!(
-            "restored backup {} ({} file(s), {} MiB, checked against its manifest) into {}\n\
+            "restored backup {} ({} file(s), {} MiB, checked against its manifest{}) into {}\n\
              start PostgreSQL {} on {} : it replays the archived WAL {} and opens for writes",
             m.id,
             m.files.len(),
             size >> 20,
+            if m.databases.is_empty() {
+                String::new()
+            } else {
+                format!("; database(s) {}", m.databases.join(" and "))
+            },
             into.display(),
             m.pg_version,
             db.display(),
@@ -1310,6 +1361,7 @@ mod tests {
             finished: finished.into(),
             start_wal: "000000010000000000000002".into(),
             pg_version: "17".into(),
+            databases: Vec::new(),
             dirs: vec![],
             files: vec![],
         }

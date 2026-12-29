@@ -15,7 +15,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   `max_connections`. A new site with it keeps accounts, sessions,
   credentials, roles, organisations and API tokens there, where the site's
   login can't read them. A site without it keeps one database as before.
-  Moving an existing site's accounts is not covered yet.
+- **`engine db split`** moves an existing site's accounts to a users database
+  (docs: "Move accounts to a users database"), with a dry run. Account changes
+  pause on every node while it copies and compares; published pages keep
+  serving, and sessions, passkeys and API tokens survive. `engine db unsplit`
+  goes back, losing account changes made since; `engine db drop-old-accounts`
+  removes the old tables. `engine migrate roles --users-only` prints the SQL
+  for the second database. `engine doctor` suggests the move.
 - **Migrations have a target.** `-- migrate:target users` puts a migration in
   the users database. `engine migrate`, `--status`, `rollback`, `lint`,
   `engine doctor`, the health detail and readiness cover both databases.
@@ -24,6 +30,18 @@ change are in [DECISIONS.md](DECISIONS.md).
   `Auth::people` to look up many accounts in one query (docs: "Databases").
 
 ### Changed
+- **New sites have two databases.** `engine new` writes a `compose.yml` that
+  makes both and sets `users_url`; the Ingotyard role and
+  `deploy/compose.site-db.yml` make both too. Existing sites don't change.
+- `ENGINE_DATABASE_URL` replaces both databases named in `site.toml`: a
+  `users_url` in the file is then ignored, with a warning, unless
+  `ENGINE_DATABASE_USERS_URL` is set.
+- The engine refuses to start when `users_url` and the place the accounts are
+  in don't match.
+- `engine backup` names both databases in the manifest and refuses to run when
+  they are on different servers.
+- The passkey button says why when the accounts can't be reached (it answered
+  500 before, now 503).
 - **Tables that name accounts have no foreign key to them**, with one
   database or two: workflow, releases, grants on single items, carts, orders,
   donations and subscriptions. When an account is deleted, a clean-up queued

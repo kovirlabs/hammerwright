@@ -135,19 +135,43 @@ pub fn setup_script(name: &str) -> Result<String> {
         ua = users.app,
         ud = users.database,
     );
-    // Every role and database first: `\connect` stays for what follows.
-    for st in both.iter().flat_map(|s| &s.cluster) {
+    push_statements(&mut out, &both);
+    Ok(out)
+}
+
+/// The users database's half of [`setup`] as a `psql` script, for a site
+/// that has its own database already (`engine db split`).
+pub fn users_setup_script(name: &str) -> Result<String> {
+    let [_, users] = setup(name)?;
+    let mut out = format!(
+        "-- The users database of Hammerwright site `{name}`, which has its own\n\
+         -- database already. Run as a PostgreSQL superuser, on the same server:\n\
+         --   psql -v ON_ERROR_STOP=1 -f this.sql\n\
+         -- then set the passwords (\\password {o}, \\password {a})\n\
+         -- and move the accounts with `engine db split`, given\n\
+         --   ENGINE_DATABASE_USERS_URL=postgres://{a}:...@host/{d}\n\
+         --   ENGINE_DATABASE_USERS_OWNER_URL=postgres://{o}:...@host/{d}\n",
+        o = users.owner,
+        a = users.app,
+        d = users.database,
+    );
+    push_statements(&mut out, &[users]);
+    Ok(out)
+}
+
+/// Every role and database first: `\connect` stays for what follows.
+fn push_statements(out: &mut String, all: &[Setup]) {
+    for st in all.iter().flat_map(|s| &s.cluster) {
         out.push_str(st);
         out.push_str(";\n");
     }
-    for s in &both {
+    for s in all {
         out.push_str(&format!("\\connect {}\n", s.database));
         for st in &s.in_database {
             out.push_str(st);
             out.push_str(";\n");
         }
     }
-    Ok(out)
 }
 
 /// The statements the owner runs so `app` may use every table and

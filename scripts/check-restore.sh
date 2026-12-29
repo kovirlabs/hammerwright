@@ -3,6 +3,9 @@
 # DECISIONS.md, "Backups: pg_basebackup and WAL archiving, driven by
 # engine"; docs/content/docs/backups.md).
 #
+# The site has two databases, its own and the users', on that one server:
+# both are written in turn and must come back at the same point in time.
+#
 # A PostgreSQL of its own (the host's server binaries, a data folder under
 # target/, WAL archived by `engine backup wal-push`): rows, media and
 # published files written; `engine backup run`; more rows and a media file;
@@ -62,7 +65,8 @@ if [ -z "$ENGINE" ]; then
   ENGINE="$REPO/target/debug/engine"
 fi
 [ -x "$ENGINE" ] || fail "no engine binary at $ENGINE"
-unset ENGINE_DATABASE_URL ENGINE_DATABASE_DIRECT_URL 2>/dev/null || true
+unset ENGINE_DATABASE_URL ENGINE_DATABASE_DIRECT_URL ENGINE_DATABASE_USERS_URL \
+  ENGINE_DATABASE_USERS_DIRECT_URL 2>/dev/null || true
 
 # The signing keys live outside the site (the capsule store, D017) and in
 # the environment; neither may reach a backup.
@@ -82,6 +86,7 @@ output = "public"
 
 [database]
 url = "postgres://check@127.0.0.1:$PORT/site"
+users_url = "postgres://check@127.0.0.1:$PORT/site_users"
 
 [media]
 dir = "media"
@@ -103,24 +108,38 @@ archive_command = '$ENGINE backup wal-push --site $SITE %p'
 EOF
 pg_ctl -D "$WORK/primary" -l "$WORK/primary.log" -w start >/dev/null
 createdb -h 127.0.0.1 -p "$PORT" -U check site
-sql() { psql -X -q -t -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U check -d site -c "$1"; }
+createdb -h 127.0.0.1 -p "$PORT" -U check site_users
+sql_in() { psql -X -q -t -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U check -d "$1" -c "$2"; }
+sql() { sql_in site "$1"; }
+# rows FROM TO: each row in the site's database, then in the users'.
+rows() {
+  n="$1"
+  while [ "$n" -le "$2" ]; do
+    sql_in site "insert into probe (n) values ($n)"
+    sql_in site_users "insert into probe (n) values ($n)"
+    n=$((n + 1))
+  done
+}
 
-sql "create table probe (n int primary key, at timestamptz not null default clock_timestamp())"
-sql "insert into probe (n) select generate_series(1, 10)"
+for d in site site_users; do
+  sql_in "$d" "create table probe (n int primary key, at timestamptz not null default clock_timestamp())"
+done
+rows 1 10
 head -c 300000 /dev/urandom >"$SITE/media/1/photo.jpg"
 echo '<h1>Home</h1>' >"$SITE/public/index.html"
 echo '<h1>About</h1>' >"$SITE/public/about/index.html"
 
 echo "== engine backup run"
 "$ENGINE" backup run --site "$SITE" | tee "$WORK/run1.txt"
+grep -q '"site_users"' "$WORK"/backups/backups/*.json || fail "the manifest doesn't name the users database"
 grep -q '^backup .*restorable from' "$WORK/run1.txt" || fail "backup run said nothing"
 
-sql "insert into probe (n) select generate_series(11, 20)"
+rows 11 20
 head -c 1000 /dev/urandom >"$SITE/media/1/after.jpg"
 sleep 1
 T="$(sql "select to_char(clock_timestamp() at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")"
 sleep 1
-sql "insert into probe (n) select generate_series(21, 30)"
+rows 21 30
 SEG="$(sql "select pg_walfile_name(pg_switch_wal())")"
 i=0
 until [ "$(sql "select coalesce(last_archived_wal, '') >= '$SEG' from pg_stat_archiver")" = t ]; do
@@ -130,7 +149,7 @@ until [ "$(sql "select coalesce(last_archived_wal, '') >= '$SEG' from pg_stat_ar
 done
 [ "$(sql "select failed_count from pg_stat_archiver")" = 0 ] ||
   fail "archive_command failed: $(grep -i archive "$WORK/primary.log" | tail -n 3)"
-ok "rows 1-10 before the backup, 11-20 before $T, 21-30 after; WAL up to $SEG archived"
+ok "both databases: rows 1-10 before the backup, 11-20 before $T, 21-30 after; WAL up to $SEG archived"
 pg_ctl -D "$WORK/primary" -m fast -w stop >/dev/null
 
 echo "== no backup file holds a signing key"
@@ -155,7 +174,8 @@ docker run -d --name "$NAME" --network none --user "$(id -u):$(id -g)" \
   -v "$WORK:$WORK" -v "$ENGINE:$ENGINE:ro" -e "ENGINE_SECRET_KEY=$SITE_KEY" \
   "$IMAGE" "$PGBIN/postgres" -D "$WORK/restored/db" \
   -c listen_addresses= -c "unix_socket_directories=$WORK/sock" -c port=5432 >/dev/null
-rsql() { docker exec "$NAME" "$PGBIN/psql" -X -q -t -A -v ON_ERROR_STOP=1 -h "$WORK/sock" -p 5432 -U check -d site -c "$1"; }
+rsql_in() { docker exec "$NAME" "$PGBIN/psql" -X -q -t -A -v ON_ERROR_STOP=1 -h "$WORK/sock" -p 5432 -U check -d "$1" -c "$2"; }
+rsql() { rsql_in site "$1"; }
 i=0
 until [ "$(rsql "select pg_is_in_recovery()" 2>/dev/null)" = f ]; do
   i=$((i + 1))
@@ -167,12 +187,14 @@ until [ "$(rsql "select pg_is_in_recovery()" 2>/dev/null)" = f ]; do
 done
 docker logs "$NAME" 2>&1 | grep -q "recovery stopping before commit" ||
   fail "recovery did not stop at the target time"
-GOT="$(rsql "select count(*) || ' ' || min(n) || ' ' || max(n) from probe")"
-[ "$GOT" = "20 1 20" ] || fail "expected rows 1-20, got (count min max) $GOT"
-LATE="$(rsql "select count(*) from probe where at > '$T'")"
-[ "$LATE" = 0 ] || fail "$LATE row(s) from after $T"
-rsql "insert into probe (n) values (31)"
-ok "exactly rows 1-20 (up to $T), and the restored server takes writes"
+for d in site site_users; do
+  GOT="$(rsql_in "$d" "select count(*) || ' ' || min(n) || ' ' || max(n) from probe")"
+  [ "$GOT" = "20 1 20" ] || fail "$d: expected rows 1-20, got (count min max) $GOT"
+  LATE="$(rsql_in "$d" "select count(*) from probe where at > '$T'")"
+  [ "$LATE" = 0 ] || fail "$d: $LATE row(s) from after $T"
+  rsql_in "$d" "insert into probe (n) values (31)"
+done
+ok "exactly rows 1-20 (up to $T) in both databases, and the restored server takes writes"
 
 echo "== the backup is listed, pruning keeps it"
 "$ENGINE" backup list --site "$SITE" | grep -q 'consistent from' || fail "backup list is empty"

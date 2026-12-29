@@ -201,12 +201,19 @@ for site in alpha beta-two; do
 done
 ct sed -i 's|^base_url = .*|base_url = "https://www.alpha.test"|' /srv/hammerwright/alpha/site.toml
 dbs=$(ct runuser -u postgres -- psql -X -tAc \
-  "SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname IN ('alpha', 'beta_two')")
-[ "$dbs" = "alpha beta_two" ] || fail "site databases: '$dbs', not 'alpha beta_two'"
+  "SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname IN ('alpha', 'alpha_users', 'beta_two', 'beta_two_users')")
+[ "$dbs" = "alpha alpha_users beta_two beta_two_users" ] || fail "site databases: '$dbs'"
 logins=$(ct runuser -u postgres -- psql -X -tAc \
-  "SELECT count(*) FROM pg_roles WHERE rolname IN ('beta_two_owner', 'beta_two_app')")
-[ "$logins" = 2 ] || fail "beta-two's logins: $logins of 2"
-ok "base_url set from the domain; beta-two's database and logins are beta_two*"
+  "SELECT count(*) FROM pg_roles WHERE rolname IN ('beta_two_owner', 'beta_two_app',
+     'beta_two_users_owner', 'beta_two_users_app')")
+[ "$logins" = 4 ] || fail "beta-two's logins: $logins of 4"
+# A new site's accounts are in its users database, and only there.
+for d in alpha beta_two; do
+  at=$(ct runuser -u postgres -- psql -X -d "$d" -tAc "SELECT to_regclass('engine_users') IS NULL")
+  at=$at$(ct runuser -u postgres -- psql -X -d "${d}_users" -tAc "SELECT to_regclass('engine_users') IS NOT NULL")
+  [ "$at" = tt ] || fail "$d: the accounts are not in ${d}_users alone"
+done
+ok "base_url set from the domain; beta-two's databases and logins are beta_two*; accounts in the users databases"
 
 # A second run changes nothing.
 apply >"$WORK/run2.log" 2>&1 || { tail -n 40 "$WORK/run2.log" >&2; fail "the second run failed"; }

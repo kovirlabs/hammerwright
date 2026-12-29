@@ -217,7 +217,8 @@ async fn the_health_detail_reports_both_databases() {
     assert_eq!(h["database"]["up"], true, "{h}");
     assert_eq!(h["users_database"]["up"], true, "{h}");
 
-    // The users database alone unreachable.
+    // The users database alone unreachable (new connections; the ones there
+    // are ended).
     let name = f.users().connect_options().unwrap();
     let name = name.get_database().unwrap();
     let mut admin =
@@ -366,6 +367,101 @@ async fn the_site_login_reads_no_account_table() {
     let waiting = query_i64(users_db, "SELECT count(*) FROM engine_outbox").await;
     assert_eq!(waiting.unwrap(), 0);
     assert_eq!(b.get("/_engine/ready").status, 200, "{}", server.log());
+    drop(server);
+    f.t.cleanup().await;
+}
+
+/// Only the users database is unreachable: published pages and pages
+/// rendered per request serve, whoever signs in or is signed in gets a 503
+/// that says to try again (never "wrong password", never signed out), the
+/// JSON API too, and the node stays ready and recovers by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_users_database_pages_serve_and_sign_in_refuses() {
+    let Some(f) = Fixture::new("without_the_users_database").await else {
+        return;
+    };
+    f.run(&["migrate"]);
+    f.run(&["content", "seed"]);
+    let (server, mut b) = f.serve();
+    for (email, role) in [("ed@example.org", "editor"), ("al@example.org", "editor")] {
+        let create = ["user", "create", "--email", email, "--role", role];
+        f.run(&create);
+    }
+    let id = query_i64(f.t.pools.users(), "SELECT max(id) FROM engine_users");
+    let token = engine_api::TokenStore::new(f.t.pools.users().clone())
+        .create(
+            id.await.unwrap(),
+            "outage",
+            &[engine_api::tokens::Scope::parse("write").unwrap()],
+            None,
+        )
+        .await
+        .unwrap()
+        .secret;
+    // `sign_in` makes its setup link with one database in the environment:
+    // a session is enough here.
+    let session = engine_auth::secret::token();
+    engine_db::query(
+        "INSERT INTO engine_sessions
+             (token_hash, user_id, csrf_token, stage, created_at, last_seen_at, expires_at)
+         SELECT $1, min(id), 'x', 'full', now(), now(), now() + interval '1 day' FROM engine_users",
+    )
+    .bind(engine_auth::secret::hash_token(&session))
+    .execute(f.t.pools.users())
+    .await
+    .unwrap();
+    let cookie = format!("__Host-hammerwright_session={session}");
+    let bearer = format!("Bearer {token}");
+    let api = "/api/v1/content/article/?status=all";
+    let mut signed = |path: &str, h: &str, v: &str| b.request("GET", path, None, &[(h, v)]);
+    let r = signed("/admin/", "Cookie", &cookie);
+    assert_eq!(r.status, 200, "to {}: {}", r.location(), server.log());
+    assert_eq!(signed(api, "Authorization", &bearer).status, 200);
+
+    let name = f.users().connect_options().unwrap();
+    let name = name.get_database().unwrap().to_string();
+    let mut admin =
+        engine_db::DbConfig::new(std::env::var(engine_db::testing::TEST_URL_ENV).unwrap());
+    admin.max_connections = 1;
+    let admin = Db::connect(&admin).await.unwrap();
+    let allow = |on: bool| format!("ALTER DATABASE \"{name}\" ALLOW_CONNECTIONS {on}");
+    exec_sql(&admin, &allow(false)).await.unwrap();
+    let end = format!(
+        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '{name}'"
+    );
+    query_i64(&admin, &end).await.unwrap();
+
+    for path in ["/", "/articles/", "/search/?q=iron"] {
+        assert_eq!(signed(path, "Accept", "*/*").status, 200, "{path}");
+        // Signed in or not: the page is the visitor's either way.
+        assert_eq!(signed(path, "Cookie", &cookie).status, 200, "{path}");
+    }
+    let r = signed("/admin/", "Cookie", &cookie);
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert!(r.header("retry-after").is_some());
+    let r = signed(api, "Authorization", &bearer);
+    assert_eq!(r.status, 503, "{}", r.body);
+    let mut v = Browser::new(b.port);
+    let page = v.get("/account/login/");
+    assert!(matches!(page.status, 200 | 503), "{}", page.status);
+    if page.status == 200 {
+        let form = [
+            ("_csrf", &*hidden(&page.body, "_csrf")),
+            ("purpose", "login"),
+        ];
+        let r = v.post("/account/passkey/options/", &form);
+        assert_eq!(r.status, 503, "{}", r.body);
+        assert!(r.body.contains("Signing in is not available"), "{}", r.body);
+    }
+    assert_eq!(b.get("/_engine/alive").status, 200);
+
+    exec_sql(&admin, &allow(true)).await.unwrap();
+    within("signing in again", || {
+        b.request("GET", "/admin/", None, &[("Cookie", &cookie)])
+            .status
+            == 200
+    });
+    admin.close().await;
     drop(server);
     f.t.cleanup().await;
 }

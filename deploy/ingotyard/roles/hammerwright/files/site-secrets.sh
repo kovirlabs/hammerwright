@@ -4,11 +4,14 @@
 # never replaced ("Many sites on one host" in the deployment guide):
 #
 #   /etc/hammerwright/sites/<site>.env        ENGINE_DATABASE_URL (<name>_app; <name> is <site> with `-` as `_`),
-#                                             ENGINE_SECRET_KEY
-#   /etc/hammerwright/sites/<site>.owner.env  ENGINE_DATABASE_OWNER_URL (<name>_owner)
+#                                             ENGINE_DATABASE_USERS_URL (<name>_users_app), ENGINE_SECRET_KEY
+#   /etc/hammerwright/sites/<site>.owner.env  ENGINE_DATABASE_OWNER_URL (<name>_owner),
+#                                             ENGINE_DATABASE_USERS_OWNER_URL (<name>_users_owner)
 #
-# both root's, mode 0600, and the database with its two logins from
-# `engine migrate roles`. Nothing secret is printed, put on a command line
+# both root's, mode 0600, and the two databases (the site's, its accounts')
+# with a pair of logins each from `engine migrate roles`. A site set up
+# before it had a users database keeps one: its files are left alone
+# (`engine db split` moves its accounts). Nothing secret is printed, put on a command line
 # or logged: the passwords reach psql on its standard input. The last line
 # says whether anything was made (`changed=yes|no`).
 #
@@ -46,11 +49,20 @@ if [ ! -e "$env" ] || [ ! -e "$owner" ]; then
   rnd() { head -c "$1" /dev/urandom | base64 -w0 | tr -d '+/='; }
   app_pw=$(rnd 36)
   owner_pw=$(rnd 36)
+  users_app_pw=$(rnd 36)
+  users_owner_pw=$(rnd 36)
   key=$(rnd 48)
-  printf 'ENGINE_DATABASE_URL=postgres://%s_app:%s@127.0.0.1/%s\nENGINE_SECRET_KEY=%s\n' \
-    "$name" "$app_pw" "$name" "$key" >"$env.new"
-  printf 'ENGINE_DATABASE_OWNER_URL=postgres://%s_owner:%s@127.0.0.1/%s\n' \
-    "$name" "$owner_pw" "$name" >"$owner.new"
+  {
+    printf 'ENGINE_DATABASE_URL=postgres://%s_app:%s@127.0.0.1/%s\n' "$name" "$app_pw" "$name"
+    printf 'ENGINE_DATABASE_USERS_URL=postgres://%s_users_app:%s@127.0.0.1/%s_users\n' \
+      "$name" "$users_app_pw" "$name"
+    printf 'ENGINE_SECRET_KEY=%s\n' "$key"
+  } >"$env.new"
+  {
+    printf 'ENGINE_DATABASE_OWNER_URL=postgres://%s_owner:%s@127.0.0.1/%s\n' "$name" "$owner_pw" "$name"
+    printf 'ENGINE_DATABASE_USERS_OWNER_URL=postgres://%s_users_owner:%s@127.0.0.1/%s_users\n' \
+      "$name" "$users_owner_pw" "$name"
+  } >"$owner.new"
   chmod 0600 "$env.new" "$owner.new"
   mv "$owner.new" "$owner"
   mv "$env.new" "$env"
@@ -61,11 +73,19 @@ if [ "$roles" = 0 ] && [ "$db" = 0 ]; then
   pw() { sed -n "s|^$1=postgres://[^:]*:\([^@]*\)@.*|\1|p" "$2"; }
   app_pw=$(pw ENGINE_DATABASE_URL "$env")
   owner_pw=$(pw ENGINE_DATABASE_OWNER_URL "$owner")
+  # Empty for files from before the users database: its logins then get no
+  # password, so nobody can use them until one is set.
+  users_app_pw=$(pw ENGINE_DATABASE_USERS_URL "$env")
+  users_owner_pw=$(pw ENGINE_DATABASE_USERS_OWNER_URL "$owner")
   [ -n "$app_pw" ] && [ -n "$owner_pw" ] || { echo "site $site: no password in its env files" >&2; exit 3; }
   {
     "$engine" migrate roles --name "$name"
     printf 'ALTER ROLE "%s_app" PASSWORD '"'"'%s'"'"';\n' "$name" "$app_pw"
     printf 'ALTER ROLE "%s_owner" PASSWORD '"'"'%s'"'"';\n' "$name" "$owner_pw"
+    [ -z "$users_app_pw" ] ||
+      printf 'ALTER ROLE "%s_users_app" PASSWORD '"'"'%s'"'"';\n' "$name" "$users_app_pw"
+    [ -z "$users_owner_pw" ] ||
+      printf 'ALTER ROLE "%s_users_owner" PASSWORD '"'"'%s'"'"';\n' "$name" "$users_owner_pw"
   } | pg >/dev/null
   changed=yes
 elif [ "$roles" != 2 ] || [ "$db" != 1 ]; then

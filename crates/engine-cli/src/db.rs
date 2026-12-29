@@ -93,6 +93,7 @@ fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
         eprintln!("warning: {w}");
     }
     let section = cfg.database.as_ref();
+    warn_ignored_users_url(section);
     let dbc = if owner {
         Databases::owner_from_site(section)?
     } else {
@@ -119,6 +120,16 @@ fn connect_as(site: &Path, owner: bool) -> Result<Conn> {
         pools,
         site: site.to_path_buf(),
     })
+}
+
+fn warn_ignored_users_url(section: Option<&toml::Table>) {
+    use engine_db::config::{URL_ENV, USERS_URL_ENV, users_url_ignored};
+    if users_url_ignored(section) {
+        eprintln!(
+            "warning: {URL_ENV} replaces both databases of site.toml, so its users_url is not \
+             used: set {USERS_URL_ENV} too for a users database"
+        );
+    }
 }
 
 /// A connection error, with how to start the site's own PostgreSQL when it
@@ -166,6 +177,7 @@ pub fn connect_when_reachable(
     for w in warnings {
         eprintln!("warning: {w}");
     }
+    warn_ignored_users_url(cfg.database.as_ref());
     let dbc = Databases::from_site(cfg.database.as_ref())?.with_context(|| {
         format!(
             "this command needs the site's database: set {} or `[database] url` in site.toml",
@@ -572,7 +584,7 @@ fn split_cmd(site: &Path, dry_run: bool, replace: bool) -> Result<()> {
     let Some(users) = &apps.users else {
         anyhow::bail!(
             "set {} and {} for this command: the users database to move the accounts to \
-             (`engine migrate roles` prints the SQL that makes it)",
+             (`engine migrate roles --users-only` prints the SQL that makes it)",
             engine_db::config::USERS_URL_ENV,
             engine_db::config::USERS_OWNER_URL_ENV
         );
@@ -710,6 +722,10 @@ pub enum MigrateCmd {
         /// The site's database name (and the roles' prefix).
         #[arg(long)]
         name: String,
+        /// Only the users database and its two logins, for a site that has
+        /// its own database already (before `engine db split`).
+        #[arg(long)]
+        users_only: bool,
     },
 }
 
@@ -733,8 +749,13 @@ fn request_roles(site: &Path) -> Result<Vec<Option<String>>> {
 }
 
 /// `engine migrate roles`: the SQL that makes a site's databases and logins.
-pub fn roles_cmd(name: &str) -> Result<()> {
-    print!("{}", engine_db::roles::setup_script(name)?);
+pub fn roles_cmd(name: &str, users_only: bool) -> Result<()> {
+    let script = if users_only {
+        engine_db::roles::users_setup_script(name)?
+    } else {
+        engine_db::roles::setup_script(name)?
+    };
+    print!("{script}");
     Ok(())
 }
 

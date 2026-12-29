@@ -1,6 +1,7 @@
 # Apply the migrations of site %i as its owner login, once, at an upgrade:
 #   systemctl start hammerwright-migrate@blog.service
-# The owner's URL (ENGINE_DATABASE_OWNER_URL) is only in
+# The owners' URLs (ENGINE_DATABASE_OWNER_URL and, with a users database,
+# ENGINE_DATABASE_USERS_OWNER_URL) are only in
 # /etc/hammerwright/sites/%i.owner.env, which the site's engine never reads:
 # a request runs as <site>_app, which may read and write rows and no more.
 # See docs/content/docs/databases.md, "Two logins".

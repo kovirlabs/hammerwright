@@ -10047,3 +10047,50 @@ nothing copies an existing site's yet (chunk 3).
   organisation, and what would must end its subscriptions first.
 - **Tests in both modes.** `ENGINE_TEST_USERS_DATABASE=1` gives every `TestDb`
   a users database, so the same tests cover either kind of site.
+
+### Moving a site's accounts
+
+Chunk 3 of the split: `engine db split`, `unsplit` and `drop-old-accounts`
+(`engine_db::accounts`).
+
+- **Decision: one transaction on the site's database** takes the hold, reads
+  the rows, compares and moves the old tables. The copy is committed in the
+  users database before the comparison, the switch last. A crash before the
+  switch's commit leaves the site as it was, with nothing to clean up; the next
+  run replaces the copy. A marker table tells an unfinished copy from accounts
+  someone made there, which only `--replace` overwrites.
+- **The hold is a trigger and an advisory lock.** A statement trigger on each
+  account table tries a shared lock and refuses with SQLSTATE `HWA01`; the
+  command holds the lock exclusively. It reaches every node at once and ends
+  with the command's session. Taking the lock waits for the writes under way.
+  Rejected: a flag the nodes poll (a node may miss it, and a crash leaves it
+  set); revoking rights (a one-login site owns its tables; a crash leaves them
+  revoked); `LOCK TABLE` (writers would hang instead of getting an answer).
+- **What visitors get.** `HWA01` answers 503 with `Retry-After` and a text that
+  says accounts are being moved. "Last seen" and "last used" writes are skipped
+  meanwhile, so signed-in users and tokens go on.
+- **The old tables move to the schema `engine_accounts_before_split`**, without
+  rights for the site's login. The site's database then looks like a new
+  two-database site's, so later migrations have one case. A node still running
+  with one database finds no account tables and answers 503: a stale copy never
+  accepts a revoked session. With a single login for everything, that login
+  owns the schema and could give itself the rights back; two logins close it.
+- **Comparison:** row count and the sum of a 64-bit hash of each row's text, per
+  table, plus the sequences. It finds accidents, not forgery.
+- **Settings and place must agree.** `users_url` set with accounts in the site's
+  database, or the reverse, stops the start and every command except
+  `engine migrate`.
+- **`ENGINE_DATABASE_URL` replaces both of `site.toml`'s databases.** A new
+  site's file names its own `compose.yml`'s two; overriding one alone would mix
+  a production site with local accounts. It warns.
+- **`engine new` uses one login for both local databases:** the container's own
+  superuser, as before. Separate logins come from `engine migrate roles`, which
+  the Ingotyard role uses. The second database is made by a Compose `configs`
+  entry with inline content (Compose 2.23.1 or later).
+- **Backups:** a base backup is the whole server, so both databases are restored
+  to one moment. `engine backup run` compares the servers' system identifiers
+  and refuses if they differ.
+- **Checks with two databases:** check-nodes (the primary killed under load),
+  db_failover, check-db-outage, check-restore and check-memory. check-rolling
+  runs the old and new release on one database, then splits the site and runs
+  the new one on two.

@@ -271,6 +271,9 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item with the draft staged over it, or make it a draft again (a staged draft becomes the item's) |
 | `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
 | `engine db seed` | run `seed/*.toml`, `seed/*.sql` and the app crate's seed functions (safe to run again) |
+| `engine db split [--dry-run] [--replace]` | move the accounts of a site with one database to a users database ([guide](/docs/users-database/)); safe to run again |
+| `engine db unsplit --yes` | go back to one database; account changes made since the split are lost |
+| `engine db drop-old-accounts --yes` | drop the old account tables a split left |
 | `engine db fixtures load [name] [--force]` / `list` | migrate and load `fixtures/<name>/` into a fresh database |
 | `engine content list <type> [--all] [--order o] [--limit n]` | list items |
 | `engine content show <type> [<id or slug>] [--draft]` | print one item as JSON (`--draft`: the draft staged over it, if any) |

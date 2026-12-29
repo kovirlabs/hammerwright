@@ -145,6 +145,9 @@ docker run -d --name "$PG2" --network "$NET" -p "127.0.0.1:$DB2:5432" \
 wait_for "the replica to stream" sh -c "[ \"\$(docker exec $PG2 psql -U postgres -d hammerwright -tAqc 'SELECT pg_is_in_recovery()' 2>/dev/null)\" = t ]"
 ok "the replica streams from the primary"
 export ENGINE_DATABASE_URL="postgres://postgres@127.0.0.1:$DB1,127.0.0.1:$DB2/hammerwright?target_session_attrs=read-write"
+# The accounts in a database of their own on the same pair, as a new site has.
+export ENGINE_DATABASE_USERS_URL="postgres://postgres@127.0.0.1:$DB1,127.0.0.1:$DB2/hammerwright_users?target_session_attrs=read-write"
+pg "$PG1" "CREATE DATABASE hammerwright_users" >/dev/null
 export ENGINE_DATABASE_MAX_CONNECTIONS=4
 export ENGINE_SECRET_KEY="nodes check site key, not a secret, 0123456789abcdef"
 export ENGINE_DRAIN_SECONDS=3

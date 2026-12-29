@@ -36,8 +36,8 @@ engine serve
 ```
 
 For production, or to use a PostgreSQL server you already run, set
-`ENGINE_DATABASE_URL` (it overrides the line in `site.toml`) and delete
-`compose.yml`. On a small host one PostgreSQL server serves every site, a
+`ENGINE_DATABASE_URL` and `ENGINE_DATABASE_USERS_URL` (they override
+`site.toml`) and delete `compose.yml`. On a small host one PostgreSQL server serves every site, a
 database per site.
 
 ## Two logins: owner and request role
@@ -103,9 +103,14 @@ database: content, media, jobs, the audit log, orders and donations, and the
 rights given on single items. Leave the settings out for one database, which
 works the same way.
 
-Set it up on a new site. Nothing copies the accounts of a site that already
-has them yet: if you add `users_url` to one, `engine migrate` makes empty
-account tables there.
+New sites have it: `engine new` and the Ingotyard role set it up. A site with
+one database keeps it at an upgrade; to change that, see
+[move accounts to a users database](/docs/users-database/). With `users_url`
+set and the accounts still in the site's own database, the engine refuses to
+start.
+
+`ENGINE_DATABASE_URL` replaces both databases named in `site.toml`, so set
+`ENGINE_DATABASE_USERS_URL` beside it.
 
 | Setting | Variable | Meaning |
 | --- | --- | --- |
@@ -139,9 +144,13 @@ account tables there.
   database with the change and carried to the site's database right after it.
   If the engine stops in between, the next start or the hourly clean-up job
   carries them over, once.
-- **Backups.** `engine backup` copies the site's database only. Until it
-  covers both, back up `<site>_users` with `pg_dump` as well, or a restored
-  site has no accounts.
+- **Backups.** `engine backup` copies the whole PostgreSQL server, so both
+  databases are in it and come back at the same moment. It refuses to run when
+  the two are on different servers.
+- **When only the users database is unreachable**, published pages and pages
+  without account data serve as usual. Sign-in, the admin and the JSON API
+  answer 503 and ask to try again. Nobody is signed out, and the site recovers
+  by itself.
 
 `engine doctor` reports each database and its login. The health detail has
 `users_database` beside `database`, and `/_engine/ready` checks both.

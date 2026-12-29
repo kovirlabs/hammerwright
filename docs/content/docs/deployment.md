@@ -239,6 +239,7 @@ What an app needs besides the database:
 | Variable | For |
 | --- | --- |
 | `ENGINE_DATABASE_URL` | the database |
+| `ENGINE_DATABASE_USERS_URL` | the accounts' own database ([users database](/docs/databases/#a-users-database-of-its-own)) |
 | `ENGINE_SMTP_URL` | sending mail (`smtps://user:password@host:465`); see [jobs and mail](/docs/jobs-and-mail/) |
 | `ENGINE_SECRET_KEY` | encrypting two-factor secrets (32+ random characters) |
 | `ENGINE_PUBLIC_URL` | links in emails |
@@ -555,9 +556,9 @@ the ceiling and the slice's limits still hold.
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hammerwright-blog
 install -d -o hammerwright-blog -g hammerwright-blog -m 0750 /srv/hammerwright/blog
 engine migrate roles --name blog | sudo -u postgres psql -v ON_ERROR_STOP=1
-# set the two passwords, then:
-install -m 0600 /dev/null /etc/hammerwright/sites/blog.env        # ENGINE_DATABASE_URL (blog_app), ENGINE_SECRET_KEY, ...
-install -m 0600 /dev/null /etc/hammerwright/sites/blog.owner.env  # ENGINE_DATABASE_OWNER_URL (blog_owner)
+# set the four passwords, then:
+install -m 0600 /dev/null /etc/hammerwright/sites/blog.env        # ENGINE_DATABASE_URL (blog_app), ENGINE_DATABASE_USERS_URL (blog_users_app), ENGINE_SECRET_KEY, ...
+install -m 0600 /dev/null /etc/hammerwright/sites/blog.owner.env  # ENGINE_DATABASE_OWNER_URL (blog_owner), ENGINE_DATABASE_USERS_OWNER_URL (blog_users_owner)
 systemctl start hammerwright-migrate@blog.service
 systemctl enable --now hammerwright-site@blog.socket
 ```

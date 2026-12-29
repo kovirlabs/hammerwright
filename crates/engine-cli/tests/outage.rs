@@ -54,6 +54,33 @@ fn scalar(db: &str, sql: &str) -> i64 {
     })
 }
 
+/// A fresh users database beside `db`, as a new site has: the setting that
+/// names it. Both are on the server these tests stop.
+fn users_beside(db: &str) -> (&'static str, String) {
+    let name = db.rsplit('/').next().unwrap();
+    let users = engine_db::roles::users_database(name);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut c = engine_db::DbConfig::new(db.to_string());
+        c.max_connections = 1;
+        let d = engine_db::Db::connect(&c).await.unwrap();
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {users} WITH (FORCE)"),
+            format!("CREATE DATABASE {users}"),
+        ] {
+            engine_db::testing::exec_sql(&d, &sql).await.unwrap();
+        }
+        d.close().await;
+    });
+    (
+        "ENGINE_DATABASE_USERS_URL",
+        engine_db::testing::with_database(db, &users),
+    )
+}
+
 /// Wait until the database answers a query again.
 fn wait_db(db: &str) {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -177,9 +204,15 @@ fn database_outage_and_form_spool() {
     )
     .unwrap();
     let s = site.to_str().unwrap();
-    engine(&db, &["migrate", "--site", s], None);
-    engine(&db, &["content", "seed", "--site", s], None);
-    engine(&db, &["build", "--site", s], None);
+    let users = users_beside(&db);
+    engine_env(&db, &["migrate", "--site", s], None, &[(users.0, &users.1)]);
+    engine_env(
+        &db,
+        &["content", "seed", "--site", s],
+        None,
+        &[(users.0, &users.1)],
+    );
+    engine_env(&db, &["build", "--site", s], None, &[(users.0, &users.1)]);
     let spool = dir.path().join("spool");
     let sp = spool.to_str().unwrap().to_string();
     // Mail is queued (no workers here), never sent.
@@ -201,6 +234,7 @@ fn database_outage_and_form_spool() {
                 "--no-workers",
             ])
             .env("ENGINE_DATABASE_URL", &db)
+            .env(users.0, &users.1)
             .env("ENGINE_DATABASE_MAX_CONNECTIONS", "4")
             .env("ENGINE_SECRET_KEY", "0123456789abcdef0123456789abcdef")
             .env("ENGINE_PUBLIC_URL", format!("http://localhost:{port}"))
@@ -578,9 +612,20 @@ fn start_with_the_database_down_then_up() {
     )
     .unwrap();
     let s = site.to_str().unwrap();
-    engine(&url, &["migrate", "--site", s], None);
-    engine(&url, &["content", "seed", "--site", s], None);
-    engine(&url, &["build", "--site", s], None);
+    let users = users_beside(&url);
+    engine_env(
+        &url,
+        &["migrate", "--site", s],
+        None,
+        &[(users.0, &users.1)],
+    );
+    engine_env(
+        &url,
+        &["content", "seed", "--site", s],
+        None,
+        &[(users.0, &users.1)],
+    );
+    engine_env(&url, &["build", "--site", s], None, &[(users.0, &users.1)]);
     let spool = dir.path().join("spool");
     let spawn = |log: &str| {
         let port = free_port();
@@ -596,6 +641,7 @@ fn start_with_the_database_down_then_up() {
                 "--no-workers",
             ])
             .env("ENGINE_DATABASE_URL", &url)
+            .env(users.0, &users.1)
             .env("ENGINE_SECRET_KEY", "0123456789abcdef0123456789abcdef")
             .env("ENGINE_FORM_SPOOL_DIR", &spool)
             .env("ENGINE_SMTP_URL", "smtp://127.0.0.1:9")

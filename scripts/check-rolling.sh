@@ -127,4 +127,22 @@ smoke() {
 }
 smoke old "$OLD"
 smoke new "$NEW"
+
+echo "== the upgraded site's accounts move to a users database"
+ONE="$ENGINE_DATABASE_URL"
+check_db rolling_users
+export ENGINE_DATABASE_URL="$ONE"
+export ENGINE_DATABASE_USERS_URL="$CHECK_DB_URL"
+"$NEW" db split --site "$SITE" >"$WORK/split.txt" 2>&1 ||
+  fail "engine db split: $(tail -n 5 "$WORK/split.txt")"
+grep -q "The accounts are in the users database" "$WORK/split.txt" ||
+  fail "engine db split said: $(tail -n 5 "$WORK/split.txt")"
+smoke new-split "$NEW"
+# From the first base that knows a users database on, the old release must
+# run against the new schema with two as well.
+if git grep -q USERS_URL_ENV "$BASE" -- crates/engine-db/src/config.rs; then
+  smoke old-split "$OLD"
+else
+  ok "the base knows one database only: nothing older to run with two"
+fi
 echo "check-rolling: all checks passed"

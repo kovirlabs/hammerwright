@@ -306,7 +306,7 @@ fn database(site: &Path) -> String {
                 if cfg.target == Target::Users {
                     out.push_str("\nUsers database\n");
                 }
-                out.push_str(&one_database(site, cfg));
+                out.push_str(&one_database(site, cfg, all.users.is_some()));
             }
         }
     }
@@ -349,6 +349,38 @@ fn database(site: &Path) -> String {
     out
 }
 
+/// Where the accounts are, when there is something to do about it (`split`:
+/// a users database is set).
+#[cfg(any(
+    feature = "content",
+    feature = "auth",
+    feature = "forms",
+    feature = "jobs",
+    feature = "media",
+    feature = "realtime"
+))]
+async fn accounts_note(db: &engine_db::Db, split: bool) -> Option<&'static str> {
+    use engine_db::accounts::{Place, old_tables, place};
+    match (split, place(db).await.ok()?) {
+        (false, Place::Site) => Some(
+            "  accounts    in the site's own database, which its login can read. `engine db split` \
+             moves them to a users database (docs: \"Move accounts to a users database\")\n",
+        ),
+        (true, Place::Site) => Some(
+            "  accounts    STILL IN THE SITE'S DATABASE although users_url is set: the engine \
+             won't start until `engine db split` has moved them\n",
+        ),
+        (split, Place::Elsewhere) if old_tables(db).await.ok()? => Some(if split {
+            "  accounts    moved; the old tables are still here, closed. When you no longer need \
+             the way back: `engine db drop-old-accounts`\n"
+        } else {
+            "  accounts    MOVED to a users database, but users_url is not set: set it, or go \
+             back with `engine db unsplit`\n"
+        }),
+        _ => None,
+    }
+}
+
 /// One of the site's databases: whether it answers now, and as whom.
 #[cfg(any(
     feature = "content",
@@ -358,7 +390,7 @@ fn database(site: &Path) -> String {
     feature = "media",
     feature = "realtime"
 ))]
-fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
+fn one_database(site: &Path, cfg: &engine_db::DbConfig, split: bool) -> String {
     let mut out = String::new();
     let started = std::time::Instant::now();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -381,6 +413,10 @@ fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
                 }
                 Target::Users => None,
             };
+            let accounts = match cfg.target {
+                Target::Users => None,
+                Target::Site | Target::Both => accounts_note(&db, split).await,
+            };
             let primary = db.target().current_host();
             let replicas = db.replicas().status();
             db.close().await;
@@ -388,11 +424,11 @@ fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
                 engine_db::config::Pooler::Transaction => Some(engine_db::pooler::check(cfg).await),
                 engine_db::config::Pooler::Session => None,
             };
-            anyhow::Ok((ms, rights, lead, primary, (replicas, pgbouncer)))
+            anyhow::Ok((ms, rights, lead, accounts, primary, (replicas, pgbouncer)))
         })
     });
     match r {
-        Ok((ms, rights, lead, primary, (replicas, pgbouncer))) => {
+        Ok((ms, rights, lead, accounts, primary, (replicas, pgbouncer))) => {
             out.push_str(&format!(
                 "  {}  reachable (connected in {ms} ms)\n",
                 cfg.redacted_url(),
@@ -411,6 +447,7 @@ fn one_database(site: &Path, cfg: &engine_db::DbConfig) -> String {
             if let Some(lead) = &lead {
                 out.push_str(&nodes_report(lead));
             }
+            out.push_str(accounts.unwrap_or(""));
         }
         Err(e) => out.push_str(&format!(
             "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
