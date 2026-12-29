@@ -1,5 +1,9 @@
 //! The test harness shared by the end-to-end tests: the real `engine`
 //! binary against a throwaway database, driven over HTTP with cookie jars.
+//!
+//! It is also compiled in the default static build (tests/themes.rs,
+//! tests/generate.rs), so every engine crate it names must be in engine-cli's
+//! `[dev-dependencies]`. Check with `cargo test -p engine-cli --no-run`.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

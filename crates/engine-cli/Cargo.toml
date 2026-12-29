@@ -188,3 +188,5 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 engine-s3.workspace = true
 # The shared test harness (tests/common) asks it whether the tests run with a users database.
 engine-db.workspace = true
+# The shared test harness (tests/common, `account_id`) opens sealed accounts with its keyring.
+engine-lifecycle.workspace = true
