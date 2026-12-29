@@ -5,7 +5,7 @@
 //   node axe-check.mjs --base http://127.0.0.1:29310 --paths paths.txt
 //        [--login email --passkey FILE [--setup-link URL]]
 //        [--control-setup URL | --control-link URL] [--control-panel /site/NAME/]
-//        [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag] [--shots dir]
+//        [--session TOKEN] [--crawl /admin/] [--save dir] [--posts posts.txt] [--expect-lang tag] [--shots dir]
 //
 // Every page is checked in light and dark colour schemes at a desktop
 // width and in the light scheme at a phone width, against WCAG 2.0/2.1/2.2
@@ -13,6 +13,8 @@
 // same-origin links under that prefix from the paths given (signed in
 // first with `--login`, by passkey: passkey.mjs). `--save` writes each page's server HTML (as
 // fetched, before scripts) under that folder, for TagCheck.
+// `--session` uses a session made in the database (a half-signed-in one, for
+// /account/passkey-step/) and fails a page that sends it elsewhere.
 // The control room (the capsule, D010, on its loopback door in
 // fault-injection debug builds, D026; `--base` is then the room):
 // `--control-setup` registers a passkey for an operator through the setup
@@ -36,7 +38,7 @@ import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { passkeySignIn } from "./passkey.mjs";
+import { passkeySignIn, useSession } from "./passkey.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (name) => {
@@ -48,6 +50,7 @@ const pathsFile = opt("--paths");
 const login = opt("--login");
 const passkeyFile = opt("--passkey");
 const setupLink = opt("--setup-link");
+const session = opt("--session");
 const crawl = opt("--crawl");
 const controlSetup = opt("--control-setup");
 const controlLink = opt("--control-link");
@@ -89,6 +92,8 @@ if (login) {
     process.exit(2);
   }
 }
+
+if (session) await useSession(context, session);
 
 // The control room's own sign-in: its session is its own, never a site's.
 if (controlSetup) {
@@ -189,6 +194,10 @@ while (queue.length && checked < maxPages) {
         console.log(`${path}: expected a signed-in page in ${expectLang}, got lang="${lang}" at ${at}`);
         failures++;
       }
+    }
+    if (session && new URL(page.url()).pathname !== new URL(url).pathname) {
+      console.log(`${path} [${view.name}] led to ${page.url()}`);
+      failures++;
     }
     // Let TagAction finish and transitions settle.
     await page.waitForTimeout(150);

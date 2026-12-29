@@ -405,6 +405,7 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
     ),
     ("auth", &["GET", "POST"], "/account/login/", ""),
     ("auth", &["GET", "POST"], "/account/totp/", ""),
+    ("auth", &["GET", "POST"], "/account/passkey-step/", ""),
     ("auth", &["POST"], "/account/logout/", ""),
     ("auth", &["GET", "POST"], "/account/register/", ""),
     ("auth", &["GET"], "/account/verify/", ""),

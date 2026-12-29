@@ -338,6 +338,10 @@ check_site() {
     node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/dev-paths.txt" \
       --login a11y-dev@example.org --passkey "$site/a11y-dev.passkey" --setup-link "$DSETUP" \
       --crawl /admin/ --max 40 --save "$site/admin-html" || fail "$name: axe (developer)"
+    # The step a provider sign-in still owes on a privileged account (D056).
+    echo /account/passkey-step/ > "$site/half-paths.txt"
+    node "$TOOLS/axe-check.mjs" --base "http://localhost:$PORT" --paths "$site/half-paths.txt" \
+      --session "$(half_session a11y@example.org)" || fail "$name: axe (passkey step)"
     control_room "$name" "$site" || fail "$name: axe (control room)"
     stop_pid "$ROOM"
     ROOM=""

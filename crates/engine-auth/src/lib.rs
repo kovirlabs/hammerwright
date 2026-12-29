@@ -76,7 +76,9 @@ use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 pub use access::{Access, Action, FieldAccess, Grants, Privilege, TypeGrant};
-pub use accounts::{LoginResult, People, Person, Registered, Session, Stage, User, UserChanges};
+pub use accounts::{
+    LoginResult, People, Person, Registered, Session, SignedBy, Stage, User, UserChanges,
+};
 pub use notify::{AccountNotifier, LogNotifier, Message};
 pub use passkeys::Passkey;
 pub use recheck::Proof;
@@ -151,6 +153,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0013_outbox", "0013_outbox.sql"));
     v.push(m!("auth/0014_user_keys", "0014_user_keys.sql"));
     v.push(m!("auth/0015_sealed_accounts", "0015_sealed_accounts.sql"));
+    v.push(m!("auth/0016_passkey_step", "0016_passkey_step.sql"));
     #[cfg(feature = "organisations")]
     v.push(m!(
         "organisations/0005_sealed_invitations",

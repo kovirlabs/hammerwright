@@ -1,5 +1,5 @@
 // Passkeys on the engine's pages. A form with `data-passkey` (`login`,
-// `register` or `setup`; the control room's `control` and `confirm`) asks
+// `register`, `step` or `setup`; the control room's `control` and `confirm`) asks
 // the server for options (`data-passkey-options`, else the account
 // pages' endpoint), runs the browser's passkey dialog, puts the answer in
 // its hidden `credential` field (or the one `data-passkey-field` names)

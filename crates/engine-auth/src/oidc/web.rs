@@ -24,12 +24,11 @@ use serde::Deserialize;
 
 use super::accounts::{Purpose, STATE_MINUTES};
 use super::{LinkOutcome, Oidc, ProviderConfig, SignInOutcome, UnlinkOutcome, origin_of};
-use crate::accounts::Stage;
+use crate::secret;
 use crate::web::{
-    Client, FormData, Web, anon_csrf_ok, cookie, csrf_ok, forbidden_csrf, safe_next, see_other,
-    server_error, set_cookie, url_encode, with_cookies,
+    Client, FormData, Web, anon_csrf_ok, begin_provider_session, cookie, csrf_ok, forbidden_csrf,
+    safe_next, see_other, server_error, set_cookie, with_cookies,
 };
-use crate::{User, secret};
 
 /// State of the routes.
 #[derive(Clone)]
@@ -350,7 +349,7 @@ async fn sign_in(
     let label = &p.label;
     let (status, title, message) = match outcome {
         SignInOutcome::Ok(user) | SignInOutcome::Created(user) => {
-            return start_session(s, user, next, client, headers).await;
+            return begin_provider_session(&s.web, client, headers, &user, next).await;
         }
         SignInOutcome::Blocked => (
             StatusCode::FORBIDDEN,
@@ -397,51 +396,6 @@ async fn sign_in(
         }
     };
     s.message(status, title, &message)
-}
-
-/// A new session, exactly as after a password sign-in (with the two-factor
-/// step when the account has it on).
-async fn start_session(
-    s: &Sso,
-    user: User,
-    next: &str,
-    client: &Client,
-    headers: &HeaderMap,
-) -> Response {
-    let auth = &s.web.auth;
-    // Whatever session this browser had ends.
-    if let Some(old) = auth.session_from(headers).await
-        && let Err(e) = auth.end_session(&old).await
-    {
-        return server_error(&s.web, e);
-    }
-    let mut next = next.to_string();
-    if next.starts_with("/admin/") && !auth.access(&user).await.is_ok_and(|a| a.can_use_admin()) {
-        next = "/".into();
-    }
-    let stage = if user.totp_enabled {
-        Stage::Totp
-    } else {
-        Stage::Full
-    };
-    let ip = auth.client_ip(client);
-    let token = match auth
-        .start_session(user.id, stage, ip.as_deref(), &client.user_agent)
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => return server_error(&s.web, e),
-    };
-    let to = if stage == Stage::Totp {
-        format!("/account/totp/?next={}", url_encode(&next))
-    } else {
-        next
-    };
-    let mut cookies = vec![auth.session_cookie(&token)];
-    if stage == Stage::Full {
-        cookies.extend(crate::web::device_cookie(auth, &user, "provider", client, headers).await);
-    }
-    with_cookies(see_other(&to), cookies)
 }
 
 async fn link_done(

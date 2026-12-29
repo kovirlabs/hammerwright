@@ -74,9 +74,15 @@ async fn count(db: &Db, sql: &str) -> i64 {
 }
 
 async fn sign_in(a: &Auth, user: i64, ip: &str) {
-    a.start_session(user, Stage::Full, Some(ip), "Browser/1.0")
-        .await
-        .unwrap();
+    a.start_session(
+        user,
+        Stage::Full,
+        engine_auth::SignedBy::Passkey,
+        Some(ip),
+        "Browser/1.0",
+    )
+    .await
+    .unwrap();
 }
 
 /// `column` of the account's one session, opened by `a`.
@@ -191,7 +197,13 @@ async fn rows_from_before_the_key_are_sealed_later() {
     assert_eq!(without.user_keys().seal_stored().await.unwrap(), 0);
     // A browser can't make its plain name look sealed.
     without
-        .start_session(2, Stage::Full, None, "v2:AAAA")
+        .start_session(
+            2,
+            Stage::Full,
+            engine_auth::SignedBy::Passkey,
+            None,
+            "v2:AAAA",
+        )
         .await
         .unwrap();
     assert_eq!(

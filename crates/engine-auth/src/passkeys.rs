@@ -16,9 +16,9 @@ use engine_db::Timestamp;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::accounts::{FAILURE, LoginResult, User, WINDOW_MINUTES};
+use crate::accounts::{FAILURE, LoginResult, Session, Stage, User, WINDOW_MINUTES};
 use crate::webauthn::{self, ClientData, Credential, NewCredential, RelyingParty};
-use crate::{Auth, AuthError, secret, sql};
+use crate::{Auth, AuthError, Proof, secret, sql};
 
 const CHALLENGE_MINUTES: i64 = 5;
 /// How long a setup link works.
@@ -385,6 +385,43 @@ impl Auth {
         }
     }
 
+    /// Options for the passkey a half-signed-in account still owes: a
+    /// `step` challenge bound to it, answered only at
+    /// [`Self::finish_passkey_step`].
+    pub async fn passkey_step_options(&self, s: &Session) -> anyhow::Result<Value> {
+        self.request_options("step", Some(s.user.id)).await
+    }
+
+    /// Check what the half session `s` still owes: a passkey of its own
+    /// account, or one of its recovery codes, with sign-in's limits. The
+    /// caller then ends `s` and starts a full session.
+    pub async fn finish_passkey_step(
+        &self,
+        s: &Session,
+        proof: Proof<'_>,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        if s.stage != Stage::Passkey {
+            return Ok(LoginResult::Invalid);
+        }
+        match proof {
+            Proof::Passkey(credential) => {
+                match self
+                    .assertion(credential, ip, "step", Some(s.user.id))
+                    .await?
+                {
+                    Ok((id, _)) => self.signed_in_user(id).await,
+                    Err(refused) => Ok(refused),
+                }
+            }
+            Proof::Code(code) => {
+                self.recovery_login_of(s.user.address()?, s.user.id, code, ip)
+                    .await
+            }
+            Proof::HostCode(_) => self.address_failure(ip).await,
+        }
+    }
+
     /// A fresh passkey assertion from `user_id`'s own account, answering
     /// [`Self::confirm_options`]: the control room's re-check before a
     /// lever. `Ok(user)` only when the passkey belongs to that account.
@@ -600,6 +637,30 @@ impl Auth {
             .id_by_email(&email)
             .await?
             .unwrap_or(crate::accounts::NO_USER);
+        self.use_recovery_code(&email, account, code, ip).await
+    }
+
+    /// [`Self::recovery_login`] for a known account.
+    async fn recovery_login_of(
+        &self,
+        email: &str,
+        account: i64,
+        code: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
+        if self.login_limited(email, ip).await? {
+            return Ok(LoginResult::Limited);
+        }
+        self.use_recovery_code(email, account, code, ip).await
+    }
+
+    async fn use_recovery_code(
+        &self,
+        email: &str,
+        account: i64,
+        code: &str,
+        ip: Option<&str>,
+    ) -> anyhow::Result<LoginResult> {
         let id: Option<(i64,)> = sql::USE_RECOVERY_CODE_OF
             .bind(recovery_hash(code))
             .bind(account)
@@ -609,7 +670,7 @@ impl Auth {
         match id {
             Some((id,)) => self.signed_in_user(id).await,
             None => {
-                self.record_failure(&email, ip).await?;
+                self.record_failure(email, ip).await?;
                 Ok(LoginResult::Invalid)
             }
         }

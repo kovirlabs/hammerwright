@@ -41,6 +41,14 @@ host. Super-admins, administrators and developers never sign in with a
 password or a two-factor code, whatever the setting; they use a passkey or
 a recovery code, and so does the [control room](/docs/control-room/).
 
+A super-admin, administrator or developer who signs in with a provider is
+then asked for their passkey, or one of their recovery codes, and is signed
+in only after it. They have ten minutes. An account without a passkey is
+refused: open a setup link first (`engine user setup-link --email ...` on
+the server). This holds with `[auth] admin_passkeys = 0` too. Someone who
+signed in without a passkey and is then given one of these roles has to
+sign in again.
+
 `/account/register/` (with `[auth] registration = "open"`) always leads
 with a passkey and the site's sign-in providers; with passwords on, a
 password is offered after them. A passkey sign-up goes straight to adding

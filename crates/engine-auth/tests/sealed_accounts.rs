@@ -193,7 +193,13 @@ async fn every_way_in_and_nothing_to_read_in_the_database() {
     }
     // A passkey or a provider starts a session by the account's id.
     let token = b
-        .start_session(ann.id, Stage::Full, Some("192.0.2.1"), "Browser/1.0")
+        .start_session(
+            ann.id,
+            Stage::Full,
+            engine_auth::SignedBy::Passkey,
+            Some("192.0.2.1"),
+            "Browser/1.0",
+        )
         .await
         .unwrap();
     let s = b.session(&token).await.unwrap().unwrap();
@@ -609,7 +615,13 @@ async fn an_address_that_does_not_open_keeps_nobody_out() {
     .await
     .unwrap();
     let token = a
-        .start_session(ann.id, Stage::Full, None, "Browser/1.0")
+        .start_session(
+            ann.id,
+            Stage::Full,
+            engine_auth::SignedBy::Passkey,
+            None,
+            "Browser/1.0",
+        )
         .await
         .unwrap();
     let u = a.session(&token).await.unwrap().unwrap().user;

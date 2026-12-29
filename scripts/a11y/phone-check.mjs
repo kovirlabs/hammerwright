@@ -14,7 +14,8 @@
 //   node phone-check.mjs --base http://localhost:PORT --out DIR
 //        --admin EMAIL --admin-link URL --admin-paths FILE
 //        --editor EMAIL --editor-link URL --editor-paths FILE
-//        --public-paths FILE [--crawl /admin/] [--max 80] [--slow-runs 3]
+//        --public-paths FILE [--half-session TOKEN --half-paths FILE]
+//        [--crawl /admin/] [--max 80] [--slow-runs 3]
 //   node phone-check.mjs --room --base http://localhost:PORT --out DIR
 //        --operator-link URL --operator-paths FILE --public-paths FILE
 //        --room-site NAME [--slow-runs 3]
@@ -23,6 +24,8 @@
 // content rights, R14), an editor and someone signed out. The first two
 // sign in with a passkey through their setup link (passkey.mjs), so the
 // base is http://localhost:PORT, and their pages are crawled from `--crawl`.
+// `--half-session` adds a fourth, who still owes the passkey after a provider
+// sign-in (/account/passkey-step/): a session made in the database.
 //
 // A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
 // button) and checks the page that leads to: a page only a POST shows,
@@ -35,7 +38,7 @@
 // Writes DIR/report.json. Exit status 1 when anything above fails.
 import { chromium } from "playwright";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { passkeySignIn } from "./passkey.mjs";
+import { passkeySignIn, useSession } from "./passkey.mjs";
 
 // First-visit budget of a page, in KB (1024 bytes) as transferred.
 const SIZE_LIMIT = { kb: 100, js_kb: 30 };
@@ -107,12 +110,14 @@ const problem = (text) => {
 };
 
 const visitors = [];
-for (const name of room ? ["public", "operator"] : ["public", "admin", "editor"]) {
+const halfSession = opt("--half-session");
+for (const name of room ? ["public", "operator"] : ["public", "admin", "editor", ...(halfSession ? ["half"] : [])]) {
   const paths = readFileSync(opt(`--${name}-paths`), "utf8").split("\n").filter(Boolean);
   const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, deviceScaleFactor: 1 });
   const login = opt(`--${name}`);
   if (room && name === "operator") await roomSignIn(context, opt("--operator-link"));
   else if (login) await passkeySignIn(context, base, { setupLink: opt(`--${name}-link`), label: login });
+  if (name === "half") await useSession(context, halfSession);
   const page = await context.newPage();
   const listed = new Set(paths);
   if (login && crawl) await follow(page, paths);
@@ -212,6 +217,7 @@ for (const visitor of visitors) {
       await page.setViewportSize({ width, height: 800 });
       // The size doesn't depend on the width: measured once a language.
       const { status, ...size } = await open(visitor, path, width === 390);
+      if (visitor.name === "half" && new URL(page.url()).pathname !== path) problem(`${path} led the half session to ${page.url()}`);
       if (forced) await page.evaluate(() => document.documentElement.setAttribute("dir", "rtl"));
       const found = await page.evaluate(() => {
         const small = [];

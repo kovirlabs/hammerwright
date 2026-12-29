@@ -5,6 +5,7 @@
 //! | --- | --- |
 //! | `GET/POST /account/login/` | sign in (email + password) |
 //! | `GET/POST /account/totp/` | second step when two-factor sign-in is on |
+//! | `GET/POST /account/passkey-step/` | second step of a privileged account's provider sign-in |
 //! | `POST /account/logout/` | sign out |
 //! | `GET/POST /account/reset/` | ask for a password-reset link |
 //! | `GET/POST /account/reset/confirm/?token=` | set a new password |
@@ -29,13 +30,17 @@ use include_dir::{Dir, include_dir};
 use minijinja::{AutoEscape, Environment, Value, context};
 use serde::Deserialize;
 
-use crate::accounts::{LoginResult, Session, Stage};
+use crate::accounts::{LoginResult, Session, SignedBy, Stage};
 use crate::{Auth, AuthError, Registered, secret};
 
 #[path = "email_web.rs"]
 mod email_web;
 #[path = "passkey_web.rs"]
 mod passkey_web;
+#[path = "provider_web.rs"]
+mod provider_web;
+#[cfg(feature = "oidc")]
+pub(crate) use provider_web::begin_provider_session;
 
 /// Templates of the sign-in pages and the shared layout.
 pub static TEMPLATES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/templates");
@@ -573,6 +578,7 @@ pub fn router(web: Web) -> Router {
         .route("/_engine/ui/{file}", get(asset));
     let r = r
         .merge(passkey_web::routes())
+        .merge(provider_web::routes())
         .merge(email_web::routes())
         .merge(crate::door::routes());
     #[cfg(feature = "organisations")]
@@ -758,7 +764,13 @@ pub(crate) async fn begin_session(
     let ip = web.auth.client_ip(client);
     let token = match web
         .auth
-        .start_session(user.id, stage, ip.as_deref(), &client.user_agent)
+        .start_session(
+            user.id,
+            stage,
+            SignedBy::Other,
+            ip.as_deref(),
+            &client.user_agent,
+        )
         .await
     {
         Ok(t) => t,
@@ -844,7 +856,13 @@ async fn totp_post(
             let _ = web.auth.end_session(&s).await;
             let token = match web
                 .auth
-                .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+                .start_session(
+                    user.id,
+                    Stage::Full,
+                    SignedBy::Other,
+                    ip.as_deref(),
+                    &client.user_agent,
+                )
                 .await
             {
                 Ok(t) => t,
@@ -1260,7 +1278,13 @@ async fn register_post(
         Ok(Registered::Account(user)) => {
             let token = match web
                 .auth
-                .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+                .start_session(
+                    user.id,
+                    Stage::Full,
+                    SignedBy::Other,
+                    ip.as_deref(),
+                    &client.user_agent,
+                )
                 .await
             {
                 Ok(t) => t,

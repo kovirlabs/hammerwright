@@ -410,7 +410,13 @@ async fn invitation_post(
                     let ip = web.auth.client_ip(&client);
                     let t = match web
                         .auth
-                        .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+                        .start_session(
+                            user.id,
+                            Stage::Full,
+                            crate::SignedBy::Other,
+                            ip.as_deref(),
+                            &client.user_agent,
+                        )
                         .await
                     {
                         Ok(t) => t,

@@ -232,6 +232,17 @@ check_sql() {
   fi
 }
 
+# For the same two checks: a half-signed-in session of the account with
+# this address, which still owes its passkey after a provider sign-in
+# (/account/passkey-step/; no provider runs here). Prints its cookie's token.
+half_session() {
+  token=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+  check_sql "INSERT INTO engine_sessions (token_hash, user_id, csrf_token, stage, expires_at)
+    SELECT sha256('$token'), id, 'half', 'passkey', now() + interval '1 hour'
+    FROM engine_users WHERE email = '$1'" >/dev/null
+  echo "$token"
+}
+
 # For the same two checks: what the editorial pages (v0.1.2) need to have
 # something to show. `editorial_config SITE`, before `migrate`: articles in
 # a second language, written right to left.

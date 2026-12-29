@@ -73,7 +73,10 @@ with the same issuer.
 * **Someone whose provider identity is linked** to an account signs in to
   that account. A new session is made, as after a password sign-in; if the
   account has two-factor sign-in on, the code is still asked for (the
-  provider replaces the password, not the second factor). Blocked
+  provider replaces the password, not the second factor). A super-admin,
+  administrator or developer must also use their passkey or a recovery
+  code, and is refused without a passkey, whatever the provider says it
+  checked ([signing in](/docs/admin/#signing-in)). Blocked
   accounts are refused. Failed attempts count towards the same per-address
   limit as failed passwords (`max_failures_per_address`).
 * **Someone with no linked identity** gets a new account only when

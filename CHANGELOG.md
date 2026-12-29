@@ -50,6 +50,16 @@ change are in [DECISIONS.md](DECISIONS.md).
   `Auth::people` to look up many accounts in one query (docs: "Databases").
 
 ### Changed
+- **Signing in with a provider also needs the passkey on super-admin,
+  administrator and developer accounts** (docs: "The admin", "Signing in").
+  A recovery code works too. An account without a passkey is refused and needs
+  a setup link (`engine user setup-link`). `[auth] admin_passkeys = 0` doesn't
+  change this. Other accounts sign in as before.
+- **Administrators and developers sign in once more after this upgrade.** A
+  session now records whether a passkey was used, and one without it stops
+  working when its account is given a privileged role; sessions from before
+  don't have the record.
+- `Auth::start_session` takes a `SignedBy`, and `Stage` has a `Passkey` variant.
 - **Lists of accounts are in the order they were made**, not by address: the
   admin's shows 100 to a page and finds one by its whole address.
   `Auth::users` is now `Auth::users_after(after, limit)`.

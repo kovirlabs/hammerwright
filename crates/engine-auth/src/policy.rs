@@ -18,7 +18,7 @@ use engine_db::Timestamp;
 use serde_json::Map;
 
 use crate::recheck::Proof;
-use crate::{Access, Auth, AuthError, Session, User};
+use crate::{Access, Auth, AuthError, Session, Stage, User};
 
 /// Seconds a process trusts its copy of the setting.
 pub const CACHE_SECONDS: i64 = 10;
@@ -83,7 +83,34 @@ pub fn privileged(access: &Access) -> bool {
     access.is_privileged()
 }
 
+/// What a sign-in through a provider gives an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderStep {
+    /// A session at this stage.
+    Session(Stage),
+    /// No session: the account is privileged and has no passkey. A setup
+    /// link adds its first one, never a provider's sign-in.
+    NoPasskey,
+}
+
 impl Auth {
+    /// The one rule for every provider protocol (D056): a privileged
+    /// account also proves its passkey, whatever `[auth] admin_passkeys`
+    /// says and whatever the provider says it checked.
+    pub async fn provider_step(&self, user: &User) -> anyhow::Result<ProviderStep> {
+        Ok(if privileged(&self.access(user).await?) {
+            if user.passkeys == 0 {
+                ProviderStep::NoPasskey
+            } else {
+                ProviderStep::Session(Stage::Passkey)
+            }
+        } else if user.totp_enabled {
+            ProviderStep::Session(Stage::Totp)
+        } else {
+            ProviderStep::Session(Stage::Full)
+        })
+    }
+
     /// Whether passwords are on (cached, see [`CACHE_SECONDS`]).
     pub async fn passwords_on(&self) -> anyhow::Result<bool> {
         let now = Timestamp::now().unix();

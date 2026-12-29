@@ -235,7 +235,13 @@ async fn turning_passwords_on_takes_the_ceremony_and_the_host_wins() {
         .unwrap();
     let admin = auth.user(admin.id).await.unwrap().unwrap();
     let token = auth
-        .start_session(admin.id, Stage::Full, None, "test")
+        .start_session(
+            admin.id,
+            Stage::Full,
+            engine_auth::SignedBy::Passkey,
+            None,
+            "test",
+        )
         .await
         .unwrap();
     let s = auth.session(&token).await.unwrap().unwrap();

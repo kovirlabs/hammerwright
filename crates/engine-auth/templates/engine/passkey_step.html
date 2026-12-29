@@ -1,0 +1,28 @@
+{% extends "engine/base.html" %}
+{% block head %}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
+{% block main %}
+<h1>{{ t("passkey-step-title") }}</h1>
+{% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
+<p>{{ t("passkey-step-intro") }}</p>
+<form method="post" action="/account/passkey-step/" data-passkey="step">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<input type="hidden" name="credential" value="">
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p><button type="submit">{{ t("recheck-passkey") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+<form method="post" action="/account/passkey-step/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<p>
+<label for="code">{{ t("recheck-code") }}</label>
+<input id="code" name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false">
+</p>
+<p><button type="submit">{{ t("recheck-code-button") }}</button></p>
+</form>
+<form method="post" action="/account/logout/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit">{{ t("recheck-cancel") }}</button></p>
+</form>
+{% endblock %}

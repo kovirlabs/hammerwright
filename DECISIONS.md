@@ -1677,9 +1677,12 @@ below is one of them.
   members without admin rights do not land in `/admin/`).
 - **TOTP:** an account with two-factor sign-in on still gets the TOTP step
   after a provider sign-in. The provider replaces the password, not the
-  second factor the account owner chose; `require_totp_for_admins` keeps
-  working unchanged. **Rejected:** trusting the provider's MFA (`amr`/`acr`
-  claims are not standardised enough to rely on).
+  second factor the account owner chose. **Rejected:** trusting the
+  provider's MFA (`amr`/`acr` claims are not standardised enough to rely
+  on).
+- **Changed in v0.1.3 (D056):** this holds for editors, contributors and
+  members. A privileged account owes its passkey instead, never TOTP; see
+  "A provider's sign-in to a privileged account also needs its passkey".
 
 #### Test provider: Dex v2.44.0 in `deploy/compose.oidc.yml`, started by both test scripts
 - `wrought-test-oidc` on 127.0.0.1:59110 (issuer
@@ -10235,3 +10238,33 @@ Envelope encryption, chunk 2 of 2. `engine_lifecycle::addressindex`,
   form submissions, donors' addresses, inbound mail and its suppression list, and
   the server's log where a message to an address fails. In the users database: `engine_outbox`
   until it is relayed (at once, normally), `engine_auth_policy.changed_by`.
+
+### A provider's sign-in to a privileged account also needs its passkey (D056, v0.1.3, 2026-12-29)
+
+`Auth::provider_step`, `provider_web.rs`, migration `auth/0016`.
+
+- **One rule for every protocol.** `Auth::provider_step` decides, and
+  `begin_provider_session` starts what it allows; SAML is to call the same one.
+  Super-admins, admins and developers get a half session (`Stage::Passkey`, ten
+  minutes) and `/account/passkey-step/`, or no session when they have no passkey.
+  `[auth] admin_passkeys` and the provider's `amr`/`acr` are not asked.
+- **The half session is not signed in** to anything: `Auth::signed_in` takes only
+  full ones, `checked_within` is false for it, and a stage this release doesn't
+  know is no session. It can finish the step or sign out. Its challenge has a
+  purpose of its own (`step`), so an answer is no re-check and no sign-in, nor
+  the other way round.
+- **A recovery code** counts against the account and the address, as at sign-in,
+  and leads to the passkeys page to register a new passkey, as there.
+- **A role given later.** `engine_sessions.proved` says whether a passkey,
+  recovery code or setup link was used in the session (at its start or in a
+  re-check). A full session without one is not valid while its account is
+  privileged, whichever way it began (provider, password, emailed code). It is
+  checked where the session is read, in the query that was there. Rejected:
+  ending the sessions when the role changes. A sign-in that read the old role
+  just before could still start one, and each way to change a role (the admin,
+  the CLI, the choice after an upgrade) would have to remember it.
+- **`proved` is false for the sessions there are at the upgrade,** as how they
+  began was not recorded. Privileged accounts sign in once more. During a rolling
+  deploy a session that an old node starts for one of them isn't accepted by a
+  new node; the other way round works. Rejected: trusting them, which keeps the
+  gap open for the length of a session.

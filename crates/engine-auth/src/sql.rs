@@ -105,17 +105,17 @@ engine_db::statements! {
     // ----- sessions ------------------------------------------------------------------
     INSERT_SESSION = "INSERT INTO engine_sessions
             (token_hash, user_id, csrf_token, stage, created_at, last_seen_at, expires_at, ip, user_agent,
-             checked_at)
-        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $5)";
+             checked_at, proved)
+        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $5, $9)";
     TOUCH_LOGIN = "UPDATE engine_users SET last_login_at = $2 WHERE id = $1";
     PRUNE_SESSIONS = "DELETE FROM engine_sessions WHERE expires_at < $1";
     SESSION = "SELECT s.user_id, s.csrf_token, s.stage, (s.last_seen_at < $4) AS stale,
-            s.checked_at, s.checked_with
+            s.checked_at, s.checked_with, s.proved
         FROM engine_sessions s JOIN engine_users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.active
           AND s.last_seen_at > $3";
     TOUCH_SESSION = "UPDATE engine_sessions SET last_seen_at = $2 WHERE token_hash = $1";
-    RECHECK_SESSION = "UPDATE engine_sessions SET checked_at = $2, checked_with = $3
+    RECHECK_SESSION = "UPDATE engine_sessions SET checked_at = $2, checked_with = $3, proved = true
         WHERE token_hash = $1";
     RECHECK_MINUTES = "SELECT recheck_minutes FROM engine_auth_policy";
     SET_RECHECK_MINUTES = "UPDATE engine_auth_policy SET recheck_minutes = $1, changed_by = $2,

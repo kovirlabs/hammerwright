@@ -43,6 +43,12 @@ them yourself.
 - Super-administrators, administrators and developers can never use a
   password, a two-factor code or an emailed code. Editors and contributors
   can use an emailed code only until they add their first passkey.
+- When one of those privileged accounts signs in with a provider, it must
+  also use its own passkey or a recovery code before it is signed in,
+  whatever the provider checked and whatever `[auth] admin_passkeys` says.
+  Without a passkey it is refused.
+- A session that began without a passkey or recovery code stops working if
+  its account is given a privileged role.
 - Privileged accounts cannot use the admin without a passkey, and
   administrators also need a backup for it, by default
   (`[auth] admin_passkeys`).
@@ -79,18 +85,19 @@ them yourself.
 **What is not provided**
 
 - No SAML, SCIM or LDAP, and no sign-in rule by network or country.
-- A provider identity linked to an administrator's account signs in to it
-  without a passkey. If you link one, enforce multi-factor sign-in at the
-  provider.
 - Editors cannot be made to use a passkey: one who never adds one keeps
-  signing in by emailed code, so their mailbox is the only factor.
-- `[auth] admin_passkeys = 0` turns the passkey requirement off.
+  signing in by emailed code, so their mailbox is the only factor. With a
+  provider, that provider's checks are the only ones.
+- `[auth] admin_passkeys = 0` lets a privileged account that is signed in
+  use the admin without a passkey or a backup on file. Signing in with a
+  provider still needs the passkey.
 
 **Shown by**
 [`passkeys.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/passkeys.rs),
 [`signin.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/signin.rs),
 [`policy.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/policy.rs),
-[`backup.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/backup.rs)
+[`backup.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/backup.rs),
+[`oidc.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/oidc.rs)
 (sign-in);
 [`admin_origin.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/admin_origin.rs)
 (admin address);

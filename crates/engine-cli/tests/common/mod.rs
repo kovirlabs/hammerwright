@@ -513,6 +513,11 @@ impl Browser {
     /// check such as turning passwords on. `csrf`: the session's token.
     #[allow(dead_code)]
     pub fn confirm(&mut self, email: &str, csrf: &str) -> String {
+        self.answer(email, csrf, "confirm")
+    }
+
+    /// [`Self::confirm`] for a challenge of another `purpose`.
+    pub fn answer(&mut self, email: &str, csrf: &str, purpose: &str) -> String {
         let origin = format!("http://localhost:{}", self.port);
         let id = (self.port, email.to_string());
         let mut key = KEYS
@@ -522,7 +527,7 @@ impl Browser {
             .expect("sign in with `sign_in` first");
         let opts = self.post(
             "/account/passkey/options/",
-            &[("_csrf", csrf), ("purpose", "confirm")],
+            &[("_csrf", csrf), ("purpose", purpose)],
         );
         assert_eq!(opts.status, 200, "passkey options: {}", opts.body);
         let opts: serde_json::Value = serde_json::from_str(&opts.body).unwrap();

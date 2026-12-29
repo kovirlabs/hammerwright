@@ -366,6 +366,7 @@ pub fn reserved_paths() -> Vec<&'static str> {
             "/account/logout/",
             "/account/reset/",
             "/account/totp/",
+            "/account/passkey-step/",
             "/account/register/",
             "/account/profile/",
         ]);

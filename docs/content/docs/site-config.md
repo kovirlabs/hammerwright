@@ -107,8 +107,8 @@ Routes come from content files automatically. Add a `[[routes]]` entry to:
 Wildcard paths such as `/app/*` need `request` mode and are rejected in a
 static build. Paths the engine answers itself in a build are reserved:
 `/_engine/`, and with accounts `/account/login/`, `/account/logout/`,
-`/account/reset/`, `/account/totp/`, `/account/register/`,
-`/account/profile/` and `/admin/`.
+`/account/reset/`, `/account/totp/`, `/account/passkey-step/`,
+`/account/register/`, `/account/profile/` and `/admin/`.
 
 ## [ui]
 

@@ -140,3 +140,12 @@ async function confirmCodes(page) {
     page.click('form:has(input[name="action"][value="confirm"]) button[type="submit"]'),
   ]);
 }
+
+// Give the browser a session made in the database (`half_session` in
+// scripts/lib.sh). The base is http://localhost, where Chromium keeps
+// `Secure` cookies.
+export async function useSession(context, token) {
+  await context.addCookies([
+    { name: "__Host-hammerwright_session", value: token, domain: "localhost", path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
+  ]);
+}

@@ -45,7 +45,13 @@ async fn key(auth: &Auth, u: &User) -> SoftKey {
 
 async fn session(auth: &Auth, u: &User) -> (String, Session) {
     let token = auth
-        .start_session(u.id, Stage::Full, None, "test")
+        .start_session(
+            u.id,
+            Stage::Full,
+            engine_auth::SignedBy::Passkey,
+            None,
+            "test",
+        )
         .await
         .unwrap();
     let s = auth.session(&token).await.unwrap().unwrap();
@@ -619,5 +625,133 @@ async fn host_code_needs_a_passkey_and_a_single_administrator() {
         1
     );
     drop(auth);
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_privileged_role_needs_a_session_begun_with_a_passkey() {
+    use engine_auth::SignedBy;
+    use engine_auth::policy::ProviderStep;
+    use engine_db::testing::exec_sql;
+
+    let Some((t, auth)) = setup("auth_passkey_step").await else {
+        return;
+    };
+    let root = user(&auth, "root@example.org", &["super_admin"]).await;
+    let mut root_key = key(&auth, &root).await;
+    let ed = user(&auth, "ed@example.org", &["editor"]).await;
+    let step = async |id: i64| {
+        let u = auth.user(id).await.unwrap().unwrap();
+        auth.provider_step(&u).await.unwrap()
+    };
+    let full = ProviderStep::Session(Stage::Full);
+    assert_eq!(step(ed.id).await, full);
+    let set = async |role: &str| {
+        let id = ed.id;
+        let q = format!("UPDATE engine_user_roles SET role = '{role}' WHERE user_id = {id}");
+        exec_sql(t.users(), &q).await.unwrap();
+    };
+    let start = async |stage, by| {
+        auth.start_session(ed.id, stage, by, None, "test")
+            .await
+            .unwrap()
+    };
+    let other = start(Stage::Full, SignedBy::Other).await;
+    let passkey = start(Stage::Full, SignedBy::Passkey).await;
+    for role in ["super_admin", "admin", "developer"] {
+        set(role).await;
+        assert_eq!(step(ed.id).await, ProviderStep::NoPasskey, "{role}");
+        assert!(auth.session(&other).await.unwrap().is_none(), "{role}");
+        assert!(auth.session(&passkey).await.unwrap().is_some(), "{role}");
+    }
+    let mut ed_key = key(&auth, &ed).await;
+    let owes = ProviderStep::Session(Stage::Passkey);
+    assert_eq!(step(ed.id).await, owes);
+
+    // The half session: never a fresh check, and it takes only its own
+    // challenge, answered by its own account.
+    let half = start(Stage::Passkey, SignedBy::Other).await;
+    let s = reread(&auth, &half).await;
+    assert!(!s.is_full() && !s.checked_within(60));
+    let finish = async |answer: String| {
+        auth.finish_passkey_step(&s, Proof::Passkey(&answer), None)
+            .await
+            .unwrap()
+    };
+    let confirm = assert_with(&auth, &ed, &mut ed_key).await;
+    assert_eq!(finish(confirm).await, LoginResult::Invalid);
+    let opts = auth.passkey_step_options(&s).await.unwrap();
+    let theirs = root_key.get(&opts, ORIGIN);
+    assert_eq!(finish(theirs).await, LoginResult::Invalid);
+    let opts = auth.passkey_step_options(&s).await.unwrap();
+    let own = ed_key.get(&opts, ORIGIN);
+    assert!(matches!(finish(own.clone()).await, LoginResult::Ok(u) if u.id == ed.id));
+    assert_eq!(finish(own).await, LoginResult::Invalid, "used once");
+    // The step's challenge is no re-check either.
+    let opts = auth.passkey_step_options(&s).await.unwrap();
+    let answer = ed_key.get(&opts, ORIGIN);
+    let checked = auth
+        .check_credential(ed.id, Proof::Passkey(&answer), None)
+        .await
+        .unwrap();
+    assert_eq!(checked, None);
+
+    // A re-check proves the credential, so the session may carry the role.
+    set("editor").await;
+    let s = reread(&auth, &other).await;
+    let answer = assert_with(&auth, &ed, &mut ed_key).await;
+    assert!(
+        auth.recheck(&s, Proof::Passkey(&answer), None)
+            .await
+            .unwrap()
+    );
+    set("admin").await;
+    assert!(auth.session(&other).await.unwrap().is_some());
+
+    // A stage this release doesn't know is not signed in.
+    exec_sql(
+        t.users(),
+        "ALTER TABLE engine_sessions DROP CONSTRAINT engine_sessions_stage_check;
+         UPDATE engine_sessions SET stage = 'later'",
+    )
+    .await
+    .unwrap();
+    assert!(auth.session(&passkey).await.unwrap().is_none());
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_passkey_stage_can_be_undone() {
+    use engine_auth::SignedBy;
+    use engine_db::testing::query_i64;
+
+    let Some((t, auth)) = setup("auth_passkey_down").await else {
+        return;
+    };
+    let ed = user(&auth, "ed@example.org", &["editor"]).await;
+    for (stage, by) in [
+        (Stage::Full, SignedBy::Passkey),
+        (Stage::Full, SignedBy::Other),
+        (Stage::Totp, SignedBy::Other),
+        (Stage::Passkey, SignedBy::Other),
+    ] {
+        auth.start_session(ed.id, stage, by, None, "test")
+            .await
+            .unwrap();
+    }
+    let half = auth
+        .start_session(ed.id, Stage::Passkey, SignedBy::Other, None, "test")
+        .await
+        .unwrap();
+    let s = reread(&auth, &half).await;
+    let _ = auth.passkey_step_options(&s).await;
+    let sql = include_str!("../migrations/postgres/0016_passkey_step.sql");
+    let (up, down) = sql.split_once("-- migrate:down").unwrap();
+    for sql in [down, up] {
+        engine_db::testing::exec_sql(t.users(), sql).await.unwrap();
+    }
+    // Left: the full session begun with a passkey, and the TOTP one.
+    let left = query_i64(t.users(), "SELECT count(*) FROM engine_sessions").await;
+    assert_eq!(left.unwrap(), 2);
     t.cleanup().await;
 }

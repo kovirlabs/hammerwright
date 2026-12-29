@@ -404,8 +404,8 @@ async fn without_the_users_database_pages_serve_and_sign_in_refuses() {
     let session = engine_auth::secret::token();
     engine_db::query(
         "INSERT INTO engine_sessions
-             (token_hash, user_id, csrf_token, stage, created_at, last_seen_at, expires_at)
-         SELECT $1, min(id), 'x', 'full', now(), now(), now() + interval '1 day' FROM engine_users",
+             (token_hash, user_id, csrf_token, stage, proved, created_at, last_seen_at, expires_at)
+         SELECT $1, min(id), 'x', 'full', true, now(), now(), now() + interval '1 day' FROM engine_users",
     )
     .bind(engine_auth::secret::hash_token(&session))
     .execute(f.t.pools.users())

@@ -19,11 +19,14 @@ use super::{
     preference_cookies, safe_next, see_other, server_error, url_encode, with_cookies,
 };
 use crate::AuthError;
-use crate::accounts::{LoginResult, Stage, User};
+use crate::accounts::{LoginResult, SignedBy, Stage, User};
 
 /// The script, served as `/_engine/ui/passkey.mjs` (loaded only by the
 /// pages that use it).
 pub(crate) const SCRIPT: &str = include_str!("../ui/passkey.mjs");
+
+/// Where a sign-in with a recovery code lands: to register a new passkey.
+pub(super) const RECOVERED: &str = "/account/passkeys/?done=recovered";
 
 pub(super) fn routes() -> Router<Web> {
     Router::new()
@@ -72,7 +75,8 @@ fn refused() -> Response {
 }
 
 /// `POST /account/passkey/options/`: a fresh challenge for `purpose`
-/// (`login`, `register` for the signed-in account, or `setup` with a
+/// (`login`, `register` for the signed-in account, `step` for one that
+/// still owes its passkey, or `setup` with a
 /// setup link's `token`).
 async fn options_post(
     State(web): State<Web>,
@@ -93,6 +97,13 @@ async fn options_post(
         // role change's second credential).
         Some("confirm") => match web.auth.signed_in(&headers).await {
             Some(s) if csrf_ok(&s, &headers, &form) => web.auth.confirm_options(s.user.id).await,
+            _ => return refused(),
+        },
+        // The passkey a provider's sign-in still owes: only its half session.
+        Some("step") => match web.auth.session_from(&headers).await {
+            Some(s) if s.stage == Stage::Passkey && csrf_ok(&s, &headers, &form) => {
+                web.auth.passkey_step_options(&s).await
+            }
             _ => return refused(),
         },
         Some("setup") if anon_csrf_ok(&web, &headers, &form) => {
@@ -119,7 +130,7 @@ async fn options_post(
 }
 
 /// Start a full session for `user` and go to `to`.
-async fn signed_in(
+pub(super) async fn signed_in(
     web: &Web,
     client: &Client,
     headers: &HeaderMap,
@@ -130,7 +141,13 @@ async fn signed_in(
     let ip = web.auth.client_ip(client);
     match web
         .auth
-        .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+        .start_session(
+            user.id,
+            Stage::Full,
+            SignedBy::Passkey,
+            ip.as_deref(),
+            &client.user_agent,
+        )
         .await
     {
         Ok(token) => {
@@ -594,7 +611,13 @@ async fn setup_post(
     let ip = web.auth.client_ip(&client);
     match web
         .auth
-        .start_session(user.id, Stage::Full, ip.as_deref(), &client.user_agent)
+        .start_session(
+            user.id,
+            Stage::Full,
+            SignedBy::Passkey,
+            ip.as_deref(),
+            &client.user_agent,
+        )
         .await
     {
         Ok(t) => {
@@ -649,15 +672,7 @@ async fn recover_post(
         .await
     {
         Ok(LoginResult::Ok(user)) => {
-            return signed_in(
-                &web,
-                &client,
-                &headers,
-                "recovery",
-                &user,
-                "/account/passkeys/?done=recovered",
-            )
-            .await;
+            return signed_in(&web, &client, &headers, "recovery", &user, RECOVERED).await;
         }
         Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
         Ok(LoginResult::Unverified(_)) | Ok(LoginResult::Invalid) => {

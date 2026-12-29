@@ -101,6 +101,20 @@ pub enum Stage {
     Full,
     /// Password checked; the TOTP code is still due.
     Totp,
+    /// Signed in by a provider; the account is privileged and still owes
+    /// its passkey ([`crate::policy::ProviderStep`]).
+    Passkey,
+}
+
+/// What a session was started with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedBy {
+    /// A passkey, or what stands in for one: a recovery code or a setup
+    /// link.
+    Passkey,
+    /// Anything else (password, emailed code, provider). The session never
+    /// carries a privileged role, also when the account is given one later.
+    Other,
 }
 
 impl Stage {
@@ -108,6 +122,17 @@ impl Stage {
         match self {
             Stage::Full => "full",
             Stage::Totp => "totp",
+            Stage::Passkey => "passkey",
+        }
+    }
+
+    /// `None` for a stage this release doesn't know: not signed in.
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "full" => Some(Stage::Full),
+            "totp" => Some(Stage::Totp),
+            "passkey" => Some(Stage::Passkey),
+            _ => None,
         }
     }
 }
@@ -133,9 +158,10 @@ impl Session {
         self.stage == Stage::Full
     }
 
-    /// Whether a credential was proved in the last `minutes`.
+    /// Whether a credential was proved in the last `minutes`. Never in a
+    /// half-signed-in session.
     pub fn checked_within(&self, minutes: i64) -> bool {
-        self.checked_at > Timestamp::now().minus_minutes(minutes)
+        self.is_full() && self.checked_at > Timestamp::now().minus_minutes(minutes)
     }
 }
 
@@ -1188,6 +1214,7 @@ impl Auth {
         &self,
         user_id: i64,
         stage: Stage,
+        by: SignedBy,
         ip: Option<&str>,
         user_agent: &str,
     ) -> anyhow::Result<String> {
@@ -1214,6 +1241,7 @@ impl Auth {
             .bind(now.plus_minutes(minutes))
             .bind(ip)
             .bind(ua)
+            .bind(by == SignedBy::Passkey)
             .execute(self.db())
             .await?;
         if stage == Stage::Full {
@@ -1229,14 +1257,16 @@ impl Auth {
     }
 
     /// The session for a cookie token, if it is valid (not expired, not
-    /// idle too long, account active). Refreshes its last-seen time.
+    /// idle too long, account active). Refreshes its last-seen time. A
+    /// session of a privileged account that began without a passkey is not
+    /// valid: the role was given after it began (D056).
     pub async fn session(&self, token: &str) -> anyhow::Result<Option<Session>> {
         if !secret::is_token(token) {
             return Ok(None);
         }
         let hash = secret::hash_token(token);
         let now = Timestamp::now();
-        type Row = (i64, String, String, bool, Timestamp, Option<String>);
+        type Row = (i64, String, String, bool, Timestamp, Option<String>, bool);
         let row: Option<Row> = sql::SESSION
             .bind(hash.clone())
             .bind(now)
@@ -1244,7 +1274,11 @@ impl Auth {
             .bind(now.minus_minutes(1))
             .fetch_optional(self.db())
             .await?;
-        let Some((user_id, csrf_token, stage, stale, checked_at, checked_with)) = row else {
+        let Some((user_id, csrf_token, stage, stale, checked_at, checked_with, proved)) = row
+        else {
+            return Ok(None);
+        };
+        let Some(stage) = Stage::parse(&stage) else {
             return Ok(None);
         };
         if stale {
@@ -1259,15 +1293,14 @@ impl Auth {
             return Ok(None);
         };
         let access = self.access(&user).await?;
+        if stage == Stage::Full && !proved && access.is_privileged() {
+            return Ok(None);
+        }
         Ok(Some(Session {
             token_hash: hash,
             user,
             csrf: csrf_token,
-            stage: if stage == "full" {
-                Stage::Full
-            } else {
-                Stage::Totp
-            },
+            stage,
             access,
             checked_at,
             checked_with,

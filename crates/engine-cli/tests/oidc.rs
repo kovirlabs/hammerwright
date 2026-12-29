@@ -5,7 +5,8 @@
 //! takeover of an existing account with the same email address, linking
 //! from the profile page and signing in again, the state bound to the
 //! browser (replay, another browser, a changed state), unlinking rules,
-//! blocked accounts and a public (PKCE-only) client.
+//! blocked accounts and a public (PKCE-only) client; and the passkey a
+//! privileged account still owes after its provider (D056).
 //!
 //! Needs `--all-features`, ENGINE_TEST_DATABASE_URL and
 //! ENGINE_TEST_OIDC_ISSUER (`http://127.0.0.1:59110/dex`); skipped
@@ -84,6 +85,17 @@ fn providers(issuer: &str) -> String {
     )
 }
 
+/// The port of the provider at `issuer`.
+fn provider_port(issuer: &str) -> u16 {
+    issuer
+        .split("://")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .and_then(|h| h.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .expect("issuer with a port")
+}
+
 /// `/path?query` of an absolute URL.
 fn path_of(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
@@ -147,13 +159,7 @@ fn no_session(b: &Browser) -> bool {
 }
 
 fn scenario(db: &str, issuer: &str, port: u16) {
-    let dex_port: u16 = issuer
-        .split("://")
-        .nth(1)
-        .and_then(|r| r.split('/').next())
-        .and_then(|h| h.rsplit(':').next())
-        .and_then(|p| p.parse().ok())
-        .expect("issuer with a port");
+    let dex_port = provider_port(issuer);
     let dir = tempfile::tempdir().unwrap();
     let site = site(dir.path(), port, &providers(issuer));
     let s = site.to_str().unwrap();
@@ -396,5 +402,260 @@ fn scenario(db: &str, issuer: &str, port: u16) {
     let r = g.get(&path_of(&back));
     assert_eq!(r.status, 303, "{}", r.body);
     signed_in_as(&mut g, "alice@example.org");
+    drop(server);
+}
+
+/// Run `stmt` in the accounts' database; the first column of its first row.
+fn sql(db: &str, stmt: &str) -> i64 {
+    let (url, stmt) = (url_of(db, stmt), stmt.to_string());
+    let run = async move {
+        let mut c = engine_db::DbConfig::new(url);
+        c.max_connections = 1;
+        let d = engine_db::Db::connect(&c).await.unwrap();
+        let n = engine_db::testing::query_i64(&d, &stmt).await.unwrap();
+        d.close().await;
+        n
+    };
+    std::thread::spawn(|| tokio::runtime::Runtime::new().unwrap().block_on(run))
+        .join()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn privileged_accounts_also_need_their_passkey() {
+    let Ok(issuer) = std::env::var("ENGINE_TEST_OIDC_ISSUER") else {
+        eprintln!("skipping: set ENGINE_TEST_OIDC_ISSUER (deploy/compose.oidc.yml) to run");
+        return;
+    };
+    let Some(t) = TestDb::create("oidc_step").await else {
+        return;
+    };
+    let claim = fixed_port(&[
+        31111, 31112, 31113, 31114, 31115, 31116, 31117, 31118, 31119,
+    ]);
+    let (url, port) = (t.url.clone(), claim.port);
+    tokio::task::spawn_blocking(move || passkey_step(&url, &issuer, port))
+        .await
+        .unwrap();
+    drop(claim);
+    t.cleanup().await;
+}
+
+const STEP: &str = "/account/passkey-step/";
+const SESSION: &str = "__Host-hammerwright_session";
+
+/// Sign alice's provider identity in, on the way to `/admin/`.
+fn through_provider(port: u16, dex_port: u16) -> (Browser, Resp) {
+    let mut b = Browser::new(port);
+    let csrf = hidden(&b.get("/account/login/").body, "_csrf");
+    let r = b.post(
+        "/account/oidc/dex/start/",
+        &[("_csrf", &csrf), ("next", "/admin/")],
+    );
+    let back = dex_login(dex_port, &r, "alice@example.org");
+    let r = b.get(&path_of(&back));
+    (b, r)
+}
+
+fn passkey_step(db: &str, issuer: &str, port: u16) {
+    let dex_port = provider_port(issuer);
+    let dir = tempfile::tempdir().unwrap();
+    // `admin_passkeys = 0` turns the admin's own passkey rule off, not this one.
+    let providers = format!("admin_passkeys = 0\n\n{}", providers(issuer));
+    let site = site(dir.path(), port, &providers);
+    // The admin is there only with a content type.
+    std::fs::create_dir_all(site.join("types")).unwrap();
+    std::fs::write(
+        site.join("types/note.toml"),
+        "label = \"Note\"\n\n[[fields]]\nname = \"title\"\ntype = \"text\"\n",
+    )
+    .unwrap();
+    let s = site.to_str().unwrap();
+    engine(db, &["types", "sync", "--site", s], None);
+    engine(db, &["migrate", "--site", s], None);
+    engine(db, &["build", "--site", s], None);
+    let roles = ["super_admin", "admin", "developer"];
+    let email = |role: &str| format!("{}@example.org", role.replace('_', "-"));
+    for role in roles {
+        let args = [
+            "user",
+            "create",
+            "--site",
+            s,
+            "--email",
+            &email(role),
+            "--role",
+            role,
+        ];
+        engine(db, &args, None);
+    }
+    let env = [("ENGINE_OIDC_DEX_CLIENT_SECRET", SECRET)];
+    let (server, _) = serve_on(port, db, &site, &dir.path().join("serve.log"), &env);
+
+    // An editor's provider sign-in is one step, and counts as fresh.
+    let (mut alice, r) = through_provider(port, dex_port);
+    assert_eq!((r.status, r.location()), (303, "/admin/"), "{}", r.body);
+    assert_eq!(alice.get("/admin/").status, 200);
+    let page = alice.get("/account/passkeys/");
+    assert_eq!(page.status, 200);
+    let r = alice.get(STEP);
+    assert_eq!((r.status, r.location()), (303, "/admin/"));
+
+    // Given a privileged role, that session doesn't carry it.
+    let alice_id = sql(db, "SELECT user_id FROM engine_oidc_identities");
+    let to_role = |role: &str| {
+        sql(
+            db,
+            &format!(
+                "UPDATE engine_user_roles SET role = '{role}' WHERE user_id = {alice_id} \
+                 RETURNING user_id"
+            ),
+        );
+    };
+    for role in roles {
+        to_role(role);
+        for path in ["/admin/", "/account/profile/", "/account/passkeys/"] {
+            let r = alice.get(path);
+            assert_eq!(r.status, 303, "{role} {path}");
+            assert!(r.location().starts_with("/account/login/"), "{role} {path}");
+        }
+        // Without a passkey the provider gives no session at all, so no way
+        // to add one.
+        let (mut b, r) = through_provider(port, dex_port);
+        assert_eq!(r.status, 403, "{role}: {}", r.body);
+        assert!(r.body.contains("setup link"), "{}", r.body);
+        assert!(no_session(&b), "{role}");
+        assert_eq!(b.get("/account/passkeys/").status, 303);
+    }
+    to_role("editor");
+    assert_eq!(alice.get("/admin/").status, 200);
+
+    for role in roles {
+        Browser::new(port).sign_in(&email(role));
+    }
+    for (i, role) in roles.into_iter().enumerate() {
+        let me = email(role);
+        let id = account_id(db, SITE_KEY, &me);
+        sql(
+            db,
+            &format!("UPDATE engine_oidc_identities SET user_id = {id} RETURNING user_id"),
+        );
+        let devices = format!("SELECT count(*) FROM engine_known_devices WHERE user_id = {id}");
+        let before = sql(db, &devices);
+
+        let (mut b, r) = through_provider(port, dex_port);
+        assert_eq!(r.status, 303, "{role}: {}", r.body);
+        assert_eq!(r.location(), format!("{STEP}?next=/admin/"));
+        let half = b.jar[SESSION].clone();
+        let step = r.location().to_string();
+        let page = b.get(&step);
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert_eq!(hidden(&page.body, "next"), "/admin/");
+        let csrf = hidden(&page.body, "_csrf");
+        assert_eq!(sql(db, &devices), before, "no device noted yet");
+
+        // The half session opens nothing else.
+        for path in [
+            "/admin/",
+            "/admin/users/",
+            "/account/profile/",
+            "/account/passkeys/",
+            "/account/backup/",
+            "/account/recheck/",
+            "/account/notices/",
+        ] {
+            let r = b.get(path);
+            assert_eq!(r.status, 303, "{role} {path}");
+            assert!(r.location().starts_with("/account/login/"), "{role} {path}");
+        }
+        for (path, action) in [
+            ("/account/passkeys/", "add"),
+            ("/account/passkeys/", "codes"),
+            ("/account/backup/", "codes"),
+            ("/account/recheck/", ""),
+            ("/account/profile/", ""),
+            ("/account/oidc/dex/link/", ""),
+            ("/account/oidc/unlink/", ""),
+        ] {
+            let r = b.post(path, &[("_csrf", &csrf), ("action", action), ("code", "x")]);
+            assert_eq!(r.status, 303, "{role} {path}");
+            assert!(r.location().starts_with("/account/login/"), "{role} {path}");
+        }
+        for purpose in ["register", "confirm"] {
+            let form = [("_csrf", csrf.as_str()), ("purpose", purpose)];
+            assert_eq!(b.post("/account/passkey/options/", &form).status, 403);
+        }
+        for path in ["/admin/api/components", "/admin/api/items/note/1/"] {
+            assert_eq!(b.get(path).status, 401, "{role} {path}");
+        }
+        let r = b.post(STEP, &[("_csrf", "wrong"), ("code", "x")]);
+        assert_eq!(r.status, 403);
+
+        // Another account's passkey, though it answers this very challenge.
+        let other = email(roles[(i + 1) % roles.len()]);
+        let answer = b.answer(&other, &csrf, "step");
+        let r = b.post(STEP, &[("_csrf", &csrf), ("credential", &answer)]);
+        assert_eq!(r.status, 401, "{role}: {}", r.body);
+        assert_eq!(b.get("/admin/").status, 303);
+
+        // Its own: a new full session, on to `next`; the half one is gone.
+        let answer = b.answer(&me, &csrf, "step");
+        let form = [
+            ("_csrf", csrf.as_str()),
+            ("credential", answer.as_str()),
+            ("next", "/admin/"),
+        ];
+        let r = b.post(STEP, &form);
+        assert_eq!((r.status, r.location()), (303, "/admin/"), "{}", r.body);
+        assert_ne!(b.jar[SESSION], half);
+        assert_eq!(b.get("/admin/").status, 200, "{role}");
+        assert_eq!(sql(db, &devices), before + 1);
+        let mut old = Browser::new(port);
+        old.jar.insert(SESSION.into(), half);
+        let r = old.post(STEP, &form);
+        assert!(r.location().starts_with("/account/login/"), "{r:?}");
+
+        // A recovery code of the same account instead; a wrong one is not.
+        let code = format!("ABCDEFGHIJKLMN{i}P");
+        let store = |code: &str, user: i64| {
+            sql(
+                db,
+                &format!(
+                    "INSERT INTO engine_recovery_codes (code_hash, user_id, created_at, pending) \
+                     VALUES (sha256('{code}'), {user}, now(), false) RETURNING user_id"
+                ),
+            );
+        };
+        store(&code, id);
+        let theirs = format!("ZZZZEFGHIJKLMN{i}P");
+        store(&theirs, account_id(db, SITE_KEY, &other));
+        let (mut b, _) = through_provider(port, dex_port);
+        let csrf = hidden(&b.get(STEP).body, "_csrf");
+        for bad in ["nonsense", &theirs] {
+            let r = b.post(STEP, &[("_csrf", &csrf), ("code", bad)]);
+            assert_eq!(r.status, 401, "{role}: {}", r.body);
+        }
+        let r = b.post(STEP, &[("_csrf", &csrf), ("code", &code)]);
+        assert_eq!(r.location(), "/account/passkeys/?done=recovered");
+        assert_eq!(b.get("/admin/").status, 200, "{role}");
+
+        // Left alone, the half session ends after ten minutes.
+        let (mut b, _) = through_provider(port, dex_port);
+        assert_eq!(b.get(STEP).status, 200);
+        let left = "SELECT extract(epoch FROM max(expires_at) - now())::bigint \
+                    FROM engine_sessions WHERE stage = 'passkey'";
+        assert!((1..=600).contains(&sql(db, left)));
+        sql(
+            db,
+            "UPDATE engine_sessions SET expires_at = now() WHERE stage = 'passkey' \
+             RETURNING user_id",
+        );
+        assert!(b.get(STEP).location().starts_with("/account/login/"));
+        // Failed tries count per address: start the next role afresh.
+        sql(
+            db,
+            "WITH d AS (DELETE FROM engine_auth_events RETURNING 1) SELECT count(*) FROM d",
+        );
+    }
     drop(server);
 }
