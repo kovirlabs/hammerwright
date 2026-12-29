@@ -666,4 +666,93 @@ mod tests {
         let found = migrate::lint_targets(&embedded_migrations());
         assert!(found.is_empty(), "{found:#?}");
     }
+
+    /// What the site's database has of accounts after every embedded
+    /// migration: foreign keys to an account table, those tables
+    /// themselves, and the `engine_user_ref` comments.
+    #[cfg(all(feature = "workflow", feature = "payments", feature = "organisations"))]
+    async fn account_traces(db: &Db) -> [Vec<String>; 3] {
+        let mut out = [const { Vec::new() }; 3];
+        for (sql, list) in [
+            "SELECT format('%s %s', conrelid::regclass, conname) FROM pg_constraint
+             WHERE contype = 'f' AND conrelid::regclass::text = ANY ($1)
+               AND confrelid::regclass::text
+                   IN ('engine_users', 'engine_roles', 'engine_organisations')
+             ORDER BY 1",
+            "SELECT relname::text FROM pg_class
+             WHERE relname IN ('engine_users', 'engine_roles', 'engine_organisations')
+               AND $1::text[] IS NOT NULL ORDER BY 1",
+            "SELECT format('%s.%s: %s', c.oid::regclass, a.attname, d.description)
+             FROM pg_description d
+             JOIN pg_class c ON c.oid = d.objoid AND d.classoid = 'pg_class'::regclass
+             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+             WHERE d.description LIKE 'engine\\_users: %' AND $1::text[] IS NOT NULL
+             ORDER BY 1",
+        ]
+        .into_iter()
+        .zip(&mut out)
+        {
+            let tables: Vec<String> = ACCOUNT_REF_TABLES.iter().map(|t| t.to_string()).collect();
+            let rows: Vec<(String,)> = engine_db::query(sql)
+                .bind(tables)
+                .fetch_all(db)
+                .await
+                .unwrap();
+            *list = rows.into_iter().map(|(x,)| x).collect();
+        }
+        out
+    }
+
+    /// The tables the nine marked migrations give a key to an account table.
+    #[cfg(all(feature = "workflow", feature = "payments", feature = "organisations"))]
+    const ACCOUNT_REF_TABLES: [&str; 13] = [
+        "engine_workflow",
+        "engine_workflow_log",
+        "engine_workflow_step",
+        "engine_workflow_approval",
+        "engine_workflow_comment",
+        "engine_releases",
+        "engine_release_items",
+        "engine_item_unpublish",
+        "engine_object_grants",
+        "engine_cart_lines",
+        "engine_orders",
+        "engine_donations",
+        "engine_subscriptions",
+    ];
+
+    /// The shipped migrations with foreign keys to accounts end the same on
+    /// either kind of site: no such key, and the same declarations.
+    #[cfg(all(feature = "workflow", feature = "payments", feature = "organisations"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_account_key_is_left_with_one_database_or_two() {
+        use engine_db::testing::{SplitDb, TestDb};
+        let all = embedded_migrations();
+        let marked: Vec<&str> = all
+            .iter()
+            .filter(|m| m.account_refs)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(marked.len(), 9, "only the shipped ones: {marked:?}");
+        let Some(one) = TestDb::create("no_account_key_is_left (one)").await else {
+            return;
+        };
+        Pools::one(one.db.clone()).apply(&all).await.unwrap();
+        let [keys, tables, one_refs] = account_traces(&one.db).await;
+        assert!(keys.is_empty(), "one database: {keys:?}");
+        assert_eq!(tables.len(), 3, "the real ones: {tables:?}");
+        one.cleanup().await;
+
+        let two = SplitDb::create("no_account_key_is_left (two)")
+            .await
+            .expect("a test database, as above");
+        two.migrate(&all).await.unwrap();
+        let [keys, tables, two_refs] = account_traces(&two.owners.site).await;
+        assert!(keys.is_empty(), "two databases: {keys:?}");
+        assert!(tables.is_empty(), "stand-ins left: {tables:?}");
+        two.cleanup().await;
+
+        assert!(one_refs.len() >= 15, "{one_refs:?}");
+        assert_eq!(one_refs, two_refs);
+    }
 }

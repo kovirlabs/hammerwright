@@ -9998,12 +9998,22 @@ nothing copies an existing site's yet (chunk 3).
 - **One code path.** One-database sites lose the foreign keys to accounts too
   and use the same outbox. Rejected: keeping the keys where they still work,
   which would leave the clean-up untested on most sites.
-- **Shipped migrations edited, checksums kept.** A `REFERENCES engine_users`
-  can't run in a database without that table, so those lines are gone from
-  the shipped files, and `Migration::revised` carries the checksum they
-  shipped with. Sites that applied them get the same schema from the new
-  `*_user_refs` migrations. Rejected: accepting several checksums, because an
-  older binary would then refuse a new site's database.
+- **Shipped migrations never change; stand-ins on a split site.** Nine
+  shipped migrations have foreign keys to `engine_users`, `engine_roles` or
+  `engine_organisations`, which a split site's own database doesn't have.
+  Each is marked in Rust (`Migration::with_account_refs`, no part of the
+  checksum). `Pools::apply` tells the runner that the site is split, and in
+  such a migration's one transaction the runner makes an empty stand-in for
+  each of the three tables that is missing, runs the shipped SQL, drops the
+  foreign keys to the stand-ins, then the stand-ins, without CASCADE. A
+  table that was already there is left alone. With one database nothing is
+  made, so a missing account table is still an error, and the new
+  `*_user_refs` migrations drop the real keys. `lint_targets` lets a marked
+  migration name the three tables in `REFERENCES` only. Rejected: editing
+  the files and substituting the shipped checksum (done at first): it hides
+  an edited migration from the runner, and `scripts/check-rolling.sh`
+  refuses it; accepting several checksums, because an older binary would
+  then refuse a new site's database; guessing a split from a missing table.
 - **`Target::Both`** for `records/0001_cell`: organisations are records and
   need its functions. The two databases are one cell, so `engine migrate`
   gives the users database the site's id. Each has its own clock.

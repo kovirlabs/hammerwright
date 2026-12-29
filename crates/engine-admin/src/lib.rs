@@ -226,22 +226,22 @@ pub fn workflow_migrations() -> Vec<engine_db::Migration> {
             "workflow/0001_workflow",
             include_str!("../migrations/postgres/workflow_0001_workflow.sql"),
         )
-        .revised("ea097ce47943a2e80107408535fb9e6efa64c3af09efc97c7ed9a40b3f8b82c1"),
+        .with_account_refs(),
         engine_db::Migration::new(
             "workflow/0002_steps",
             include_str!("../migrations/postgres/workflow_0002_steps.sql"),
         )
-        .revised("395f45f44df5a7177b53502d813f0807eadf3bf546e4445c834831a767348430"),
+        .with_account_refs(),
         engine_db::Migration::new(
             "workflow/0003_releases",
             include_str!("../migrations/postgres/workflow_0003_releases.sql"),
         )
-        .revised("bb6659bbe48247de8d45973bb699ca6c196867aa5e09e52c843924de661bafe4"),
+        .with_account_refs(),
         engine_db::Migration::new(
             "workflow/0004_rollback",
             include_str!("../migrations/postgres/workflow_0004_rollback.sql"),
         )
-        .revised("46f7ee43ad0dbae27d2d3711cb4ac2d78949775c4052fbcd92d0cdcde724dd20"),
+        .with_account_refs(),
         engine_db::Migration::new(
             "workflow/0005_quality",
             include_str!("../migrations/postgres/workflow_0005_quality.sql"),

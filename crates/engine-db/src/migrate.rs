@@ -25,6 +25,11 @@
 //! runs in its own, with a history of its own ([`crate::Pools`] has the
 //! runner's functions for either). Ids and checksums are the same both ways.
 //!
+//! Some shipped migrations of the site's set have foreign keys to account
+//! tables. They run unchanged on a site with two databases, against empty
+//! stand-ins that exist only inside the migration's transaction
+//! ([`Migration::with_account_refs`]).
+//!
 //! The runner is our own rather than `sqlx::migrate::Migrator` because it
 //! combines embedded per-feature migrations with a site folder chosen at run
 //! time, and keeps one ordered history across both.
@@ -144,7 +149,18 @@ pub struct Migration {
     pub down: Option<Step>,
     pub batch: Option<Batch>,
     pub target: Target,
+    /// Its SQL has foreign keys to [`ACCOUNT_TABLES`], which may be in the
+    /// other database ([`Migration::with_account_refs`]).
+    pub account_refs: bool,
 }
+
+/// The account tables a migration marked [`Migration::with_account_refs`]
+/// may reference, each with the column its foreign keys point at.
+pub const ACCOUNT_TABLES: [(&str, &str); 3] = [
+    ("engine_users", "id bigint PRIMARY KEY"),
+    ("engine_roles", "name text PRIMARY KEY"),
+    ("engine_organisations", "id bigint PRIMARY KEY"),
+];
 
 impl std::fmt::Debug for Migration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -156,6 +172,7 @@ impl std::fmt::Debug for Migration {
             .field("down", &self.down)
             .field("batch", &self.batch)
             .field("target", &self.target)
+            .field("account_refs", &self.account_refs)
             .finish()
     }
 }
@@ -191,6 +208,7 @@ impl Migration {
             down: None,
             batch: None,
             target: Target::Site,
+            account_refs: false,
         })
     }
 
@@ -234,6 +252,7 @@ impl Migration {
                 .map(|d| Step::Sql(d.to_string())),
             batch,
             target,
+            account_refs: false,
         })
     }
 
@@ -249,6 +268,7 @@ impl Migration {
             down: None,
             batch: None,
             target: Target::Site,
+            account_refs: false,
         }
     }
 
@@ -259,13 +279,17 @@ impl Migration {
         self
     }
 
-    /// The same migration with SQL revised after it shipped: sites that
-    /// applied it as it was keep it (`shipped` is the checksum they
-    /// recorded, and what new sites record). Only for a revision whose
-    /// difference a later migration brings to those sites, such as a
-    /// foreign key that no longer fits.
-    pub fn revised(mut self, shipped: &str) -> Self {
-        self.checksum = shipped.to_string();
+    /// The same migration, marked: its shipped SQL has foreign keys to
+    /// [`ACCOUNT_TABLES`], which are in the users database on a site with
+    /// two. There the runner makes an empty stand-in for each that is
+    /// missing, runs the SQL unchanged, and drops those foreign keys and
+    /// the stand-ins again, all in the migration's transaction. With one
+    /// database it changes nothing. Its id and checksum don't change.
+    ///
+    /// Only for SQL that shipped before accounts could be elsewhere: a new
+    /// migration declares such a column with `engine_user_ref` instead.
+    pub fn with_account_refs(mut self) -> Self {
+        self.account_refs = true;
         self
     }
 
@@ -360,6 +384,9 @@ pub fn lint(text: &str) -> Vec<Finding> {
 /// no query across databases, so it fails on a site with `users_url`, and
 /// passes unseen on one without. Pairs of the migration's id and the
 /// statement; function bodies (quoted) are not read, nor are Rust steps.
+///
+/// A site migration marked [`Migration::with_account_refs`] may name
+/// [`ACCOUNT_TABLES`] in a foreign key's `REFERENCES`, and nowhere else.
 pub fn lint_targets(migrations: &[Migration]) -> Vec<(String, Finding)> {
     let parsed: Vec<(&Migration, Vec<String>)> =
         migrations.iter().map(|m| (m, statements(&m.sql))).collect();
@@ -372,9 +399,15 @@ pub fn lint_targets(migrations: &[Migration]) -> Vec<(String, Finding)> {
     let mut out = Vec::new();
     for (m, list) in &parsed {
         for s in list {
-            let elsewhere = named_tables(s).iter().any(|t| {
-                made.get(t)
-                    .is_some_and(|by| !by.iter().any(|t| m.target.reaches(*t)))
+            let elsewhere = named_tables(s).iter().any(|(before, t)| {
+                let stand_in = m.account_refs
+                    && m.target == Target::Site
+                    && before == "references"
+                    && ACCOUNT_TABLES.iter().any(|(name, _)| name == t);
+                !stand_in
+                    && made
+                        .get(t)
+                        .is_some_and(|by| !by.iter().any(|t| m.target.reaches(*t)))
             });
             if elsewhere {
                 let why = match m.target {
@@ -415,22 +448,22 @@ fn created_table(stmt: &str) -> Option<String> {
         .cloned()
 }
 
-/// The names of a statement in the places a table's name goes.
-fn named_tables(stmt: &str) -> Vec<String> {
+/// The names of a statement in the places a table's name goes, each with
+/// the keyword it follows.
+fn named_tables(stmt: &str) -> Vec<(String, String)> {
     let w = words(stmt);
     let mut out = Vec::new();
-    let mut expect = false;
+    let mut expect = None;
     for x in w {
         match x.as_str() {
             "references" | "from" | "join" | "into" | "update" | "table" | "on" | "using" => {
-                expect = true;
+                expect = Some(x);
             }
             "if" | "not" | "exists" | "only" => {}
             _ => {
-                if expect {
-                    out.push(x);
+                if let Some(before) = expect.take() {
+                    out.push((before, x));
                 }
-                expect = false;
             }
         }
     }
@@ -903,6 +936,19 @@ pub async fn apply(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
 
 /// [`apply`], printing no progress when `quiet`.
 pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Result<Vec<String>> {
+    apply_on(db, migrations, quiet, false).await
+}
+
+/// [`apply_with`]; `split`: `db` is the site's database of a site whose
+/// accounts are in another, so migrations marked
+/// [`Migration::with_account_refs`] get stand-ins. The caller says so: with
+/// one database a missing account table must stay an error.
+pub(crate) async fn apply_on(
+    db: &Db,
+    migrations: &[Migration],
+    quiet: bool,
+    split: bool,
+) -> Result<Vec<String>> {
     bootstrap(db).await?;
     let done = applied(db).await?;
     let mut ran = Vec::new();
@@ -965,9 +1011,17 @@ pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Resul
                 .take()
                 .context("the migration kept its transaction")?;
         } else if m.batch.is_none() {
+            let stand_ins = if split && m.account_refs {
+                make_stand_ins(&mut tx).await?
+            } else {
+                Vec::new()
+            };
             crate::sql::raw(&mut tx, &m.sql)
                 .await
                 .with_context(|| format!("applying migration {}", m.id))?;
+            drop_stand_ins(&mut tx, &stand_ins)
+                .await
+                .with_context(|| format!("after migration {}: the stand-ins", m.id))?;
         }
         let down_sql = match &m.down {
             Some(Step::Sql(s)) => Some(s.as_str()),
@@ -998,6 +1052,37 @@ pub async fn apply_with(db: &Db, migrations: &[Migration], quiet: bool) -> Resul
             .context("making the content tables records tables (engine_records_ensure)")?;
     }
     Ok(ran)
+}
+
+/// An empty table for each of [`ACCOUNT_TABLES`] the database doesn't have.
+/// The oids of those made here: one that was there already (an existing
+/// site's old account tables) is never altered or dropped.
+async fn make_stand_ins(tx: &mut Tx) -> Result<Vec<i64>> {
+    let mut made = Vec::new();
+    for (table, key) in ACCOUNT_TABLES {
+        let there: Option<i64> = sql::TABLE_OID.bind(table).scalar(&mut *tx).await?;
+        if there.is_some() {
+            continue;
+        }
+        crate::sql::raw(&mut *tx, &format!("CREATE TABLE {table} ({key})")).await?;
+        let oid: Option<i64> = sql::TABLE_OID.bind(table).scalar(&mut *tx).await?;
+        made.push(oid.with_context(|| format!("{table} is not on the search path"))?);
+    }
+    Ok(made)
+}
+
+/// Drop the foreign keys to the stand-ins, then the stand-ins, without
+/// CASCADE: anything else that depends on one fails the migration.
+async fn drop_stand_ins(tx: &mut Tx, stand_ins: &[i64]) -> Result<()> {
+    for oid in stand_ins {
+        let keys: Vec<(String,)> = sql::DROP_KEYS_TO.bind(*oid).fetch_all(&mut *tx).await?;
+        for (drop,) in keys {
+            crate::sql::raw(&mut *tx, &drop).await?;
+        }
+        let drop: String = sql::DROP_TABLE.bind(*oid).scalar(&mut *tx).await?;
+        crate::sql::raw(&mut *tx, &drop).await?;
+    }
+    Ok(())
 }
 
 /// Undo applied migrations, newest first: the last one (`to: None`), or
@@ -1207,6 +1292,15 @@ pub mod sql {
         SAVE_PROGRESS = "INSERT INTO engine_migration_progress (id, cursor, rows) VALUES ($1, $2, $3)
             ON CONFLICT (id) DO UPDATE SET cursor = $2, rows = $3, updated_at = now()";
         CLEAR_PROGRESS = "DELETE FROM engine_migration_progress WHERE id = $1";
+        TABLE_OID = "SELECT to_regclass($1)::oid::bigint";
+        // The statements that drop what `make_stand_ins` made, by oid. A
+        // partition's copy of a key goes with its parent's.
+        DROP_KEYS_TO = "SELECT format('ALTER TABLE %s DROP CONSTRAINT %I',
+                conrelid::regclass, conname)
+            FROM pg_constraint
+            WHERE contype = 'f' AND conparentid = 0 AND confrelid = $1::bigint::oid
+            ORDER BY oid";
+        DROP_TABLE = "SELECT format('DROP TABLE %s', $1::bigint::oid::regclass)";
     }
 }
 
@@ -1311,6 +1405,58 @@ mod tests {
             assert_eq!(found.len(), 1, "{found:?}");
             assert!(found[0].1.why.contains(why), "{found:?}");
         }
+    }
+
+    /// Both sides of the marker: a foreign key to an account table passes
+    /// only on a marked site migration; everything else is still found.
+    #[test]
+    fn the_lint_lets_a_marked_migration_reference_account_tables_only() {
+        let users = Migration::new(
+            "auth/0001_u",
+            "CREATE TABLE engine_users (id bigint PRIMARY KEY);\n\
+             CREATE TABLE engine_roles (name text PRIMARY KEY);\n\
+             CREATE TABLE engine_organisations (id bigint PRIMARY KEY);\n\
+             CREATE TABLE engine_sessions (id bigint PRIMARY KEY);",
+        )
+        .for_target(Target::Users);
+        let found = |m: Migration| lint_targets(&[users.clone(), m]).len();
+        let m = |sql: &str| Migration::new("site/0001_s", sql);
+        let keys = "CREATE TABLE a (u bigint REFERENCES engine_users (id) ON DELETE CASCADE,\n\
+                    r text REFERENCES engine_roles (name) ON DELETE CASCADE ON UPDATE CASCADE);\n\
+                    ALTER TABLE a ADD CONSTRAINT k FOREIGN KEY (o)\n\
+                    REFERENCES public.engine_organisations (id) ON DELETE RESTRICT;";
+        assert_eq!(found(m(keys)), 2, "unmarked");
+        assert_eq!(found(m(keys).with_account_refs()), 0, "marked");
+        for bad in [
+            // Another table of the users database, alone or beside a key.
+            "CREATE TABLE a (s bigint REFERENCES engine_sessions (id));",
+            "CREATE TABLE a (u bigint REFERENCES engine_users (id),\n\
+             s bigint REFERENCES engine_sessions (id));",
+            // A stand-in's name anywhere but in a foreign key.
+            "INSERT INTO a (u) SELECT id FROM engine_users;",
+            "SELECT 1 FROM a JOIN engine_users u ON u.id = a.u;",
+            "UPDATE engine_users SET id = 1;",
+            "DELETE FROM engine_roles;",
+            "ALTER TABLE engine_users ADD COLUMN x int;",
+            "DROP TABLE IF EXISTS engine_organisations;",
+            "CREATE INDEX i ON engine_users (id);",
+            "GRANT REFERENCES ON engine_users TO x;",
+            "CREATE TABLE a (u bigint REFERENCES engine_users (id));\n\
+             INSERT INTO a (u) SELECT id FROM engine_users;",
+        ] {
+            assert_eq!(found(m(bad).with_account_refs()), 1, "{bad}");
+        }
+        // The marker is for the site's set alone.
+        let site = Migration::new("site/0001_s", "CREATE TABLE engine_users (id bigint);");
+        let other = Migration::new(
+            "x/0001_x",
+            "CREATE TABLE a (u int REFERENCES engine_users);",
+        )
+        .for_target(Target::Users)
+        .with_account_refs();
+        assert_eq!(lint_targets(&[site, other]).len(), 1);
+        // It is no part of the checksum.
+        assert_eq!(m(keys).checksum, m(keys).with_account_refs().checksum);
     }
 
     #[test]

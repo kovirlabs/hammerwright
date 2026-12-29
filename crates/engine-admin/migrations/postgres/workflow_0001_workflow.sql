@@ -7,7 +7,7 @@ CREATE TABLE engine_workflow (
     item_type text NOT NULL,
     item_id bigint NOT NULL,
     state text NOT NULL DEFAULT 'review' CHECK (state IN ('review')),
-    submitted_by bigint,
+    submitted_by bigint REFERENCES engine_users (id) ON DELETE SET NULL,
     submitted_at timestamptz NOT NULL DEFAULT now(),
     note text NOT NULL DEFAULT '' CHECK (length(note) <= 2000),
     PRIMARY KEY (item_type, item_id)
@@ -19,7 +19,7 @@ CREATE TABLE engine_workflow_log (
     item_type text NOT NULL,
     item_id bigint NOT NULL,
     action text NOT NULL CHECK (action IN ('submit', 'approve', 'reject', 'withdraw')),
-    user_id bigint,
+    user_id bigint REFERENCES engine_users (id) ON DELETE SET NULL,
     note text NOT NULL DEFAULT '',
     at timestamptz NOT NULL DEFAULT now()
 );

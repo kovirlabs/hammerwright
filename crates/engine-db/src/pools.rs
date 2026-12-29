@@ -126,11 +126,14 @@ impl Pools {
         Ok(out)
     }
 
-    /// [`migrate::apply`]: the site's set, then the users'.
+    /// [`migrate::apply`]: the site's set, then the users'. With two
+    /// databases, the site's gets stand-ins for the account tables its
+    /// shipped migrations reference ([`Migration::with_account_refs`]).
     pub async fn apply(&self, all: &[Migration]) -> Result<Vec<String>> {
         let mut out = Vec::new();
         for (db, set) in self.sets(all) {
-            out.extend(migrate::apply(db, &set).await?);
+            let split = self.users.is_some();
+            out.extend(migrate::apply_on(db, &set, false, split).await?);
         }
         if let Some(users) = &self.users {
             crate::records::share_cell(&self.site, users).await?;

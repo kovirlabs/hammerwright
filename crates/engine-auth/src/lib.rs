@@ -117,10 +117,7 @@ pub fn migrations() -> Vec<Migration> {
     #[cfg(feature = "oidc")]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
-    v.push(
-        site!("roles/0002_object_grants", "roles_0002_object_grants.sql")
-            .revised("c15c999ab5cb704570a624906c7e3b0dc90a0474669e32bd7268a9471b8e778f"),
-    );
+    v.push(site!("roles/0002_object_grants", "roles_0002_object_grants.sql").with_account_refs());
     #[cfg(feature = "organisations")]
     v.push(m!(
         "organisations/0001_organisations",

@@ -10,7 +10,7 @@ CREATE TABLE engine_subscriptions (
     id bigserial PRIMARY KEY,
     public_id text NOT NULL UNIQUE CHECK (public_id ~ '^sub_[A-Za-z0-9_-]{8,40}$'),
     subscriber text NOT NULL CHECK (subscriber IN ('person', 'organisation')),
-    user_id bigint,
+    user_id bigint REFERENCES engine_users (id) ON DELETE SET NULL,
     org_id bigint,
     plan text NOT NULL CHECK (plan ~ '^[a-z0-9][a-z0-9_-]{0,62}$'),
     label text NOT NULL CHECK (length(label) BETWEEN 1 AND 200),

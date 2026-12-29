@@ -8,7 +8,7 @@
 CREATE TABLE engine_donations (
     id bigserial PRIMARY KEY,
     public_id text NOT NULL UNIQUE CHECK (public_id ~ '^don_[A-Za-z0-9_-]{8,40}$'),
-    user_id bigint,
+    user_id bigint REFERENCES engine_users (id) ON DELETE SET NULL,
     status text NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'processing', 'paid', 'failed', 'expired', 'cancelled',
                           'refunded', 'returned', 'flagged')),

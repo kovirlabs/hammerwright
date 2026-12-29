@@ -4,7 +4,7 @@
 -- A signed-in visitor's cart: product ids and quantities only. Prices are
 -- read from the catalogue when the cart is shown and again at checkout.
 CREATE TABLE engine_cart_lines (
-    user_id bigint NOT NULL,
+    user_id bigint NOT NULL REFERENCES engine_users (id) ON DELETE CASCADE,
     product text NOT NULL CHECK (product ~ '^[a-z0-9][a-z0-9_-]{0,79}$'),
     quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 99),
     added_at timestamptz NOT NULL DEFAULT now(),
@@ -15,7 +15,7 @@ CREATE TABLE engine_orders (
     id bigserial PRIMARY KEY,
     -- Shown to buyers and sent to the provider (`ord_...`).
     public_id text NOT NULL UNIQUE CHECK (public_id ~ '^ord_[A-Za-z0-9_-]{8,40}$'),
-    user_id bigint,
+    user_id bigint REFERENCES engine_users (id) ON DELETE SET NULL,
     status text NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'paid', 'failed', 'expired', 'cancelled', 'refunded', 'flagged')),
     currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),

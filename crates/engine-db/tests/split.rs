@@ -205,3 +205,142 @@ async fn one_database_takes_both_sets_in_the_listed_order() {
     );
     t.cleanup().await;
 }
+
+/// Like the shipped migrations that reference accounts: keys in a CREATE
+/// TABLE and one added later, to all three account tables.
+const ACCOUNT_KEYS: &str = "CREATE TABLE notes (id bigserial PRIMARY KEY,
+        author bigint REFERENCES engine_users (id) ON DELETE SET NULL,
+        role text REFERENCES engine_roles (name) ON DELETE CASCADE ON UPDATE CASCADE,
+        parent bigint REFERENCES notes (id),
+        org bigint);
+    ALTER TABLE notes ADD CONSTRAINT notes_org_fk
+        FOREIGN KEY (org) REFERENCES engine_organisations (id) ON DELETE RESTRICT;";
+
+fn marked(sql: &str) -> Vec<Migration> {
+    vec![Migration::new("x/0001_notes", sql).with_account_refs()]
+}
+
+/// The foreign keys of `notes`, by the table they point at.
+async fn notes_keys(db: &Db) -> Vec<String> {
+    let rows: Vec<(String,)> = query(
+        "SELECT confrelid::regclass::text FROM pg_constraint
+         WHERE contype = 'f' AND conrelid = to_regclass('notes') ORDER BY 1",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    rows.into_iter().map(|(t,)| t).collect()
+}
+
+async fn history(db: &Db) -> Vec<(String, String)> {
+    query("SELECT id, checksum FROM engine_migrations ORDER BY id")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marked_migration_runs_unchanged_and_leaves_no_stand_in() {
+    let Some(t) = SplitDb::create("a_marked_migration_runs_unchanged").await else {
+        return;
+    };
+    let all = marked(ACCOUNT_KEYS);
+    assert_eq!(t.migrate(&all).await.unwrap(), ["x/0001_notes"]);
+    let site = &t.owners.site;
+    for (table, _) in migrate::ACCOUNT_TABLES {
+        assert!(!has(site, table).await, "{table} is left");
+    }
+    assert_eq!(notes_keys(site).await, ["notes"], "only its own key");
+    let natural = Migration::new("x/0001_notes", ACCOUNT_KEYS).checksum;
+    assert_eq!(history(site).await, [("x/0001_notes".to_string(), natural)]);
+    assert!(t.migrate(&all).await.unwrap().is_empty());
+    // Unmarked, the same SQL fails: only the marker brings the stand-ins.
+    let plain = Migration::new("x/0002_plain", &*ACCOUNT_KEYS.replace("notes", "plain"));
+    let e = format!("{:#}", t.migrate(&[plain]).await.unwrap_err());
+    assert!(e.contains("engine_users"), "{e}");
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_marked_migration_leaves_nothing_and_runs_again() {
+    let Some(t) = SplitDb::create("a_failed_marked_migration_leaves_nothing").await else {
+        return;
+    };
+    let site = &t.owners.site;
+    for (bad, why) in [
+        ("SELECT 1 / 0;", "division by zero"),
+        // Something else that depends on a stand-in: no CASCADE.
+        (
+            "CREATE VIEW authors AS SELECT id FROM engine_users;",
+            "depend",
+        ),
+    ] {
+        let e = t
+            .migrate(&marked(&format!("{ACCOUNT_KEYS}\n{bad}")))
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains(why), "{e:#}");
+        for table in ["engine_users", "engine_roles", "engine_organisations"] {
+            assert!(!has(site, table).await, "{table} is left");
+        }
+        assert!(!has(site, "notes").await && !has(site, "authors").await);
+        assert!(history(site).await.is_empty());
+    }
+    let ran = t.migrate(&marked(ACCOUNT_KEYS)).await.unwrap();
+    assert_eq!(ran, ["x/0001_notes"]);
+    assert_eq!(notes_keys(site).await, ["notes"]);
+    t.cleanup().await;
+}
+
+/// A site split after it had accounts keeps its old tables for a while.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_table_already_there_survives_a_marked_migration() {
+    let Some(t) = SplitDb::create("an_account_table_already_there_survives").await else {
+        return;
+    };
+    let site = &t.owners.site;
+    raw(
+        site,
+        "CREATE TABLE engine_users (id bigint PRIMARY KEY, email text NOT NULL);
+         INSERT INTO engine_users VALUES (7, 'ann@example.com');
+         CREATE TABLE old_refs (u bigint CONSTRAINT old_key REFERENCES engine_users (id));",
+    )
+    .await
+    .unwrap();
+    let oid = "SELECT to_regclass('engine_users')::oid::bigint";
+    let before: i64 = query(oid).scalar(site).await.unwrap();
+    t.migrate(&marked(ACCOUNT_KEYS)).await.unwrap();
+    let after: i64 = query(oid).scalar(site).await.unwrap();
+    assert_eq!(before, after, "the same table");
+    let rows: Vec<(i64, String)> = query("SELECT id, email FROM engine_users")
+        .fetch_all(site)
+        .await
+        .unwrap();
+    assert_eq!(rows, [(7, "ann@example.com".to_string())]);
+    let kept: bool = query("SELECT EXISTS (SELECT FROM pg_constraint WHERE conname = 'old_key')")
+        .scalar(site)
+        .await
+        .unwrap();
+    assert!(kept, "a key to it that was there");
+    // Only the missing two had stand-ins; the shipped key to the real
+    // table is as shipped (a *_user_refs migration drops it).
+    assert!(!has(site, "engine_roles").await && !has(site, "engine_organisations").await);
+    assert_eq!(notes_keys(site).await, ["engine_users", "notes"]);
+    t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_database_without_accounts_still_fails_a_marked_migration() {
+    let Some(t) = TestDb::create("one_database_without_accounts").await else {
+        return;
+    };
+    // `t.db` alone, whatever ENGINE_TEST_USERS_DATABASE says.
+    let e = Pools::one(t.db.clone())
+        .apply(&marked(ACCOUNT_KEYS))
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("engine_users"), "{e:#}");
+    assert!(!has(&t.db, "notes").await);
+    assert!(history(&t.db).await.is_empty());
+    t.cleanup().await;
+}
