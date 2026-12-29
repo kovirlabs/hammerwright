@@ -703,10 +703,7 @@ fn web_scenario(db_a: &str, db_b: &str) {
     assert_eq!(kept(), "1", "and it is still the admin's to apply");
     // Even kept under the developer's name (their role changed since the
     // check), apply asks again what they may do.
-    let dev_id = sql_text(
-        db_b,
-        "SELECT id FROM engine_users WHERE email = 'dev@example.org'",
-    );
+    let dev_id = account_id(db_b, SITE_KEY, "dev@example.org");
     sql_exec(
         db_b,
         &format!("UPDATE engine_bundle_imports SET user_id = {dev_id}"),

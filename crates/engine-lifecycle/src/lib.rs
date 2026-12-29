@@ -23,6 +23,8 @@
 //! nothing registered a save costs one atomic load more than before, plus
 //! its audit row.
 
+#[cfg(feature = "user-keys")]
+pub mod addressindex;
 pub mod audit;
 pub mod credentials;
 pub mod flags;

@@ -84,7 +84,10 @@ impl Site {
         );
         passwords_on(url, &site);
         let run = Mailpit::address("x")[1..].to_string();
-        let hash = "(SELECT password_hash FROM engine_users WHERE email = 'first@example.test')";
+        let hash = "(SELECT password_hash FROM engine_users ORDER BY id LIMIT 1)";
+        // Stored plain, as an older site has them, then moved.
+        let sealed = |to: bool| format!("UPDATE engine_account_sealing SET sealed = {to}");
+        rt.block_on(exec_sql(&db, &sealed(false))).unwrap();
         for (kind, hash, active) in [
             ("member", hash, true),
             ("keyed-", "'!unusable!x'", true),
@@ -107,6 +110,7 @@ impl Site {
              FROM engine_users WHERE email LIKE 'admin-%'",
         ))
         .unwrap();
+        engine(url, &["keys", "move-accounts", "--site", s], None);
         let (server, port) = serve(
             url,
             &site,
@@ -360,20 +364,14 @@ fn mail_only_to_accounts(s: &Site, mail: &Mailpit) {
         assert!(mail.messages_to(&closed).unwrap().is_empty(), "{closed}");
     }
     assert!(
-        s.count("SELECT count(*) FROM engine_email_signins WHERE email LIKE 'nobody%'") > 0,
+        s.count("SELECT count(*) FROM engine_email_signins WHERE user_id IS NULL") > 0,
         "the same row is stored for every address"
     );
     assert_eq!(
         s.count(
-            "SELECT count(*) FROM engine_email_signins s LEFT JOIN engine_users u \
-             ON u.id = s.user_id WHERE s.email LIKE 'nobody%' AND s.user_id IS NOT NULL"
-        ),
-        0
-    );
-    assert_eq!(
-        s.count(
             "SELECT count(*) FROM engine_password_resets r JOIN engine_users u \
-             ON u.id = r.user_id WHERE u.email LIKE 'closed%' OR u.email LIKE 'admin-%'"
+             ON u.id = r.user_id WHERE NOT u.active OR u.id IN \
+             (SELECT user_id FROM engine_user_roles WHERE role = 'admin')"
         ),
         0,
         "no reset link for an account that may not use a password"
@@ -382,7 +380,7 @@ fn mail_only_to_accounts(s: &Site, mail: &Mailpit) {
 
 /// A link that was used, one that ran out and one that never was.
 fn dead_tokens(s: &Site) {
-    let user = s.count("SELECT id FROM engine_users WHERE email = 'first@example.test'");
+    let user = s.count("SELECT min(id) FROM engine_users");
     s.sql(
         "INSERT INTO engine_organisations (name, created_at, updated_at) \
          VALUES ('Forge', now(), now())",
@@ -401,8 +399,8 @@ fn dead_tokens(s: &Site) {
         };
         if table == "engine_org_invitations" {
             s.sql(&format!(
-                "INSERT INTO {table} (token_hash, org_id, email, role, created_at, expires_at, \
-                 accepted_at) VALUES ('\\x{hash}', {org}, 'i@example.test', 'member', now(), \
+                "INSERT INTO {table} (token_hash, org_id, role, created_at, expires_at, \
+                 accepted_at) VALUES ('\\x{hash}', {org}, 'member', now(), \
                  {until}, {at})"
             ));
         } else {

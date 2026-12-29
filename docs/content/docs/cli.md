@@ -269,6 +269,8 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
 | `engine keys status` | what wraps the accounts' data keys, whether it answers, and how much of each [sealed field](/docs/databases/#sealed-account-fields) is sealed; fails when a key is missing |
 | `engine keys seal` | seal the account fields stored before the site had a key (each start does it too) |
+| `engine keys move-accounts` | [move an existing site](/docs/databases/#moving-an-existing-site): seal every account's address and name, compare them, refuse plain ones, clear them; `--prepare` stops before anything is taken away, `--back` stores them plain again; can be stopped and run again |
+| `engine keys reindex` | find accounts by a new index key and delete the old one; can be stopped and run again while nodes run |
 | `engine keys rotate` | finish a [key change](/docs/databases/#changing-the-key): wrap every data key with the current key, and encrypt two-factor secrets and credentials again; can be stopped and run again while nodes run |
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |

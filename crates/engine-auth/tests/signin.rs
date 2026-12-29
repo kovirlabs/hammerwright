@@ -386,6 +386,6 @@ async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
     let email = query_text(t.users(), "SELECT email FROM engine_email_signins")
         .await
         .unwrap();
-    assert_eq!(email, "nobody@example.org");
+    assert_eq!(email, "email:nobody@example.org");
     t.cleanup().await;
 }

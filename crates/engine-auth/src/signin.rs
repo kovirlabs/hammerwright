@@ -62,14 +62,38 @@ pub mod reason {
 /// Holds on an account in a day before one becomes a hold for review.
 const REVIEW_AFTER: i64 = 3;
 
-/// The limit key of an account.
-pub(crate) fn account_key(email: &str) -> String {
-    format!("email:{}", normalize_email(email))
+/// What events and holds are counted by. An account's is `email:` and the
+/// keyed hash of its address (the address itself on a site without a key),
+/// known or not.
+#[derive(Debug, Clone)]
+pub(crate) struct LimitKey {
+    /// The one written first; the others are counted too: another index
+    /// key's while it is changed, the plain address before the site moved.
+    keys: Vec<String>,
+    /// Whom a hold is told to.
+    email: Option<String>,
+}
+
+impl LimitKey {
+    pub(crate) fn new(key: String) -> LimitKey {
+        LimitKey {
+            keys: vec![key],
+            email: None,
+        }
+    }
+
+    pub(crate) fn written(&self) -> &str {
+        &self.keys[0]
+    }
+
+    pub(crate) fn all(&self) -> &[String] {
+        &self.keys
+    }
 }
 
 /// The limit key of a network (`Auth::client_ip` already masks IPv6).
-pub(crate) fn net_key(ip: &str) -> String {
-    format!("ip:{ip}")
+pub(crate) fn net_key(ip: &str) -> LimitKey {
+    LimitKey::new(format!("ip:{ip}"))
 }
 
 /// A fresh, uniformly drawn 6-digit code.
@@ -106,20 +130,47 @@ pub enum LinkResult {
 }
 
 impl Auth {
+    /// The limit key of an address, with an account or not.
+    pub(crate) async fn account_key(&self, email: &str) -> anyhow::Result<LimitKey> {
+        let email = normalize_email(email);
+        let index = self.index().await?;
+        let hex = |h: Vec<u8>| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let mut keys: Vec<String> = index
+            .hashes(&email)
+            .into_iter()
+            .map(|h| format!("email:{}", hex(h)))
+            .collect();
+        keys.extend(index.plain(&email).map(|e| format!("email:{e}")));
+        Ok(LimitKey {
+            keys,
+            email: Some(email),
+        })
+    }
+
+    /// The limit key stored with a pending emailed sign-in; the release
+    /// before this one stored the address.
+    async fn stored_key(&self, stored: String) -> anyhow::Result<LimitKey> {
+        if stored.contains('@') {
+            let address = stored.strip_prefix("email:").unwrap_or(&stored);
+            return self.account_key(address).await;
+        }
+        Ok(LimitKey::new(stored))
+    }
+
     /// Put `key` on hold for `reason`, unless it already is. A new hold on
     /// an account tells its owner; the third in a day is a hold for
     /// review. Returns the reason recorded (or the one already active).
-    pub(crate) async fn hold(&self, key: &str, reason: &str) -> anyhow::Result<String> {
+    pub(crate) async fn hold(&self, key: &LimitKey, reason: &str) -> anyhow::Result<String> {
         let now = Timestamp::now();
         if let Some(r) = self.active_hold(key).await? {
             return Ok(r);
         }
-        let account = key.strip_prefix("email:");
+        let account = key.email.as_deref();
         let mut reason = reason;
         let mut until = now.plus_minutes(HOLD_MINUTES.into());
         if account.is_some()
             && sql::RECENT_HOLDS
-                .bind(key)
+                .bind(key.all())
                 .bind(now.minus_days(1))
                 .scalar::<i64>(self.db())
                 .await?
@@ -130,17 +181,18 @@ impl Auth {
             until = now.plus_minutes(REVIEW_HOURS * 60);
         }
         let new: Option<i64> = sql::INSERT_HOLD
-            .bind(key)
+            .bind(key.written())
             .bind(reason)
             .bind(now)
             .bind(until)
+            .bind(key.all())
             .scalar_opt(self.db())
             .await?;
         sql::PRUNE_HOLDS
             .bind(now.minus_days(2))
             .execute(self.db())
             .await?;
-        eprintln!("auth: sign-in hold on {key}: {reason}");
+        eprintln!("auth: sign-in hold on {}: {reason}", key.written());
         if let (Some(_), Some(email)) = (new, account) {
             let (auth, email, reason) = (self.clone(), email.to_string(), reason.to_string());
             self.later("the sign-in hold notice", async move {
@@ -175,9 +227,9 @@ impl Auth {
         Ok(())
     }
 
-    async fn active_hold(&self, key: &str) -> anyhow::Result<Option<String>> {
+    pub(crate) async fn active_hold(&self, key: &LimitKey) -> anyhow::Result<Option<String>> {
         Ok(sql::ACTIVE_HOLD
-            .bind(key)
+            .bind(key.all())
             .bind(Timestamp::now())
             .scalar_opt(self.db())
             .await?)
@@ -185,7 +237,7 @@ impl Auth {
 
     /// The reason `email`'s account is on hold, if it is.
     pub async fn account_hold(&self, email: &str) -> anyhow::Result<Option<String>> {
-        self.active_hold(&account_key(email)).await
+        self.active_hold(&self.account_key(email).await?).await
     }
 
     /// Whether `email` and the network `ip` are within `max_*` events of
@@ -201,7 +253,7 @@ impl Auth {
     ) -> anyhow::Result<bool> {
         let mut keys = Vec::with_capacity(2);
         if let Some(e) = email {
-            let k = account_key(e);
+            let k = self.account_key(e).await?;
             if self.recent(kind, &k, minutes).await? >= max_account {
                 self.hold(&k, reason::ACCOUNT_REQUESTS).await?;
                 return Ok(false);
@@ -255,6 +307,7 @@ impl Auth {
         {
             return Ok(());
         }
+        let key = self.account_key(&email).await?.written().to_string();
         let now = Timestamp::now();
         sql::PRUNE_EMAIL_SIGNINS
             .bind(now)
@@ -264,13 +317,13 @@ impl Auth {
             .bind(secret::hash_token(browser))
             .bind(secret::random_bytes(32))
             .bind(secret::random_bytes(32))
-            .bind(&email)
+            .bind(&key)
             .bind(now.plus_minutes(EMAIL_MINUTES))
             .execute(self.db())
             .await?;
         let (auth, browser) = (self.clone(), browser.to_string());
         self.later("the sign-in code", async move {
-            auth.send_email_signin(&email, &browser).await
+            auth.send_email_signin(&email, &key, &browser).await
         })
         .await;
         Ok(())
@@ -279,7 +332,7 @@ impl Auth {
     /// The follow-up of [`Self::request_email_signin`]: give the stored
     /// sign-in the account's link and code, and mail them. Nothing without
     /// an (active) account.
-    async fn send_email_signin(&self, email: &str, browser: &str) -> anyhow::Result<()> {
+    async fn send_email_signin(&self, email: &str, key: &str, browser: &str) -> anyhow::Result<()> {
         let Some(user) = self.user_by_email(email).await?.filter(|u| u.active) else {
             return Ok(());
         };
@@ -295,7 +348,7 @@ impl Auth {
                 .bind(code_hash(browser, &code))
                 .bind(user.id)
                 .bind(CODE_TRIES)
-                .bind(email)
+                .bind(key)
                 .execute(self.db())
                 .await?;
             // Voided by wrong codes before it was armed, or replaced by a
@@ -350,7 +403,7 @@ impl Auth {
             .await?;
         // No try left (guesses racing past the limit each took one before
         // any was counted back): the code is not compared, the sign-in is void.
-        let Some((email, stored, attempts)) = row else {
+        let Some((account, stored, attempts)) = row else {
             sql::DROP_EMAIL_SIGNIN.bind(&bh).execute(self.db()).await?;
             return Ok(LoginResult::Invalid);
         };
@@ -371,7 +424,8 @@ impl Auth {
                 if attempts >= CODE_TRIES {
                     sql::DROP_EMAIL_SIGNIN.bind(&bh).execute(self.db()).await?;
                 }
-                self.record_failure(&email, ip).await?;
+                let account = self.stored_key(account).await?;
+                self.record_failure_of(account, ip).await?;
                 Ok(LoginResult::Invalid)
             }
         }
@@ -422,7 +476,7 @@ impl Auth {
         if self.email_code_refused(&user).await? {
             return Ok(LoginResult::Invalid);
         }
-        if self.account_hold(&user.email).await?.as_deref() == Some(reason::REVIEW) {
+        if self.account_hold(user.address()?).await?.as_deref() == Some(reason::REVIEW) {
             return Ok(LoginResult::Limited);
         }
         if !user.email_verified {
@@ -458,6 +512,5 @@ mod tests {
         }
         assert_eq!(code_hash("b", "123 456"), code_hash("b", "123456"));
         assert_ne!(code_hash("b", "123456"), code_hash("c", "123456"));
-        assert_eq!(account_key(" A@x.org"), "email:a@x.org");
     }
 }

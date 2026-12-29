@@ -59,7 +59,18 @@ pub const PROVIDER_EMAIL: Column = Column {
     column: "email",
 };
 
-/// Every sealed column. No SQL may filter, join or sort on one.
+/// Stored in `email_sealed` and `name_sealed`; written with the account and
+/// by the move ([`crate::addressindex`]), so not in [`COLUMNS`].
+pub const USER_EMAIL: Column = Column {
+    table: "engine_users",
+    column: "email",
+};
+pub const USER_NAME: Column = Column {
+    table: "engine_users",
+    column: "name",
+};
+
+/// Every column the background batch seals in place. No SQL may filter, join or sort on one.
 pub const COLUMNS: &[Column] = &[SESSION_IP, SESSION_AGENT, DEVICE_NAME, PROVIDER_EMAIL];
 
 /// Whether a stored field is sealed.
@@ -89,7 +100,8 @@ engine_db::statements! {
         UPDATE engine_user_keys k
             SET key_id = l.key_id, wrapped = l.wrapped, wrapped_at = $5
             FROM l WHERE k.user_id = l.user_id";
-    KEY_COUNTS = "SELECT key_id, count(*) FROM engine_user_keys GROUP BY key_id ORDER BY key_id";
+    KEY_COUNTS = "SELECT key_id, count(*) FROM (SELECT key_id FROM engine_user_keys
+        UNION ALL SELECT key_id FROM engine_index_keys) k GROUP BY key_id ORDER BY key_id";
 }
 
 /// A column's rows: sealed and plain (empty ones are neither).
@@ -110,25 +122,46 @@ pub struct Rotated {
     pub failed: BTreeMap<i64, String>,
 }
 
+/// Sealed fields as read together with their account's data key, so
+/// opening them needs no other query ([`UserKeys::open_rows`]).
+#[derive(Debug, Clone)]
+pub struct SealedRow<const N: usize> {
+    pub user_id: i64,
+    pub key: Option<Wrapped>,
+    pub values: [(Column, String); N],
+}
+
+/// A new data key, wrapped, and values it sealed ([`UserKeys::seal_new`]).
+#[derive(Debug, Clone)]
+pub struct NewKey<const N: usize> {
+    pub key: Wrapped,
+    pub values: [String; N],
+}
+
 /// The data keys and sealed fields of the accounts in one database. Cheap
 /// to clone.
 #[derive(Clone)]
 pub struct UserKeys {
-    db: Db,
+    pub(crate) db: Db,
     ring: Option<Arc<Keyring>>,
+    pub(crate) index: Arc<crate::addressindex::Cache>,
 }
 
 impl UserKeys {
     /// `db`: where the accounts are. No `ring`: fields stay plain.
     pub fn new(db: Db, ring: Option<Arc<Keyring>>) -> UserKeys {
-        UserKeys { db, ring }
+        UserKeys {
+            db,
+            ring,
+            index: Arc::default(),
+        }
     }
 
     pub fn ring(&self) -> Option<&Keyring> {
         self.ring.as_deref()
     }
 
-    fn need_ring(&self) -> Result<&Keyring> {
+    pub(crate) fn need_ring(&self) -> Result<&Keyring> {
         self.ring().with_context(|| {
             format!(
                 "account fields are sealed, but no key is set: set {} or [auth] secret_key_file",
@@ -232,6 +265,104 @@ impl UserKeys {
         values
             .iter()
             .map(|(c, v)| open_with(&key, *c, user_id, v))
+            .collect()
+    }
+
+    /// `values` sealed for account `user_id`, which is about to be made,
+    /// with the data key to store beside it. `None` without a key.
+    pub async fn seal_new<const N: usize>(
+        &self,
+        user_id: i64,
+        values: [(Column, &str); N],
+    ) -> Result<Option<NewKey<N>>> {
+        let Some(ring) = self.ring() else {
+            return Ok(None);
+        };
+        let key = [(user_id, DataKey::random()?)];
+        let wrapped = ring.writer().wrap(&key).await?.pop();
+        let mut out = std::array::from_fn(|_| String::new());
+        for (o, (c, v)) in out.iter_mut().zip(values) {
+            *o = seal_with(&key[0].1, c, user_id, v)?;
+        }
+        Ok(Some(NewKey {
+            key: wrapped.context("the key source wrapped nothing")?,
+            values: out,
+        }))
+    }
+
+    /// [`Self::seal`] for many accounts at once, one answer from the key
+    /// source for all. An account deleted meanwhile is `None`.
+    pub async fn seal_rows<const N: usize>(
+        &self,
+        rows: &[(i64, [(Column, &str); N])],
+    ) -> Result<Vec<Option<[String; N]>>> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+        let keys = self.keys(self.need_ring()?, &ids, true).await?;
+        let mut all = Vec::with_capacity(rows.len());
+        for (user, values) in rows {
+            let key = match keys.get(user) {
+                Some(Ok(k)) => k,
+                Some(Err(e)) => bail!("{e:#}"),
+                None => {
+                    all.push(None);
+                    continue;
+                }
+            };
+            let mut out = std::array::from_fn(|_| String::new());
+            for (o, (c, v)) in out.iter_mut().zip(values) {
+                *o = seal_with(key, *c, *user, v)?;
+            }
+            all.push(Some(out));
+        }
+        Ok(all)
+    }
+
+    /// The values of `rows` in plain text, in the order given, asking the
+    /// key source once. Plain ones are as they are; a row that doesn't open
+    /// is an error of its own.
+    pub async fn open_rows<const N: usize>(
+        &self,
+        rows: Vec<SealedRow<N>>,
+    ) -> Vec<Result<[String; N]>> {
+        let ask: Vec<(i64, Wrapped)> = rows
+            .iter()
+            .filter(|r| r.values.iter().any(|(_, v)| is_sealed(v)))
+            .filter_map(|r| Some((r.user_id, r.key.clone()?)))
+            .collect();
+        let mut keys: HashMap<i64, Result<DataKey, String>> = HashMap::new();
+        if !ask.is_empty() {
+            let got = match self.need_ring() {
+                Ok(ring) => ring.unwrap(&ask).await,
+                Err(e) => Err(e),
+            };
+            match got {
+                Ok(got) => keys.extend(
+                    ask.iter()
+                        .zip(got)
+                        .map(|((u, _), k)| (*u, k.map_err(|e| format!("{e:#}")))),
+                ),
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    keys.extend(ask.iter().map(|(u, _)| (*u, Err(e.clone()))));
+                }
+            }
+        }
+        rows.into_iter()
+            .map(|r| {
+                let mut out = std::array::from_fn(|_| String::new());
+                for (o, (c, v)) in out.iter_mut().zip(r.values) {
+                    *o = if is_sealed(&v) {
+                        match keys.get(&r.user_id) {
+                            Some(Ok(k)) => open_with(k, c, r.user_id, &v)?,
+                            Some(Err(e)) => bail!("{e}"),
+                            None => bail!("account {} has no data key", r.user_id),
+                        }
+                    } else {
+                        v
+                    };
+                }
+                Ok(out)
+            })
             .collect()
     }
 
@@ -341,6 +472,7 @@ impl UserKeys {
             to: ring.writer().current().await?,
             ..Rotated::default()
         };
+        r.rewrapped = self.rotate_index_keys(ring, &r.to).await?;
         // A pass that wraps nothing ends it: what is left failed.
         loop {
             let (mut after, mut wrapped_now) = (i64::MIN, 0);

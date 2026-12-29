@@ -240,11 +240,9 @@ pub async fn revoke(db: &Db, type_name: &str, item_id: i64, grant_id: i64) -> Re
 /// The rights of the active account `email` (the console's `--as`):
 /// `None` when there is no such active account.
 pub async fn access_of(auth: &Auth, email: &str) -> Result<Option<Access>> {
-    let id: Option<i64> = sql::USER_ID_BY_EMAIL
-        .bind(crate::normalize_email(email))
-        .scalar_opt(auth.db())
-        .await?;
-    let Some(id) = id else { return Ok(None) };
+    let Some(id) = auth.id_by_email(email).await? else {
+        return Ok(None);
+    };
     let active: bool = sql::USER_IS_ACTIVE.bind(id).scalar(auth.db()).await?;
     if !active {
         return Ok(None);

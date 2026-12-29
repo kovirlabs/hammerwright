@@ -85,6 +85,10 @@ pointer finds every file of X.
 
 ## Rolling deploys
 
+After the release that seals account addresses, run `engine keys move-accounts`
+only once every node is on it
+([moving an existing site](/docs/databases/#moving-an-existing-site)).
+
 Restart one node at a time: with `ENGINE_DRAIN_SECONDS` set, `SIGTERM`
 turns readiness off, gives up the publish lock at once (another node
 publishes while this one drains; a batch already running ends, its writes

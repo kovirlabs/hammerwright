@@ -266,7 +266,9 @@ design choices from the site's tokens. See [the visual editor](/docs/visual-edit
 
 Administrators manage accounts under **Accounts**: create one (with a
 password, or without and the owner gets a link), block it, change its roles,
-send a reset link, turn off two-factor sign-in.
+send a reset link, turn off two-factor sign-in. The list is in the order the
+accounts were made, 100 to a page; to find one, search for its whole address
+([why](/docs/databases/#how-accounts-are-found)).
 
 Each account holds **one role**. A person who needs two (say, developer
 and editor) gets two accounts, each with its own email address and its own

@@ -258,7 +258,17 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 "{:>4}  {:<32} {:<6} {:<4} {:<20} roles",
                 "id", "email", "active", "2fa", "last sign-in"
             );
-            for u in rt.block_on(auth.users())? {
+            // In the order they were made: addresses are stored sealed.
+            let (mut page, mut after) = (Vec::new().into_iter(), 0);
+            loop {
+                let Some(u) = page.next() else {
+                    page = rt.block_on(auth.users_after(after, 500))?.into_iter();
+                    if page.len() == 0 {
+                        break;
+                    }
+                    continue;
+                };
+                after = u.id;
                 println!(
                     "{:>4}  {:<32} {:<6} {:<4} {:<20} {}",
                     u.id,

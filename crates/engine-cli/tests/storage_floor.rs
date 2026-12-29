@@ -58,12 +58,7 @@ fn token(db: &str) -> String {
         let mut c = engine_db::DbConfig::new(users_url(db));
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
-        let id = engine_db::testing::query_i64(
-            &d,
-            &format!("SELECT id FROM engine_users WHERE email = '{ED}'"),
-        )
-        .await
-        .unwrap();
+        let id = account_id(db, SITE_KEY, ED);
         let scope = engine_api::tokens::Scope::parse("write").unwrap();
         let t = engine_api::TokenStore::new(d.clone())
             .create(id, "floor", &[scope], None)

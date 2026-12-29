@@ -1124,6 +1124,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         if n > 0 {
             say!("Encrypted {n} two-factor secret(s) stored by an earlier version.");
         }
+        rt.block_on(auth.check_sealing())?;
         // What a process that stopped after an account change left behind.
         if let Err(e) = rt.block_on(auth.relay_outbox()) {
             eprintln!("auth: the outbox will be relayed later: {e:#}");
@@ -1134,7 +1135,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             let a = auth.clone();
             background.push(rt.spawn(async move {
                 let ready = match a.user_keys().ring() {
-                    Some(r) => r.writer().current().await.map(drop),
+                    // And have the key accounts are found by at hand.
+                    Some(r) => match r.writer().current().await {
+                        Ok(_) => a.user_keys().index().await.map(drop),
+                        Err(e) => Err(e),
+                    },
                     None => Ok(()),
                 };
                 let sealed = match ready {

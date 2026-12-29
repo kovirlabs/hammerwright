@@ -31,8 +31,14 @@ change are in [DECISIONS.md](DECISIONS.md).
   are stored encrypted, with a random data key per account. Existing rows are
   sealed in the background at the next start. Without a key nothing changes,
   and `engine doctor` says the fields are plain. A running server can read
-  them, and losing the key loses them. Account emails and names stay plain
-  for now.
+  them, and losing the key loses them.
+- **Account addresses and names are sealed too**, and those of invitations
+  (docs: "Databases"). Accounts are found by a keyed hash of the address. A new
+  site with a key starts that way. **An existing site moves with `engine keys
+  move-accounts`, once every node runs this release**; until then nothing
+  changes. `--prepare` and `--back` go back. `engine keys reindex` changes the
+  key of the hashes. The audit log, the mail log, jobs and form submissions
+  still hold plain addresses.
 - **`engine keys status`, `seal` and `rotate`**, and
   `ENGINE_SECRET_KEY_PREVIOUS` (`[auth] previous_secret_key_file`), so the site
   key can be changed while nodes run. Two-factor secrets and credentials move
@@ -44,6 +50,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   `Auth::people` to look up many accounts in one query (docs: "Databases").
 
 ### Changed
+- **Lists of accounts are in the order they were made**, not by address: the
+  admin's shows 100 to a page and finds one by its whole address.
+  `Auth::users` is now `Auth::users_after(after, limit)`.
+- An address with a colon before the `@` is no longer accepted.
 - **New sites have two databases.** `engine new` writes a `compose.yml` that
   makes both and sets `users_url`; the Ingotyard role and
   `deploy/compose.site-db.yml` make both too. Existing sites don't change.

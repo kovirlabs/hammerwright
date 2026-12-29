@@ -8,6 +8,8 @@ use serde::Serialize;
 use crate::sql;
 
 use crate::access::Access;
+use crate::sealing::StoredPerson;
+use crate::signin::LimitKey;
 use crate::{Auth, AuthError, normalize_email, password, secret, totp, valid_email};
 
 /// An account.
@@ -78,6 +80,17 @@ impl User {
         } else {
             &self.name
         }
+    }
+
+    /// The address, for what must not go wrong when it can't be read now
+    /// (the key service is away): limits, holds, messages.
+    pub fn address(&self) -> anyhow::Result<&str> {
+        anyhow::ensure!(
+            crate::sealing::is_address(&self.email),
+            "the address of account {} can't be read now",
+            self.id
+        );
+        Ok(&self.email)
     }
 }
 
@@ -157,7 +170,7 @@ struct NewAccount {
 }
 
 /// An account id no account has (ids start at 1).
-const NO_USER: i64 = 0;
+pub(crate) const NO_USER: i64 = 0;
 
 /// Changes to an account; `None` leaves a value alone.
 #[derive(Debug, Clone, Default)]
@@ -184,9 +197,8 @@ pub(crate) const RESET_MINUTES: u32 = 60;
 
 #[derive(sqlx::FromRow)]
 struct UserRow {
-    id: i64,
-    email: String,
-    name: String,
+    #[sqlx(flatten)]
+    person: StoredPerson,
     active: bool,
     totp_secret: Option<String>,
     version: i32,
@@ -198,11 +210,11 @@ struct UserRow {
 }
 
 impl UserRow {
-    fn into_user(self, roles: Vec<String>) -> User {
+    fn into_user(self, person: Person, roles: Vec<String>) -> User {
         User {
-            id: self.id,
-            email: self.email,
-            name: self.name,
+            id: self.person.id,
+            email: person.email,
+            name: person.name,
             active: self.active,
             totp_enabled: self.totp_secret.is_some(),
             version: self.version,
@@ -222,6 +234,9 @@ fn check_name(name: &str, errs: &mut Vec<(String, String)>) {
     }
     if name.chars().any(char::is_control) {
         errs.push(("name".into(), "must not contain control characters".into()));
+    }
+    if userkeys::is_sealed(name) {
+        errs.push(("name".into(), "must not start with \"v2:\"".into()));
     }
 }
 
@@ -247,32 +262,64 @@ impl Auth {
     pub async fn user(&self, id: i64) -> anyhow::Result<Option<User>> {
         match self.user_row(id).await? {
             Some(r) => {
-                let roles = self.roles_of(r.id).await?;
-                Ok(Some(r.into_user(roles)))
+                let roles = self.roles_of(r.person.id).await?;
+                let person = self.open_people(vec![r.person.clone()]).await.pop();
+                Ok(Some(
+                    r.into_user(person.context("one row, one person")?, roles),
+                ))
             }
             None => Ok(None),
         }
     }
 
     pub async fn user_by_email(&self, email: &str) -> anyhow::Result<Option<User>> {
-        let id: Option<i64> = sql::USER_ID_BY_EMAIL
-            .bind(normalize_email(email))
-            .scalar_opt(self.db())
-            .await?;
-        match id {
+        match self.id_by_email(email).await? {
             Some(id) => self.user(id).await,
             None => Ok(None),
         }
     }
 
-    /// Every account, by email.
-    pub async fn users(&self) -> anyhow::Result<Vec<User>> {
-        let rows: Vec<UserRow> = sql::USERS.q().fetch_all(self.db()).await?;
-        let mut out = Vec::new();
-        for r in rows {
-            let roles = self.roles_of(r.id).await?;
-            out.push(r.into_user(roles));
+    /// A page of accounts in the order they were made: up to `limit` after
+    /// the account `after` (0: from the first). Addresses are stored
+    /// sealed, so there is no order by address; to find one account use
+    /// [`Self::user_by_email`].
+    pub async fn users_after(&self, after: i64, limit: i64) -> anyhow::Result<Vec<User>> {
+        let rows: Vec<UserRow> = sql::USERS_AFTER
+            .bind(after)
+            .bind(limit)
+            .fetch_all(self.db())
+            .await?;
+        let mut roles = self
+            .roles_of_all(rows.iter().map(|r| r.person.id).collect())
+            .await?;
+        let people = self
+            .open_people(rows.iter().map(|r| r.person.clone()).collect())
+            .await;
+        Ok(rows
+            .into_iter()
+            .zip(people)
+            .map(|(r, p)| {
+                let roles = roles.remove(&r.person.id).unwrap_or_default();
+                r.into_user(p, roles)
+            })
+            .collect())
+    }
+
+    async fn roles_of_all(
+        &self,
+        ids: Vec<i64>,
+    ) -> anyhow::Result<std::collections::HashMap<i64, Vec<String>>> {
+        let mut out = std::collections::HashMap::<i64, Vec<String>>::new();
+        #[cfg(feature = "roles")]
+        {
+            let rows: Vec<(i64, String)> =
+                sql::ROLES_OF_USERS.bind(ids).fetch_all(self.db()).await?;
+            for (id, role) in rows {
+                out.entry(id).or_default().push(role);
+            }
         }
+        #[cfg(not(feature = "roles"))]
+        let _ = (ids, &mut out);
         Ok(out)
     }
 
@@ -285,14 +332,13 @@ impl Auth {
         if ids.is_empty() {
             return Ok(People::default());
         }
-        let rows: Vec<(i64, String, String)> = sql::PEOPLE
+        let rows: Vec<StoredPerson> = sql::PEOPLE
             .bind(ids.as_slice())
             .fetch_all(self.db())
             .await?;
+        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
         Ok(People(
-            rows.into_iter()
-                .map(|(id, name, email)| (id, Person { name, email }))
-                .collect(),
+            ids.into_iter().zip(self.open_people(rows).await).collect(),
         ))
     }
 
@@ -393,17 +439,55 @@ impl Auth {
         roles: &[String],
         verified: bool,
     ) -> Result<Option<User>, AuthError> {
+        // The id first: the sealed values are bound to it.
+        let id: i64 = sql::NEXT_USER_ID.q().scalar(self.db()).await?;
+        let values = [
+            (userkeys::USER_EMAIL, new.email.as_str()),
+            (userkeys::USER_NAME, new.name.as_str()),
+        ];
+        let sealed = self.user_keys().seal_new(id, values).await?;
+        // Before the transaction: it holds one connection, never two.
+        let mut index = self.index().await?;
         let mut tx = self.db().begin().await?;
-        let id: Option<i64> = sql::INSERT_USER
-            .bind(new.email)
-            .bind(new.name)
+        self.seal_from_the_start(&mut tx, &index).await?;
+        while !self.user_keys().hold_index(&mut tx, &index).await? {
+            drop(tx);
+            self.user_keys().forget_index();
+            index = self.index().await?;
+            tx = self.db().begin().await?;
+        }
+        let (email_s, name_s, key) = match sealed {
+            Some(s) => {
+                let [e, n] = s.values;
+                (Some(e), Some(n), Some(s.key))
+            }
+            None => (None, None, None),
+        };
+        let made: Option<i64> = sql::INSERT_USER
+            .bind(id)
+            .bind(index.plain(&new.email))
+            .bind(index.plain(&new.name).unwrap_or_default())
+            .bind(email_s)
+            .bind(name_s)
             .bind(new.hash)
             .bind(verified.then(Timestamp::now))
             .scalar_opt(&mut tx)
             .await?;
-        let Some(id) = id else {
+        if made.is_none() {
             return Ok(None);
-        };
+        }
+        if let Some(k) = key {
+            sql::INSERT_USER_KEY
+                .bind(id)
+                .bind(k.key_id)
+                .bind(k.wrapped)
+                .bind(Timestamp::now())
+                .execute(&mut tx)
+                .await?;
+        }
+        if !self.store_index(&mut tx, &index, id, &new.email).await? {
+            return Ok(None);
+        }
         #[cfg(feature = "roles")]
         crate::roles::set_user_roles(&mut tx, id, roles).await?;
         #[cfg(not(feature = "roles"))]
@@ -594,25 +678,48 @@ impl Auth {
         if !errs.is_empty() {
             return Err(AuthError::Invalid(errs));
         }
-        let mut tx = self.db().begin().await?;
-        if let Some(e) = &email {
-            let other: Option<i64> = sql::OTHER_WITH_EMAIL
-                .bind(e)
-                .bind(id)
-                .scalar_opt(&mut tx)
-                .await?;
-            if other.is_some() {
-                return Err(AuthError::invalid(
-                    "email",
-                    "is already used by another account",
-                ));
+        let taken = || AuthError::invalid("email", "is already used by another account");
+        // The address and the name are sealed together, so a change of one
+        // needs the other as it is; `expected_version` says it still is.
+        let person = if email.is_some() || name.is_some() {
+            let now = self.user(id).await?.ok_or(AuthError::NotFound)?;
+            let e = match email {
+                Some(e) => e,
+                None => now.address()?.to_string(),
+            };
+            if name.is_none() {
+                now.address()?;
             }
+            let n = name.unwrap_or_else(|| now.name.clone());
+            (e != now.email || n != now.name).then_some((e, n))
+        } else {
+            None
+        };
+        let mut sealed = [None, None];
+        if let Some((e, n)) = &person {
+            if self.id_by_email(e).await?.is_some_and(|other| other != id) {
+                return Err(taken());
+            }
+            if self.user_keys().ring().is_some() {
+                let values = [
+                    (userkeys::USER_EMAIL, e.as_str()),
+                    (userkeys::USER_NAME, n.as_str()),
+                ];
+                let mut v = self.user_keys().seal(id, &values).await?.into_iter();
+                sealed = [v.next(), v.next()];
+            }
+        }
+        let mut index = self.index().await?;
+        let mut tx = self.db().begin().await?;
+        while person.is_some() && !self.user_keys().hold_index(&mut tx, &index).await? {
+            drop(tx);
+            self.user_keys().forget_index();
+            index = self.index().await?;
+            tx = self.db().begin().await?;
         }
         let updated: Option<i32> = sql::UPDATE_USER
             .bind(id)
             .bind(expected_version)
-            .bind(email)
-            .bind(name)
             .bind(ch.active)
             .bind(Timestamp::now())
             .scalar_opt(&mut tx)
@@ -626,6 +733,28 @@ impl Auth {
                 },
                 None => AuthError::NotFound,
             });
+        }
+        // After the account's row is locked, so its index rows change in turn.
+        if let Some((e, n)) = &person {
+            let [email_s, name_s] = sealed;
+            sql::SET_PERSON
+                .bind(id)
+                .bind(index.plain(e))
+                .bind(index.plain(n).unwrap_or_default())
+                .bind(email_s)
+                .bind(name_s)
+                .execute(&mut tx)
+                .await
+                .map_err(|e| {
+                    let unique = e
+                        .as_database_error()
+                        .is_some_and(|d| d.is_unique_violation());
+                    if unique { taken() } else { e.into() }
+                })?;
+            sql::DELETE_USER_INDEX.bind(id).execute(&mut tx).await?;
+            if !self.store_index(&mut tx, &index, id, e).await? {
+                return Err(taken());
+            }
         }
         #[cfg(feature = "roles")]
         if let Some(roles) = &ch.roles {
@@ -688,7 +817,7 @@ impl Auth {
         if !self.may_use_password(&user).await? {
             return Err(AuthError::invalid("password", PASSWORDS_REFUSED));
         }
-        if let Some(m) = self.password_problem(new_password, &user.email).await? {
+        if let Some(m) = self.password_problem(new_password, user.address()?).await? {
             return Err(AuthError::invalid("password", m));
         }
         let p = new_password.to_string();
@@ -755,21 +884,26 @@ impl Auth {
 
     // ----- rate limits -------------------------------------------------------
 
-    pub(crate) async fn recent(&self, kind: &str, key: &str, minutes: i32) -> anyhow::Result<i64> {
+    pub(crate) async fn recent(
+        &self,
+        kind: &str,
+        key: &LimitKey,
+        minutes: i32,
+    ) -> anyhow::Result<i64> {
         Ok(sql::RECENT_EVENTS
             .bind(kind)
-            .bind(key)
+            .bind(key.all())
             .bind(Timestamp::now().minus_minutes(minutes.into()))
             .scalar(self.db())
             .await?)
     }
 
-    pub(crate) async fn record(&self, kind: &str, keys: &[String]) -> anyhow::Result<()> {
+    pub(crate) async fn record(&self, kind: &str, keys: &[LimitKey]) -> anyhow::Result<()> {
         let now = Timestamp::now();
         for k in keys {
             sql::INSERT_EVENT
                 .bind(kind)
-                .bind(k)
+                .bind(k.written())
                 .bind(now)
                 .execute(self.db())
                 .await?;
@@ -788,13 +922,13 @@ impl Auth {
     /// [`crate::signin`]). A held account can still step up: passkey,
     /// provider or emailed code.
     pub async fn login_limited(&self, email: &str, ip: Option<&str>) -> anyhow::Result<bool> {
-        use crate::signin::{account_key, net_key, reason};
+        use crate::signin::{net_key, reason};
         let cfg = self.config();
-        let account = account_key(email);
+        let account = self.account_key(email).await?;
         // Holds for too many requests (codes, resets) only drop requests:
         // otherwise anyone could stop an owner's password by asking.
         if self
-            .account_hold(email)
+            .active_hold(&account)
             .await?
             .is_some_and(|r| r != reason::ACCOUNT_REQUESTS)
         {
@@ -815,7 +949,16 @@ impl Auth {
     }
 
     pub(crate) async fn record_failure(&self, email: &str, ip: Option<&str>) -> anyhow::Result<()> {
-        let mut keys = vec![crate::signin::account_key(email)];
+        let key = self.account_key(email).await?;
+        self.record_failure_of(key, ip).await
+    }
+
+    pub(crate) async fn record_failure_of(
+        &self,
+        account: LimitKey,
+        ip: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut keys = vec![account];
         if let Some(ip) = ip {
             keys.push(crate::signin::net_key(ip));
         }
@@ -841,12 +984,11 @@ impl Auth {
         if self.login_limited(&email, ip).await? {
             return Ok(LoginResult::Limited);
         }
-        let row: Option<(i64, String, bool)> = sql::LOGIN_ROW
-            .bind(&email)
-            .fetch_optional(self.db())
-            .await?;
+        let id = self.id_by_email(&email).await?.unwrap_or(NO_USER);
+        // Read with and without an account.
+        let row: Option<(String, bool)> = sql::LOGIN_ROW.bind(id).fetch_optional(self.db()).await?;
         let (id, stored, active) = match row {
-            Some((id, hash, active)) => (id, Some(hash), active),
+            Some((hash, active)) => (id, Some(hash), active),
             None => (NO_USER, None, false),
         };
         // Privileged accounts never sign in with a password; the answer is
@@ -866,7 +1008,7 @@ impl Auth {
             id if ok && active && !privileged => {
                 sql::CLEAR_EVENTS
                     .bind(FAILURE)
-                    .bind(format!("email:{email}"))
+                    .bind(self.account_key(&email).await?.all())
                     .execute(self.db())
                     .await?;
                 let user = self.user(id).await?.context("user vanished")?;
@@ -902,7 +1044,7 @@ impl Auth {
         code: &str,
         ip: Option<&str>,
     ) -> anyhow::Result<LoginResult> {
-        if self.login_limited(&user.email, ip).await? {
+        if self.login_limited(user.address()?, ip).await? {
             return Ok(LoginResult::Limited);
         }
         let (totp_secret, totp_last_step): (Option<String>, Option<i64>) =
@@ -915,7 +1057,7 @@ impl Auth {
             .as_deref()
             .and_then(|s| totp::verify(s, code, totp::current_step(), totp_last_step));
         let Some(step) = step else {
-            self.record_failure(&user.email, ip).await?;
+            self.record_failure(user.address()?, ip).await?;
             return Ok(LoginResult::Invalid);
         };
         // Accept each step once, even under concurrent requests.
@@ -925,7 +1067,7 @@ impl Auth {
             .execute(self.db())
             .await?;
         if claimed != 1 {
-            self.record_failure(&user.email, ip).await?;
+            self.record_failure(user.address()?, ip).await?;
             return Ok(LoginResult::Invalid);
         }
         Ok(LoginResult::Ok(user.clone()))
@@ -1239,7 +1381,7 @@ impl Auth {
         if !self.may_use_password(&user).await? {
             return Err(AuthError::invalid("password", PASSWORDS_REFUSED));
         }
-        if let Some(m) = self.password_problem(new_password, &user.email).await? {
+        if let Some(m) = self.password_problem(new_password, user.address()?).await? {
             return Err(AuthError::invalid("password", m));
         }
         // Claim the token first, so it works once even under races.
@@ -1254,7 +1396,7 @@ impl Auth {
         self.set_password(user.id, new_password, None).await?;
         sql::CLEAR_EVENTS
             .bind(FAILURE)
-            .bind(format!("email:{}", user.email))
+            .bind(self.account_key(user.address()?).await?.all())
             .execute(self.db())
             .await?;
         // Following an emailed link proves the address too.

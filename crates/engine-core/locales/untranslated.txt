@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1570
+[ar] 1571
 account-profile
 add-passkey
 add-to-cart
@@ -351,6 +351,7 @@ admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
 admin-next-page
+admin-no-account-with-address
 admin-no-blocks-yet
 admin-no-donations
 admin-no-events-yet
@@ -1574,7 +1575,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1394
+[bn] 1395
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1934,6 +1935,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
@@ -2970,7 +2972,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1310
+[es] 1311
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3282,6 +3284,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
@@ -4282,7 +4285,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1310
+[fr] 1311
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4594,6 +4597,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
@@ -5594,7 +5598,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1394
+[hi] 1395
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5954,6 +5958,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
@@ -6990,7 +6995,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1310
+[pt] 1311
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7302,6 +7307,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
@@ -8302,7 +8308,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1394
+[sw] 1395
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8662,6 +8668,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet
@@ -9698,7 +9705,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1310
+[zh-Hans] 1311
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -10010,6 +10017,7 @@ admin-new-role
 admin-new-token
 admin-newer
 admin-newest-first-a-delivery-that-fails
+admin-no-account-with-address
 admin-no-donations
 admin-no-events-yet
 admin-no-files-yet

@@ -6,33 +6,61 @@ engine_db::statements! {
     PREFERENCES = "SELECT locale, time_zone FROM engine_users WHERE id = $1";
     SET_PREFERENCES = "UPDATE engine_users SET locale = $2, time_zone = $3 WHERE id = $1";
     // ----- accounts ------------------------------------------------------------
-    USER_BY_ID = "SELECT id, email, name, active, totp_secret, version, created_at,
-            last_login_at, email_verified_at,
-            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys,
-            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = engine_users.id
+    // An address and a name are read plain or sealed, with the data key that
+    // opens them (accounts::StoredPerson). Nothing sorts or searches by
+    // them; an account is found by USER_ID_BY_EMAIL only.
+    USER_BY_ID = "SELECT u.id, coalesce(u.email, u.email_sealed) AS email,
+            CASE WHEN u.email IS NULL THEN coalesce(u.name_sealed, '') ELSE u.name END AS name,
+            k.key_id, k.wrapped, u.active, u.totp_secret, u.version, u.created_at,
+            u.last_login_at, u.email_verified_at,
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = u.id) AS passkeys,
+            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = u.id
                 AND NOT r.pending AND r.confirmed_at IS NOT NULL AND r.used_at IS NULL)
                 AS backup_codes
-        FROM engine_users WHERE id = $1";
-    PEOPLE = "SELECT id, name, email FROM engine_users WHERE id = ANY($1)";
-    USER_ID_BY_EMAIL = "SELECT id FROM engine_users WHERE email = $1";
-    USERS = "SELECT id, email, name, active, totp_secret, version, created_at,
-            last_login_at, email_verified_at,
-            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = engine_users.id) AS passkeys,
-            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = engine_users.id
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id WHERE u.id = $1";
+    PEOPLE = "SELECT u.id, coalesce(u.email, u.email_sealed) AS email,
+            CASE WHEN u.email IS NULL THEN coalesce(u.name_sealed, '') ELSE u.name END AS name,
+            k.key_id, k.wrapped
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
+        WHERE u.id = ANY($1)";
+    // $1: the address's hashes, $2: the plain address while there are any.
+    USER_ID_BY_EMAIL = "SELECT user_id FROM engine_user_index WHERE hash = ANY($1)
+        UNION ALL SELECT id FROM engine_users WHERE email = $2 LIMIT 1";
+    // A page of accounts in the order they were made.
+    USERS_AFTER = "SELECT u.id, coalesce(u.email, u.email_sealed) AS email,
+            CASE WHEN u.email IS NULL THEN coalesce(u.name_sealed, '') ELSE u.name END AS name,
+            k.key_id, k.wrapped, u.active, u.totp_secret, u.version, u.created_at,
+            u.last_login_at, u.email_verified_at,
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = u.id) AS passkeys,
+            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = u.id
                 AND NOT r.pending AND r.confirmed_at IS NOT NULL AND r.used_at IS NULL)
                 AS backup_codes
-        FROM engine_users ORDER BY email";
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
+        WHERE u.id > $1 ORDER BY u.id LIMIT $2";
     USER_COUNT = "SELECT count(*) FROM engine_users";
     ACTIVE_COUNT = "SELECT count(*) FROM engine_users WHERE active";
-    INSERT_USER = "INSERT INTO engine_users (email, name, password_hash, email_verified_at)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (email) DO NOTHING RETURNING id";
-    OTHER_WITH_EMAIL = "SELECT id FROM engine_users WHERE email = $1 AND id <> $2";
-    UPDATE_USER = "UPDATE engine_users SET
-            email = COALESCE($3, email), name = COALESCE($4, name),
-            active = COALESCE($5, active),
-            version = version + 1, updated_at = $6
+    NEXT_USER_ID = "SELECT nextval(pg_get_serial_sequence('engine_users', 'id'))";
+    // The plain values are bound while the site isn't moved only.
+    INSERT_USER = "INSERT INTO engine_users
+            (id, email, name, email_sealed, name_sealed, password_hash, email_verified_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT DO NOTHING RETURNING id";
+    INSERT_USER_KEY = "INSERT INTO engine_user_keys (user_id, key_id, wrapped, wrapped_at)
+        VALUES ($1, $2, $3, $4)";
+    // The index keys whose row was stored: not the current one means the
+    // address is another account's. A key retired meanwhile is left out.
+    INSERT_USER_INDEX = "INSERT INTO engine_user_index (hash, user_id, index_key)
+        SELECT n.hash, $1, n.index_key
+        FROM unnest($2::bytea[], $3::bigint[]) AS n(hash, index_key)
+        JOIN engine_index_keys k ON k.id = n.index_key ORDER BY n.index_key
+        ON CONFLICT DO NOTHING RETURNING index_key";
+    DELETE_USER_INDEX = "DELETE FROM engine_user_index WHERE user_id = $1";
+    UPDATE_USER = "UPDATE engine_users SET active = COALESCE($3, active),
+            version = version + 1, updated_at = $4
         WHERE id = $1 AND version = $2 RETURNING version";
+    SET_PERSON = "UPDATE engine_users SET email = $2, name = $3, email_sealed = $4,
+            name_sealed = $5
+        WHERE id = $1";
     USER_VERSION = "SELECT version FROM engine_users WHERE id = $1";
     DELETE_SESSIONS_OF = "DELETE FROM engine_sessions WHERE user_id = $1";
     DELETE_ALL_SESSIONS = "DELETE FROM engine_sessions";
@@ -55,14 +83,15 @@ engine_db::statements! {
             changed_by = $3, changed_at = $4 WHERE id";
 
     // ----- rate limits -----------------------------------------------------------
+    // Keys: signin::LimitKey (an address's are hashes).
     RECENT_EVENTS = "SELECT count(*) FROM engine_auth_events
-        WHERE kind = $1 AND key = $2 AND at > $3";
+        WHERE kind = $1 AND key = ANY($2) AND at > $3";
     INSERT_EVENT = "INSERT INTO engine_auth_events (kind, key, at) VALUES ($1, $2, $3)";
     PRUNE_EVENTS = "DELETE FROM engine_auth_events WHERE at < $1";
-    CLEAR_EVENTS = "DELETE FROM engine_auth_events WHERE kind = $1 AND key = $2";
+    CLEAR_EVENTS = "DELETE FROM engine_auth_events WHERE kind = $1 AND key = ANY($2)";
 
     // ----- sign-in -----------------------------------------------------------------
-    LOGIN_ROW = "SELECT id, password_hash, active FROM engine_users WHERE email = $1";
+    LOGIN_ROW = "SELECT password_hash, active FROM engine_users WHERE id = $1";
     TOTP_ROW = "SELECT totp_secret, totp_last_step FROM engine_users WHERE id = $1";
     CLAIM_TOTP_STEP = "UPDATE engine_users SET totp_last_step = $2
         WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)";
@@ -119,6 +148,8 @@ engine_db::statements! {
 
     // ----- roles -------------------------------------------------------------------------
     USER_ROLES = "SELECT role FROM engine_user_roles WHERE user_id = $1 ORDER BY role";
+    ROLES_OF_USERS = "SELECT user_id, role FROM engine_user_roles WHERE user_id = ANY($1)
+        ORDER BY user_id, role";
     KNOWN_ROLES = "SELECT name, privilege FROM engine_roles WHERE name = ANY($1)";
     ROLE_PRIVILEGES = "SELECT privilege FROM engine_roles WHERE name = ANY($1) AND privilege IS NOT NULL";
     // Active accounts holding one of the privileges in $1, apart from $2 and $3.
@@ -144,9 +175,8 @@ engine_db::statements! {
             AND host_code_hash = $5 AND host_code_expires_at > $4";
     ROLE_REQUEST = "SELECT roles, requested_by FROM engine_role_requests
         WHERE user_id = $1 AND expires_at > $2";
-    ROLE_REQUESTS = "SELECT q.user_id, u.email, q.roles, b.email, q.created_at
-        FROM engine_role_requests q JOIN engine_users u ON u.id = q.user_id
-        JOIN engine_users b ON b.id = q.requested_by
+    ROLE_REQUESTS = "SELECT q.user_id, q.roles, q.requested_by, q.created_at
+        FROM engine_role_requests q
         WHERE q.expires_at > $1 ORDER BY q.created_at";
     DELETE_ROLE_REQUEST = "DELETE FROM engine_role_requests WHERE user_id = $1";
     CLEAR_ROLE_CHOICE = "UPDATE engine_user_roles SET choose = false WHERE user_id = $1";
@@ -250,11 +280,6 @@ engine_db::statements! {
         WHERE user_id = $1 AND pending";
     CONFIRM_RECOVERY_CODES = "UPDATE engine_recovery_codes SET confirmed_at = $2
         WHERE user_id = $1 AND NOT pending AND confirmed_at IS NULL";
-    USE_RECOVERY_CODE = "UPDATE engine_recovery_codes r SET used_at = $3
-        FROM engine_users u
-        WHERE r.code_hash = $1 AND r.user_id = u.id AND u.email = $2
-          AND r.used_at IS NULL AND NOT r.pending
-        RETURNING u.id";
     INSERT_SETUP_LINK = "INSERT INTO engine_setup_links (token_hash, user_id, created_at, expires_at)
         VALUES ($1, $2, $3, $4)";
     SETUP_USER = "SELECT l.user_id FROM engine_setup_links l
@@ -281,12 +306,13 @@ engine_db::statements! {
     // ----- holds and emailed sign-in (signin.rs) ---------------------------------
     INSERT_HOLD = "INSERT INTO engine_auth_holds (key, reason, created_at, until)
         SELECT $1, $2, $3, $4
-        WHERE NOT EXISTS (SELECT 1 FROM engine_auth_holds WHERE key = $1 AND until > $3)
+        WHERE NOT EXISTS (SELECT 1 FROM engine_auth_holds WHERE key = ANY($5) AND until > $3)
         RETURNING id";
-    ACTIVE_HOLD = "SELECT reason FROM engine_auth_holds WHERE key = $1 AND until > $2
+    ACTIVE_HOLD = "SELECT reason FROM engine_auth_holds WHERE key = ANY($1) AND until > $2
         ORDER BY until DESC LIMIT 1";
-    RECENT_HOLDS = "SELECT count(*) FROM engine_auth_holds WHERE key = $1 AND created_at > $2";
+    RECENT_HOLDS = "SELECT count(*) FROM engine_auth_holds WHERE key = ANY($1) AND created_at > $2";
     PRUNE_HOLDS = "DELETE FROM engine_auth_holds WHERE until < $1";
+    // `email`: the address's limit key (signin::LimitKey), not the address.
     INSERT_EMAIL_SIGNIN = "INSERT INTO engine_email_signins
             (browser_hash, link_hash, code_hash, email, expires_at)
         VALUES ($1, $2, $3, $4, $5)
@@ -353,4 +379,88 @@ engine_db::statements! {
         JOIN engine_roles r ON r.name = ur.role
         WHERE u.active AND r.is_admin ORDER BY u.id LIMIT 50";
     ACTIVE_USERS_FIRST = "SELECT id FROM engine_users WHERE active ORDER BY id LIMIT 50";
+
+    // ----- moving a site's accounts (sealing.rs) -------------------------------------
+    ANY_ACCOUNT = "SELECT EXISTS (SELECT 1 FROM engine_users)";
+    SET_SEALED = "UPDATE engine_account_sealing SET sealed = $1, sealed_at = $2";
+    UNSEALED_AFTER = "SELECT id, email, name FROM engine_users
+        WHERE email_sealed IS NULL AND email IS NOT NULL AND id > $1 ORDER BY id LIMIT $2";
+    // Only an account still as it was read, and never waiting for one.
+    STORE_SEALED = "WITH n AS (
+            SELECT * FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::text[])
+                AS n(id, email, name, email_sealed, name_sealed)),
+        l AS (SELECT u.id, n.email_sealed, n.name_sealed FROM engine_users u
+            JOIN n ON u.id = n.id AND u.email = n.email AND u.name = n.name
+            WHERE u.email_sealed IS NULL ORDER BY u.id FOR UPDATE OF u SKIP LOCKED)
+        UPDATE engine_users u SET email_sealed = l.email_sealed, name_sealed = l.name_sealed
+            FROM l WHERE u.id = l.id RETURNING u.id";
+    // Rows of the accounts in $1 (one per key), for their hashes.
+    STORE_INDEX = "INSERT INTO engine_user_index (hash, user_id, index_key)
+        SELECT n.hash, n.user_id, n.index_key
+        FROM unnest($1::bigint[], $2::bytea[], $3::bigint[]) AS n(user_id, hash, index_key)
+        ORDER BY n.index_key, n.user_id ON CONFLICT DO NOTHING";
+    // Sealed accounts whose plain values are still there, to compare.
+    BOTH_AFTER = "SELECT u.id, u.email, u.name, u.email_sealed, u.name_sealed, k.key_id, k.wrapped,
+            (SELECT i.hash FROM engine_user_index i WHERE i.user_id = u.id AND i.index_key = $3)
+                AS hash
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
+        WHERE u.email IS NOT NULL AND u.email_sealed IS NOT NULL AND u.id > $1
+        ORDER BY u.id LIMIT $2";
+    // What the switch waits for: an account that is found only by its plain
+    // address.
+    LEFT_BEHIND = "SELECT EXISTS (SELECT 1 FROM engine_users WHERE email_sealed IS NULL)
+        OR EXISTS (SELECT 1 FROM engine_users u WHERE NOT EXISTS (
+            SELECT 1 FROM engine_user_index i WHERE i.user_id = u.id AND i.index_key = $1))";
+    CLEAR_PLAIN = "WITH l AS (SELECT id FROM engine_users
+            WHERE email IS NOT NULL AND email_sealed IS NOT NULL
+            ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+        UPDATE engine_users u SET email = NULL, name = '' FROM l WHERE u.id = l.id";
+    PLAIN_LEFT = "SELECT EXISTS (SELECT 1 FROM engine_users WHERE email IS NOT NULL)";
+    PERSON_COUNTS = "SELECT count(*) FILTER (WHERE email IS NULL),
+            count(*) FILTER (WHERE email IS NOT NULL) FROM engine_users";
+    SEALED_AFTER = "SELECT u.id, u.email_sealed AS email, coalesce(u.name_sealed, '') AS name,
+            k.key_id, k.wrapped
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
+        WHERE u.email IS NULL AND u.id > $1 ORDER BY u.id LIMIT $2";
+    // The trigger drops the sealed copy and the index rows.
+    STORE_PLAIN = "UPDATE engine_users SET email = $2, name = $3
+        WHERE id = $1 AND email IS NULL AND email_sealed = $4";
+    // Addresses in the counters, holds and pending sign-ins.
+    PLAIN_KEYS = "SELECT key FROM engine_auth_events WHERE key LIKE 'email:%@%'
+        UNION SELECT key FROM engine_auth_holds WHERE key LIKE 'email:%@%'
+        UNION SELECT email FROM engine_email_signins WHERE email LIKE '%@%' LIMIT $1";
+    REKEY_EVENTS = "UPDATE engine_auth_events e SET key = n.new
+        FROM unnest($1::text[], $2::text[]) AS n(old, new) WHERE e.key = n.old";
+    REKEY_HOLDS = "UPDATE engine_auth_holds h SET key = n.new
+        FROM unnest($1::text[], $2::text[]) AS n(old, new) WHERE h.key = n.old";
+    REKEY_EMAIL_SIGNINS = "UPDATE engine_email_signins s SET email = n.new
+        FROM unnest($1::text[], $2::text[]) AS n(old, new) WHERE s.email = n.old";
+    // ----- a new index key (sealing.rs) ----------------------------------------------
+    UNINDEXED_AFTER = "SELECT u.id, u.email_sealed AS email, k.key_id, k.wrapped
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
+        WHERE u.id > $1 AND u.email_sealed IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM engine_user_index i WHERE i.user_id = u.id AND i.index_key = $2)
+        ORDER BY u.id LIMIT $3";
+    // Not for an address changed since it was read.
+    INDEX_SEALED = "WITH l AS (SELECT u.id, n.hash FROM engine_users u
+            JOIN unnest($1::bigint[], $2::text[], $3::bytea[]) AS n(id, email_sealed, hash)
+                ON u.id = n.id AND u.email_sealed = n.email_sealed
+            ORDER BY u.id FOR UPDATE OF u SKIP LOCKED)
+        INSERT INTO engine_user_index (hash, user_id, index_key)
+            SELECT hash, id, $4 FROM l ON CONFLICT DO NOTHING";
+    ANY_UNINDEXED = "SELECT EXISTS (SELECT 1 FROM engine_users u
+        WHERE u.email_sealed IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM engine_user_index i WHERE i.user_id = u.id AND i.index_key = $1))";
+    // An account's counters and holds go on under the new key.
+    FOLLOW_EVENTS = "UPDATE engine_auth_events e SET key = 'email:' || encode(b.hash, 'hex')
+        FROM engine_user_index a JOIN engine_user_index b
+            ON b.user_id = a.user_id AND b.index_key = $2
+        WHERE a.index_key = $1 AND e.key = 'email:' || encode(a.hash, 'hex')";
+    FOLLOW_HOLDS = "UPDATE engine_auth_holds h SET key = 'email:' || encode(b.hash, 'hex')
+        FROM engine_user_index a JOIN engine_user_index b
+            ON b.user_id = a.user_id AND b.index_key = $2
+        WHERE a.index_key = $1 AND h.key = 'email:' || encode(a.hash, 'hex')";
+    DROP_OLD_INDEX = "DELETE FROM engine_user_index WHERE hash IN (
+        SELECT hash FROM engine_user_index WHERE index_key <> $1 LIMIT $2)";
+    DROP_OLD_KEYS = "DELETE FROM engine_index_keys WHERE id <> $1";
 }

@@ -179,14 +179,15 @@ fn backup_step(b: &mut Browser, site: &Site, email: &str) {
     let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (&**k, &**v)).collect();
     let done = b.post("/account/backup/", &pairs);
     assert_eq!(done.status, 303, "confirming a code: {}", done.body);
+    let id = account_id(&site.db, KEY, email);
     assert_eq!(
         site.sql(&format!(
             "SELECT count(*) FROM engine_recovery_codes c JOIN engine_users u ON u.id = c.user_id \
-             WHERE u.email = '{email}' AND c.confirmed_at IS NOT NULL"
+             WHERE u.id = {id} AND c.confirmed_at IS NOT NULL"
         )),
         site.sql(&format!(
             "SELECT count(*) FROM engine_recovery_codes c JOIN engine_users u ON u.id = c.user_id \
-             WHERE u.email = '{email}'"
+             WHERE u.id = {id}"
         )),
     );
 }
@@ -266,9 +267,7 @@ fn walk(db: &str, mail: &Mailpit) {
     assert_eq!(stranger.status, 421, "the admin without the door");
 
     // 3. A privileged role change waits for the second super-admin.
-    let editor_id = site.sql(&format!(
-        "SELECT id FROM engine_users WHERE email = '{editor}'"
-    ));
+    let editor_id = account_id(&site.db, KEY, &editor);
     let page = b.request(
         "GET",
         &format!("/admin/users/{editor_id}/"),
@@ -336,9 +335,10 @@ fn walk(db: &str, mail: &Mailpit) {
     // 4. Notifications: the first administrator's second browser.
     let mut b3 = Browser::new(port);
     assert_eq!(b3.sign_in(&first).status, 303);
+    let first_id = account_id(&site.db, KEY, &first);
     let kinds = site.sql(&format!(
         "SELECT coalesce(string_agg(DISTINCT n.kind, ','), '') FROM engine_notices n \
-         JOIN engine_users u ON u.id = n.user_id WHERE u.email = '{first}'"
+         JOIN engine_users u ON u.id = n.user_id WHERE u.id = {first_id}"
     ));
     assert!(kinds.contains("new_device"), "notices: {kinds}");
     let notices = b3.get("/account/notices/");

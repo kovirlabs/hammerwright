@@ -160,6 +160,8 @@ start.
 With a site key set, some account fields are stored encrypted, so a copy of
 the database (a backup, a dump, an SQL injection) doesn't show them:
 
+- the email address and name of each account, and the address of each open
+  invitation to an organisation;
 - the address and browser of each session;
 - the names of an account's known devices;
 - the email address a sign-in provider gave for a linked identity.
@@ -177,24 +179,69 @@ What this does not do:
 - **Losing the key loses the fields.** There is no other copy and no way
   around it. The same site key encrypts two-factor secrets and credentials.
   Keep it [apart from the backups](/docs/backups/#keys-to-keep-apart).
-- Account emails and names are still stored in plain text.
+- **Copies elsewhere stay plain.** An address also ends up in the site's own
+  database: the audit log (who did what), the mail log and queued mail, other
+  jobs' data, and forms people fill in. Treat that database, its backups and
+  the server's log as holding personal data.
+- **A hash is not anonymous to someone with the key.** Whoever has the
+  database and the key can check whether an address has an account.
 
 Without a site key everything works as before and the fields are plain;
 `engine doctor` says so. After you set a key, the next start seals what is
 already stored, in small batches while the site runs, and `engine keys seal`
 does the same by hand. `engine keys status` shows what is sealed.
 
-If the key can't be had (a key service that doesn't answer, or the wrong site
-key), people still sign in. The fields of those sign-ins are left empty, never
-stored in plain text, and the log says why.
+If the key can't be had (a key service that doesn't answer), a passkey, a
+provider and an open session still work. The fields of those sign-ins are left
+empty, never stored in plain text, and pages show `account 12` in place of a
+name. What needs the address fails until the key is back: sending mail to it,
+two-factor and emailed codes, new accounts, and changing an address. A server
+that starts without the key it needs says so and stops.
 
-An app that reads `engine_sessions.ip`, `engine_sessions.user_agent`,
+### How accounts are found
+
+An encrypted address can't be searched, so each account also has a hash of its
+address (HMAC-SHA256) under a random *index key*, stored wrapped like the data
+keys. Signing in, registering and inviting look up that hash, and it is what
+keeps an address to one account. Limits on failed sign-ins count by it too.
+
+Nothing can sort or search by part of an address. **Accounts** in the admin and
+`engine user list` show accounts in the order they were made, the admin 100 to a
+page, and the admin's search takes a whole address.
+
+### Moving an existing site
+
+A site whose first account is made with a key set starts out sealed. One that
+already has accounts keeps their plain addresses and names until you move it:
+
+1. Bring every node to this release and set the site key on each. The release
+   before can't read an account that was moved.
+2. Optional: `engine keys move-accounts --prepare` seals every address and name
+   beside the plain one and compares them. Nothing is taken away, and
+   `engine migrate rollback` can still go back.
+3. `engine keys move-accounts` does the same, then makes the database refuse
+   plain addresses, from any release, and clears the plain ones.
+
+The site serves meanwhile. If the command is interrupted, run it again: it goes
+on with what is left. `engine keys move-accounts --back` stores everything in
+plain text again, for going back to an older release.
+
+Older backups keep the plain values, and so do the database's files until
+PostgreSQL's `VACUUM` reuses the space.
+
+`engine keys reindex` replaces the index key, for instance after a backup and
+the site key leaked together. It hashes every address again while the nodes run,
+then deletes the old key, and can be stopped and run again.
+
+An app that reads `engine_users.email` or `engine_users.name` with SQL of its
+own finds them empty on a moved site: use `Auth::user`, `Auth::people` and
+`Auth::user_by_email`. One that reads `engine_sessions.ip`, `engine_sessions.user_agent`,
 `engine_known_devices.name` or `engine_oidc_identities.email` with SQL of its
 own now gets sealed text (`v2:...`). `auth.user_keys().open(...)` opens it.
 
 ### Changing the key
 
-`engine keys rotate` wraps the data keys again. The fields themselves aren't
+`engine keys rotate` wraps the data keys and the index key again. The fields themselves aren't
 touched, so it is quick, and the site serves meanwhile.
 
 1. Set the new site key as `ENGINE_SECRET_KEY` and the old one as

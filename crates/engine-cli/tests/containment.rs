@@ -537,12 +537,7 @@ fn door_cookie(a: &Site, b: &Site) {
 fn api_token(a: &Site, b: &Site, ann: &str) {
     let token = block_on(async {
         let d = pool(&users_url(&a.db)).await;
-        let id = engine_db::testing::query_i64(
-            &d,
-            &format!("SELECT id FROM engine_users WHERE email = '{ann}'"),
-        )
-        .await
-        .unwrap();
+        let id = account_id(&a.db, a.key, ann);
         let t = engine_api::TokenStore::new(d.clone())
             .create(
                 id,

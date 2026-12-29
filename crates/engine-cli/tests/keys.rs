@@ -59,6 +59,26 @@ async fn a_site_gets_a_key_and_changes_it() {
     drop(server);
     let out = run(&["keys", "seal"], &[]);
     assert!(out.contains("sealed 0 value(s)"), "{out}");
+
+    // Its account's address: sealed beside the plain one, then alone.
+    let out = run(&["doctor"], &[]);
+    assert!(out.contains("ADDRESSES AND NAMES STILL PLAIN"), "{out}");
+    let plain = "SELECT count(*) FROM engine_users WHERE email IS NOT NULL";
+    run(&["keys", "move-accounts", "--prepare"], &[]);
+    assert_eq!(query_i64(t.users(), plain).await.unwrap(), 1);
+    let out = run(&["keys", "status"], &[]);
+    assert!(out.contains("NOT MOVED"), "{out}");
+    let out = run(&["keys", "move-accounts"], &[]);
+    assert!(out.contains("1 plain ones cleared"), "{out}");
+    assert_eq!(query_i64(t.users(), plain).await.unwrap(), 0);
+    run(&["keys", "reindex"], &[]);
+    let out = run(&["keys", "status"], &[]);
+    assert!(
+        out.contains("engine_users.email: 1 sealed, 0 plain"),
+        "{out}"
+    );
+    let out = run(&["user", "list"], &[]);
+    assert!(out.contains("a@example.org"), "{out}");
     let out = run(&["doctor"], &[]);
     assert!(
         out.contains("user fields sealed with the site key") && !out.contains("PLAIN"),
@@ -83,13 +103,14 @@ async fn a_site_gets_a_key_and_changes_it() {
     let out = run(&["keys", "status"], &both);
     assert!(out.contains("engine keys rotate"), "{out}");
     let out = run(&["keys", "rotate"], &both);
-    assert!(out.contains("1 data key(s) now wrapped by local:"), "{out}");
+    assert!(out.contains("2 data key(s) now wrapped by local:"), "{out}");
     let out = run(&["keys", "status"], &[("ENGINE_SECRET_KEY", SECOND)]);
     assert!(
         out.contains("1 sealed, 0 plain") && !out.contains("rotate"),
         "{out}"
     );
     let entries = "SELECT count(*) FROM engine_audit WHERE object_type = 'user_keys'";
-    assert_eq!(query_i64(&t.db, entries).await.unwrap(), 2);
+    // A start and an end each: prepare, move, reindex, rotate.
+    assert_eq!(query_i64(&t.db, entries).await.unwrap(), 8);
     t.cleanup().await;
 }

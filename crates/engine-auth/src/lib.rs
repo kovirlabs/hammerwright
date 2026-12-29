@@ -57,6 +57,7 @@ pub mod policy;
 pub mod recheck;
 #[cfg(feature = "roles")]
 pub mod roles;
+pub mod sealing;
 pub mod secret;
 pub mod signin;
 pub mod site;
@@ -149,6 +150,12 @@ pub fn migrations() -> Vec<Migration> {
     }
     v.push(m!("auth/0013_outbox", "0013_outbox.sql"));
     v.push(m!("auth/0014_user_keys", "0014_user_keys.sql"));
+    v.push(m!("auth/0015_sealed_accounts", "0015_sealed_accounts.sql"));
+    #[cfg(feature = "organisations")]
+    v.push(m!(
+        "organisations/0005_sealed_invitations",
+        "orgs_0005_sealed_invitations.sql"
+    ));
     #[cfg(feature = "roles")]
     {
         v.push(m!("roles/0006_outbox", "roles_0006_outbox.sql"));
@@ -616,8 +623,9 @@ pub fn valid_email(s: &str) -> bool {
         && domain.contains('.')
         && !domain.starts_with('.')
         && !domain.ends_with('.')
+        // `:` too: a plain address never looks like a sealed one (`v2:...`).
         && !s.chars().any(|c| {
-            c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | ',' | ';')
+            c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | ',' | ';' | ':')
         })
         && !domain.contains('@')
 }
@@ -667,6 +675,7 @@ mod tests {
             "a da@x.org",
             "a@b@c.org",
             "<a>@x.org",
+            "v2:a@x.org",
         ] {
             assert!(!valid_email(bad), "{bad}");
         }

@@ -2,8 +2,12 @@
 {% block content %}
 <h1>{{ t("admin-accounts") }}</h1>
 <p><a href="/admin/users/new/">{{ t("admin-new-account") }}</a></p>
+<form method="get" action="/admin/users/" role="search">
+<p><label for="find-email">{{ t("email-address") }}</label> <input id="find-email" name="email" type="search" value="{{ email }}" autocomplete="off"> <button>{{ t("search") }}</button></p>
+</form>
+{% if email %}<p><a href="/admin/users/">{{ t("admin-accounts") }}</a></p>{% endif %}
 <table tabindex="0">
-<caption>{{ users | length }} account{% if users | length != 1 %}s{% endif %}</caption>
+<caption>{% if email and not users %}{{ t("admin-no-account-with-address") }}{% else %}{{ total }} account{% if total != 1 %}s{% endif %}{% endif %}</caption>
 <thead><tr><th scope="col">{{ t("admin-email") }}</th><th scope="col">{{ t("name") }}</th>{% if roles_feature %}<th scope="col">{{ t("admin-roles") }}</th>{% endif %}<th scope="col">{{ t("admin-active") }}</th><th scope="col">{{ t("admin-two-factor") }}</th><th scope="col">{{ t("admin-last-sign-in") }}</th></tr></thead>
 <tbody>
 {% for u in users %}
@@ -18,4 +22,5 @@
 {% endfor %}
 </tbody>
 </table>
+{% if next %}<nav aria-label="{{ t("admin-accounts") }}"><p><a href="{{ next }}" rel="next">{{ t("admin-next-page") }}</a></p></nav>{% endif %}
 {% endblock %}

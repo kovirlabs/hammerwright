@@ -276,10 +276,7 @@ async fn a_signed_in_user_a_passkey_and_a_token_survive_the_split() {
         "--role",
         "editor",
     ]);
-    let id = query_i64(
-        users_db,
-        "SELECT id FROM engine_users WHERE email = 'bo@example.org'",
-    );
+    let id = query_i64(users_db, "SELECT max(id) FROM engine_users");
     assert!(id.await.unwrap() > 41);
 
     // Again: nothing to do, and nothing lost.
@@ -410,11 +407,9 @@ async fn a_kill_in_each_phase_loses_nothing() {
     for (i, phase) in phases.iter().enumerate() {
         drop(f.paused_at(phase));
         // The server ends the dead command's transaction when it notices.
-        let email = format!("after-{phase}@example.org");
-        let insert =
-            format!("INSERT INTO engine_users (email, password_hash) VALUES ('{email}', 'none')");
+        let insert = "INSERT INTO engine_users (password_hash) VALUES ('none')";
         let start = std::time::Instant::now();
-        while let Err(e) = exec_sql(site_db, &insert).await {
+        while let Err(e) = exec_sql(site_db, insert).await {
             assert!(e.to_string().contains("being moved"), "{phase}: {e:#}");
             assert!(start.elapsed().as_secs() < 30, "{phase}: still held");
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

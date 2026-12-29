@@ -87,6 +87,8 @@ pub enum Arg {
     I64s(Vec<i64>),
     /// `text[]`.
     Texts(Vec<String>),
+    /// `bytea[]`.
+    Byteas(Vec<Vec<u8>>),
 }
 
 macro_rules! arg_from {
@@ -160,6 +162,11 @@ impl From<Vec<i64>> for Arg {
 impl From<&[String]> for Arg {
     fn from(x: &[String]) -> Arg {
         Arg::Texts(x.to_vec())
+    }
+}
+impl From<Vec<Vec<u8>>> for Arg {
+    fn from(x: Vec<Vec<u8>>) -> Arg {
+        Arg::Byteas(x)
     }
 }
 impl From<Vec<String>> for Arg {
@@ -597,6 +604,7 @@ fn pg_args(args: &[Arg]) -> Result<sqlx::postgres::PgArguments, sqlx::Error> {
             Arg::Time(x) => a.add(x.as_ref().map(|t| t.0)).map_err(e)?,
             Arg::I64s(x) => a.add(x).map_err(e)?,
             Arg::Texts(x) => a.add(x).map_err(e)?,
+            Arg::Byteas(x) => a.add(x).map_err(e)?,
         }
     }
     Ok(a)

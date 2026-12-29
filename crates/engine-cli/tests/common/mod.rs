@@ -103,6 +103,31 @@ pub fn users_env(db: &str) -> Option<(&'static str, String)> {
     engine_db::testing::split().then(|| ("ENGINE_DATABASE_USERS_URL", users_url(db)))
 }
 
+/// The id of the account `email` on the site at `db` with the key `key`:
+/// addresses are stored sealed, so SQL can't look for one.
+pub fn account_id(db: &str, key: &str, email: &str) -> i64 {
+    let (url, key, email) = (users_url(db), key.to_string(), email.to_string());
+    let look = async move {
+        let mut c = engine_db::DbConfig::new(url);
+        c.max_connections = 1;
+        let d = engine_db::Db::connect(&c).await.unwrap();
+        let key = engine_auth::sitekey::SiteKey::from_text(&key).unwrap();
+        let mut cfg = engine_auth::AuthConfig::from_site(None).unwrap();
+        cfg.keyring = engine_lifecycle::keysource::Keyring::new(Some(&key), None)
+            .unwrap()
+            .map(std::sync::Arc::new);
+        let log = std::sync::Arc::new(engine_auth::LogNotifier);
+        let auth = engine_auth::Auth::new(d.clone(), cfg, "Test", "http://localhost", log);
+        let user = auth.user_by_email(&email).await.unwrap();
+        d.close().await;
+        user.unwrap_or_else(|| panic!("no account {email}")).id
+    };
+    // On a thread of its own: callers are in a runtime or not.
+    std::thread::spawn(|| tokio::runtime::Runtime::new().unwrap().block_on(look))
+        .join()
+        .unwrap()
+}
+
 pub fn engine(db_url: &str, args: &[&str], stdin: Option<&str>) -> String {
     engine_env(db_url, args, stdin, &[])
 }

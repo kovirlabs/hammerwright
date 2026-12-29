@@ -458,16 +458,33 @@ async fn step_people(
             .into_iter()
             .collect());
     }
-    let mut out = Vec::new();
-    for u in auth.users().await? {
-        if !u.active || Some(u.id) == except {
-            continue;
-        }
-        if may_act(&auth.access(&u).await?, u.id, ty, st, last) {
-            out.push(u);
+    people_who(auth, except, |acc, id| may_act(acc, id, ty, st, last)).await
+}
+
+/// The active accounts whose rights `fits`, except `except`; read a page at
+/// a time, so a site's many members are never in memory at once.
+async fn people_who(
+    auth: &Auth,
+    except: Option<i64>,
+    fits: impl Fn(&engine_auth::Access, i64) -> bool,
+) -> anyhow::Result<Vec<engine_auth::User>> {
+    const PAGE: i64 = 200;
+    let (mut out, mut after) = (Vec::new(), 0);
+    loop {
+        let page = auth.users_after(after, PAGE).await?;
+        let Some(end) = page.last() else {
+            return Ok(out);
+        };
+        after = end.id;
+        for u in page {
+            if !u.active || Some(u.id) == except {
+                continue;
+            }
+            if fits(&auth.access(&u).await?, u.id) {
+                out.push(u);
+            }
         }
     }
-    Ok(out)
 }
 
 async fn notify(auth: &Auth, to: &engine_auth::User, template: &str, data: serde_json::Value) {
@@ -518,16 +535,7 @@ async fn announce(
 
 /// Everyone (else) who may publish `ty` (the one-step workflow).
 async fn reviewers(auth: &Auth, ty: &str, except: i64) -> anyhow::Result<Vec<engine_auth::User>> {
-    let mut out = Vec::new();
-    for u in auth.users().await? {
-        if !u.active || u.id == except {
-            continue;
-        }
-        if auth.access(&u).await?.can(ty, Action::Publish) {
-            out.push(u);
-        }
-    }
-    Ok(out)
+    people_who(auth, Some(except), |acc, _| acc.can(ty, Action::Publish)).await
 }
 
 /// The comments of an item as a tree (replies under what they answer).

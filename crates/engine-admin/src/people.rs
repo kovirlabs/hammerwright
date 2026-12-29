@@ -109,11 +109,23 @@ fn roles_from(form: &FormData) -> Option<Vec<String>> {
     }
 }
 
+#[derive(Deserialize, Default)]
+pub(crate) struct UsersQ {
+    notice: Option<String>,
+    /// The page's accounts come after this id.
+    after: Option<i64>,
+    /// One account, by its whole address.
+    email: Option<String>,
+}
+
+/// Accounts on a page of the list.
+const USERS_PAGE: usize = 100;
+
 pub(crate) async fn users(
     State(a): State<Admin>,
     headers: HeaderMap,
     uri: Uri,
-    Query(q): Query<NoticeQ>,
+    Query(q): Query<UsersQ>,
 ) -> Response {
     let s = match a.require(&headers, &uri).await {
         Ok(s) => s,
@@ -122,15 +134,36 @@ pub(crate) async fn users(
     if let Err(r) = users_allowed(&a, &s) {
         return *r;
     }
-    let users = match a.auth().users().await {
-        Ok(u) => u,
+    // Addresses are stored sealed: accounts are listed in the order they
+    // were made, a page at a time, and one is found by its whole address.
+    let email = q.email.as_deref().unwrap_or("").trim();
+    let listed = async {
+        if !email.is_empty() {
+            let found = a.auth().user_by_email(email).await?;
+            return anyhow::Ok((found.into_iter().collect::<Vec<_>>(), None));
+        }
+        let after = q.after.unwrap_or(0).max(0);
+        let mut users = a.auth().users_after(after, USERS_PAGE as i64 + 1).await?;
+        let more = users.len() > USERS_PAGE;
+        users.truncate(USERS_PAGE);
+        let next = users.last().filter(|_| more);
+        let next = next.map(|u| format!("/admin/users/?after={}", u.id));
+        Ok((users, next))
+    }
+    .await;
+    let (users, next) = match listed {
+        Ok(l) => l,
+        Err(e) => return a.error(&s, e),
+    };
+    let total = match a.auth().user_count().await {
+        Ok(n) => n,
         Err(e) => return a.error(&s, e),
     };
     a.page(
         StatusCode::OK,
         "admin/users.html",
         a.base(&s, "Accounts"),
-        context! { users, notice => q.notice, roles_feature => cfg!(feature = "roles") },
+        context! { users, total, email, next, notice => q.notice, roles_feature => cfg!(feature = "roles") },
     )
 }
 

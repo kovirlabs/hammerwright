@@ -13,7 +13,9 @@
 #   3. sets up the example CMS site with the old binary (migrate, seed,
 #      build), migrates it with the new one, and runs the old binary's
 #      smoke test against the new schema: up, published and per-request
-#      pages, and an edit published by the old node; then the new binary's.
+#      pages, and an edit published by the old node; then the new binary's;
+#   4. seals the accounts' addresses (`engine keys move-accounts`): after it
+#      the old binary can't store a plain one.
 #
 #     scripts/check-rolling.sh
 set -eu
@@ -86,7 +88,9 @@ echo "== the site on the old release"
 "$OLD" migrate --site "$SITE" >/dev/null
 "$OLD" content seed --site "$SITE" >/dev/null
 "$OLD" build --site "$SITE" >/dev/null 2>&1
-ok "migrated, seeded and built by $BASE"
+person() { "$1" user create --site "$SITE" --email "$2" --role editor >"$WORK/person.txt" 2>&1; }
+person "$OLD" before@example.org || fail "the old binary: $(tail -n 3 "$WORK/person.txt")"
+ok "migrated, seeded and built by $BASE, with an account"
 
 echo "== the new release migrates (expand)"
 "$NEW" migrate --site "$SITE"
@@ -126,7 +130,21 @@ smoke() {
   ok "the $name binary serves, edits and publishes against the new schema"
 }
 smoke old "$OLD"
+person "$OLD" during@example.org ||
+  fail "the old binary can't make an account on the new schema: $(tail -n 3 "$WORK/person.txt")"
 smoke new "$NEW"
+
+echo "== the accounts' addresses are sealed, once no old node is left"
+"$NEW" keys move-accounts --site "$SITE" >"$WORK/move.txt" 2>&1 ||
+  fail "engine keys move-accounts: $(tail -n 5 "$WORK/move.txt")"
+if person "$OLD" after@example.org; then
+  fail "the old binary stored a plain address after the switch"
+fi
+person "$NEW" after@example.org || fail "the new binary: $(tail -n 3 "$WORK/person.txt")"
+"$NEW" keys status --site "$SITE" >"$WORK/keys.txt" 2>&1 || true
+grep -q "engine_users.email: 3 sealed, 0 plain" "$WORK/keys.txt" ||
+  fail "the accounts after the move: $(cat "$WORK/keys.txt")"
+ok "an old node's accounts moved, and it can't add a plain one any more"
 
 echo "== the upgraded site's accounts move to a users database"
 ONE="$ENGINE_DATABASE_URL"

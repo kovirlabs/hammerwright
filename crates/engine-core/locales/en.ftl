@@ -879,6 +879,7 @@ admin-new-token = New token
 admin-newer = Newer
 admin-newest-first-a-delivery-that-fails = , newest first. A delivery that fails is tried again with growing waits; after its last attempt it is
 admin-next-page = Next page
+admin-no-account-with-address = No account has that address. Type the whole address.
 admin-no-blocks-yet = No blocks yet.
 admin-no-donations = No donations.
 admin-no-events-yet = No events yet.

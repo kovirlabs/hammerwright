@@ -707,22 +707,24 @@ impl Auth {
 
     /// Changes waiting for approval or a second credential.
     pub async fn role_requests(&self) -> Result<Vec<RoleRequest>> {
-        type Row = (i64, String, Vec<String>, String, Timestamp);
+        type Row = (i64, Vec<String>, i64, Timestamp);
         let rows: Vec<Row> = sql::ROLE_REQUESTS
             .bind(Timestamp::now())
             .fetch_all(self.db())
             .await?;
+        let people = self
+            .people(rows.iter().flat_map(|r| [r.0, r.2]).collect())
+            .await?;
+        let email = |id| people.get(id).map(|p| p.email.clone()).unwrap_or_default();
         Ok(rows
             .into_iter()
-            .map(
-                |(user_id, email, roles, requested_by, created_at)| RoleRequest {
-                    user_id,
-                    email,
-                    roles,
-                    requested_by,
-                    created_at,
-                },
-            )
+            .map(|(user_id, roles, by, created_at)| RoleRequest {
+                user_id,
+                email: email(user_id),
+                roles,
+                requested_by: email(by),
+                created_at,
+            })
             .collect())
     }
 

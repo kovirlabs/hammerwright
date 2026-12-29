@@ -10159,13 +10159,12 @@ logins.
 | `engine_sessions.ip`, `.user_agent` | sealed now | written at sign-in, never in a condition |
 | `engine_known_devices.name` | sealed now | written only; devices are found by `device_hash` |
 | `engine_oidc_identities.email` | sealed now | displayed; identities are found by issuer and subject |
-| `engine_users.email` | chunk 2 | looked up at sign-in, unique, sorted and joined; needs a keyed hash to search by |
-| `engine_users.name` | chunk 2 | displayed and selected with the email in lists |
-| `engine_email_signins.email` | chunk 2 | compared with the address typed; lives minutes |
-| `engine_org_invitations.email` | chunk 2 | unique per organisation, and there may be no account, so no data key |
-| `engine_auth_events.key`, `engine_auth_holds.key` | chunk 2 | hold addresses and emails that rate limits count by; a keyed hash would do |
-| `engine_notices.data` | chunk 2 | holds a device's name, a network and the "not me" link; `jsonb`, displayed |
-| `engine_passkeys.name` | chunk 2 | the user's own label, displayed only |
+| `engine_users.email`, `.name` | sealed in `email_sealed`, `name_sealed` | found by `engine_user_index`; see "Sealed addresses and names" |
+| `engine_email_signins.email` | keyed hash | only counts wrong codes; lives minutes |
+| `engine_org_invitations.email` | sealed in `email_sealed`, hash in `email_index` | there may be no account, so the index key's sealing key |
+| `engine_auth_events.key`, `engine_auth_holds.key` | keyed hash of an address; networks plain | rate limits count by them; networks are masked and last a day or two |
+| `engine_notices.data` | plain | holds a device's name, a network and the "not me" link; `jsonb`, which the batch sealer doesn't handle. A follow-up |
+| `engine_passkeys.name` | plain | the user's own label, displayed only. A follow-up |
 | `engine_users.totp_secret` | sealed (`v1:`, site key) | since v0.4 |
 | `engine_users.password_hash`, every `*_hash` | plain | already one-way |
 | `engine_users.locale`, `.time_zone` | plain | read for each page and mail; says little |
@@ -10178,3 +10177,61 @@ logins.
 | `engine_door_devices.label` | plain | an administrator's label for a device, shown to all administrators |
 | `engine_api_tokens.name`, `engine_organisations.name`, `engine_roles.label` | plain | labels of things, not of a person |
 | `engine_user_roles`, `engine_role_requests`, `engine_org_members`, `engine_notify_prefs` | plain | ids and settings used in joins |
+
+### Sealed addresses and names
+
+Envelope encryption, chunk 2 of 2. `engine_lifecycle::addressindex`,
+`engine_auth::sealing`, migrations `auth/0015` and `organisations/0005`.
+
+- **Index key.** HMAC-SHA256 of the normalised address, under a key derived with
+  its own label from a random secret in `engine_index_keys`, wrapped like a data
+  key (under the negative of its id, so never an account's). Rejected: deriving
+  it from the site key directly. Every change of the site key would then hash
+  every address again, and a site whose keys are in a key service would need a
+  site key as well. A process keeps the unwrapped key, so an outage of the key
+  service stops lookups only on a node that starts during it.
+- **A table, `engine_user_index`,** not a column: `hash` is its primary key,
+  which keeps an address to one account, and an account has one row per index
+  key. So a new key is filled in beside the old one and becomes current by
+  changing one row, however many accounts there are.
+- **One lookup.** `Auth::id_by_email` is the only way from an address to an
+  account; what used to join on the address (password, recovery code, member)
+  now asks by id, with id 0 when there is none, so the work is the same.
+- **The switch is one row, `engine_account_sealing`.** Statements work before
+  and after it. A trigger on `engine_users` and `engine_org_invitations` reads
+  it `FOR SHARE`: before the switch it drops a sealed copy the previous release
+  made stale, after it it refuses a plain address (SQLSTATE `HWA02`), so an old
+  node fails instead of leaving one. The switch locks the row, looks for
+  accounts without a sealed copy, and goes back to filling if there are any. That
+  check reads every account once while account writes wait.
+- **The previous release can't read a moved account.** The migration alone
+  keeps it working (check-rolling); the move is a separate command for after the
+  deploy. There is no list of nodes and their releases to check, so the command
+  says so and the docs do.
+- **An empty site with a key switches with its first account.** During a rolling
+  deploy of a site without accounts, the old nodes can't register any more.
+- **Going back:** the down step refuses while an address is sealed only, rather
+  than empty it, because an account without its address is lost.
+  `move-accounts --back` stores them plain first.
+- **When a key can't be had** (chunk 1 left this open): an account's address reads
+  as `account <id>`. Sessions, passkeys and providers go on; `User::address()`
+  is an error, so nothing is mailed, counted or changed on a wrong address. New
+  accounts are refused rather than stored plain.
+- **No order by address or name.** Accounts are listed by id, a page at a time
+  (`Auth::users_after`), and found by the whole address. Rejected: opening every
+  account to sort them, which isn't bounded; an order-preserving or prefix index,
+  which tells a reader of the database much of the address. An organisation's
+  members are sorted by address in memory, as they were already read whole.
+  A workflow step's people are found by reading accounts 200 at a time.
+- **Limits and holds** use `email:` and the hash. While both forms or two index
+  keys exist, a node counts all of them and writes one. A new index key carries
+  over the counters of accounts; those of addresses without an account end.
+- **CHECKs moved to code.** `valid_email`, `normalize_email` and `check_name`
+  run on every write of an address or name; the CHECKs still guard plain values.
+  A colon in an address is refused, so a plain one never looks sealed.
+- **Still plain, outside the users database** (for the privacy and retention
+  jobs): `engine_audit.actor` and its notes and changes, the mail log's
+  recipient, job payloads (queued mail has the address, the name and the text),
+  form submissions, donors' addresses, inbound mail and its suppression list, and
+  the server's log where a message to an address fails. In the users database: `engine_outbox`
+  until it is relayed (at once, normally), `engine_auth_policy.changed_by`.

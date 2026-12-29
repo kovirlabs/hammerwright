@@ -356,7 +356,7 @@ impl Auth {
     pub(crate) async fn address_limited(&self, ip: Option<&str>) -> anyhow::Result<bool> {
         Ok(match ip {
             Some(ip) => {
-                self.recent(FAILURE, &format!("ip:{ip}"), WINDOW_MINUTES)
+                self.recent(FAILURE, &crate::signin::net_key(ip), WINDOW_MINUTES)
                     .await?
                     >= self.config().max_failures_per_address
             }
@@ -366,7 +366,7 @@ impl Auth {
 
     pub(crate) async fn address_failure(&self, ip: Option<&str>) -> anyhow::Result<LoginResult> {
         if let Some(ip) = ip {
-            self.record(FAILURE, &[format!("ip:{ip}")]).await?;
+            self.record(FAILURE, &[crate::signin::net_key(ip)]).await?;
         }
         Ok(LoginResult::Invalid)
     }
@@ -595,9 +595,14 @@ impl Auth {
         if self.login_limited(&email, ip).await? {
             return Ok(LoginResult::Limited);
         }
-        let id: Option<(i64,)> = sql::USE_RECOVERY_CODE
+        // Tried with and without an account.
+        let account = self
+            .id_by_email(&email)
+            .await?
+            .unwrap_or(crate::accounts::NO_USER);
+        let id: Option<(i64,)> = sql::USE_RECOVERY_CODE_OF
             .bind(recovery_hash(code))
-            .bind(&email)
+            .bind(account)
             .bind(Timestamp::now())
             .fetch_optional(self.db())
             .await?;

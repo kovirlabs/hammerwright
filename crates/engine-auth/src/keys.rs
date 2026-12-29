@@ -1,7 +1,7 @@
 //! The accounts' sealed fields, as the rest of this crate uses them, and
 //! `engine keys` (DECISIONS.md, "Sealed account fields").
 //!
-//! The fields sealed so far are only displayed, so a key that can't be had
+//! These fields are only displayed (addresses and names: [`crate::sealing`]), so a key that can't be had
 //! doesn't keep anyone out: a sign-in goes on, the field is stored empty
 //! and the log says why. It is never stored plain.
 
@@ -132,7 +132,7 @@ impl Auth {
         Ok(r)
     }
 
-    async fn audit_keys(
+    pub(crate) async fn audit_keys(
         &self,
         actor: &Actor,
         action: &str,

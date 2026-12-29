@@ -31,8 +31,9 @@
 pub mod sql;
 pub mod web;
 
-use anyhow::Context as _;
+use anyhow::Context;
 use engine_db::{Scope, Timestamp, Tx};
+use engine_lifecycle::addressindex::Index;
 use serde::{Deserialize, Serialize};
 
 use crate::{Auth, AuthError, User, normalize_email, secret, valid_email};
@@ -181,7 +182,7 @@ pub struct Membership {
 }
 
 /// A member of an organisation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Member {
     pub user_id: i64,
     pub email: String,
@@ -255,20 +256,82 @@ struct OrgRoleRow {
 #[derive(sqlx::FromRow)]
 struct InvitationRow {
     id: i64,
-    email: String,
+    #[sqlx(flatten)]
+    address: Invited,
     role: String,
     created_at: Timestamp,
     expires_at: Timestamp,
+}
+
+/// Invitations moved in one transaction.
+const INVITATION_BATCH: i64 = 200;
+
+#[derive(sqlx::FromRow)]
+struct StoredInvitation {
+    id: i64,
+    #[sqlx(flatten)]
+    address: Invited,
 }
 
 #[derive(sqlx::FromRow)]
 struct OfferRow {
     org_id: i64,
     name: String,
-    email: String,
+    #[sqlx(flatten)]
+    address: Invited,
     role: String,
-    #[allow(dead_code)]
-    expires_at: Timestamp,
+}
+
+/// An invitation's address as stored: there may be no account, so it is
+/// sealed by the index key, bound to the link's hash.
+#[derive(Debug, sqlx::FromRow)]
+struct Invited {
+    token_hash: Vec<u8>,
+    email: Option<String>,
+    email_sealed: Option<String>,
+    index_key: Option<i64>,
+}
+
+/// An invitation's address in the form to store.
+struct SealedAddress {
+    sealed: Option<String>,
+    hash: Option<Vec<u8>>,
+    key: Option<i64>,
+}
+
+fn invitation_of(token_hash: &[u8]) -> String {
+    let hex: String = token_hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!("engine_org_invitations.email:{hex}")
+}
+
+impl Invited {
+    fn open(&self, index: &Index) -> anyhow::Result<String> {
+        if let Some(e) = &self.email {
+            return Ok(e.clone());
+        }
+        let (Some(s), Some(k)) = (&self.email_sealed, self.index_key) else {
+            anyhow::bail!("an invitation has no address");
+        };
+        index
+            .key(k)
+            .context("no key for an invitation's address")?
+            .open(&invitation_of(&self.token_hash), s)
+    }
+}
+
+fn seal_address(index: &Index, token_hash: &[u8], email: &str) -> anyhow::Result<SealedAddress> {
+    let Some(k) = index.keys.first() else {
+        return Ok(SealedAddress {
+            sealed: None,
+            hash: None,
+            key: None,
+        });
+    };
+    Ok(SealedAddress {
+        sealed: Some(k.seal(&invitation_of(token_hash), email)?),
+        hash: Some(k.hash(email)),
+        key: Some(k.id),
+    })
 }
 
 /// The key of a transaction that reads or claims the invitation whose link
@@ -420,11 +483,31 @@ impl Auth {
         Ok(role)
     }
 
-    /// The members of `org_id`: the owner, the admins, then by address.
+    /// The members of `org_id`: the owner, the admins, then by address
+    /// (sorted here: addresses are stored sealed).
     pub async fn members(&self, org_id: i64) -> anyhow::Result<Vec<Member>> {
         let mut tx = self.org_tx(org_id).await?;
-        let members = sql::MEMBERS.bind(org_id).fetch_all(&mut tx).await?;
+        let rows: Vec<(i64, String, Timestamp)> =
+            sql::MEMBERS.bind(org_id).fetch_all(&mut tx).await?;
         tx.commit().await?;
+        let people = self.people(rows.iter().map(|r| r.0).collect()).await?;
+        let mut members: Vec<Member> = rows
+            .into_iter()
+            .filter_map(|(user_id, role, joined_at)| {
+                let p = people.get(user_id)?;
+                Some(Member {
+                    user_id,
+                    email: p.email.clone(),
+                    name: p.name.clone(),
+                    role,
+                    joined_at,
+                })
+            })
+            .collect();
+        members.sort_by(|a, b| {
+            let of = |m: &Member| (m.role != OWNER, m.role != ADMIN);
+            of(a).cmp(&of(b)).then_with(|| a.email.cmp(&b.email))
+        });
         Ok(members)
     }
 
@@ -515,20 +598,16 @@ impl Auth {
         if !valid_email(&email) {
             return Err(AuthError::invalid("email", "is not a valid email address"));
         }
-        let mut tx = self.org_tx(org_id).await?;
-        let member: i64 = sql::IS_MEMBER_EMAIL
-            .bind(org_id)
-            .bind(&email)
-            .scalar(&mut tx)
-            .await?;
-        tx.commit().await?;
-        if member > 0 {
+        // Asked with and without an account.
+        let account = self.id_by_email(&email).await?;
+        let account = account.unwrap_or(crate::accounts::NO_USER);
+        if self.org_role(org_id, account).await?.is_some() {
             return Err(AuthError::invalid(
                 "email",
                 "already belongs to this organisation",
             ));
         }
-        let key = format!("org:{org_id}");
+        let key = crate::signin::LimitKey::new(format!("org:{org_id}"));
         if self.recent(INVITE_EVENT, &key, 60).await? >= cfg.max_invitations_per_hour {
             return Err(AuthError::Limited);
         }
@@ -541,7 +620,16 @@ impl Auth {
         let now = Timestamp::now();
         let days = i64::from(cfg.invitation_days);
         let expires = now.plus_minutes(days * 24 * 60);
+        let hash = secret::hash_token(&token);
+        let mut index = self.index().await?;
         let mut tx = self.org_tx(org_id).await?;
+        while !self.user_keys().hold_index(&mut tx, &index).await? {
+            drop(tx);
+            self.user_keys().forget_index();
+            index = self.index().await?;
+            tx = self.org_tx(org_id).await?;
+        }
+        let address = seal_address(&index, &hash, &email)?;
         sql::PRUNE_INVITATIONS
             .bind(org_id)
             .bind(now.minus_days(30))
@@ -549,17 +637,21 @@ impl Auth {
             .await?;
         sql::DROP_OPEN_INVITATION
             .bind(org_id)
-            .bind(&email)
+            .bind(index.hashes(&email))
+            .bind(index.plain(&email))
             .execute(&mut tx)
             .await?;
         let id: i64 = sql::INSERT_INVITATION
-            .bind(secret::hash_token(&token))
+            .bind(&hash)
             .bind(org_id)
-            .bind(&email)
+            .bind(index.plain(&email))
             .bind(role)
             .bind(by.id)
             .bind(now)
             .bind(expires)
+            .bind(address.sealed)
+            .bind(address.hash)
+            .bind(address.key)
             .scalar(&mut tx)
             .await?;
         tx.commit().await?;
@@ -599,17 +691,19 @@ impl Auth {
             .await?;
         tx.commit().await?;
         let now = Timestamp::now();
-        Ok(rows
-            .into_iter()
-            .map(|r| Invitation {
-                id: r.id,
-                email: r.email,
-                role: r.role,
-                created_at: r.created_at.iso(),
-                expires_at: r.expires_at.iso(),
-                expired: r.expires_at <= now,
+        let index = self.index().await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(Invitation {
+                    id: r.id,
+                    email: r.address.open(&index)?,
+                    role: r.role,
+                    created_at: r.created_at.iso(),
+                    expires_at: r.expires_at.iso(),
+                    expired: r.expires_at <= now,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Withdraw an invitation (its link stops working).
@@ -643,10 +737,12 @@ impl Auth {
             .fetch_optional(&mut tx)
             .await?;
         tx.commit().await?;
-        Ok(row.map(|r| Offer {
+        let Some(r) = row else { return Ok(None) };
+        let email = r.address.open(&*self.index().await?)?;
+        Ok(Some(Offer {
             org_id: r.org_id,
             org_name: r.name,
-            email: r.email,
+            email,
             role: r.role,
         }))
     }
@@ -665,12 +761,14 @@ impl Auth {
         }
         let now = Timestamp::now();
         let hash = secret::hash_token(token);
+        let index = self.index().await?;
         let mut tx = self.db().begin_scoped(link_scope(&hash)).await?;
         let claimed: Option<(i64, String)> = sql::CLAIM_INVITATION
             .bind(&hash)
             .bind(now)
             .bind(user.id)
-            .bind(&user.email)
+            .bind(index.hashes(&user.email))
+            .bind(index.plain(&user.email))
             .fetch_optional(&mut tx)
             .await?;
         let Some((org_id, role)) = claimed else {
@@ -710,6 +808,74 @@ impl Auth {
             .await?;
         let org = self.accept_invitation(token, &user).await?;
         Ok((user, org))
+    }
+
+    // ----- moving (crate::sealing) ---------------------------------------------
+
+    /// Seal `org_id`'s invitations under the current index key; `clear`
+    /// also empties their plain addresses.
+    pub(crate) async fn seal_invitations_of(
+        &self,
+        index: &Index,
+        org_id: i64,
+        clear: bool,
+    ) -> anyhow::Result<()> {
+        loop {
+            let mut tx = self.org_tx(org_id).await?;
+            let rows: Vec<StoredInvitation> = sql::INVITATIONS_TO_SEAL
+                .bind(org_id)
+                .bind(index.keys.first().map(|k| k.id))
+                .bind(clear)
+                .bind(INVITATION_BATCH)
+                .fetch_all(&mut tx)
+                .await?;
+            for r in &rows {
+                let email = r.address.open(index)?;
+                let a = seal_address(index, &r.address.token_hash, &email)?;
+                sql::STORE_INVITATION
+                    .bind(r.id)
+                    .bind(r.address.email.as_deref().filter(|_| !clear))
+                    .bind(a.sealed)
+                    .bind(a.hash)
+                    .bind(a.key)
+                    .execute(&mut tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            if rows.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Store `org_id`'s invitations' addresses plain again.
+    pub(crate) async fn unseal_invitations_of(
+        &self,
+        index: &Index,
+        org_id: i64,
+    ) -> anyhow::Result<()> {
+        loop {
+            let mut tx = self.org_tx(org_id).await?;
+            let rows: Vec<StoredInvitation> = sql::SEALED_INVITATIONS
+                .bind(org_id)
+                .bind(INVITATION_BATCH)
+                .fetch_all(&mut tx)
+                .await?;
+            for r in &rows {
+                sql::STORE_INVITATION
+                    .bind(r.id)
+                    .bind(r.address.open(index)?)
+                    .bind(None::<String>)
+                    .bind(None::<Vec<u8>>)
+                    .bind(None::<i64>)
+                    .execute(&mut tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            if rows.is_empty() {
+                return Ok(());
+            }
+        }
     }
 
     // ----- members -----------------------------------------------------------
@@ -897,13 +1063,14 @@ impl Auth {
                 "has no hand-over offered to you (it may have expired)",
             ));
         }
-        let members: Vec<Member> = sql::MEMBERS.bind(org_id).fetch_all(&mut tx).await?;
+        let members: Vec<(i64, String, Timestamp)> =
+            sql::MEMBERS.bind(org_id).fetch_all(&mut tx).await?;
         let old = members
             .iter()
-            .find(|m| m.role == OWNER)
-            .map(|m| m.user_id)
+            .find(|m| m.1 == OWNER)
+            .map(|m| m.0)
             .context("an organisation without an owner")?;
-        if !members.iter().any(|m| m.user_id == by.id) {
+        if !members.iter().any(|m| m.0 == by.id) {
             return Err(forbidden());
         }
         // The old owner first: one owner at a time (a unique index).

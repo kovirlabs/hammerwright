@@ -1048,12 +1048,7 @@ fn workflow_scenario(db: &str) {
             Some(&format!("{ED_PW}\n")),
         );
     }
-    let uid = |who: &str| {
-        db_i64(
-            db,
-            &format!("SELECT id FROM engine_users WHERE email = '{who}@example.org'"),
-        )
-    };
+    let uid = |who: &str| account_id(db, SITE_KEY, &format!("{who}@example.org"));
     passwords_on(db, Path::new(s));
     let (server, port) = serve(db, Path::new(s), &dir.path().join("serve.log"), &[]);
     let notices = |template: &str, who: &str| {
@@ -1142,10 +1137,7 @@ fn workflow_scenario(db: &str) {
     assert_eq!(db_i64(db, "SELECT count(*) FROM engine_workflow_step"), 3);
     // A step saved before the rule that names an admin shows as needing a
     // new user (the rule's flag, not the form's).
-    let boss = db_i64(
-        db,
-        "SELECT id FROM engine_users WHERE email = 'admin@example.org'",
-    );
+    let boss = account_id(db, SITE_KEY, "admin@example.org");
     db_exec(
         db,
         &format!("UPDATE engine_workflow_step SET user_id = {boss} WHERE user_id IS NOT NULL"),
