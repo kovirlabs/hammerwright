@@ -130,6 +130,8 @@ site's configuration set it, which key did. See [limits](/docs/site-config/#limi
 It also compares the limits of the sites' slice, and the memory ceiling of
 each running site unit, with the planned ones, and warns about any site unit
 outside the slice or without a ceiling.
+Under the database it says whether [account fields](/docs/databases/#sealed-account-fields)
+are sealed or plain, and whether the key that seals them can be had.
 
 ## engine host slice
 
@@ -265,6 +267,9 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
 | `engine audit prune` | remove entries older than `[audit] retention_days` |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
+| `engine keys status` | what wraps the accounts' data keys, whether it answers, and how much of each [sealed field](/docs/databases/#sealed-account-fields) is sealed; fails when a key is missing |
+| `engine keys seal` | seal the account fields stored before the site had a key (each start does it too) |
+| `engine keys rotate` | finish a [key change](/docs/databases/#changing-the-key): wrap every data key with the current key, and encrypt two-factor secrets and credentials again; can be stopped and run again while nodes run |
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |

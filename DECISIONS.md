@@ -10098,3 +10098,83 @@ Chunk 3 of the split: `engine db split`, `unsplit` and `drop-old-accounts`
 - **Idle memory** (check-memory, cms preset, D024): 5,800 to 6,028 KiB with two
   databases over four runs, 5,640 to 5,808 KiB with one over three; the budget
   is 6,144 KiB.
+
+### Sealed account fields
+
+Envelope encryption, chunk 1 of 2: the key hierarchy, its sources, rotation,
+and the fields nothing searches on. `engine_lifecycle::{userkeys, keysource}`
+and `engine_auth::keys`.
+
+- **This is encryption at rest, held by the server.** It protects a copy of the
+  database, not against the engine's own process. "Design: site and user
+  databases, wrapped user keys" also has private fields only the user's own
+  factors unlock. That needs a signed-in user, and these fields are written
+  while signing in. The table has one wrap per account; more kinds of wrap
+  would be another table.
+- **Hierarchy.** A random 256-bit data key per account in `engine_user_keys`,
+  deleted with the account, wrapped by a key-encryption key. That is derived
+  from the site key with its own label (`hammerwright user data keys v1`),
+  never the `v1:` cipher key. Values are `v2:` + base64(nonce, ChaCha20-Poly1305
+  ciphertext, tag) with `table.column:account` as associated data; the wrapped
+  key's names the account too. `v1:` values are unchanged and still open.
+- **`key_id` names what wrapped a key:** `local:` and 8 bytes of an HMAC of the
+  key, or `transit:<mount>/<key>:v<n>`. So a rotation finds its rows with SQL,
+  and a missing key can be named.
+- **Sources** are one trait: wrap, unwrap, the current id. The site key comes
+  from the environment, a file or a systemd credential, in that order. The
+  external one is the transit engine (Vault, OpenBao), with batches and
+  associated data. It keeps unwrapped keys for 5 minutes, so not every use
+  is a request, and fails at once for 5 seconds after it was unreachable, so
+  an outage doesn't add a time-out to every sign-in.
+- **When the key can't be had, sign-in goes on** and the field is stored empty,
+  with the reason in the log. Rejected: refusing sign-in, which would lock
+  administrators out of the site during a key service's outage for fields
+  that are only displayed; storing plain text and sealing later. A data key
+  that is there but doesn't unwrap is never replaced. Chunk 2 must decide this
+  again for the email address, which sign-in needs.
+- **Changing the site key** needs the old one beside it
+  (`ENGINE_SECRET_KEY_PREVIOUS`), and `engine keys rotate` seals TOTP secrets
+  and credentials again too. Without that the site wouldn't start on the new
+  key alone. Rotation changes wraps, not data keys: a data key that leaked
+  stays valid. Re-sealing with new data keys isn't built.
+- **Batches.** Rotation and sealing commit per batch and write a row only if it
+  is still as it was read, with `SKIP LOCKED`, so they never wait for or
+  deadlock with a sign-in, and two runs do each row once. Progress is the data
+  itself (`key_id`, the `v2:` prefix), so there is no progress table. Existing
+  rows are sealed by the server in the background at each start, and by
+  `engine keys seal`, not by the migration, which has no key.
+- **A plain value that looks sealed** (a browser that calls itself `v2:...`) is
+  stored empty on a site without a key.
+- **The down step** empties sealed fields: without their data keys they are
+  noise.
+- **`reqwest` in `engine-lifecycle`** is behind its feature `user-keys`, which
+  engine-auth turns on. Every preset with accounts had it already.
+
+Every personal column in the users database. No SQL filters, joins or sorts on
+the ones sealed now. "Plain" ones are protected by the separate database and
+logins.
+
+| Column | State | Reason |
+| --- | --- | --- |
+| `engine_sessions.ip`, `.user_agent` | sealed now | written at sign-in, never in a condition |
+| `engine_known_devices.name` | sealed now | written only; devices are found by `device_hash` |
+| `engine_oidc_identities.email` | sealed now | displayed; identities are found by issuer and subject |
+| `engine_users.email` | chunk 2 | looked up at sign-in, unique, sorted and joined; needs a keyed hash to search by |
+| `engine_users.name` | chunk 2 | displayed and selected with the email in lists |
+| `engine_email_signins.email` | chunk 2 | compared with the address typed; lives minutes |
+| `engine_org_invitations.email` | chunk 2 | unique per organisation, and there may be no account, so no data key |
+| `engine_auth_events.key`, `engine_auth_holds.key` | chunk 2 | hold addresses and emails that rate limits count by; a keyed hash would do |
+| `engine_notices.data` | chunk 2 | holds a device's name, a network and the "not me" link; `jsonb`, displayed |
+| `engine_passkeys.name` | chunk 2 | the user's own label, displayed only |
+| `engine_users.totp_secret` | sealed (`v1:`, site key) | since v0.4 |
+| `engine_users.password_hash`, every `*_hash` | plain | already one-way |
+| `engine_users.locale`, `.time_zone` | plain | read for each page and mail; says little |
+| `engine_users.active`, `.version`, `*_at` columns | plain | conditions and sorting |
+| `engine_users.passkey_handle`, `engine_passkeys.credential_id`, `.public_key`, `.aaguid` | plain | random or public, looked up at sign-in |
+| `engine_oidc_identities.issuer`, `.subject`, `.provider` | plain | the lookup key of a sign-in |
+| `engine_oidc_states` | plain | random values that live minutes; no personal data |
+| `engine_auth_policy.changed_by`, `engine_outbox.body` | plain | the actor's name for the audit log, which is plain in the site's database; the outbox empties at once |
+| `engine_alerts.subject`, `.detail` | plain | for operators, account ids mostly; belongs to no one account |
+| `engine_door_devices.label` | plain | an administrator's label for a device, shown to all administrators |
+| `engine_api_tokens.name`, `engine_organisations.name`, `engine_roles.label` | plain | labels of things, not of a person |
+| `engine_user_roles`, `engine_role_requests`, `engine_org_members`, `engine_notify_prefs` | plain | ids and settings used in joins |

@@ -26,6 +26,20 @@ change are in [DECISIONS.md](DECISIONS.md).
   the users database. `engine migrate`, `--status`, `rollback`, `lint`,
   `engine doctor`, the health detail and readiness cover both databases.
 
+- **Sealed account fields** (docs: "Databases"). With a site key set, session
+  addresses and browsers, known devices' names and providers' email addresses
+  are stored encrypted, with a random data key per account. Existing rows are
+  sealed in the background at the next start. Without a key nothing changes,
+  and `engine doctor` says the fields are plain. A running server can read
+  them, and losing the key loses them. Account emails and names stay plain
+  for now.
+- **`engine keys status`, `seal` and `rotate`**, and
+  `ENGINE_SECRET_KEY_PREVIOUS` (`[auth] previous_secret_key_file`), so the site
+  key can be changed while nodes run. Two-factor secrets and credentials move
+  to the new key too.
+- **`[auth.key_service]`**: Vault's or OpenBao's transit engine can wrap the
+  data keys, so the wrapping key never reaches the engine's host.
+- The site key can be the systemd credential `engine_secret_key`.
 - **`engine_user_ref`** for a site's own tables that name accounts, and
   `Auth::people` to look up many accounts in one query (docs: "Databases").
 

@@ -16,7 +16,13 @@ needs are kept in the site's database, **encrypted** with the site key
 the database: set `ENGINE_SECRET_KEY` (32 or more random characters, for
 example `openssl rand -base64 48`) or name a key file with
 `[auth] secret_key_file` (a Docker or systemd secret). It is the same key
-that encrypts two-factor secrets.
+that encrypts two-factor secrets and seals
+[account fields](/docs/databases/#sealed-account-fields); see there for how to
+change it.
+
+With systemd, `LoadCredential=engine_secret_key:/etc/hammerwright/site.key` in
+the unit is enough: the engine finds the credential by that name. A command run
+in a shell has no unit's credentials, so give it the variable or the file.
 
 ```sh
 engine credentials edit                 # opens them in $EDITOR as TOML

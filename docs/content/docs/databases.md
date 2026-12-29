@@ -155,6 +155,70 @@ start.
 `engine doctor` reports each database and its login. The health detail has
 `users_database` beside `database`, and `/_engine/ready` checks both.
 
+## Sealed account fields
+
+With a site key set, some account fields are stored encrypted, so a copy of
+the database (a backup, a dump, an SQL injection) doesn't show them:
+
+- the address and browser of each session;
+- the names of an account's known devices;
+- the email address a sign-in provider gave for a linked identity.
+
+Each account has a random data key. It seals the account's fields and is
+itself stored encrypted ("wrapped") by a key that is not in the database: one
+derived from the site key, or one that stays in a
+[key service](/docs/site-config/#authkey_service). A value copied to another
+account or column doesn't open, and deleting an account deletes its data key.
+
+What this does not do:
+
+- **A running server can read these fields.** It has the key, so it can show
+  them. Someone who takes over the engine's process can read them too.
+- **Losing the key loses the fields.** There is no other copy and no way
+  around it. The same site key encrypts two-factor secrets and credentials.
+  Keep it [apart from the backups](/docs/backups/#keys-to-keep-apart).
+- Account emails and names are still stored in plain text.
+
+Without a site key everything works as before and the fields are plain;
+`engine doctor` says so. After you set a key, the next start seals what is
+already stored, in small batches while the site runs, and `engine keys seal`
+does the same by hand. `engine keys status` shows what is sealed.
+
+If the key can't be had (a key service that doesn't answer, or the wrong site
+key), people still sign in. The fields of those sign-ins are left empty, never
+stored in plain text, and the log says why.
+
+An app that reads `engine_sessions.ip`, `engine_sessions.user_agent`,
+`engine_known_devices.name` or `engine_oidc_identities.email` with SQL of its
+own now gets sealed text (`v2:...`). `auth.user_keys().open(...)` opens it.
+
+### Changing the key
+
+`engine keys rotate` wraps the data keys again. The fields themselves aren't
+touched, so it is quick, and the site serves meanwhile.
+
+1. Set the new site key as `ENGINE_SECRET_KEY` and the old one as
+   `ENGINE_SECRET_KEY_PREVIOUS`, and restart. With several nodes, first
+   restart each with the *new* key as the previous one, so every node can read
+   both before any node writes with the new one.
+2. Run `engine keys rotate` with the same settings. It also encrypts
+   two-factor secrets and credentials with the new key. If it is interrupted,
+   run it again: it goes on with what is left.
+3. When `engine keys status` shows only the current key, remove the previous
+   one and restart. Keep it for as long as you keep backups made before the
+   change.
+
+A new site key also ends what is only signed with it: devices enrolled at the
+admin's [door](/docs/deployment/) enrol again.
+
+With a key service, rotate the key there, then run `engine keys rotate`. To
+move to a key service, add `[auth.key_service]`, keep the site key, restart and
+rotate. To leave it, set `retiring = true`, restart, rotate, and then remove the
+section.
+
+Each rotation is in the audit log (`user_keys`) with key ids and counts, never
+key material.
+
 ## SQLite was removed
 
 Up to 0.7 a site could also use a SQLite file. That meant a second SQL text

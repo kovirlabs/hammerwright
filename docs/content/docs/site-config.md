@@ -129,12 +129,38 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | `cookie_secure` | true | `Secure` cookies with the `__Host-` prefix. Leave on: browsers and curl accept them on `http://localhost` |
 | `max_failures_per_account` | 5 | Failed sign-ins per account per 15 minutes |
 | `max_failures_per_address` | 30 | Failed sign-ins per client address per 15 minutes |
-| `secret_key_file` | none | A file holding the site key that encrypts two-factor secrets; `ENGINE_SECRET_KEY` wins |
+| `secret_key_file` | none | A file holding the site key, which encrypts two-factor secrets, credentials and [account fields](/docs/databases/#sealed-account-fields). `ENGINE_SECRET_KEY` wins; with neither, the systemd credential `engine_secret_key` is used |
+| `previous_secret_key_file` | none | The site key before this one, during a [key change](/docs/databases/#changing-the-key). `ENGINE_SECRET_KEY_PREVIOUS` wins; the systemd credential is `engine_secret_key_previous` |
 | `registration` | `"closed"` | `"open"` lets visitors create accounts at `/account/register/` (needs `roles`) |
 | `default_roles` | `[]` | Roles of accounts made by registration (never `admin`) |
 | `max_registrations_per_address` | 5 | Accounts made from one client address per hour |
 | `verify_email` | true | Registered accounts follow an emailed link before they can sign in |
 | `breached_passwords` | none | A breached-password file made by `engine user breached-import`; new passwords on it are refused (see [admin](/docs/admin/#breached-passwords)) |
+
+### [auth.key_service]
+
+An external key service wraps the accounts' data keys instead of the site
+key: the transit engine of HashiCorp Vault or OpenBao. See
+[sealed account fields](/docs/databases/#sealed-account-fields).
+
+```toml
+[auth.key_service]
+url = "https://vault.example.org:8200"
+key = "my-site"
+token_file = "/run/vault/token"
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `url` | required | The service's address: `https://`, or `http://` on this machine only |
+| `key` | required | The transit key's name. It must exist and support associated data (`aes256-gcm96`, the default type, does) |
+| `mount` | `"transit"` | Where the transit engine is mounted |
+| `token_file` | none | A file with the token, read again for each request, so an agent can renew it. `ENGINE_KEY_SERVICE_TOKEN` wins; the systemd credential is `engine_key_service_token` |
+| `ca_file` | none | The PEM certificate of a private authority that signed the service's certificate |
+| `retiring` | false | Leaving the service: it still unwraps, and the site key wraps |
+
+The token needs `update` on `<mount>/encrypt/<key>` and
+`<mount>/decrypt/<key>`, nothing else.
 
 ## [cache]
 

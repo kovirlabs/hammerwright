@@ -68,6 +68,24 @@ output: never the site folder, the capsule store or a key file. The cell's
 signing key (in the capsule store) and the site key are never in a
 backup; restore them from where you keep them.
 
+### Keys to keep apart
+
+A backup holds the accounts' [sealed fields](/docs/databases/#sealed-account-fields),
+two-factor secrets and credentials in encrypted form, with the accounts' data
+keys wrapped. These open them, so keep them somewhere else, with a copy of
+their own:
+
+- **the site key** (`ENGINE_SECRET_KEY`, the file or the systemd credential);
+- **each earlier site key**, for as long as you keep a backup made before
+  `engine keys rotate` replaced it;
+- **the key service's own backup**, if `[auth.key_service]` is set, with every
+  version of the transit key an old backup may need. Don't trim or delete old
+  versions before those backups are gone.
+
+A backup and its key in one place protect nothing. A backup without its key
+restores the site, its content and its accounts, but the sealed fields,
+two-factor secrets and credentials are lost for good.
+
 The media and published output are as of the base backup. A media file
 uploaded after it is in the next backup; the published output can always
 be rebuilt from the database with `engine rebuild`.
