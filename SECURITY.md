@@ -104,6 +104,13 @@ routes) is described in the
 [documentation](docs/content/docs/architecture.md#security) and in
 [DECISIONS.md](DECISIONS.md). A way around any of it is a vulnerability.
 
+## Security questionnaires
+
+The [security overview](docs/content/docs/security-overview.md) answers the
+questions customers usually ask, gaps included, and the
+[accessibility conformance report](docs/content/docs/accessibility-conformance.md)
+covers WCAG 2.2 A and AA.
+
 ## Verifying release binaries
 
 Release binaries come with SHA-256 checksums and SSH signatures. How to
