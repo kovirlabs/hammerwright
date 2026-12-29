@@ -1,57 +1,14 @@
-//! What a verified provider identity may do to accounts: sign in, make an
-//! account, be linked or unlinked. The rules that keep accounts from being
+//! What a verified provider identity may do to accounts, whatever the
+//! provider's protocol: sign in, make an account, be linked or unlinked. The rules that keep accounts from being
 //! taken over live here, apart from HTTP, so they are tested directly.
 
 use engine_db::Timestamp;
 use engine_lifecycle::userkeys;
 
-use super::jwt::IdClaims;
-use super::{Identity, ProviderConfig, sql};
+use super::{Claims, Provider, sql};
 use crate::accounts::{FAILURE, REGISTER, WINDOW_MINUTES};
-use crate::{Auth, AuthError, User, normalize_email, password, secret, valid_email};
-
-/// How long a sign-in at the provider may take.
-pub(crate) const STATE_MINUTES: i64 = 10;
-
-/// Why a sign-in was started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// Sign in (or make an account).
-    Login,
-    /// Add the provider to the signed-in account `user_id`.
-    Link,
-}
-
-impl Purpose {
-    fn as_str(self) -> &'static str {
-        match self {
-            Purpose::Login => "login",
-            Purpose::Link => "link",
-        }
-    }
-}
-
-/// A sign-in in progress, as stored.
-#[derive(Debug, Clone)]
-pub struct Pending {
-    pub provider: String,
-    pub state: String,
-    pub nonce: String,
-    pub verifier: String,
-    pub purpose: Purpose,
-    pub user_id: Option<i64>,
-    pub next: String,
-}
-
-/// The values a new sign-in sends to the provider, and the cookie token
-/// that finds them again.
-#[derive(Debug, Clone)]
-pub struct Started {
-    pub cookie: String,
-    pub state: String,
-    pub nonce: String,
-    pub verifier: String,
-}
+use crate::oidc::Identity;
+use crate::{Auth, AuthError, User, normalize_email, password, valid_email};
 
 /// Outcome of signing in with a verified identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,75 +64,11 @@ struct IdentityRow {
 }
 
 /// The provider's address for the person; empty when it gave none.
-fn claims_email(claims: &IdClaims) -> &str {
+fn claims_email(claims: &Claims) -> &str {
     claims.email.as_deref().unwrap_or_default()
 }
 
 impl Auth {
-    // ----- sign-ins in progress ---------------------------------------------------
-
-    /// Store a new sign-in attempt. Returns the cookie token (only its
-    /// SHA-256 is stored) and the state, nonce and PKCE verifier.
-    pub async fn oidc_begin(
-        &self,
-        provider: &str,
-        purpose: Purpose,
-        user_id: Option<i64>,
-        next: &str,
-    ) -> anyhow::Result<Started> {
-        let s = Started {
-            cookie: secret::token(),
-            state: secret::token(),
-            nonce: secret::token(),
-            verifier: secret::token(),
-        };
-        let now = Timestamp::now();
-        sql::PRUNE_STATES.bind(now).execute(self.db()).await?;
-        sql::INSERT_STATE
-            .bind(secret::hash_token(&s.cookie))
-            .bind(provider)
-            .bind(&s.state)
-            .bind(&s.nonce)
-            .bind(&s.verifier)
-            .bind(purpose.as_str())
-            .bind(user_id)
-            .bind(next)
-            .bind(now)
-            .bind(now.plus_minutes(STATE_MINUTES))
-            .execute(self.db())
-            .await?;
-        Ok(s)
-    }
-
-    /// Take the attempt a cookie token names: it is deleted as it is read,
-    /// so it works once, and only within [`STATE_MINUTES`].
-    pub async fn oidc_claim(&self, cookie: &str) -> anyhow::Result<Option<Pending>> {
-        if !secret::is_token(cookie) {
-            return Ok(None);
-        }
-        type Row = (String, String, String, String, String, Option<i64>, String);
-        let row: Option<Row> = sql::CLAIM_STATE
-            .bind(secret::hash_token(cookie))
-            .bind(Timestamp::now())
-            .fetch_optional(self.db())
-            .await?;
-        Ok(row.map(
-            |(provider, state, nonce, verifier, purpose, user_id, next)| Pending {
-                provider,
-                state,
-                nonce,
-                verifier,
-                purpose: if purpose == "link" {
-                    Purpose::Link
-                } else {
-                    Purpose::Login
-                },
-                user_id,
-                next,
-            },
-        ))
-    }
-
     // ----- rate limits ----------------------------------------------------------------
 
     /// Whether sign-ins from `ip` are refused for now (failed password and
@@ -189,7 +82,7 @@ impl Auth {
     }
 
     /// Count a failed provider sign-in against the client's address.
-    pub(crate) async fn oidc_failure(&self, ip: Option<&str>) -> anyhow::Result<()> {
+    pub(crate) async fn provider_failure(&self, ip: Option<&str>) -> anyhow::Result<()> {
         match ip {
             Some(ip) => self.record(FAILURE, &[crate::signin::net_key(ip)]).await,
             None => Ok(()),
@@ -198,7 +91,7 @@ impl Auth {
 
     // ----- identities -------------------------------------------------------------------
 
-    pub(crate) async fn oidc_identities(&self, user_id: i64) -> anyhow::Result<Vec<Identity>> {
+    pub(crate) async fn provider_identities(&self, user_id: i64) -> anyhow::Result<Vec<Identity>> {
         let rows: Vec<IdentityRow> = sql::IDENTITIES_OF
             .bind(user_id)
             .fetch_all(self.db())
@@ -219,7 +112,7 @@ impl Auth {
         Ok(out)
     }
 
-    async fn identity_user(&self, claims: &IdClaims) -> anyhow::Result<Option<i64>> {
+    async fn identity_user(&self, claims: &Claims) -> anyhow::Result<Option<i64>> {
         Ok(sql::IDENTITY_USER
             .bind(&claims.issuer)
             .bind(&claims.subject)
@@ -231,10 +124,10 @@ impl Auth {
     /// address: an identity nobody linked either gets a new account (when
     /// the provider allows it and its address is verified and unused) or
     /// nothing.
-    pub async fn oidc_sign_in(
+    pub async fn provider_sign_in(
         &self,
-        provider: &ProviderConfig,
-        claims: &IdClaims,
+        provider: Provider<'_>,
+        claims: &Claims,
         ip: Option<&str>,
     ) -> anyhow::Result<SignInOutcome> {
         if self.ip_limited(ip).await? {
@@ -246,7 +139,7 @@ impl Auth {
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("account {id} vanished"))?;
             if !user.active {
-                self.oidc_failure(ip).await?;
+                self.provider_failure(ip).await?;
                 return Ok(SignInOutcome::Blocked);
             }
             // An account on hold still signs in here: the provider is a
@@ -266,8 +159,8 @@ impl Auth {
             }
             return Ok(SignInOutcome::Ok(user));
         }
-        if !provider.creates_accounts() {
-            self.oidc_failure(ip).await?;
+        if !provider.creates_accounts {
+            self.provider_failure(ip).await?;
             return Ok(SignInOutcome::NotLinked);
         }
         let email = match &claims.email {
@@ -275,7 +168,7 @@ impl Auth {
                 normalize_email(e)
             }
             _ => {
-                self.oidc_failure(ip).await?;
+                self.provider_failure(ip).await?;
                 return Ok(SignInOutcome::NoVerifiedEmail);
             }
         };
@@ -283,7 +176,7 @@ impl Auth {
         // an identity it has not linked, whatever address the provider
         // vouches for.
         if self.user_by_email(&email).await?.is_some() {
-            self.oidc_failure(ip).await?;
+            self.provider_failure(ip).await?;
             return Ok(SignInOutcome::EmailInUse);
         }
         let limits = (
@@ -310,7 +203,7 @@ impl Auth {
             .await;
         let inserted: Option<i64> = sql::INSERT_IDENTITY
             .bind(user.id)
-            .bind(&provider.name)
+            .bind(provider.name)
             .bind(&claims.issuer)
             .bind(&claims.subject)
             .bind(stored.unwrap_or_default())
@@ -322,7 +215,7 @@ impl Auth {
             // drop ours and use that one.
             sql::DELETE_USER.bind(user.id).execute(self.db()).await?;
             self.relay_now().await;
-            return Box::pin(self.oidc_sign_in(provider, claims, ip)).await;
+            return Box::pin(self.provider_sign_in(provider, claims, ip)).await;
         }
         let msg = crate::notify::Message {
             to: user.email.clone(),
@@ -337,11 +230,11 @@ impl Auth {
     }
 
     /// Link a verified identity to the signed-in account `user_id`.
-    pub async fn oidc_link(
+    pub async fn provider_link(
         &self,
         user_id: i64,
-        provider: &ProviderConfig,
-        claims: &IdClaims,
+        provider: Provider<'_>,
+        claims: &Claims,
     ) -> anyhow::Result<LinkOutcome> {
         match self.identity_user(claims).await? {
             Some(id) if id == user_id => return Ok(LinkOutcome::AlreadyLinked),
@@ -361,7 +254,7 @@ impl Auth {
             .await;
         let inserted: Option<i64> = sql::INSERT_IDENTITY
             .bind(user_id)
-            .bind(&provider.name)
+            .bind(provider.name)
             .bind(&claims.issuer)
             .bind(&claims.subject)
             .bind(stored.unwrap_or_default())
@@ -380,12 +273,12 @@ impl Auth {
 
     /// Unlink the account's identity from `issuer`, unless that leaves the
     /// account without a password and without a configured provider.
-    pub async fn oidc_unlink(&self, user_id: i64, issuer: &str) -> anyhow::Result<UnlinkOutcome> {
-        let configured: Vec<&str> = self
-            .oidc_providers()
-            .iter()
-            .map(|p| p.issuer.as_str())
-            .collect();
+    pub async fn provider_unlink(
+        &self,
+        user_id: i64,
+        issuer: &str,
+    ) -> anyhow::Result<UnlinkOutcome> {
+        let configured = self.configured_issuers();
         let mut tx = self.db().begin().await?;
         sql::LOCK_USER.bind(user_id).execute(&mut tx).await?;
         let rows: Vec<IdentityRow> = sql::IDENTITIES_OF.bind(user_id).fetch_all(&mut tx).await?;
@@ -399,7 +292,7 @@ impl Auth {
             .unwrap_or_default();
         let others = rows
             .iter()
-            .filter(|r| r.issuer != issuer && configured.contains(&r.issuer.as_str()))
+            .filter(|r| r.issuer != issuer && configured.contains(&r.issuer))
             .count();
         if !password::is_usable(&hash) && others == 0 {
             return Ok(UnlinkOutcome::LastWay);

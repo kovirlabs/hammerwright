@@ -23,11 +23,11 @@
 <p><button type="submit" name="method" value="passkey"{% if verify %} aria-describedby="passkey-email"{% endif %}>{{ t("register-passkey-button") }}</button></p>
 {% if verify %}<p id="passkey-email"><small>{{ t("register-passkey-email") }}</small></p>{% endif %}
 </form>
-{% if oidc %}
+{% if providers %}
 <section aria-labelledby="sso-heading">
 <h2 id="sso-heading">{{ t("register-providers") }}</h2>
-{% for p in oidc %}
-<form method="post" action="/account/oidc/{{ p.name }}/start/">
+{% for p in providers %}
+<form method="post" action="{{ p.start }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ next }}">
 <p><button type="submit">{{ t("sign-in-with", provider=p.label) }}</button></p>

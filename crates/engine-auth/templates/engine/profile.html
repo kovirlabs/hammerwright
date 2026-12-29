@@ -114,14 +114,14 @@
 <li>
 {% if p.linked %}
 <strong>{{ p.label }}</strong>: {{ t("sso-linked") }}{% if p.linked.email %} ({{ p.linked.email }}){% endif %}{% if not p.configured %}, {{ t("sso-no-longer-offered") }}{% endif %}.
-<form method="post" action="/account/oidc/unlink/">
+<form method="post" action="{{ p.unlink }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="issuer" value="{{ p.issuer }}">
 <button type="submit"{% if not has_password and loop.length == 1 %} disabled aria-describedby="sso-last"{% endif %}>{{ t("sso-unlink", provider=p.label) }}</button>
 </form>
 {% else %}
 <strong>{{ p.label }}</strong>: {{ t("sso-not-linked") }}
-<form method="post" action="/account/oidc/{{ p.name }}/link/">
+<form method="post" action="{{ p.link }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <button type="submit">{{ t("sso-link", provider=p.label) }}</button>
 </form>

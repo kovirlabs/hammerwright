@@ -34,6 +34,7 @@
 //! verify_email = true         # registered accounts confirm their address before signing in
 //!
 //! [[auth.oidc]]               # single sign-on providers (`oidc` feature, see [`oidc`])
+//! [[auth.saml]]               # SAML identity providers (`saml` feature, see [`saml`])
 //! [auth.organisations]         # organisations and teams (`organisations` feature, see `orgs`)
 //! ```
 
@@ -57,12 +58,15 @@ pub mod policy;
 pub mod recheck;
 #[cfg(feature = "roles")]
 pub mod roles;
+pub mod saml;
 pub mod sealing;
 pub mod secret;
 pub mod signin;
 pub mod site;
 pub use engine_lifecycle::sitekey;
 pub mod sql;
+#[cfg(any(feature = "oidc", feature = "saml"))]
+pub mod sso;
 pub mod totp;
 pub mod web;
 pub mod webauthn;
@@ -118,7 +122,8 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0010_door", "0010_door.sql"));
     v.push(m!("auth/0011_notify", "0011_notify.sql"));
     v.push(m!("auth/0012_uniform_signin", "0012_uniform_signin.sql"));
-    #[cfg(feature = "oidc")]
+    // Linked identities, SAML ones too.
+    #[cfg(any(feature = "oidc", feature = "saml"))]
     v.push(m!("oidc/0001_identities", "oidc_0001_identities.sql"));
     #[cfg(feature = "roles")]
     v.push(site!("roles/0002_object_grants", "roles_0002_object_grants.sql").with_account_refs());
@@ -154,6 +159,8 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0014_user_keys", "0014_user_keys.sql"));
     v.push(m!("auth/0015_sealed_accounts", "0015_sealed_accounts.sql"));
     v.push(m!("auth/0016_passkey_step", "0016_passkey_step.sql"));
+    #[cfg(feature = "saml")]
+    v.push(m!("saml/0001_attempts", "saml_0001_attempts.sql"));
     #[cfg(feature = "organisations")]
     v.push(m!(
         "organisations/0005_sealed_invitations",
@@ -261,6 +268,9 @@ pub struct AuthConfig {
     /// Single sign-on providers (`[[auth.oidc]]`, `oidc` feature).
     #[serde(default)]
     pub oidc: Vec<oidc::ProviderConfig>,
+    /// SAML identity providers (`[[auth.saml]]`, `saml` feature).
+    #[serde(default)]
+    pub saml: Vec<saml::ProviderConfig>,
     /// Organisations and teams (`[auth.organisations]`, `organisations`
     /// feature).
     #[cfg(feature = "organisations")]
@@ -361,6 +371,7 @@ impl AuthConfig {
         }
         let open = cfg.registration == Registration::Open;
         oidc::check_providers(&mut cfg.oidc, open)?;
+        saml::check_providers(&mut cfg.saml)?;
         #[cfg(feature = "organisations")]
         cfg.organisations.check()?;
         cfg.site_key = sitekey::SiteKey::load(

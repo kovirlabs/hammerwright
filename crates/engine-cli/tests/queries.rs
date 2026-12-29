@@ -13,7 +13,8 @@
     feature = "media",
     feature = "search",
     feature = "api",
-    feature = "oidc"
+    feature = "oidc",
+    feature = "saml"
 ))]
 
 use engine_db::migrate;
@@ -31,6 +32,8 @@ fn catalogue() -> Vec<&'static Sql> {
         engine_lifecycle::userkeys::ALL,
         engine_lifecycle::addressindex::ALL,
         engine_auth::oidc::sql::ALL,
+        engine_auth::saml::sql::ALL,
+        engine_auth::sso::sql::ALL,
         engine_admin::workflow::sql::ALL,
         engine_admin::releases::sql::ALL,
         engine_forms::store::sql::ALL,

@@ -1825,3 +1825,33 @@ admin-maintenance-did-deleted = Pages removed: { $n }
 admin-maintenance-did-indexed = Documents indexed for search: { $n }
 admin-maintenance-did-retried = Jobs queued again: { $n }
 admin-maintenance-did-purged = Tags purged: { $n }
+
+# At the end of a provider's sign-in (OpenID Connect or SAML).
+provider-not-found-title = Not found
+provider-not-found = There is no such page.
+provider-limited-title = Too many attempts
+provider-limited = Too many failed sign-ins came from your network. Wait 15 minutes and try again.
+provider-blocked-title = Account blocked
+provider-blocked = This account is blocked. Ask the site's administrators.
+provider-no-account-title = No account for this sign-in
+provider-no-account = No account on this site uses this { $provider } sign-in. If you have an account, sign in to it and link { $provider } on your profile page.
+provider-link-first-title = Link your account first
+provider-link-first = An account with this email address already exists, and it is not linked to { $provider }. To use { $provider } for it, sign in to that account another way, then link { $provider } on your profile page.
+provider-email-needed-title = Email address needed
+provider-email-needed = { $provider } did not confirm an email address for you, so no account can be made. Confirm your address with { $provider } and try again.
+provider-confirm-email-title = Confirm your email address
+provider-confirm-email = Confirm your email address first: we sent you a link (check your spam folder too). Follow it, then sign in.
+provider-not-linked-title = Not linked
+provider-link-signed-out = You are no longer signed in as the account that started linking. Sign in and try again from your profile page.
+provider-link-other-account = This { $provider } sign-in is already linked to another account.
+provider-link-second = Your account is linked to another { $provider } sign-in. Unlink it on your profile page first.
+
+# SAML sign-in.
+saml-refused-title = Sign-in not completed
+saml-invalid = The answer from { $provider } could not be verified. Start again from the sign-in page. If it happens again, tell the site's administrators.
+saml-unknown-provider = The answer did not come from a sign-in provider this site knows. Start again from the sign-in page.
+saml-not-asked = This site did not ask { $provider } for this sign-in, or it has expired or was already used. Sign-ins start on this site: use the button on the sign-in page.
+saml-not-this-browser = This sign-in has expired, was already used, or was not started in this browser. Start again from the sign-in page.
+saml-encrypted = { $provider } sent an encrypted answer, which this site does not support. Ask the site's administrators to have encryption turned off for this site at { $provider }.
+saml-no-persistent-id = { $provider } did not send a lasting identifier for you, so this site can't know you again. Ask the site's administrators to have { $provider } send one.
+saml-provider-failed = { $provider } did not sign you in. Try again, or ask the people who run { $provider }.

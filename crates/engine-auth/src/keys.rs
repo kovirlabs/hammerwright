@@ -53,7 +53,7 @@ impl Auth {
 
     /// A stored value of account `user_id` to display; empty when it doesn't
     /// open (logged).
-    #[cfg_attr(not(feature = "oidc"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "oidc", feature = "saml")), allow(dead_code))]
     pub(crate) async fn to_show(&self, user_id: i64, column: Column, stored: String) -> String {
         match self.user_keys().open(user_id, &[(column, &stored)]).await {
             Ok(mut v) => v.pop().unwrap_or_default(),

@@ -64,7 +64,7 @@ pub fn users_url(db: &str) -> String {
 /// The database `sql` is for: the accounts' when it names one of their
 /// tables. (A statement can't name tables of both.)
 pub fn url_of(db: &str, sql: &str) -> String {
-    const ACCOUNTS: [&str; 22] = [
+    const ACCOUNTS: [&str; 23] = [
         "engine_users",
         "engine_user_roles",
         "engine_roles",
@@ -77,6 +77,7 @@ pub fn url_of(db: &str, sql: &str) -> String {
         "engine_email_",
         "engine_auth_",
         "engine_oidc_",
+        "engine_saml_",
         "engine_notices",
         "engine_notify_prefs",
         "engine_alerts",

@@ -12,11 +12,11 @@
 <p><button type="submit">{{ t("sign-in-with-passkey") }}</button></p>
 </form>
 <p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
-{% if oidc %}
+{% if providers %}
 <section aria-labelledby="sso-heading">
 <h2 id="sso-heading">{{ t("or-sign-in-with") }}</h2>
-{% for p in oidc %}
-<form method="post" action="/account/oidc/{{ p.name }}/start/">
+{% for p in providers %}
+<form method="post" action="{{ p.start }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ next }}">
 <p><button type="submit">{{ t("sign-in-with", provider=p.label) }}</button></p>

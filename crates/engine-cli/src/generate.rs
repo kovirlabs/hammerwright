@@ -1198,7 +1198,7 @@ fn implied(f: &str) -> &'static [&'static str] {
         "api" => &["auth", "content"],
         "mail" => &["jobs"],
         "payments" => &["auth", "jobs"],
-        "roles" | "oidc" => &["auth"],
+        "roles" | "oidc" | "saml" => &["auth"],
         "organisations" => &["auth", "roles"],
         _ => &[],
     }
@@ -1816,6 +1816,7 @@ const FEATURES: &[&str] = &[
     "search",
     "api",
     "oidc",
+    "saml",
     "s3",
     "payments",
     "visual-editor",

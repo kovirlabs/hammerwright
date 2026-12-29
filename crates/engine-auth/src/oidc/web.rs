@@ -22,12 +22,12 @@ use axum::routing::{get, post};
 use minijinja::context;
 use serde::Deserialize;
 
-use super::accounts::{Purpose, STATE_MINUTES};
-use super::{LinkOutcome, Oidc, ProviderConfig, SignInOutcome, UnlinkOutcome, origin_of};
+use super::{Oidc, ProviderConfig, origin_of};
 use crate::secret;
+use crate::sso::{Purpose, STATE_MINUTES, web as pages};
 use crate::web::{
-    Client, FormData, Web, anon_csrf_ok, begin_provider_session, cookie, csrf_ok, forbidden_csrf,
-    safe_next, see_other, server_error, set_cookie, with_cookies,
+    Client, FormData, Web, anon_csrf_ok, cookie, csrf_ok, forbidden_csrf, safe_next, see_other,
+    server_error, set_cookie, with_cookies,
 };
 
 /// State of the routes.
@@ -84,18 +84,6 @@ impl Sso {
     }
 }
 
-fn not_found(s: &Sso) -> Response {
-    s.message(StatusCode::NOT_FOUND, "Not found", "There is no such page.")
-}
-
-fn limited(s: &Sso) -> Response {
-    s.message(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Too many attempts",
-        "Too many failed sign-ins came from your network. Wait 15 minutes and try again.",
-    )
-}
-
 /// `POST /account/oidc/<name>/start/`
 async fn start(
     State(s): State<Sso>,
@@ -105,14 +93,14 @@ async fn start(
     axum::Form(form): axum::Form<FormData>,
 ) -> Response {
     let Some(p) = s.oidc.provider(&name).cloned() else {
-        return not_found(&s);
+        return pages::not_found(&s.web);
     };
     if !anon_csrf_ok(&s.web, &headers, &form) {
         return forbidden_csrf(&s.web.ui);
     }
     let ip = s.web.auth.client_ip(&client);
     match s.web.auth.ip_limited(ip.as_deref()).await {
-        Ok(true) => return limited(&s),
+        Ok(true) => return pages::limited(&s.web),
         Ok(false) => {}
         Err(e) => return server_error(&s.web, e),
     }
@@ -128,7 +116,7 @@ async fn link(
     axum::Form(form): axum::Form<FormData>,
 ) -> Response {
     let Some(p) = s.oidc.provider(&name).cloned() else {
-        return not_found(&s);
+        return pages::not_found(&s.web);
     };
     let Some(session) = s.web.auth.signed_in(&headers).await else {
         return see_other("/account/login/?next=/account/profile/");
@@ -233,13 +221,13 @@ async fn finish(
     headers: &HeaderMap,
 ) -> Response {
     let Some(p) = s.oidc.provider(name).cloned() else {
-        return not_found(s);
+        return pages::not_found(&s.web);
     };
     let auth = &s.web.auth;
     let ip = auth.client_ip(client);
     let ip = ip.as_deref();
     match auth.ip_limited(ip).await {
-        Ok(true) => return limited(s),
+        Ok(true) => return pages::limited(&s.web),
         Ok(false) => {}
         Err(e) => return server_error(&s.web, e),
     }
@@ -263,7 +251,7 @@ async fn finish(
         None => None,
     };
     let Some(pending) = pending else {
-        let _ = auth.oidc_failure(ip).await;
+        let _ = auth.provider_failure(ip).await;
         return refuse("no attempt in progress for this browser (cookie missing, expired or used)");
     };
     let state_ok = q
@@ -271,12 +259,12 @@ async fn finish(
         .as_deref()
         .is_some_and(|st| secret::same(st, &pending.state));
     if pending.provider != p.name || !state_ok {
-        let _ = auth.oidc_failure(ip).await;
+        let _ = auth.provider_failure(ip).await;
         return refuse("state does not match the attempt");
     }
     // RFC 9207: a provider that names itself must be the one we asked.
     if q.iss.as_deref().is_some_and(|iss| iss != p.issuer) {
-        let _ = auth.oidc_failure(ip).await;
+        let _ = auth.provider_failure(ip).await;
         return refuse("the response names another issuer");
     }
     if let Some(err) = &q.error {
@@ -297,7 +285,7 @@ async fn finish(
         .as_deref()
         .filter(|c| !c.is_empty() && c.len() <= 2048)
     else {
-        let _ = auth.oidc_failure(ip).await;
+        let _ = auth.provider_failure(ip).await;
         return refuse("no code");
     };
     let claims = match s
@@ -314,7 +302,7 @@ async fn finish(
         Ok(c) => c,
         Err(e) => {
             eprintln!("oidc: {}: {e}", p.name);
-            let _ = auth.oidc_failure(ip).await;
+            let _ = auth.provider_failure(ip).await;
             return s.message(
                 StatusCode::BAD_GATEWAY,
                 "Sign-in not completed",
@@ -327,115 +315,12 @@ async fn finish(
         }
     };
     match pending.purpose {
-        Purpose::Login => sign_in(s, &p, &claims, &pending.next, client, headers).await,
-        Purpose::Link => link_done(s, &p, &claims, pending.user_id, headers).await,
-    }
-}
-
-async fn sign_in(
-    s: &Sso,
-    p: &ProviderConfig,
-    claims: &super::jwt::IdClaims,
-    next: &str,
-    client: &Client,
-    headers: &HeaderMap,
-) -> Response {
-    let auth = &s.web.auth;
-    let ip = auth.client_ip(client);
-    let outcome = match auth.oidc_sign_in(p, claims, ip.as_deref()).await {
-        Ok(o) => o,
-        Err(e) => return server_error(&s.web, e),
-    };
-    let label = &p.label;
-    let (status, title, message) = match outcome {
-        SignInOutcome::Ok(user) | SignInOutcome::Created(user) => {
-            return begin_provider_session(&s.web, client, headers, &user, next).await;
+        Purpose::Login => {
+            pages::sign_in(&s.web, (&p).into(), &claims, &pending.next, client, headers).await
         }
-        SignInOutcome::Blocked => (
-            StatusCode::FORBIDDEN,
-            "Account blocked",
-            "This account is blocked. Ask the site's administrators.".to_string(),
-        ),
-        SignInOutcome::Limited => return limited(s),
-        SignInOutcome::NotLinked => (
-            StatusCode::FORBIDDEN,
-            "No account for this sign-in",
-            format!(
-                "No account on this site uses this {label} sign-in. If you have an account, \
-                 sign in with your password and link {label} on your profile page."
-            ),
-        ),
-        SignInOutcome::EmailInUse => (
-            StatusCode::CONFLICT,
-            "Link your account first",
-            format!(
-                "An account with this email address already exists, and it is not linked to \
-                 {label}. To use {label} for it, sign in with that account's password, then \
-                 link {label} on your profile page."
-            ),
-        ),
-        SignInOutcome::NoVerifiedEmail => (
-            StatusCode::FORBIDDEN,
-            "Email address needed",
-            format!(
-                "{label} did not confirm an email address for you, so no account can be made. \
-                 Confirm your address with {label} and try again."
-            ),
-        ),
-        SignInOutcome::Unverified(user) => {
-            if let Err(e) = auth.resend_verification(&user).await {
-                return server_error(&s.web, e);
-            }
-            (
-                StatusCode::FORBIDDEN,
-                "Confirm your email address",
-                "Confirm your email address first: we sent you a link (check your spam folder \
-                 too). Follow it, then sign in."
-                    .to_string(),
-            )
+        Purpose::Link => {
+            pages::link_done(&s.web, (&p).into(), &claims, pending.user_id, headers).await
         }
-    };
-    s.message(status, title, &message)
-}
-
-async fn link_done(
-    s: &Sso,
-    p: &ProviderConfig,
-    claims: &super::jwt::IdClaims,
-    user_id: Option<i64>,
-    headers: &HeaderMap,
-) -> Response {
-    // The account that started linking must still be the one signed in.
-    let session = s.web.auth.signed_in(headers).await;
-    let Some(session) = session.filter(|se| Some(se.user.id) == user_id) else {
-        return s.message(
-            StatusCode::FORBIDDEN,
-            "Not linked",
-            "You are no longer signed in as the account that started linking. Sign in and try \
-             again from your profile page.",
-        );
-    };
-    let outcome = match s.web.auth.oidc_link(session.user.id, p, claims).await {
-        Ok(o) => o,
-        Err(e) => return server_error(&s.web, e),
-    };
-    let label = &p.label;
-    match outcome {
-        LinkOutcome::Linked => see_other("/account/profile/?done=oidc-linked"),
-        LinkOutcome::AlreadyLinked => see_other("/account/profile/?done=oidc-already"),
-        LinkOutcome::OtherAccount => s.message(
-            StatusCode::CONFLICT,
-            "Not linked",
-            &format!("This {label} sign-in is already linked to another account."),
-        ),
-        LinkOutcome::IssuerInUse => s.message(
-            StatusCode::CONFLICT,
-            "Not linked",
-            &format!(
-                "Your account is linked to another {label} sign-in. Unlink it on your profile \
-                 page first."
-            ),
-        ),
     }
 }
 
@@ -445,17 +330,5 @@ async fn unlink(
     headers: HeaderMap,
     axum::Form(form): axum::Form<FormData>,
 ) -> Response {
-    let Some(session) = s.web.auth.signed_in(&headers).await else {
-        return see_other("/account/login/?next=/account/profile/");
-    };
-    if !csrf_ok(&session, &headers, &form) {
-        return forbidden_csrf(&s.web.ui);
-    }
-    let issuer = form.get("issuer").unwrap_or("");
-    match s.web.auth.oidc_unlink(session.user.id, issuer).await {
-        Ok(UnlinkOutcome::Unlinked) => see_other("/account/profile/?done=oidc-unlinked"),
-        Ok(UnlinkOutcome::NotLinked) => see_other("/account/profile/"),
-        Ok(UnlinkOutcome::LastWay) => see_other("/account/profile/?done=oidc-last"),
-        Err(e) => server_error(&s.web, e),
-    }
+    pages::unlink(&s.web, &headers, &form).await
 }

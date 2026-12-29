@@ -161,15 +161,7 @@ pub struct Header {
 }
 
 /// What a valid ID token said.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IdClaims {
-    pub issuer: String,
-    pub subject: String,
-    pub email: Option<String>,
-    /// `email_verified` was `true` (or the string `"true"`).
-    pub email_verified: bool,
-    pub name: Option<String>,
-}
+pub use crate::sso::Claims as IdClaims;
 
 /// What the token must say.
 #[derive(Debug, Clone, Copy)]

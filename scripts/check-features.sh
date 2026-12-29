@@ -41,6 +41,10 @@ for f in \
   "oidc,roles" \
   "admin,oidc" \
   "app,oidc" \
+  "saml" \
+  "saml,roles" \
+  "app,saml" \
+  "app,oidc,saml" \
   "admin,forms,media,jobs" \
   "s3" \
   "publish,s3" \

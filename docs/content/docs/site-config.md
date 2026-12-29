@@ -137,6 +137,21 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | `verify_email` | true | Registered accounts follow an emailed link before they can sign in |
 | `breached_passwords` | none | A breached-password file made by `engine user breached-import`; new passwords on it are refused (see [admin](/docs/admin/#breached-passwords)) |
 
+### [[auth.oidc]] and [[auth.saml]]
+
+Sign-in providers, one table each: OpenID Connect (`oidc` feature, see [its
+keys](/docs/oidc/#setting-up-a-provider)) and SAML 2.0 (`saml` feature, see
+[its keys](/docs/saml/#setting-up-a-provider)).
+
+```toml
+[[auth.saml]]
+name = "campus"
+label = "Campus account"
+entity_id = "https://idp.example.edu/idp/shibboleth"
+sso_url = "https://idp.example.edu/idp/profile/SAML2/Redirect/SSO"
+certificates = ["MIID..."]
+```
+
 ### [auth.key_service]
 
 An external key service wraps the accounts' data keys instead of the site

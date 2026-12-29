@@ -90,7 +90,7 @@ async fn identities_never_take_over_accounts() {
     for email in ["bob@example.org", "BOB@Example.org", " bob@example.org "] {
         let c = claims(CORP, "attacker", email, true);
         assert_eq!(
-            auth.oidc_sign_in(&corp, &c, ip).await.unwrap(),
+            auth.provider_sign_in((&corp).into(), &c, ip).await.unwrap(),
             SignInOutcome::EmailInUse,
             "{email}"
         );
@@ -101,32 +101,38 @@ async fn identities_never_take_over_accounts() {
     // accounts.
     let c = claims(PARTNER, "x", "admin@example.org", true);
     assert_eq!(
-        auth.oidc_sign_in(&partner, &c, ip).await.unwrap(),
+        auth.provider_sign_in((&partner).into(), &c, ip)
+            .await
+            .unwrap(),
         SignInOutcome::NotLinked
     );
     let c = claims(PARTNER, "new", "new@example.org", true);
     assert_eq!(
-        auth.oidc_sign_in(&partner, &c, ip).await.unwrap(),
+        auth.provider_sign_in((&partner).into(), &c, ip)
+            .await
+            .unwrap(),
         SignInOutcome::NotLinked
     );
 
     // New accounts need a verified address.
     let c = claims(CORP, "carol", "carol@example.org", false);
     assert_eq!(
-        auth.oidc_sign_in(&corp, &c, ip).await.unwrap(),
+        auth.provider_sign_in((&corp).into(), &c, ip).await.unwrap(),
         SignInOutcome::NoVerifiedEmail
     );
     let mut c = claims(CORP, "carol", "x", true);
     c.email = None;
     assert_eq!(
-        auth.oidc_sign_in(&corp, &c, ip).await.unwrap(),
+        auth.provider_sign_in((&corp).into(), &c, ip).await.unwrap(),
         SignInOutcome::NoVerifiedEmail
     );
 
     // A new identity with a fresh verified address gets an account with
     // the default roles (never admin), no password, a verified address.
     let c = claims(CORP, "alice-sub", "Alice@Example.org", true);
-    let SignInOutcome::Created(alice) = auth.oidc_sign_in(&corp, &c, ip).await.unwrap() else {
+    let SignInOutcome::Created(alice) =
+        auth.provider_sign_in((&corp).into(), &c, ip).await.unwrap()
+    else {
         panic!("no account made");
     };
     assert_eq!(alice.email, "alice@example.org");
@@ -138,27 +144,39 @@ async fn identities_never_take_over_accounts() {
     // reports another address.
     let c2 = claims(CORP, "alice-sub", "alice.new@example.org", true);
     assert_eq!(
-        auth.oidc_sign_in(&corp, &c2, ip).await.unwrap(),
+        auth.provider_sign_in((&corp).into(), &c2, ip)
+            .await
+            .unwrap(),
         SignInOutcome::Ok(alice.clone())
     );
     // The same subject at another issuer is another identity.
     let c3 = claims(PARTNER, "alice-sub", "alice@example.org", true);
     assert_eq!(
-        auth.oidc_sign_in(&partner, &c3, ip).await.unwrap(),
+        auth.provider_sign_in((&partner).into(), &c3, ip)
+            .await
+            .unwrap(),
         SignInOutcome::NotLinked
     );
 
     // Bob links Corp from his profile; then it signs him in.
     let bc = claims(CORP, "bob-sub", "bob@example.org", true);
     assert_eq!(
-        auth.oidc_link(bob.id, &corp, &bc).await.unwrap(),
+        auth.provider_link(bob.id, (&corp).into(), &bc)
+            .await
+            .unwrap(),
         LinkOutcome::Linked
     );
     assert_eq!(
-        auth.oidc_link(bob.id, &corp, &bc).await.unwrap(),
+        auth.provider_link(bob.id, (&corp).into(), &bc)
+            .await
+            .unwrap(),
         LinkOutcome::AlreadyLinked
     );
-    let SignInOutcome::Ok(u) = auth.oidc_sign_in(&corp, &bc, ip).await.unwrap() else {
+    let SignInOutcome::Ok(u) = auth
+        .provider_sign_in((&corp).into(), &bc, ip)
+        .await
+        .unwrap()
+    else {
         panic!("bob not signed in");
     };
     assert_eq!(u.id, bob.id);
@@ -179,36 +197,44 @@ async fn identities_never_take_over_accounts() {
     assert_eq!(plain, 0);
     // Alice's identity cannot be linked to Bob, nor a second Corp identity.
     assert_eq!(
-        auth.oidc_link(bob.id, &corp, &c).await.unwrap(),
+        auth.provider_link(bob.id, (&corp).into(), &c)
+            .await
+            .unwrap(),
         LinkOutcome::OtherAccount
     );
     let other = claims(CORP, "bob-second", "bob@example.org", true);
     assert_eq!(
-        auth.oidc_link(bob.id, &corp, &other).await.unwrap(),
+        auth.provider_link(bob.id, (&corp).into(), &other)
+            .await
+            .unwrap(),
         LinkOutcome::IssuerInUse
     );
 
     // Unlinking never leaves an account without a way in.
     assert_eq!(
-        auth.oidc_unlink(alice.id, CORP).await.unwrap(),
+        auth.provider_unlink(alice.id, CORP).await.unwrap(),
         UnlinkOutcome::LastWay
     );
     assert_eq!(auth.identities(alice.id).await.unwrap().len(), 1);
     assert_eq!(
-        auth.oidc_unlink(alice.id, PARTNER).await.unwrap(),
+        auth.provider_unlink(alice.id, PARTNER).await.unwrap(),
         UnlinkOutcome::NotLinked
     );
     assert_eq!(
-        auth.oidc_unlink(bob.id, CORP).await.unwrap(),
+        auth.provider_unlink(bob.id, CORP).await.unwrap(),
         UnlinkOutcome::Unlinked
     );
     assert_eq!(
-        auth.oidc_sign_in(&corp, &bc, ip).await.unwrap(),
+        auth.provider_sign_in((&corp).into(), &bc, ip)
+            .await
+            .unwrap(),
         SignInOutcome::EmailInUse
     );
 
     // Blocked accounts do not sign in.
-    auth.oidc_link(bob.id, &corp, &bc).await.unwrap();
+    auth.provider_link(bob.id, (&corp).into(), &bc)
+        .await
+        .unwrap();
     let bob = auth.user(bob.id).await.unwrap().unwrap();
     auth.update_user(
         bob.id,
@@ -221,7 +247,9 @@ async fn identities_never_take_over_accounts() {
     .await
     .unwrap();
     assert_eq!(
-        auth.oidc_sign_in(&corp, &bc, ip).await.unwrap(),
+        auth.provider_sign_in((&corp).into(), &bc, ip)
+            .await
+            .unwrap(),
         SignInOutcome::Blocked
     );
     let _ = admin;
@@ -243,7 +271,9 @@ async fn identities_never_take_over_accounts() {
     }
     assert!(auth.account_hold(&alice.email).await.unwrap().is_some());
     assert!(matches!(
-        auth.oidc_sign_in(&corp, &c2, ip).await.unwrap(),
+        auth.provider_sign_in((&corp).into(), &c2, ip)
+            .await
+            .unwrap(),
         SignInOutcome::Ok(_)
     ));
 
@@ -251,12 +281,12 @@ async fn identities_never_take_over_accounts() {
     // past it even a linked identity is refused.
     for _ in 0..30 {
         let c = claims(PARTNER, "nobody", "nobody@example.org", true);
-        auth.oidc_sign_in(&partner, &c, Some("192.0.2.9"))
+        auth.provider_sign_in((&partner).into(), &c, Some("192.0.2.9"))
             .await
             .unwrap();
     }
     assert_eq!(
-        auth.oidc_sign_in(&corp, &c2, Some("192.0.2.9"))
+        auth.provider_sign_in((&corp).into(), &c2, Some("192.0.2.9"))
             .await
             .unwrap(),
         SignInOutcome::Limited

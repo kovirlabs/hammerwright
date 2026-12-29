@@ -38,7 +38,7 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "oidc")]
-mod accounts;
+mod attempts;
 #[cfg(feature = "oidc")]
 mod client;
 #[cfg(feature = "oidc")]
@@ -49,7 +49,9 @@ pub mod sql;
 pub mod web;
 
 #[cfg(feature = "oidc")]
-pub use accounts::{LinkOutcome, Pending, Purpose, SignInOutcome, Started, UnlinkOutcome};
+pub use crate::sso::{LinkOutcome, Purpose, SignInOutcome, UnlinkOutcome};
+#[cfg(feature = "oidc")]
+pub use attempts::{Pending, Started};
 #[cfg(feature = "oidc")]
 pub use client::{Oidc, OidcError};
 #[cfg(feature = "oidc")]
@@ -214,6 +216,27 @@ pub fn check_endpoint(p: &ProviderConfig, url: &str) -> Result<(), String> {
     }
 }
 
+/// Check a provider's `name` (of any protocol) and `label`; `at` says which
+/// one in the error.
+pub(crate) fn check_naming(at: &str, name: &str, label: &str) -> anyhow::Result<()> {
+    if name.is_empty()
+        || name.len() > 32
+        || !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        anyhow::bail!(
+            "{at}: name must be 1-32 characters of a-z, 0-9 and _, starting with a letter"
+        );
+    }
+    let label = label.trim();
+    if label.is_empty() || label.chars().count() > 60 || label.chars().any(char::is_control) {
+        anyhow::bail!("{at}: label must be 1-60 characters");
+    }
+    Ok(())
+}
+
 /// Check `[[auth.oidc]]` and resolve each provider's `create_accounts`
 /// default. `registration_open`: `[auth] registration = "open"`.
 pub fn check_providers(
@@ -230,24 +253,9 @@ pub fn check_providers(
     let mut issuers = std::collections::BTreeSet::new();
     for p in providers.iter_mut() {
         let at = format!("[[auth.oidc]] `{}`", p.name);
-        let n = &p.name;
-        if n.is_empty()
-            || n.len() > 32
-            || !n.starts_with(|c: char| c.is_ascii_lowercase())
-            || !n
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        {
-            anyhow::bail!(
-                "{at}: name must be 1-32 characters of a-z, 0-9 and _, starting with a letter"
-            );
-        }
-        if !names.insert(n.clone()) {
+        check_naming(&at, &p.name, &p.label)?;
+        if !names.insert(p.name.clone()) {
             anyhow::bail!("{at}: two providers have this name");
-        }
-        let label = p.label.trim();
-        if label.is_empty() || label.chars().count() > 60 || label.chars().any(char::is_control) {
-            anyhow::bail!("{at}: label must be 1-60 characters");
         }
         if let Err(e) = endpoint_host(&p.issuer) {
             anyhow::bail!(
@@ -313,13 +321,13 @@ pub struct Identity {
 
 impl crate::Auth {
     /// The provider identities linked to an account (none without the
-    /// `oidc` feature).
+    /// `oidc` and `saml` features).
     pub async fn identities(&self, user_id: i64) -> anyhow::Result<Vec<Identity>> {
-        #[cfg(feature = "oidc")]
+        #[cfg(any(feature = "oidc", feature = "saml"))]
         {
-            self.oidc_identities(user_id).await
+            self.provider_identities(user_id).await
         }
-        #[cfg(not(feature = "oidc"))]
+        #[cfg(not(any(feature = "oidc", feature = "saml")))]
         {
             let _ = user_id;
             Ok(Vec::new())

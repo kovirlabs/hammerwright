@@ -26,7 +26,7 @@ pub(super) fn routes() -> Router<Web> {
 /// protocol: a session, a half one that still owes its passkey or TOTP
 /// code, or none. What the provider says about its own checks (`amr`,
 /// `acr`) is not asked.
-#[cfg(feature = "oidc")]
+#[cfg(any(feature = "oidc", feature = "saml"))]
 pub(crate) async fn begin_provider_session(
     web: &Web,
     client: &Client,
@@ -89,7 +89,7 @@ pub(crate) async fn begin_provider_session(
     super::with_cookies(see_other(&to), cookies)
 }
 
-#[cfg(feature = "oidc")]
+#[cfg(any(feature = "oidc", feature = "saml"))]
 fn step_url(next: &str) -> String {
     format!("/account/passkey-step/?next={}", url_encode(next))
 }

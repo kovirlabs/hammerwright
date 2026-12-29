@@ -16,7 +16,10 @@ roles = []
 # (see `orgs`). Needs roles: without them every account is an administrator.
 organisations = ["roles", "engine-core/organisations"]
 oidc = ["dep:reqwest", "engine-core/oidc"]
-# The software passkey (`webauthn::softkey`) for tests of other crates.
+# Single sign-on with SAML 2.0 identity providers (see `saml`).
+saml = ["dep:quick-xml", "dep:flate2", "engine-core/saml"]
+# The software passkey (`webauthn::softkey`) and the pretend SAML provider
+# (`saml::testidp`) for tests of other crates.
 softkey = []
 
 [dependencies]
@@ -29,11 +32,13 @@ argon2 = "0.5"
 axum = { workspace = true, features = ["form", "query"] }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
+flate2 = { workspace = true, optional = true }
 hmac = "0.12"
 include_dir.workspace = true
 minijinja.workspace = true
+quick-xml = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
-# Passkey signatures (WebAuthn) and OIDC token checks.
+# Passkey signatures (WebAuthn), OIDC token and SAML assertion checks.
 ring.workspace = true
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde.workspace = true

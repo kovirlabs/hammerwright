@@ -9,6 +9,18 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.3 identity
 
 ### Added
+- **`saml` feature: sign in with a SAML 2.0 identity provider** (docs:
+  "Single sign-on (SAML)"). `[[auth.saml]]` takes the provider's entity id,
+  sign-on address and signing certificates (several while it changes its key).
+  The site's own metadata is at `/account/saml/metadata/`. Sign-ins start on
+  the site only, assertions must be signed (SHA-256 or stronger) and not
+  encrypted, and the NameID must be persistent. Accounts, linking and the
+  passkey for privileged roles work as with OpenID Connect. Off by default
+  and in no preset.
+- Templates have `accounts.providers`, the sign-in providers of both
+  protocols with the address their form posts to (`start`). `accounts.oidc`
+  stays as it was; a site with its own `login_form` needs the new list to
+  show SAML providers.
 - **An optional users database with logins of its own** (docs: "Databases").
   `[database] users_url` (`ENGINE_DATABASE_USERS_URL`), with owner, direct
   and replica URLs, opens a second pool that takes its part of

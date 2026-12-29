@@ -20,12 +20,15 @@ use crate::{AuthConfig, Registration};
 pub static COMPONENTS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/site-templates");
 
 /// Adds the Accounts components and the `accounts` global
-/// (`registration`, `oidc` (sign-in providers), `login_url`, `register_url`, `reset_url`,
+/// (`registration`, `providers` (sign-in providers: `name`, `label`, `start`),
+/// `oidc` (those of OpenID Connect alone), `login_url`, `register_url`, `reset_url`,
 /// `profile_url`, `logout_url`).
 pub struct AccountsExtension {
     registration: bool,
     /// `[[auth.oidc]]` providers (`name`, `label`).
     oidc: Vec<minijinja::Value>,
+    /// Those and the `[[auth.saml]]` ones, with where their form posts.
+    providers: Vec<minijinja::Value>,
 }
 
 impl AccountsExtension {
@@ -37,6 +40,7 @@ impl AccountsExtension {
                 .iter()
                 .map(|p| context! { name => p.name, label => p.label })
                 .collect(),
+            providers: crate::web::sso_buttons(cfg),
         }
     }
 }
@@ -53,6 +57,7 @@ impl SiteExtension for AccountsExtension {
                 reset_url => "/account/reset/",
                 profile_url => "/account/profile/",
                 oidc => self.oidc.clone(),
+                providers => self.providers.clone(),
             },
         );
     }

@@ -240,25 +240,53 @@ macro_rules! preset {
 use preset;
 
 // Features outside the presets that this binary also has.
-#[cfg(all(feature = "oidc", feature = "payments"))]
+#[cfg(all(feature = "oidc", feature = "saml", feature = "payments"))]
+macro_rules! extras {
+    () => {
+        "\nalso: oidc, saml, payments"
+    };
+}
+#[cfg(all(feature = "oidc", feature = "saml", not(feature = "payments")))]
+macro_rules! extras {
+    () => {
+        "\nalso: oidc, saml"
+    };
+}
+#[cfg(all(feature = "oidc", feature = "payments", not(feature = "saml")))]
 macro_rules! extras {
     () => {
         "\nalso: oidc, payments"
     };
 }
-#[cfg(all(feature = "oidc", not(feature = "payments")))]
+#[cfg(all(feature = "oidc", not(feature = "saml"), not(feature = "payments")))]
 macro_rules! extras {
     () => {
         "\nalso: oidc"
     };
 }
-#[cfg(all(not(feature = "oidc"), feature = "payments"))]
+#[cfg(all(feature = "saml", feature = "payments", not(feature = "oidc")))]
+macro_rules! extras {
+    () => {
+        "\nalso: saml, payments"
+    };
+}
+#[cfg(all(feature = "saml", not(feature = "oidc"), not(feature = "payments")))]
+macro_rules! extras {
+    () => {
+        "\nalso: saml"
+    };
+}
+#[cfg(all(feature = "payments", not(feature = "oidc"), not(feature = "saml")))]
 macro_rules! extras {
     () => {
         "\nalso: payments"
     };
 }
-#[cfg(not(any(feature = "oidc", feature = "payments")))]
+#[cfg(all(
+    not(feature = "oidc"),
+    not(feature = "saml"),
+    not(feature = "payments")
+))]
 macro_rules! extras {
     () => {
         ""

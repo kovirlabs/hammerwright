@@ -39,7 +39,7 @@ mod email_web;
 mod passkey_web;
 #[path = "provider_web.rs"]
 mod provider_web;
-#[cfg(feature = "oidc")]
+#[cfg(any(feature = "oidc", feature = "saml"))]
 pub(crate) use provider_web::begin_provider_session;
 
 /// Templates of the sign-in pages and the shared layout.
@@ -605,7 +605,7 @@ pub(crate) async fn login_form(
 ) -> Response {
     let (csrf, set) = anon_csrf(web, headers);
     let registration = web.auth.config().registration == crate::Registration::Open;
-    let oidc = sso_buttons(&web.auth);
+    let providers = sso_buttons(web.auth.config());
     let passwords = match web.auth.passwords_on().await {
         Ok(v) => v,
         Err(e) => return server_error(web, e),
@@ -613,7 +613,7 @@ pub(crate) async fn login_form(
     let r = web.ui.page(
         status,
         "engine/login.html",
-        context! { title => "sign-in", csrf, next, email, error, notice, registration, oidc, passwords },
+        context! { title => "sign-in", csrf, next, email, error, notice, registration, providers, passwords },
     );
     with_cookies(allow_sso_form_action(&web.auth, r), set)
 }
@@ -1179,14 +1179,14 @@ async fn register_form(
     };
     // Passkey first, then the sign-in providers, then (policy on) a
     // password: the page's order (D012).
-    let oidc = sso_buttons(&web.auth);
+    let providers = sso_buttons(web.auth.config());
     let verify = web.auth.config().verify_email;
     let r = web.ui.page(
         status,
         "engine/register.html",
         context! {
             title => "create-account", csrf, next, name, email, error, errors, passwords,
-            oidc, verify,
+            providers, verify,
         },
     );
     with_cookies(allow_sso_form_action(&web.auth, r), set)
@@ -1394,23 +1394,39 @@ async fn profile_view(
 /// account's identity from it (if linked), then identities of providers no
 /// longer configured.
 async fn sso_view(auth: &Auth, user_id: i64) -> anyhow::Result<Vec<Value>> {
-    let providers = auth.oidc_providers();
-    if providers.is_empty() {
+    let cfg = auth.config();
+    if cfg.oidc.is_empty() && cfg.saml.is_empty() {
         return Ok(Vec::new());
     }
-    let ids = auth.identities(user_id).await?;
-    let mut out: Vec<Value> = providers
+    // Either protocol's route unlinks any identity; this one exists.
+    let unlink = if cfg.oidc.is_empty() {
+        "/account/saml/unlink/"
+    } else {
+        "/account/oidc/unlink/"
+    };
+    let mut ids = auth.identities(user_id).await?;
+    let oidc = cfg
+        .oidc
         .iter()
-        .map(|p| {
-            let linked = ids.iter().find(|i| i.issuer == p.issuer);
-            context! { name => p.name, label => p.label, issuer => p.issuer, linked, configured => true }
-        })
-        .collect();
-    for i in ids
+        .map(|p| ("oidc", &p.name, &p.label, p.issuer.clone()));
+    let saml = cfg
+        .saml
         .iter()
-        .filter(|i| !providers.iter().any(|p| p.issuer == i.issuer))
-    {
-        out.push(context! { name => i.provider, label => i.provider, issuer => i.issuer, linked => i, configured => false });
+        .map(|p| ("saml", &p.name, &p.label, p.identity_issuer()));
+    let mut out = Vec::new();
+    for (protocol, name, label, issuer) in oidc.chain(saml) {
+        let linked = ids
+            .iter()
+            .position(|i| i.issuer == issuer)
+            .map(|n| ids.remove(n));
+        let link = format!("/account/{protocol}/{name}/link/");
+        out.push(context! { label, issuer, linked, link, unlink, configured => true });
+    }
+    // What is left is of providers no longer configured.
+    for i in ids {
+        out.push(context! {
+            label => i.provider, issuer => i.issuer, linked => i, unlink, configured => false
+        });
     }
     Ok(out)
 }
@@ -1420,10 +1436,12 @@ async fn sso_view(auth: &Auth, user_id: i64) -> anyhow::Result<Vec<Value>> {
 /// answer redirects to the provider, which browsers check against the
 /// submitting page's policy.
 fn allow_sso_form_action(auth: &Auth, mut r: Response) -> Response {
-    let origins: Vec<String> = auth
-        .oidc_providers()
+    let cfg = auth.config();
+    let origins: Vec<String> = cfg
+        .oidc
         .iter()
         .map(|p| p.issuer_origin())
+        .chain(cfg.saml.iter().map(|p| crate::oidc::origin_of(&p.sso_url)))
         .collect();
     if origins.is_empty() {
         return r;
@@ -1447,11 +1465,16 @@ fn allow_sso_form_action(auth: &Auth, mut r: Response) -> Response {
     r
 }
 
-/// The `[[auth.oidc]]` providers as template values (`name`, `label`).
-pub fn sso_buttons(auth: &Auth) -> Vec<Value> {
-    auth.oidc_providers()
+/// The sign-in providers of every protocol as template values: `name`,
+/// `label` and `start`, where the button's form posts.
+pub fn sso_buttons(cfg: &crate::AuthConfig) -> Vec<Value> {
+    let button = |protocol: &str, name: &str, label: &str| {
+        context! { name, label, start => format!("/account/{protocol}/{name}/start/") }
+    };
+    cfg.oidc
         .iter()
-        .map(|p| context! { name => p.name, label => p.label })
+        .map(|p| button("oidc", &p.name, &p.label))
+        .chain(cfg.saml.iter().map(|p| button("saml", &p.name, &p.label)))
         .collect()
 }
 

@@ -461,6 +461,42 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
         "with [[auth.oidc]] providers",
     ),
     (
+        "saml",
+        &["GET"],
+        "/account/saml/metadata/",
+        "with [[auth.saml]] providers",
+    ),
+    (
+        "saml",
+        &["POST"],
+        "/account/saml/{name}/start/",
+        "with [[auth.saml]] providers",
+    ),
+    (
+        "saml",
+        &["POST"],
+        "/account/saml/{name}/link/",
+        "with [[auth.saml]] providers",
+    ),
+    (
+        "saml",
+        &["POST"],
+        "/account/saml/acs/",
+        "with [[auth.saml]] providers",
+    ),
+    (
+        "saml",
+        &["GET"],
+        "/account/saml/finish/",
+        "with [[auth.saml]] providers",
+    ),
+    (
+        "saml",
+        &["POST"],
+        "/account/saml/unlink/",
+        "with [[auth.saml]] providers",
+    ),
+    (
         "admin",
         &["GET", "POST", "PUT"],
         "/admin/",

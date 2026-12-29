@@ -60,6 +60,9 @@ api = ["auth", "content", "dep:engine-api", "engine-core/api", "engine-admin?/ap
 # Single sign-on through OpenID Connect providers (needs accounts). Not in a
 # preset: it adds an HTTP client and is only useful with a provider.
 oidc = ["auth", "engine-auth/oidc", "engine-core/oidc"]
+# Single sign-on through SAML 2.0 identity providers (needs accounts). Not in
+# a preset either.
+saml = ["auth", "engine-auth/saml", "engine-core/saml"]
 # Organisations and teams (`[auth.organisations]`): accounts belong to
 # organisations, invitations by email, roles per organisation, the owner
 # hand-over. Invitations are mailed with `mail`.

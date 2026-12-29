@@ -21,11 +21,11 @@
 </p>
 <p><button type="submit">{{ t("sign-in") }}</button></p>
 </form>
-{% for p in accounts.oidc %}
-<form method="post" action="/account/oidc/{{ p.name }}/start/">
+{% for p in accounts.providers %}
+<form method="post" action="{{ p.start }}">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ back }}">
-<p><button type="submit">Sign in with {{ p.label }}</button></p>
+<p><button type="submit">{{ t("sign-in-with", provider=p.label) }}</button></p>
 </form>
 {% endfor %}
 <p><a href="{{ accounts.reset_url }}">{{ t("forgot-password") }}</a>{% if accounts.registration %} · <a href="{{ accounts.register_url }}?next={{ back | urlencode }}">{{ t("create-account") }}</a>{% endif %}</p>

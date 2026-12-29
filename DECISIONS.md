@@ -10175,6 +10175,8 @@ logins.
 | `engine_users.passkey_handle`, `engine_passkeys.credential_id`, `.public_key`, `.aaguid` | plain | random or public, looked up at sign-in |
 | `engine_oidc_identities.issuer`, `.subject`, `.provider` | plain | the lookup key of a sign-in |
 | `engine_oidc_states` | plain | random values that live minutes; no personal data |
+| `engine_saml_attempts.answer` | sealed, key from a one-time ticket | waits minutes for the browser; the rest of the row is random |
+| `engine_saml_assertions` | plain | the provider's random ids, until they expire |
 | `engine_auth_policy.changed_by`, `engine_outbox.body` | plain | the actor's name for the audit log, which is plain in the site's database; the outbox empties at once |
 | `engine_alerts.subject`, `.detail` | plain | for operators, account ids mostly; belongs to no one account |
 | `engine_door_devices.label` | plain | an administrator's label for a device, shown to all administrators |
@@ -10268,3 +10270,57 @@ Envelope encryption, chunk 2 of 2. `engine_lifecycle::addressindex`,
   deploy a session that an old node starts for one of them isn't accepted by a
   new node; the other way round works. Rejected: trusting them, which keeps the
   gap open for the length of a session.
+
+### SAML sign-in (`saml`, v0.1.3, 2026-12-29)
+
+`engine-auth/src/saml/`, `engine-auth/src/sso/`, migration `saml/0001`; docs:
+"Single sign-on (SAML)".
+
+- **The answer's post signs nobody in.** The provider's page posts it from
+  another site, so `SameSite=Lax` cookies don't come with it. `acs` checks it,
+  keeps what it said with the request it answers, and redirects to
+  `/account/saml/finish/` with a one-time ticket. That GET does bring the Lax
+  cookie of the attempt, and only cookie and ticket together sign in. So an
+  answer obtained for one browser can't be used to sign another in (login
+  CSRF). Rejected: a `SameSite=None` cookie (sent with every cross-site
+  request, and refused by browsers without `Secure`, so no plain-http
+  development); a page that posts the answer again from this site (needs a
+  script, and moves the whole document twice); RelayState as the only binding
+  (whoever has the answer has it too).
+- **What it said is sealed** while it waits, with a key made from the ticket,
+  which the database has only as a SHA-256: no new plain place for addresses
+  (both tables are in the list of plain fields above), and no key to manage.
+- **Signature wrapping** is answered twice. The document may hold one
+  assertion, directly in the response, with one signature directly in it that
+  names its ID, and no ID twice. And the claims are read from the bytes the
+  digest was taken of, parsed again, not from the document that came. A
+  signature on the response is not looked at; the assertion's is required.
+- **Own XML signature code** on quick-xml and `ring`: exclusive
+  canonicalisation and the enveloped-signature transform, nothing else. It is
+  small because the parser refuses DTDs, comments, processing instructions,
+  CDATA and non-ASCII names. Tested against libxml2's canonical form and
+  signatures made with OpenSSL (`saml/fixtures/`), a table of hostile
+  responses, and 20,000 mangled ones. Rejected: xmlsec (C, breaks the static
+  musl builds) and the `rsa` crate (D028).
+- **A certificate only carries a key.** Its dates and issuer aren't checked,
+  as is usual in SAML: the operator put it in `site.toml`.
+- **Identities are (issuer, persistent NameID)**, in the table OpenID Connect
+  has (`oidc/0001` now comes with either feature), the issuer stored as
+  `saml:<entity id>` so that an OpenID Connect issuer of the same name can't
+  share its subjects. Qualifiers must be the provider's and the site's own, or
+  absent.
+- **`create_accounts` is off by default**, unlike `[[auth.oidc]]`, where it
+  follows `registration`. SAML has no `email_verified`, so an address is
+  taken as confirmed only where the operator says so with this key.
+- **The account rules moved to `sso/`** and are the same code for both
+  protocols, D056's passkey step included.
+- **One entity id and one ACS address for the site**, not one per provider:
+  the signed issuer says whose answer it is, and it must be the provider the
+  request went to.
+- **Assertion ids are kept** in the users database until they would have
+  expired (at most eleven minutes after they were made), so a replay is
+  refused on every node; each request also takes one answer.
+- **Not supported, and said so to the visitor:** sign-ins started at the
+  provider, and encrypted assertions. Also not: signed requests, single
+  logout, artifact binding. Later jobs: a federation's metadata feed, roles
+  from groups, SCIM.

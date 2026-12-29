@@ -1,0 +1,48 @@
+[
+ {
+  "doc": "<a xmlns=\"urn:a\" xmlns:b=\"urn:b\" xmlns:c=\"urn:c\"><b:x z=\"1\" b:a=\"2\" a=\"3\" c:a=\"4\"><y xmlns=\"\"><z/></y><c:q/></b:x></a>",
+  "local": "x",
+  "prefixes": [],
+  "canonical": "<b:x xmlns:b=\"urn:b\" xmlns:c=\"urn:c\" a=\"3\" z=\"1\" b:a=\"2\" c:a=\"4\"><y><z></z></y><c:q></c:q></b:x>"
+ },
+ {
+  "doc": "<a xmlns=\"urn:a\" xmlns:b=\"urn:b\" xmlns:c=\"urn:c\"><b:x z=\"1\"><y xmlns=\"\"><z/></y><b:q/></b:x></a>",
+  "local": "x",
+  "prefixes": [
+   "c"
+  ],
+  "canonical": "<b:x xmlns:b=\"urn:b\" xmlns:c=\"urn:c\" z=\"1\"><y><z></z></y><b:q></b:q></b:x>"
+ },
+ {
+  "doc": "<r xmlns:p=\"urn:1\"><p:a><p:b xmlns:p=\"urn:2\"><p:c xmlns:p=\"urn:1\"/><p:d/></p:b><p:e/></p:a></r>",
+  "local": "a",
+  "prefixes": [],
+  "canonical": "<p:a xmlns:p=\"urn:1\"><p:b xmlns:p=\"urn:2\"><p:c xmlns:p=\"urn:1\"></p:c><p:d></p:d></p:b><p:e></p:e></p:a>"
+ },
+ {
+  "doc": "<r a='x&#10;y&#9;&#13;&quot;&amp;&lt;&gt;&apos;' b='l1\nl2\tt'>t&#13;\r\nu &amp; &lt; &gt; \" ' é 日本 😀</r>",
+  "local": "r",
+  "prefixes": [],
+  "canonical": "<r a=\"x&#xA;y&#x9;&#xD;&quot;&amp;&lt;>'\" b=\"l1 l2 t\">t&#xD;\nu &amp; &lt; &gt; \" ' é 日本 😀</r>"
+ },
+ {
+  "doc": "<r xml:lang=\"en\"><i xml:id=\"q\" xml:space=\"preserve\">  <j/>  </i></r>",
+  "local": "i",
+  "prefixes": [],
+  "canonical": "<i xml:id=\"q\" xml:space=\"preserve\">  <j></j>  </i>"
+ },
+ {
+  "doc": "<x:r xmlns:x=\"urn:z\" xmlns:a=\"urn:y\" x:k=\"1\" a:k=\"2\" k=\"3\" b=\"4\"/>",
+  "local": "r",
+  "prefixes": [],
+  "canonical": "<x:r xmlns:a=\"urn:y\" xmlns:x=\"urn:z\" b=\"4\" k=\"3\" a:k=\"2\" x:k=\"1\"></x:r>"
+ },
+ {
+  "doc": "<n0:pvt xmlns:n0=\"urn:0\"><e xmlns=\"urn:d\" xmlns:u=\"urn:unused\"><f xmlns=\"urn:d\"/><g xmlns=\"urn:g\"><h/></g></e></n0:pvt>",
+  "local": "e",
+  "prefixes": [
+   "u"
+  ],
+  "canonical": "<e xmlns=\"urn:d\" xmlns:u=\"urn:unused\"><f></f><g xmlns=\"urn:g\"><h></h></g></e>"
+ }
+]

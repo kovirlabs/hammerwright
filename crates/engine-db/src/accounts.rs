@@ -635,7 +635,7 @@ pub async fn drop_old(owners: &Pools) -> Result<usize> {
 /// account table that has moved away (a node that has not been restarted
 /// with `users_url` yet).
 pub(crate) fn is_moving(code: &str, message: &str) -> bool {
-    const TABLES: [&str; 15] = [
+    const TABLES: [&str; 16] = [
         "engine_users",
         "engine_user_roles",
         "engine_role",
@@ -646,6 +646,7 @@ pub(crate) fn is_moving(code: &str, message: &str) -> bool {
         "engine_api_tokens",
         "engine_org",
         "engine_oidc_",
+        "engine_saml_",
         "engine_outbox",
         "engine_user_keys",
         "engine_user_index",

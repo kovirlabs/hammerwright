@@ -1,7 +1,7 @@
 //! `engine serve` for a site with a database: the static server plus, per
 //! compiled feature, render-on-miss and the publish listener (`publish`),
 //! `request`-mode pages with the fragment cache, `/account/` (`auth`),
-//! `/account/oidc/` (`oidc`), `/admin/` (`admin`), form posts (`forms`), job
+//! `/account/oidc/` (`oidc`), `/account/saml/` (`saml`), `/admin/` (`admin`), form posts (`forms`), job
 //! workers (`jobs`), email (`mail`) and the shop (`payments`). Template and
 //! Markdown edits are picked up while it runs.
 
@@ -1284,6 +1284,20 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .map(|p| p.name.as_str())
                 .collect();
             say!("Single sign-on with: {}", names.join(", "));
+        }
+        #[cfg(feature = "saml")]
+        if !auth.saml_providers().is_empty() {
+            app = app.merge(cm::guard(
+                engine_auth::saml::router(web.clone()),
+                &reg,
+                Compartment::SignIn,
+            ));
+            let names: Vec<&str> = auth
+                .saml_providers()
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
+            say!("Single sign-on (SAML) with: {}", names.join(", "));
         }
         #[cfg(feature = "admin")]
         if let Some((store, content)) = admin_parts {

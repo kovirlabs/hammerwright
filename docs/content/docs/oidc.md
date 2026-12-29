@@ -6,7 +6,8 @@ weight = 20
 
 The `oidc` feature lets visitors sign in with an account they have at an
 OpenID Connect provider: a company's Keycloak, Authentik or Microsoft Entra,
-Google, GitLab, Dex and others. It builds on accounts (`auth`) and is in no
+Google, GitLab, Dex and others. (For SAML providers, see
+[Single sign-on (SAML)](/docs/saml/).) It builds on accounts (`auth`) and is in no
 preset, so build the engine with it:
 
 ```sh
