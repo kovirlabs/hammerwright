@@ -2,6 +2,7 @@
 
 use anyhow::Context;
 use engine_db::Timestamp;
+use engine_lifecycle::userkeys;
 use serde::Serialize;
 
 use crate::sql;
@@ -1056,6 +1057,11 @@ impl Auth {
         } else {
             10
         };
+        let shown = [
+            (userkeys::SESSION_IP, ip.unwrap_or_default()),
+            (userkeys::SESSION_AGENT, ua.as_str()),
+        ];
+        let [ip, ua] = self.to_store(user_id, shown).await;
         let now = Timestamp::now();
         sql::INSERT_SESSION
             .bind(secret::hash_token(&token))

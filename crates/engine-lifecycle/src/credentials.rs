@@ -144,6 +144,26 @@ pub async fn list(db: &Db) -> Result<Vec<Stored>> {
     Ok(sql::LIST_CREDENTIALS.q().fetch_all(db).await?)
 }
 
+/// Seal again, with `key`, the credentials only its previous key opens.
+/// Returns how many. A value changed meanwhile stays as it is.
+pub async fn reseal(db: &Db, key: &SiteKey) -> Result<u64> {
+    let mut n = 0;
+    for r in list(db).await? {
+        let new = key
+            .reseal_bound(&aad(&r.name), &r.sealed)
+            .with_context(|| format!("credential {}", r.name))?;
+        if let Some(new) = new {
+            n += sql::RESEAL_CREDENTIAL
+                .bind(r.name)
+                .bind(new)
+                .bind(r.sealed)
+                .execute(db)
+                .await?;
+        }
+    }
+    Ok(n)
+}
+
 /// What [`replace_all`] changed (names only).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changes {

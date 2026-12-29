@@ -43,6 +43,7 @@ pub mod alerts;
 pub mod breached;
 pub mod devices;
 pub mod door;
+pub mod keys;
 pub mod notify;
 #[cfg(feature = "roles")]
 pub mod objects;
@@ -147,6 +148,7 @@ pub fn migrations() -> Vec<Migration> {
         ));
     }
     v.push(m!("auth/0013_outbox", "0013_outbox.sql"));
+    v.push(m!("auth/0014_user_keys", "0014_user_keys.sql"));
     #[cfg(feature = "roles")]
     {
         v.push(m!("roles/0006_outbox", "roles_0006_outbox.sql"));
@@ -220,6 +222,14 @@ pub struct AuthConfig {
     /// (`ENGINE_SECRET_KEY` wins). See [`sitekey`].
     #[serde(default)]
     pub secret_key_file: Option<String>,
+    /// The site key before this one, while `engine keys rotate` hasn't
+    /// finished (`ENGINE_SECRET_KEY_PREVIOUS` wins).
+    #[serde(default)]
+    pub previous_secret_key_file: Option<String>,
+    /// An external key service wraps the accounts' data keys instead of
+    /// the site key (`[auth.key_service]`, see [`keys`]).
+    #[serde(default)]
+    pub key_service: Option<engine_lifecycle::keysource::KeyServiceConfig>,
     /// `closed` (accounts are made by administrators) or `open` (visitors
     /// register at `/account/register/`).
     #[serde(default)]
@@ -249,6 +259,9 @@ pub struct AuthConfig {
     /// The loaded site key (from the environment or `secret_key_file`).
     #[serde(skip)]
     pub site_key: Option<sitekey::SiteKey>,
+    /// What wraps the accounts' data keys: `None` leaves their fields plain.
+    #[serde(skip)]
+    pub keyring: Option<Arc<engine_lifecycle::keysource::Keyring>>,
     /// The opened `breached_passwords` list.
     #[serde(skip)]
     pub breached: Option<Arc<breached::BreachedList>>,
@@ -340,7 +353,15 @@ impl AuthConfig {
         oidc::check_providers(&mut cfg.oidc, open)?;
         #[cfg(feature = "organisations")]
         cfg.organisations.check()?;
-        cfg.site_key = sitekey::SiteKey::load(cfg.secret_key_file.as_deref())?;
+        cfg.site_key = sitekey::SiteKey::load(
+            cfg.secret_key_file.as_deref(),
+            cfg.previous_secret_key_file.as_deref(),
+        )?;
+        cfg.keyring = engine_lifecycle::keysource::Keyring::new(
+            cfg.site_key.as_ref(),
+            cfg.key_service.as_ref(),
+        )?
+        .map(Arc::new);
         if let Some(u) = &cfg.admin_url {
             if engine_core::door::authority(u).is_none()
                 || u.trim_end_matches('/').contains(['?', '#'])
@@ -440,6 +461,7 @@ pub struct Auth {
 struct Inner {
     db: Db,
     site: Db,
+    keys: engine_lifecycle::userkeys::UserKeys,
     cfg: AuthConfig,
     site_name: String,
     public_url: String,
@@ -487,9 +509,12 @@ impl Auth {
                 .unwrap_or([0; 32]);
             engine_core::door::Door::new(&public_url, admin, key, cfg.cookie_secure, cfg.door)
         });
+        let keys =
+            engine_lifecycle::userkeys::UserKeys::new(pools.users().clone(), cfg.keyring.clone());
         Auth {
             inner: Arc::new(Inner {
                 door,
+                keys,
                 db: pools.users().clone(),
                 site: pools.site,
                 cfg,

@@ -19,6 +19,7 @@
 use std::net::IpAddr;
 
 use engine_db::Timestamp;
+use engine_lifecycle::userkeys;
 use serde_json::json;
 
 use crate::notify::{Category, Notice};
@@ -163,10 +164,13 @@ impl Auth {
             None => (secret::token(), true),
         };
         let name = device_name(user_agent);
+        let [stored] = self
+            .to_store(user.id, [(userkeys::DEVICE_NAME, name.as_str())])
+            .await;
         sql::INSERT_DEVICE
             .bind(user.id)
             .bind(secret::hash_token(&t))
-            .bind(name.as_str())
+            .bind(stored.unwrap_or_default())
             .bind(now)
             .execute(self.db())
             .await?;

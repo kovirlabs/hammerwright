@@ -3,6 +3,7 @@
 //! taken over live here, apart from HTTP, so they are tested directly.
 
 use engine_db::Timestamp;
+use engine_lifecycle::userkeys;
 
 use super::jwt::IdClaims;
 use super::{Identity, ProviderConfig, sql};
@@ -105,6 +106,11 @@ struct IdentityRow {
     last_used_at: Option<Timestamp>,
 }
 
+/// The provider's address for the person; empty when it gave none.
+fn claims_email(claims: &IdClaims) -> &str {
+    claims.email.as_deref().unwrap_or_default()
+}
+
 impl Auth {
     // ----- sign-ins in progress ---------------------------------------------------
 
@@ -197,17 +203,20 @@ impl Auth {
             .bind(user_id)
             .fetch_all(self.db())
             .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| Identity {
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(Identity {
                 provider: r.provider,
                 issuer: r.issuer,
                 subject: r.subject,
-                email: r.email,
+                email: self
+                    .to_show(user_id, userkeys::PROVIDER_EMAIL, r.email)
+                    .await,
                 created_at: r.created_at.iso(),
                 last_used_at: r.last_used_at.map(|t| t.iso()),
-            })
-            .collect())
+            });
+        }
+        Ok(out)
     }
 
     async fn identity_user(&self, claims: &IdClaims) -> anyhow::Result<Option<i64>> {
@@ -242,11 +251,14 @@ impl Auth {
             }
             // An account on hold still signs in here: the provider is a
             // step up (see `crate::signin`), like a passkey.
+            let [email] = self
+                .to_store(id, [(userkeys::PROVIDER_EMAIL, claims_email(claims))])
+                .await;
             sql::TOUCH_IDENTITY
                 .bind(&claims.issuer)
                 .bind(&claims.subject)
                 .bind(Timestamp::now())
-                .bind(claims.email.clone().unwrap_or_default())
+                .bind(email)
                 .execute(self.db())
                 .await?;
             if !user.email_verified && self.config().verify_email {
@@ -293,12 +305,15 @@ impl Auth {
             }
             Err(e) => return Err(e.into_anyhow()),
         };
+        let [stored] = self
+            .to_store(user.id, [(userkeys::PROVIDER_EMAIL, email.as_str())])
+            .await;
         let inserted: Option<i64> = sql::INSERT_IDENTITY
             .bind(user.id)
             .bind(&provider.name)
             .bind(&claims.issuer)
             .bind(&claims.subject)
-            .bind(&email)
+            .bind(stored.unwrap_or_default())
             .bind(Timestamp::now())
             .scalar_opt(self.db())
             .await?;
@@ -341,12 +356,15 @@ impl Auth {
         if has > 0 {
             return Ok(LinkOutcome::IssuerInUse);
         }
+        let [stored] = self
+            .to_store(user_id, [(userkeys::PROVIDER_EMAIL, claims_email(claims))])
+            .await;
         let inserted: Option<i64> = sql::INSERT_IDENTITY
             .bind(user_id)
             .bind(&provider.name)
             .bind(&claims.issuer)
             .bind(&claims.subject)
-            .bind(claims.email.clone().unwrap_or_default())
+            .bind(stored.unwrap_or_default())
             .bind(Timestamp::now())
             .scalar_opt(self.db())
             .await?;

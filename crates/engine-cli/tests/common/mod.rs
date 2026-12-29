@@ -60,7 +60,7 @@ pub fn users_url(db: &str) -> String {
 /// The database `sql` is for: the accounts' when it names one of their
 /// tables. (A statement can't name tables of both.)
 pub fn url_of(db: &str, sql: &str) -> String {
-    const ACCOUNTS: [&str; 21] = [
+    const ACCOUNTS: [&str; 22] = [
         "engine_users",
         "engine_user_roles",
         "engine_roles",
@@ -82,6 +82,7 @@ pub fn url_of(db: &str, sql: &str) -> String {
         "engine_org",
         "engine_api_tokens",
         "engine_outbox",
+        "engine_user_keys",
     ];
     if ACCOUNTS.iter().any(|t| sql.contains(t)) {
         users_url(db)

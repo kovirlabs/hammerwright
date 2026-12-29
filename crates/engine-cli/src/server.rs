@@ -1128,6 +1128,29 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         if let Err(e) = rt.block_on(auth.relay_outbox()) {
             eprintln!("auth: the outbox will be relayed later: {e:#}");
         }
+        // Account fields stored before the site had a key; and say early
+        // that a key service doesn't answer. The site serves either way.
+        if auth.user_keys().ring().is_some() {
+            let a = auth.clone();
+            background.push(rt.spawn(async move {
+                let ready = match a.user_keys().ring() {
+                    Some(r) => r.writer().current().await.map(drop),
+                    None => Ok(()),
+                };
+                let sealed = match ready {
+                    Ok(()) => a.user_keys().seal_stored().await,
+                    Err(e) => Err(e),
+                };
+                match sealed {
+                    Ok(0) => {}
+                    Ok(n) => eprintln!("auth: sealed {n} account field(s) stored in plain text"),
+                    Err(e) => eprintln!(
+                        "auth: account fields can't be sealed now (new ones are not stored, \
+                         old ones stay as they are): {e:#}"
+                    ),
+                }
+            }));
+        }
         auth
     };
     #[cfg(feature = "auth")]

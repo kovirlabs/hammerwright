@@ -54,9 +54,15 @@ async fn identities_never_take_over_accounts() {
         return;
     };
     t.migrate(&engine_auth::migrations()).await.unwrap();
+    let mut cfg = config();
+    let key =
+        engine_auth::sitekey::SiteKey::from_text("oidc test key, 0123456789abcdef0123").unwrap();
+    cfg.keyring = engine_lifecycle::keysource::Keyring::new(Some(&key), None)
+        .unwrap()
+        .map(Arc::new);
     let auth = Auth::new(
         t.pools(),
-        config(),
+        cfg,
         "Test",
         "http://localhost",
         Arc::new(MemoryNotifier::default()),
@@ -162,6 +168,15 @@ async fn identities_never_take_over_accounts() {
         (ids[0].provider.as_str(), ids[0].subject.as_str()),
         ("corp", "bob-sub")
     );
+    // The provider's address is shown, and stored sealed for everyone.
+    assert_eq!(ids[0].email, "bob@example.org");
+    let ids = auth.identities(alice.id).await.unwrap();
+    assert_eq!(ids[0].email, "alice.new@example.org");
+    let plain = "SELECT count(*) FROM engine_oidc_identities WHERE email NOT LIKE 'v2:%'";
+    let plain = engine_db::testing::query_i64(t.users(), plain)
+        .await
+        .unwrap();
+    assert_eq!(plain, 0);
     // Alice's identity cannot be linked to Bob, nor a second Corp identity.
     assert_eq!(
         auth.oidc_link(bob.id, &corp, &c).await.unwrap(),

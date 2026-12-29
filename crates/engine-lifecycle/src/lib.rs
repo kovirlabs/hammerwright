@@ -26,10 +26,14 @@
 pub mod audit;
 pub mod credentials;
 pub mod flags;
+#[cfg(feature = "user-keys")]
+pub mod keysource;
 pub mod model;
 pub mod rules;
 pub mod sitekey;
 pub mod sql;
+#[cfg(feature = "user-keys")]
+pub mod userkeys;
 
 use std::future::Future;
 use std::pin::Pin;

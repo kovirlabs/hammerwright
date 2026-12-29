@@ -40,6 +40,7 @@ engine_db::statements! {
     LIST_CREDENTIALS = "SELECT name, sealed, updated_at FROM engine_credentials ORDER BY name";
     PUT_CREDENTIAL = "INSERT INTO engine_credentials (name, sealed) VALUES ($1, $2)
         ON CONFLICT (name) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()";
+    RESEAL_CREDENTIAL = "UPDATE engine_credentials SET sealed = $2 WHERE name = $1 AND sealed = $3";
     DELETE_CREDENTIAL = "DELETE FROM engine_credentials WHERE name = $1";
     LIST_FLAGS = "SELECT name, enabled, updated_at FROM engine_flags ORDER BY name";
     SET_FLAG = "INSERT INTO engine_flags (name, enabled) VALUES ($1, $2)

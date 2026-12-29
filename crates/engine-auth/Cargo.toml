@@ -23,7 +23,7 @@ softkey = []
 engine-core = { workspace = true, features = ["auth"] }
 engine-db.workspace = true
 # The site key lives with the database layer (credentials use it too).
-engine-lifecycle.workspace = true
+engine-lifecycle = { workspace = true, features = ["user-keys"] }
 anyhow.workspace = true
 argon2 = "0.5"
 axum = { workspace = true, features = ["form", "query"] }

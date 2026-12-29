@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# The data keys of accounts and the fields they seal (keysource.rs,
+# userkeys.rs). engine-auth turns it on; a site without accounts has neither
+# them nor the HTTP client for a key service.
+user-keys = ["dep:reqwest"]
+
 [dependencies]
 engine-db.workspace = true
 anyhow.workspace = true
@@ -17,6 +23,8 @@ hmac = "0.12"
 sha2.workspace = true
 # Event ids and request ids (already in the tree through engine-core).
 getrandom = "0.2"
+# The external key service (keysource.rs).
+reqwest = { workspace = true, optional = true }
 # `pattern` rules of type files, models and forms. The fast matcher (lazy
 # DFA, literal prefilters); compiled once when a definition is loaded.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }

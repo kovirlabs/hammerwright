@@ -70,16 +70,15 @@ pub enum FlagsCmd {
     },
 }
 
-/// The site key: `ENGINE_SECRET_KEY`, else `[auth] secret_key_file`.
+/// The site key: `ENGINE_SECRET_KEY`, `[auth] secret_key_file` or the
+/// systemd credential, with the previous one if it is set.
 pub fn site_key(site: &Path) -> Result<Option<SiteKey>> {
     let (cfg, _) = builder::load_config(site)?;
-    let file = cfg
-        .auth
-        .as_ref()
-        .and_then(|a| a.get("secret_key_file"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    SiteKey::load(file.as_deref())
+    let file = |k| {
+        let v = cfg.auth.as_ref().and_then(|a| a.get(k));
+        v.and_then(|v| v.as_str())
+    };
+    SiteKey::load(file("secret_key_file"), file("previous_secret_key_file"))
 }
 
 pub(crate) fn need_key(site: &Path) -> Result<SiteKey> {

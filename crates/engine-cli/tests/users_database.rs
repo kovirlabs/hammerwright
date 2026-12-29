@@ -310,6 +310,7 @@ async fn the_site_login_reads_no_account_table() {
         "engine_org_invitations",
         "engine_api_tokens",
         "engine_outbox",
+        "engine_user_keys",
     ] {
         assert!(of_users.iter().any(|x| x == t), "{t}: {of_users:?}");
     }

@@ -308,6 +308,9 @@ fn database(site: &Path) -> String {
                 }
                 out.push_str(&one_database(site, cfg, all.users.is_some()));
             }
+            // Of the last one reported: where the accounts are.
+            #[cfg(feature = "auth")]
+            out.push_str(&crate::keys::doctor_report(site));
         }
     }
     if site.join("migrations/sqlite").is_dir() {

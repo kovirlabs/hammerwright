@@ -117,6 +117,8 @@ mod hostcmd;
 mod i18n;
 #[cfg(feature = "jobs")]
 mod jobs;
+#[cfg(feature = "auth")]
+mod keys;
 #[cfg(any(
     feature = "content",
     feature = "auth",
@@ -484,6 +486,13 @@ enum Cmd {
     Credentials {
         #[command(subcommand)]
         cmd: ops::CredentialsCmd,
+    },
+    /// The keys that seal account fields (addresses and names of devices,
+    /// providers' email addresses): `status`, `seal`, `rotate`.
+    #[cfg(feature = "auth")]
+    Keys {
+        #[command(subcommand)]
+        cmd: keys::KeysCmd,
     },
     #[cfg(any(
         feature = "content",
@@ -954,6 +963,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             feature = "realtime"
         ))]
         Cmd::Credentials { cmd } => ops::credentials_cmd(cmd)?,
+        #[cfg(feature = "auth")]
+        Cmd::Keys { cmd } => keys::keys_cmd(cmd)?,
         #[cfg(any(
             feature = "content",
             feature = "auth",
