@@ -51,6 +51,7 @@ async fn a_site_gets_a_key_and_changes_it() {
     assert!(out.contains("1 value(s) STILL PLAIN"), "{out}");
 
     // The server seals it when it starts.
+    run(&["build"], &[]);
     let (server, _) = serve(&t.url, &site, &dir.path().join("log"), &[]);
     wait_for("the server to seal the stored address", || {
         server.log().contains("sealed 1 account field(s)")
