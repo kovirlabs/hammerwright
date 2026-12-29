@@ -187,13 +187,8 @@ impl Auth {
     /// error when it never will (sealed, and no key for them here); a key
     /// service that doesn't answer now is not one.
     pub async fn check_sealing(&self) -> Result<()> {
-        let rows: Vec<(
-            bool,
-            Option<i64>,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-        )> = addressindex::STATE.q().fetch_all(self.db()).await?;
+        let rows: Vec<addressindex::StateRow> =
+            addressindex::STATE.q().fetch_all(self.db()).await?;
         if !rows.iter().any(|r| r.0) {
             return Ok(());
         }
@@ -631,11 +626,26 @@ impl Auth {
             .await?
             > 0
         {}
+        // Nodes write a row for every key there is until the old one is
+        // gone, so the last rows and the key go while no write is under way.
+        let mut tx = self.db().begin().await?;
+        let _: (bool, Option<i64>) = addressindex::LOCK_STATE_ALONE
+            .q()
+            .fetch_one(&mut tx)
+            .await?;
+        while sql::DROP_OLD_INDEX
+            .bind(current)
+            .bind(BATCH)
+            .execute(&mut tx)
+            .await?
+            > 0
+        {}
         sql::DROP_OLD_KEYS
             .bind(current)
-            .execute(self.db())
+            .execute(&mut tx)
             .await
             .context("the old index key is still in use: run this again")?;
+        tx.commit().await?;
         self.user_keys().forget_index();
         Ok(total)
     }

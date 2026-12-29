@@ -134,7 +134,8 @@ impl Index {
 #[derive(Default)]
 pub struct Cache(Mutex<Option<(Instant, Arc<Index>)>>);
 
-type StateRow = (
+/// A row of [`STATE`]: sealed, current, and a key's id, wrapping key and wrap.
+pub type StateRow = (
     bool,
     Option<i64>,
     Option<i64>,
