@@ -118,7 +118,7 @@ reverse where there is one:
   you if your own address is in it.
 - **"Under attack" check** for every visitor (below).
 - **Hold:** automatic recovery stops until you release it.
-- **Revoke every session and API token.** Every other control room
+- **Revoke every session, API token and SCIM token.** Every other control room
   session ends too.
 - **Rotate secrets:** the ones the engine owns, which are the host
   credential and the key of the "under attack" passes. Secrets that
