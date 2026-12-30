@@ -1901,7 +1901,6 @@ sessions-unknown-browser = Unknown browser
 sessions-address = Address { $ip }
 sessions-times = Since { $from }, last used { $seen }
 sessions-end = End this session
-sessions-end-one = End the session from { $from }
 sessions-end-others = End all others
 sessions-end-all = End all sessions
 sessions-ended = The session has ended.

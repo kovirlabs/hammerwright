@@ -386,7 +386,6 @@ sessions-unknown-browser = Kivinjari kisichojulikana
 sessions-address = Anwani { $ip }
 sessions-times = Tangu { $from }, kilitumika mwisho { $seen }
 sessions-end = Funga kipindi hiki
-sessions-end-one = Funga kipindi cha { $from }
 sessions-end-others = Funga vingine vyote
 sessions-end-all = Funga vipindi vyote
 sessions-ended = Kipindi kimefungwa.

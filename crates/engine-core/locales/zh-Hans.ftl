@@ -472,7 +472,6 @@ sessions-unknown-browser = 未知浏览器
 sessions-address = 地址 { $ip }
 sessions-times = 始于 { $from }，上次使用 { $seen }
 sessions-end = 结束此会话
-sessions-end-one = 结束始于 { $from } 的会话
 sessions-end-others = 结束所有其他会话
 sessions-end-all = 结束所有会话
 sessions-ended = 会话已结束。

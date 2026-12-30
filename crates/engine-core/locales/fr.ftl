@@ -472,7 +472,6 @@ sessions-unknown-browser = Navigateur inconnu
 sessions-address = Adresse { $ip }
 sessions-times = Depuis { $from }, dernière utilisation { $seen }
 sessions-end = Fermer cette session
-sessions-end-one = Fermer la session de { $from }
 sessions-end-others = Fermer toutes les autres
 sessions-end-all = Fermer toutes les sessions
 sessions-ended = La session est fermée.

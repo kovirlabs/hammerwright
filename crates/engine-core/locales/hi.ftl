@@ -387,7 +387,6 @@ sessions-unknown-browser = अज्ञात ब्राउज़र
 sessions-address = पता { $ip }
 sessions-times = { $from } से, आखिरी बार { $seen } को इस्तेमाल हुआ
 sessions-end = यह सत्र खत्म करें
-sessions-end-one = { $from } का सत्र खत्म करें
 sessions-end-others = बाकी सभी खत्म करें
 sessions-end-all = सभी सत्र खत्म करें
 sessions-ended = सत्र खत्म हो गया है।

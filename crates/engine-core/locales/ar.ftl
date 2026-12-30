@@ -189,7 +189,6 @@ sessions-unknown-browser = متصفح غير معروف
 sessions-address = العنوان { $ip }
 sessions-times = منذ { $from }، آخر استخدام { $seen }
 sessions-end = إنهاء هذه الجلسة
-sessions-end-one = إنهاء الجلسة التي بدأت { $from }
 sessions-end-others = إنهاء كل الجلسات الأخرى
 sessions-end-all = إنهاء كل الجلسات
 sessions-ended = انتهت الجلسة.
