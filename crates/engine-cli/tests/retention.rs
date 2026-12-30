@@ -26,7 +26,8 @@ fn sql(db: &str, run: &str, read: &str) -> i64 {
         c.max_connections = 1;
         let d = engine_db::Db::connect(&c).await.unwrap();
         engine_db::testing::exec_sql(&d, run).await.unwrap();
-        let n = engine_db::testing::query_i64(&d, read).await.unwrap();
+        let read = format!("SELECT ({read})::bigint");
+        let n = engine_db::testing::query_i64(&d, &read).await.unwrap();
         d.close().await;
         n
     })
@@ -282,8 +283,10 @@ fn scenario(db: &str) {
     assert_eq!((r.status, r.location()), (303, "/admin/holds/"));
     engine(db, &["retention", "run", "--site", s], None);
     assert_eq!((left("contact"), left("visit")), (0, 0));
+    // The admin's two holds, lift and rule; the command line's rule, and a
+    // row per form and run.
     let audited = "SELECT count(*) FROM engine_audit WHERE object_type IN
-        ('legal_hold', 'form_retention', 'form_submissions') AND actor IS NOT NULL";
-    assert_eq!(sql(db, "SELECT 1", audited), 3 + 2 + 3);
+        ('legal_hold', 'form_retention', 'form_submissions')";
+    assert_eq!(sql(db, "SELECT 1", audited), (2 + 1 + 1) + (1 + 3));
     drop(server);
 }

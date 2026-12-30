@@ -57,6 +57,8 @@ check_db phone
 ENGINE_DATABASE_URL=$CHECK_DB_URL
 export ENGINE_DATABASE_URL
 editorial_config "$site"
+mkdir -p "$site/forms"
+printf 'title = "Visit"\nretention_days = 30\n[[fields]]\nname = "email"\n' > "$site/forms/visit.toml"
 "$E" migrate --site "$site" >/dev/null
 for f in "$site"/media-samples/*.jpg; do
   "$E" media add --site "$site" "$f" --alt "Sample picture" >/dev/null
@@ -92,6 +94,14 @@ JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_staged_drafts (item_type, item_id, base_version, slug, fields, author)
   SELECT 'article', id, version - 1, slug, '{}', 'phone-editor@example.org' FROM content_article WHERE id = 2;
   $SHARE_SQL"
+# Retention and legal holds: a form file whose rule waits (its confirmation
+# page has a count), and holds with long names on a submission and an item.
+JOBS_SQL="$JOBS_SQL;
+  INSERT INTO engine_form_submissions (form, data, created_at)
+  SELECT 'visit', '{\"email\": \"someone.with.a.long.name@example.org\"}', now() - interval '60 days' FROM generate_series(1, 2);
+  INSERT INTO engine_legal_holds (name, reason, kind, target_type, target_id, set_by)
+  VALUES ('Case 2026/0117-HARBOUR', 'A claim about the visit in May', 'submission', 'visit', 1, 'phone@example.org'),
+         ('Case 2026/0118-FORGE', 'A dispute about the text', 'item', 'article', 1, 'phone@example.org')"
 check_sql "$JOBS_SQL" >/dev/null
 "$E" serve --site "$site" --port "$PORT" --no-workers >"$site/serve.log" 2>&1 &
 SERVER=$!
@@ -107,6 +117,8 @@ echo /account/login/ > "$WORK/public-paths.txt"
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
+  /admin/holds/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
+  '/admin/forms/visit/ >> form[action$="/retention/"] button' \
   /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.

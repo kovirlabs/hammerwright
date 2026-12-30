@@ -122,7 +122,7 @@ pub fn retention_cmd(cmd: RetentionCmd) -> Result<()> {
                 println!("{n} submission(s) would be deleted. Nothing was changed.");
                 return Ok(());
             }
-            let who = Actor::cli(None);
+            let who = local();
             let within = Duration::from_secs(u64::from(u32::MAX));
             let (done, files) = c.rt.block_on(run(&c.db, &site.site, &who, within))?;
             for e in &done {
@@ -143,7 +143,7 @@ pub fn retention_cmd(cmd: RetentionCmd) -> Result<()> {
             let c = crate::db::connect(&site.site)?;
             c.ensure_migrated()?;
             let store = FormStore::new(c.db.clone());
-            let who = Actor::cli(None);
+            let who = local();
             let set = store.set_rule(&form, Some(days as i32), "file", delete, &who);
             match c.rt.block_on(set) {
                 Ok(()) => println!("Submissions of `{form}` are deleted after {days} days."),
@@ -157,6 +157,12 @@ pub fn retention_cmd(cmd: RetentionCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Who runs the command: the local user, for the audit log.
+#[cfg(feature = "forms")]
+fn local() -> Actor {
+    Actor::cli(std::env::var("USER").ok().filter(|u| !u.is_empty()))
 }
 
 /// One run: the submissions whose time is up, then the files only deleted
