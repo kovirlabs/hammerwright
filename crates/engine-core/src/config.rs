@@ -369,6 +369,7 @@ pub fn reserved_paths() -> Vec<&'static str> {
             "/account/passkey-step/",
             "/account/register/",
             "/account/profile/",
+            "/account/sessions/",
         ]);
     }
     if features::has_feature("oidc") {

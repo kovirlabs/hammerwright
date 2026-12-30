@@ -101,8 +101,10 @@ pub enum Stage {
     Full,
     /// Password checked; the TOTP code is still due.
     Totp,
-    /// Signed in by a provider; the account is privileged and still owes
-    /// its passkey ([`crate::policy::ProviderStep`]).
+    /// The account still owes its passkey: a privileged one signed in by a
+    /// provider ([`crate::policy::ProviderStep`]), or one whose role asks
+    /// for a second factor, which may have none yet
+    /// ([`Session::may_enrol`]).
     Passkey,
 }
 
@@ -112,9 +114,40 @@ pub enum SignedBy {
     /// A passkey, or what stands in for one: a recovery code or a setup
     /// link.
     Passkey,
-    /// Anything else (password, emailed code, provider). The session never
-    /// carries a privileged role, also when the account is given one later.
+    /// The account's first passkey, added in the half session that owed one
+    /// for its role's second factor. This and the ones below never carry a
+    /// privileged role, also when the account is given one later.
+    Added,
+    Password,
+    /// An emailed code or link.
+    Email,
+    Provider,
+    /// Not recorded: a session from before it was.
     Other,
+}
+
+impl SignedBy {
+    fn as_str(self) -> Option<&'static str> {
+        match self {
+            SignedBy::Passkey => Some("passkey"),
+            SignedBy::Added => Some("added"),
+            SignedBy::Password => Some("password"),
+            SignedBy::Email => Some("email"),
+            SignedBy::Provider => Some("provider"),
+            SignedBy::Other => None,
+        }
+    }
+
+    fn parse(s: Option<&str>) -> Self {
+        match s {
+            Some("passkey") => SignedBy::Passkey,
+            Some("added") => SignedBy::Added,
+            Some("password") => SignedBy::Password,
+            Some("email") => SignedBy::Email,
+            Some("provider") => SignedBy::Provider,
+            _ => SignedBy::Other,
+        }
+    }
 }
 
 impl Stage {
@@ -155,9 +188,22 @@ pub struct Session {
     /// was re-checked with a passkey or code the account had before it
     /// began. One added in the session proves no more than its sign-in.
     pub proved: bool,
+    /// How it began, and whether a TOTP code was proved in it.
+    pub by: SignedBy,
+    pub totp: bool,
 }
 
 impl Session {
+    /// Whether a passkey (not a recovery code) was checked within
+    /// [`crate::recheck::CHANGE_MINUTES`].
+    pub fn passkey_checked(&self) -> bool {
+        self.checked_within(crate::recheck::CHANGE_MINUTES)
+            && self
+                .checked_with
+                .as_deref()
+                .is_some_and(|w| w.starts_with("passkey:"))
+    }
+
     pub fn is_full(&self) -> bool {
         self.stage == Stage::Full
     }
@@ -224,6 +270,25 @@ pub(crate) const REGISTER: &str = "register";
 /// Window of the rate limits.
 pub(crate) const WINDOW_MINUTES: i32 = 15;
 pub(crate) const RESET_MINUTES: u32 = 60;
+
+#[derive(sqlx::FromRow)]
+struct SessionRow {
+    user_id: i64,
+    csrf_token: String,
+    stage: String,
+    stale: bool,
+    checked_at: Timestamp,
+    checked_with: Option<String>,
+    proved: bool,
+    method: Option<String>,
+    totp: bool,
+    created_at: Timestamp,
+    last_seen_at: Timestamp,
+    /// The site has passwords on (the host may still forbid them).
+    passwords: bool,
+    /// When the account's newer sessions were last seen (Unix seconds).
+    newer: Vec<i64>,
+}
 
 #[derive(sqlx::FromRow)]
 struct UserRow {
@@ -1260,13 +1325,28 @@ impl Auth {
 
     // ----- sessions ----------------------------------------------------------
 
-    /// Start a session; returns the cookie token. Sign-in always starts a
-    /// new session (no fixation).
+    /// [`Self::start_session_with`] without a TOTP code.
     pub async fn start_session(
         &self,
         user_id: i64,
         stage: Stage,
         by: SignedBy,
+        ip: Option<&str>,
+        user_agent: &str,
+    ) -> anyhow::Result<String> {
+        self.start_session_with(user_id, stage, (by, false), ip, user_agent)
+            .await
+    }
+
+    /// Start a session; returns the cookie token. Sign-in always starts a
+    /// new session (no fixation). `by`: how it began, and whether a TOTP
+    /// code was proved. Ends the account's oldest sessions over its role's
+    /// limit.
+    pub async fn start_session_with(
+        &self,
+        user_id: i64,
+        stage: Stage,
+        (by, totp): (SignedBy, bool),
         ip: Option<&str>,
         user_agent: &str,
     ) -> anyhow::Result<String> {
@@ -1294,9 +1374,28 @@ impl Auth {
             .bind(ip)
             .bind(ua)
             .bind(by == SignedBy::Passkey)
+            .bind(by.as_str())
+            .bind(totp)
             .execute(self.db())
             .await?;
         if stage == Stage::Full {
+            // `session` refuses the ones over the limit too, so a sign-in on
+            // another node at this moment changes nothing.
+            #[cfg(feature = "roles")]
+            {
+                let policy = crate::roles::role_access(self.db(), user_id).await?.policy;
+                if let Some(max) = policy.max_sessions {
+                    let idle = self.config().idle_minutes;
+                    let idle = policy.idle_minutes.map_or(idle, |m| idle.min(m as u32));
+                    sql::TRIM_SESSIONS
+                        .bind(user_id)
+                        .bind(now)
+                        .bind(now.minus_minutes(idle.into()))
+                        .bind(i64::from(max))
+                        .execute(self.db())
+                        .await?;
+                }
+            }
             sql::TOUCH_LOGIN
                 .bind(user_id)
                 .bind(now)
@@ -1312,29 +1411,49 @@ impl Auth {
     /// idle too long, account active). Refreshes its last-seen time. A
     /// session of a privileged account ([`crate::policy::privileged`]) that
     /// began without a passkey is not valid: the role was given after it
-    /// began (D056).
+    /// began (D056). The account's role may end it sooner or ask for a
+    /// second factor it hasn't proved: then it is half signed in
+    /// ([`crate::sessions`]).
     pub async fn session(&self, token: &str) -> anyhow::Result<Option<Session>> {
         if !secret::is_token(token) {
             return Ok(None);
         }
         let hash = secret::hash_token(token);
         let now = Timestamp::now();
-        type Row = (i64, String, String, bool, Timestamp, Option<String>, bool);
-        let row: Option<Row> = sql::SESSION
+        let row: Option<SessionRow> = sql::SESSION
             .bind(hash.clone())
             .bind(now)
             .bind(now.minus_minutes(i64::from(self.config().idle_minutes)))
             .bind(now.minus_minutes(1))
             .fetch_optional(self.db())
             .await?;
-        let Some((user_id, csrf_token, stage, stale, checked_at, checked_with, proved)) = row
-        else {
+        let Some(row) = row else {
             return Ok(None);
         };
-        let Some(stage) = Stage::parse(&stage) else {
+        let Some(mut stage) = Stage::parse(&row.stage) else {
             return Ok(None);
         };
-        if stale {
+        let Some(user) = self.user(row.user_id).await? else {
+            return Ok(None);
+        };
+        let access = self.access(&user).await?;
+        let (proved, by) = (row.proved, SignedBy::parse(row.method.as_deref()));
+        if stage == Stage::Full {
+            let policy = access.policy;
+            if (!proved && crate::policy::privileged(&access))
+                || policy.ends(row.created_at, row.last_seen_at, &row.newer, now)
+            {
+                return Ok(None);
+            }
+            let has = crate::sessions::Proved {
+                proved,
+                by,
+                totp: row.totp,
+            };
+            let on = row.passwords && !self.config().host_forbids_passwords;
+            stage = crate::sessions::stage_owed(&user, &access, has, on);
+        }
+        if row.stale {
             let touched = sql::TOUCH_SESSION
                 .bind(hash.clone())
                 .bind(now)
@@ -1342,22 +1461,17 @@ impl Auth {
                 .await;
             engine_db::health::unless_moving(touched)?;
         }
-        let Some(user) = self.user(user_id).await? else {
-            return Ok(None);
-        };
-        let access = self.access(&user).await?;
-        if stage == Stage::Full && !proved && crate::policy::privileged(&access) {
-            return Ok(None);
-        }
         Ok(Some(Session {
             token_hash: hash,
             user,
-            csrf: csrf_token,
+            csrf: row.csrf_token,
             stage,
             access,
-            checked_at,
-            checked_with,
+            checked_at: row.checked_at,
+            checked_with: row.checked_with,
             proved,
+            by,
+            totp: row.totp,
         }))
     }
 

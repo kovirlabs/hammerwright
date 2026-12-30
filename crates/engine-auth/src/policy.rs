@@ -103,10 +103,9 @@ impl Auth {
             } else {
                 ProviderStep::Session(Stage::Passkey)
             }
-        } else if user.totp_enabled {
-            ProviderStep::Session(Stage::Totp)
         } else {
-            ProviderStep::Session(Stage::Full)
+            let by = crate::SignedBy::Provider;
+            ProviderStep::Session(self.stage_after(user, by, false).await?)
         })
     }
 

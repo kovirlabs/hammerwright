@@ -68,5 +68,28 @@
 <p><button type="submit">{{ t("totp-turn-off") }}</button> <small>{{ t("admin-for-a-lost-authenticator") }}</small></p>
 </form>
 {% endif %}
+{% if sessions is not none %}
+<h2>{{ t("sessions-title") }}</h2>
+{% if sessions %}
+<ul>
+{% for x in sessions %}
+<li>{{ x.user_agent or t("sessions-unknown-browser") }}<br>
+{{ t("sessions-times", from=x.created_at | time, seen=x.last_seen_at | time) }}
+<form method="post" action="/admin/users/{{ account.id }}/sessions/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="end" value="{{ x.id }}">
+<p><button type="submit" aria-label="{{ t("sessions-end-one", from=x.created_at | time) }}">{{ t("sessions-end") }}</button></p>
+</form></li>
+{% endfor %}
+</ul>
+<form method="post" action="/admin/users/{{ account.id }}/sessions/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="end" value="all">
+<p><button type="submit">{{ t("sessions-end-all") }}</button></p>
+</form>
+{% else %}
+<p>{{ t("sessions-none") }}</p>
+{% endif %}
+{% endif %}
 {% endif %}
 {% endblock %}

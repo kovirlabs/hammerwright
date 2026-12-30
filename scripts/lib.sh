@@ -243,6 +243,14 @@ half_session() {
   echo "$token"
 }
 
+# For the same two checks: a session of the contributor with this address,
+# whose role now asks for a second factor it doesn't have
+# (/account/passkey-step/ adds the first one). Prints its cookie's token.
+enrol_session() {
+  check_sql "UPDATE engine_roles SET second_factor = true WHERE name = 'contributor'" >/dev/null
+  half_session "$1"
+}
+
 # For the same two checks: what the editorial pages (v0.1.2) need to have
 # something to show. `editorial_config SITE`, before `migrate`: articles in
 # a second language, written right to left.

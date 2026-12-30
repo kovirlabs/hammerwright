@@ -7,6 +7,8 @@
 //! nothing more. Both are written to the audit log in the same
 //! transaction (see `engine_auth::policy`). When the host file forbids
 //! passwords the switch is shown read-only and refused.
+//! `/admin/security/roles/{name}/` is what a role asks of sign-ins and
+//! sessions (`engine_auth::sessions`).
 
 use std::collections::BTreeMap;
 
@@ -65,6 +67,13 @@ async fn view(
     };
     #[cfg(not(feature = "roles"))]
     let provisioning = context! {};
+    #[cfg(feature = "roles")]
+    let role_policies = match role_policies(a, s).await {
+        Ok(p) => p,
+        Err(e) => return a.error(s, e),
+    };
+    #[cfg(not(feature = "roles"))]
+    let role_policies = Vec::<minijinja::Value>::new();
     a.page(
         status,
         "admin/security.html",
@@ -77,7 +86,7 @@ async fn view(
             changed_by => policy.changed_by,
             changed_at => policy.changed_at.map(|t| t.to_string()),
             breached => a.auth().config().breached.as_ref().map(|l| l.entries()),
-            recheck_minutes, notice, errors, secret, provisioning,
+            recheck_minutes, notice, errors, secret, provisioning, role_policies,
         },
     )
 }
@@ -254,12 +263,8 @@ pub(crate) async fn new_token(
     if let Err(r) = allowed(&a, &s) {
         return *r;
     }
-    let passkey = s.checked_with.as_deref();
-    if !passkey.is_some_and(|w| w.starts_with("passkey:")) {
+    if !s.passkey_checked() {
         return Admin::recheck_redirect("/admin/security/");
-    }
-    if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
-        return r;
     }
     let name = form.get("token_name").unwrap_or("");
     let actor = Admin::actor(&s, &headers);
@@ -351,4 +356,194 @@ pub(crate) async fn delete_group(
     let actor = Admin::actor(&s, &headers);
     let done = a.auth().delete_group_role(&s, id, &actor).await;
     answer(&a, &s, done, "groups-saved").await
+}
+
+/// Every role with what it asks, for the page's table.
+#[cfg(feature = "roles")]
+async fn role_policies(a: &Admin, s: &Session) -> anyhow::Result<Vec<minijinja::Value>> {
+    let mut enrolment = a.auth().enrolment().await?;
+    let roles = a.auth().roles().await?;
+    Ok(roles
+        .into_iter()
+        .map(|r| {
+            let privileged = r.privilege.is_privileged();
+            context! {
+                enrolment => enrolment.remove(&r.name).unwrap_or_default(),
+                name => r.name, label => r.label, policy => r.policy, privileged,
+                editable => !privileged || s.access.is_super_admin(),
+            }
+        })
+        .collect())
+}
+
+/// Where the policy page's passkey check comes back to.
+#[cfg(feature = "roles")]
+fn policy_url(role: &str) -> String {
+    format!("/admin/security/roles/{role}/")
+}
+
+/// The form for one role, with `values` (what was typed, after an error) or
+/// what is stored.
+#[cfg(feature = "roles")]
+async fn policy_view(
+    a: &Admin,
+    s: &Session,
+    role: &engine_auth::roles::Role,
+    typed: Option<&FormData>,
+    errors: BTreeMap<String, String>,
+) -> Response {
+    use engine_auth::sessions::{IDLE_MIN_MINUTES, MAX_SESSIONS, SESSION_MIN_MINUTES};
+
+    let enrolment = match a.auth().enrolment().await {
+        Ok(mut e) => e.remove(&role.name).unwrap_or_default(),
+        Err(e) => return a.error(s, e),
+    };
+    let cfg = a.auth().config();
+    let limit = |name: &str, label: &str, stored: Option<i32>, min: i32, max: u32| {
+        let value = match typed {
+            Some(f) => f.get(name).unwrap_or("").to_string(),
+            None => stored.map(|v| v.to_string()).unwrap_or_default(),
+        };
+        let min = u32::try_from(min).unwrap_or(1).min(max);
+        context! { name, label, value, min, max }
+    };
+    let p = role.policy;
+    let limits = [
+        limit(
+            "session_minutes",
+            "admin-role-policy-session",
+            p.session_minutes,
+            SESSION_MIN_MINUTES,
+            cfg.session_hours * 60,
+        ),
+        limit(
+            "idle_minutes",
+            "admin-role-policy-idle",
+            p.idle_minutes,
+            IDLE_MIN_MINUTES,
+            cfg.idle_minutes,
+        ),
+        limit(
+            "max_sessions",
+            "admin-role-policy-max",
+            p.max_sessions,
+            1,
+            MAX_SESSIONS as u32,
+        ),
+    ];
+    let second_factor = match typed {
+        Some(f) => f.get("second_factor") == Some("yes"),
+        None => p.second_factor,
+    };
+    let status = if errors.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    let back = engine_auth::web::url_encode(&policy_url(&role.name));
+    a.page(
+        status,
+        "admin/session_policy.html",
+        a.base(
+            s,
+            &engine_core::i18n::t(
+                "admin-role-policy-for",
+                &[(
+                    "role",
+                    engine_core::i18n::fluent::Arg::Str(role.label.clone()),
+                )],
+            ),
+        ),
+        context! {
+            role, limits, errors, enrolment, values => context! { second_factor },
+            privileged => role.privilege.is_privileged(),
+            fresh => s.passkey_checked(),
+            recheck => format!("/account/recheck/?next={back}"),
+        },
+    )
+}
+
+/// The role a session may set the policy of, or the refusal.
+#[cfg(feature = "roles")]
+async fn policy_role(
+    a: &Admin,
+    s: &Session,
+    name: &str,
+) -> Result<engine_auth::roles::Role, Box<Response>> {
+    allowed(a, s)?;
+    match a.auth().role(name).await {
+        Ok(Some(r)) if r.privilege.is_privileged() && !s.access.is_super_admin() => {
+            Err(Box::new(a.forbidden(s, "change a privileged role")))
+        }
+        Ok(Some(r)) => Ok(r),
+        Ok(None) => Err(Box::new(a.not_found(s))),
+        Err(e) => Err(Box::new(a.error(s, e))),
+    }
+}
+
+/// `GET /admin/security/roles/{name}/`.
+#[cfg(feature = "roles")]
+pub(crate) async fn policy_page(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(name): Path<String>,
+) -> Response {
+    let s = match a.require(&headers, &uri).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    match policy_role(&a, &s, &name).await {
+        Ok(role) => policy_view(&a, &s, &role, None, BTreeMap::new()).await,
+        Err(r) => *r,
+    }
+}
+
+/// `POST /admin/security/roles/{name}/`: `second_factor` = `yes` or absent,
+/// and the limits (empty: the host's), after a fresh passkey check.
+#[cfg(feature = "roles")]
+pub(crate) async fn save_policy(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(name): Path<String>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let role = match policy_role(&a, &s, &name).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if !s.passkey_checked() {
+        return Admin::recheck_redirect(&policy_url(&role.name));
+    }
+    let mut errs = BTreeMap::new();
+    let mut number = |field: &str| match form.get(field).unwrap_or("").trim() {
+        "" => None,
+        v => v
+            .parse::<i32>()
+            .map_err(|_| errs.insert(field.to_string(), "must be a whole number".to_string()))
+            .ok(),
+    };
+    let new = engine_auth::SessionPolicy {
+        second_factor: form.get("second_factor") == Some("yes"),
+        session_minutes: number("session_minutes"),
+        idle_minutes: number("idle_minutes"),
+        max_sessions: number("max_sessions"),
+    };
+    if !errs.is_empty() {
+        return policy_view(&a, &s, &role, Some(&form), errs).await;
+    }
+    let actor = Admin::actor(&s, &headers);
+    match a.auth().set_session_policy(&s, &name, new, &actor).await {
+        Ok(()) => see_other("/admin/security/?notice=policy-saved"),
+        Err(engine_auth::AuthError::Invalid(errs)) => {
+            policy_view(&a, &s, &role, Some(&form), errs.into_iter().collect()).await
+        }
+        Err(engine_auth::AuthError::NotFound) => a.not_found(&s),
+        Err(e) => a.error(&s, anyhow::anyhow!(e)),
+    }
 }

@@ -565,6 +565,7 @@ pub fn router(web: Web) -> Router {
         .route("/account/register/", get(register_page).post(register_post))
         .route("/account/verify/", get(verify_page))
         .route("/account/profile/", get(profile_page).post(profile_post))
+        .route("/account/sessions/", get(sessions_page).post(sessions_post))
         .route("/account/not-me/", get(not_me_page).post(not_me_post))
         .route("/account/notices/", get(notices_page).post(notices_post))
         .route(
@@ -624,8 +625,12 @@ async fn login_page(
     Query(q): Query<NextQuery>,
 ) -> Response {
     let next = safe_next(q.next.as_deref(), &web.home);
-    if web.auth.signed_in(&headers).await.is_some() {
-        return see_other(&next);
+    match web.auth.session_from(&headers).await {
+        Some(s) if s.is_full() => return see_other(&next),
+        // Sent here by a page that needs a full session: on to the step
+        // this half one owes. Opened by itself, the page signs in anew.
+        Some(s) if q.next.is_some() => return see_other(&stage_url(s.stage, &next)),
+        _ => {}
     }
     let notice = match q.done.as_deref() {
         Some("reset") => Some("notice-reset"),
@@ -738,6 +743,39 @@ async fn login_post(
     }
 }
 
+/// Where a session at `stage` goes on to reach `next`.
+pub(crate) fn stage_url(stage: Stage, next: &str) -> String {
+    match stage {
+        Stage::Full => next.to_string(),
+        Stage::Totp => format!("/account/totp/?next={}", url_encode(next)),
+        Stage::Passkey => format!("/account/passkey-step/?next={}", url_encode(next)),
+    }
+}
+
+/// Start the session a sign-in gives (`by`, and whether a TOTP code was
+/// proved): its cookie and stage.
+pub(crate) async fn open_session(
+    web: &Web,
+    client: &Client,
+    user: &crate::User,
+    by: SignedBy,
+    totp: bool,
+) -> anyhow::Result<(HeaderValue, Stage)> {
+    let stage = web.auth.stage_after(user, by, totp).await?;
+    let ip = web.auth.client_ip(client);
+    let token = web
+        .auth
+        .start_session_with(
+            user.id,
+            stage,
+            (by, totp),
+            ip.as_deref(),
+            &client.user_agent,
+        )
+        .await?;
+    Ok((web.auth.session_cookie(&token), stage))
+}
+
 /// Start a session after a password or emailed sign-in (two-factor
 /// accounts first owe their code) and go to `next`. `default_next`: the
 /// visitor named no page, so members without admin rights land on the
@@ -757,36 +795,22 @@ pub(crate) async fn begin_session(
     {
         next = "/".into();
     }
-    let stage = match web.auth.first_stage(user).await {
-        Ok(st) => st,
-        Err(e) => return server_error(web, e),
+    let by = if method == "email" {
+        SignedBy::Email
+    } else {
+        SignedBy::Password
     };
-    let ip = web.auth.client_ip(client);
-    let token = match web
-        .auth
-        .start_session(
-            user.id,
-            stage,
-            SignedBy::Other,
-            ip.as_deref(),
-            &client.user_agent,
-        )
-        .await
-    {
-        Ok(t) => t,
+    let (cookie, stage) = match open_session(web, client, user, by, false).await {
+        Ok(v) => v,
         Err(e) => return server_error(web, e),
     };
     // Signed in by password or emailed code without a passkey yet:
     // suggest one first, a page they may skip (D005, D009, D012).
-    if user.passkeys == 0 {
+    if user.passkeys == 0 && stage != Stage::Passkey {
         next = format!("/account/passkey-prompt/?next={}", url_encode(&next));
     }
-    let to = if stage == Stage::Totp {
-        format!("/account/totp/?next={}", url_encode(&next))
-    } else {
-        next
-    };
-    let mut cookies = vec![web.auth.session_cookie(&token)];
+    let to = stage_url(stage, &next);
+    let mut cookies = vec![cookie];
     cookies.extend(preference_cookies(web, user.id).await);
     if stage == Stage::Full {
         cookies.extend(device_cookie(&web.auth, user, method, client, headers).await);
@@ -853,24 +877,18 @@ async fn totp_post(
     let error = match res {
         LoginResult::Ok(user) => {
             // Replace the half session with a full one (new token).
+            // The code alone may not be what the role asks for: after an
+            // emailed code or a provider the passkey is still due.
             let _ = web.auth.end_session(&s).await;
-            let token = match web
-                .auth
-                .start_session(
-                    user.id,
-                    Stage::Full,
-                    SignedBy::Other,
-                    ip.as_deref(),
-                    &client.user_agent,
-                )
-                .await
-            {
-                Ok(t) => t,
+            let (cookie, stage) = match open_session(&web, &client, &user, s.by, true).await {
+                Ok(v) => v,
                 Err(e) => return server_error(&web, e),
             };
-            let mut cookies = vec![web.auth.session_cookie(&token)];
-            cookies.extend(device_cookie(&web.auth, &user, "totp", &client, &headers).await);
-            return with_cookies(see_other(&next), cookies);
+            let mut cookies = vec![cookie];
+            if stage == Stage::Full {
+                cookies.extend(device_cookie(&web.auth, &user, "totp", &client, &headers).await);
+            }
+            return with_cookies(see_other(&stage_url(stage, &next)), cookies);
         }
         LoginResult::Invalid | LoginResult::Unverified(_) => "totp-wrong",
         LoginResult::Limited => "totp-limited",
@@ -1276,23 +1294,18 @@ async fn register_post(
             Err(e) => server_error(&web, e),
         },
         Ok(Registered::Account(user)) => {
-            let token = match web
-                .auth
-                .start_session(
-                    user.id,
-                    Stage::Full,
-                    SignedBy::Other,
-                    ip.as_deref(),
-                    &client.user_agent,
-                )
-                .await
-            {
-                Ok(t) => t,
+            let opened = open_session(&web, &client, &user, SignedBy::Password, false).await;
+            let (cookie, stage) = match opened {
+                Ok(v) => v,
                 Err(e) => return server_error(&web, e),
             };
-            // A password account: suggest a passkey (a prompt, not a block).
-            let to = format!("/account/passkey-prompt/?next={}", url_encode(&next));
-            let mut cookies = vec![web.auth.session_cookie(&token)];
+            // A password account: suggest a passkey (a prompt, not a block),
+            // unless its role asks for a second factor.
+            let to = match stage {
+                Stage::Full => format!("/account/passkey-prompt/?next={}", url_encode(&next)),
+                owed => stage_url(owed, &next),
+            };
+            let mut cookies = vec![cookie];
             cookies.extend(device_cookie(&web.auth, &user, "password", &client, &headers).await);
             with_cookies(see_other(&to), cookies)
         }
@@ -1505,6 +1518,53 @@ pub fn sso_buttons(cfg: &crate::AuthConfig) -> Vec<Value> {
         .collect()
 }
 
+/// `GET /account/sessions/`: where the account is signed in.
+async fn sessions_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/sessions/");
+    };
+    let sessions = match web.auth.sessions_of(&s.user, Some(&s)).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    let notice = match q.done.as_deref() {
+        Some("ended") => Some("sessions-ended"),
+        Some("others") => Some("sessions-others-ended"),
+        _ => None,
+    };
+    web.ui.page(
+        StatusCode::OK,
+        "engine/sessions.html",
+        context! { title => "sessions-title", csrf => s.csrf, sessions, notice },
+    )
+}
+
+/// `POST /account/sessions/`: `end` = a session's id, or `others`.
+async fn sessions_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let Some(s) = web.auth.signed_in(&headers).await else {
+        return see_other("/account/login/?next=/account/sessions/");
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let done = match form.get("end").unwrap_or("") {
+        "others" => web.auth.end_other_sessions(&s).await.map(|()| "others"),
+        id => web.auth.end_own_session(&s, id).await.map(|_| "ended"),
+    };
+    match done {
+        Ok(done) => see_other(&format!("/account/sessions/?done={done}")),
+        Err(e) => server_error(&web, e),
+    }
+}
+
 async fn profile_page(
     State(web): State<Web>,
     headers: HeaderMap,
@@ -1708,7 +1768,7 @@ async fn profile_post(
             }
             match web
                 .auth
-                .enable_totp(s.user.id, secret, form.get("code").unwrap_or(""))
+                .enable_totp_in(&s, secret, form.get("code").unwrap_or(""))
                 .await
             {
                 Ok(true) => back("totp-on"),

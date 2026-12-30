@@ -24,7 +24,7 @@ use engine_db::Timestamp;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::accounts::{FAILURE, LoginResult, Stage, User, WINDOW_MINUTES};
+use crate::accounts::{FAILURE, LoginResult, User, WINDOW_MINUTES};
 use crate::{Auth, normalize_email, secret, sql};
 
 /// How long a hold lasts.
@@ -484,18 +484,6 @@ impl Auth {
             return Ok(LoginResult::Ok(self.user(id).await?.unwrap_or(user)));
         }
         Ok(LoginResult::Ok(user))
-    }
-
-    /// The session stage after a password or emailed sign-in: two-factor
-    /// accounts still owe their code while the password policy is on and
-    /// the account is not privileged (D012; a stored secret is otherwise
-    /// kept but not asked for).
-    pub async fn first_stage(&self, user: &crate::User) -> anyhow::Result<Stage> {
-        Ok(if user.totp_enabled && self.may_use_totp(user).await? {
-            Stage::Totp
-        } else {
-            Stage::Full
-        })
     }
 }
 

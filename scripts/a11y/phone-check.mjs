@@ -15,6 +15,7 @@
 //        --admin EMAIL --admin-link URL --admin-paths FILE
 //        --editor EMAIL --editor-link URL --editor-paths FILE
 //        --public-paths FILE [--half-session TOKEN --half-paths FILE]
+//        [--enrol-session TOKEN --enrol-paths FILE]
 //        [--crawl /admin/] [--max 80] [--slow-runs 3]
 //   node phone-check.mjs --room --base http://localhost:PORT --out DIR
 //        --operator-link URL --operator-paths FILE --public-paths FILE
@@ -26,6 +27,7 @@
 // base is http://localhost:PORT, and their pages are crawled from `--crawl`.
 // `--half-session` adds a fourth, who still owes the passkey after a provider
 // sign-in (/account/passkey-step/): a session made in the database.
+// `--enrol-session` adds one who adds a first second factor there.
 //
 // A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
 // button) and checks the page that leads to: a page only a POST shows,
@@ -110,14 +112,14 @@ const problem = (text) => {
 };
 
 const visitors = [];
-const halfSession = opt("--half-session");
-for (const name of room ? ["public", "operator"] : ["public", "admin", "editor", ...(halfSession ? ["half"] : [])]) {
+const halves = ["half", "enrol"].filter((n) => opt(`--${n}-session`));
+for (const name of room ? ["public", "operator"] : ["public", "admin", "editor", ...halves]) {
   const paths = readFileSync(opt(`--${name}-paths`), "utf8").split("\n").filter(Boolean);
   const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, deviceScaleFactor: 1 });
   const login = opt(`--${name}`);
   if (room && name === "operator") await roomSignIn(context, opt("--operator-link"));
   else if (login) await passkeySignIn(context, base, { setupLink: opt(`--${name}-link`), label: login });
-  if (name === "half") await useSession(context, halfSession);
+  if (halves.includes(name)) await useSession(context, opt(`--${name}-session`));
   const page = await context.newPage();
   const listed = new Set(paths);
   if (login && crawl) await follow(page, paths);

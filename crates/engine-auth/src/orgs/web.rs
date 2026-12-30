@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use super::{ADMIN, OWNER, manages};
 use crate::AuthError;
-use crate::accounts::{Session, Stage};
+use crate::accounts::Session;
 use crate::web::{
     Web, anon_csrf, anon_csrf_ok, csrf_ok, forbidden_csrf, not_found, see_other, server_error,
     with_cookies,
@@ -407,25 +407,14 @@ async fn invitation_post(
                 .await
             {
                 Ok((user, org)) => {
-                    let ip = web.auth.client_ip(&client);
-                    let t = match web
-                        .auth
-                        .start_session(
-                            user.id,
-                            Stage::Full,
-                            crate::SignedBy::Other,
-                            ip.as_deref(),
-                            &client.user_agent,
-                        )
-                        .await
-                    {
-                        Ok(t) => t,
-                        Err(e) => return server_error(&web, e),
-                    };
-                    with_cookies(
-                        see_other(&format!("/account/organisations/{}/?done=joined", org.id)),
-                        [web.auth.session_cookie(&t)],
-                    )
+                    let by = crate::SignedBy::Password;
+                    let (cookie, stage) =
+                        match crate::web::open_session(&web, &client, &user, by, false).await {
+                            Ok(v) => v,
+                            Err(e) => return server_error(&web, e),
+                        };
+                    let to = format!("/account/organisations/{}/?done=joined", org.id);
+                    with_cookies(see_other(&crate::web::stage_url(stage, &to)), [cookie])
                 }
                 Err(e) => match errors_of(e) {
                     Ok((status, errors)) => {

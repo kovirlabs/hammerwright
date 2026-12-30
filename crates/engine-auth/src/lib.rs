@@ -67,6 +67,7 @@ pub mod saml;
 pub mod scim;
 pub mod sealing;
 pub mod secret;
+pub mod sessions;
 pub mod signin;
 pub mod site;
 pub use engine_lifecycle::sitekey;
@@ -92,6 +93,7 @@ pub use accounts::{
 pub use notify::{AccountNotifier, LogNotifier, Message};
 pub use passkeys::Passkey;
 pub use recheck::Proof;
+pub use sessions::{SessionInfo, SessionPolicy};
 
 /// The `auth` (and `roles`) features' own schema: the users database,
 /// except the grants on single content items, which the content lists read
@@ -165,6 +167,7 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0014_user_keys", "0014_user_keys.sql"));
     v.push(m!("auth/0015_sealed_accounts", "0015_sealed_accounts.sql"));
     v.push(m!("auth/0016_passkey_step", "0016_passkey_step.sql"));
+    v.push(m!("auth/0017_session_method", "0017_session_method.sql"));
     #[cfg(feature = "saml")]
     v.push(m!("saml/0001_attempts", "saml_0001_attempts.sql"));
     #[cfg(feature = "saml")]
@@ -180,6 +183,10 @@ pub fn migrations() -> Vec<Migration> {
         v.extend(engine_db::refs::migrations());
         v.push(site!("roles/0007_grant_refs", "roles_0007_grant_refs.sql"));
         v.push(m!("roles/0008_provisioning", "roles_0008_provisioning.sql"));
+        v.push(m!(
+            "roles/0009_session_policy",
+            "roles_0009_session_policy.sql"
+        ));
     }
     v
 }

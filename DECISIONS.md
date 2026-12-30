@@ -10450,3 +10450,38 @@ docs: "Provisioning (SCIM) and roles from groups".
   ID has to match groups by `externalId`.
 - **Audit rows say that an address changed, not which:** the log is plain text.
 - **No groups from federations:** any member could name any group.
+
+### Second factors and session limits per role (v0.1.3, 2026-12-30)
+
+`engine_auth::sessions`, migrations `auth/0017` and `roles/0009`.
+
+- **The rules are columns of `engine_roles`,** which every signed-in request
+  reads for the account's rights. No statement was added per request; the
+  session's own also returns the password switch and when the account's newer
+  sessions were last seen. Rejected: a cached policy, which each node would drop
+  at its own time.
+- **What a session owes is worked out when it is read,** not stored: a full
+  session that lacks the second factor reads as `Stage::Passkey` or
+  `Stage::Totp`, the half session of D056. A stricter rule, a role given later,
+  a removed passkey and passwords turned off all count at the next request,
+  on every node, and so does a session an older node starts in a rolling deploy.
+  Rejected: ending or marking sessions when the rule is saved.
+- **Only a passkey, or a password with TOTP, meets it.** TOTP after an emailed
+  code or a provider doesn't, as the job's words name the password. An account
+  with TOTP proves the code before it may add a passkey.
+- **`engine_sessions.method` and `totp`** record how a session began. NULL for
+  sessions from before; with the rule on they prove a factor once more.
+- **A first passkey added in the half session is `added`, not `proved`:** it
+  meets the rule and never carries a privileged role (D056).
+- **Without a role, an account follows `member`,** or taking its role away
+  would lift the rule.
+- **Several roles (from before D039):** the strictest of each limit.
+- **The limit on sessions is checked at each read** as well as at sign-in, so
+  sign-ins at once on two nodes leave the right number. Newer sessions that
+  have gone idle don't count.
+- **Shortest limits: 15 minutes, 5 idle, one session,** enough to sign in,
+  prove a passkey and undo the change. With the second factor refused for
+  privileged roles (also by a CHECK), no rule locks out the last administrator.
+- **A privileged role's limits are a super-admin's to set,** so an
+  administrator can't loosen them.
+- **A recovery code is no passkey for the policy page,** as for SCIM tokens.

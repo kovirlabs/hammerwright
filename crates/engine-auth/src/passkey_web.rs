@@ -91,6 +91,13 @@ async fn options_post(
             Some(s) if csrf_ok(&s, &headers, &form) => {
                 web.auth.passkey_creation_options(&s.user).await
             }
+            // The first one, in a half session that owes a second factor.
+            None => match web.auth.session_from(&headers).await {
+                Some(s) if s.may_enrol() && csrf_ok(&s, &headers, &form) => {
+                    web.auth.passkey_creation_options(&s.user).await
+                }
+                _ => return refused(),
+            },
             _ => return refused(),
         },
         // A fresh check of the signed-in account (`/account/recheck/`, a
@@ -99,7 +106,7 @@ async fn options_post(
             Some(s) if csrf_ok(&s, &headers, &form) => web.auth.confirm_options(s.user.id).await,
             _ => return refused(),
         },
-        // The passkey a provider's sign-in still owes: only its half session.
+        // The passkey a sign-in still owes: only its half session.
         Some("step") => match web.auth.session_from(&headers).await {
             Some(s) if s.stage == Stage::Passkey && csrf_ok(&s, &headers, &form) => {
                 web.auth.passkey_step_options(&s).await
@@ -129,25 +136,19 @@ async fn options_post(
     }
 }
 
-/// Start a full session for `user` and go to `to`.
+/// Start a full session for `user`, begun `by`, and go to `to`.
 pub(super) async fn signed_in(
     web: &Web,
     client: &Client,
     headers: &HeaderMap,
-    method: &str,
+    (method, by): (&str, SignedBy),
     user: &User,
     to: &str,
 ) -> Response {
     let ip = web.auth.client_ip(client);
     match web
         .auth
-        .start_session(
-            user.id,
-            Stage::Full,
-            SignedBy::Passkey,
-            ip.as_deref(),
-            &client.user_agent,
-        )
+        .start_session(user.id, Stage::Full, by, ip.as_deref(), &client.user_agent)
         .await
     {
         Ok(token) => {
@@ -172,7 +173,15 @@ async fn finish_login(
 ) -> Response {
     let (status, error) = match result {
         Ok(LoginResult::Ok(user)) => {
-            return signed_in(web, client, headers, "passkey", &user, next).await;
+            return signed_in(
+                web,
+                client,
+                headers,
+                ("passkey", SignedBy::Passkey),
+                &user,
+                next,
+            )
+            .await;
         }
         Ok(LoginResult::Invalid) => (StatusCode::UNAUTHORIZED, "passkey-invalid"),
         Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
@@ -672,7 +681,15 @@ async fn recover_post(
         .await
     {
         Ok(LoginResult::Ok(user)) => {
-            return signed_in(&web, &client, &headers, "recovery", &user, RECOVERED).await;
+            return signed_in(
+                &web,
+                &client,
+                &headers,
+                ("recovery", SignedBy::Passkey),
+                &user,
+                RECOVERED,
+            )
+            .await;
         }
         Ok(LoginResult::Limited) => (StatusCode::TOO_MANY_REQUESTS, "login-limited"),
         Ok(LoginResult::Unverified(_)) | Ok(LoginResult::Invalid) => {

@@ -132,6 +132,7 @@
 {% if not has_password %}<p id="sso-last"><small>{{ t("sso-last") }}</small></p>{% endif %}
 </section>
 {% endif %}
+<p><a href="/account/sessions/">{{ t("sessions-title") }}</a></p>
 <form method="post" action="/account/logout/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p><button type="submit">{{ t("sign-out") }}</button></p>

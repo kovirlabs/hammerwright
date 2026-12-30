@@ -1,0 +1,30 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("sessions-title") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+<p>{{ t("sessions-intro") }}</p>
+<ul>
+{% for s in sessions %}
+<li>
+<p><strong>{% if s.current %}{{ t("sessions-this-one") }}{% else %}{{ t("sessions-other") }}{% endif %}</strong><br>
+{{ s.user_agent or t("sessions-unknown-browser") }}{% if s.ip %}<br>{{ t("sessions-address", ip=s.ip) }}{% endif %}<br>
+{{ t("sessions-times", from=s.created_at | time, seen=s.last_seen_at | time) }}</p>
+{% if not s.current %}
+<form method="post" action="/account/sessions/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="end" value="{{ s.id }}">
+<p><button type="submit" aria-label="{{ t("sessions-end-one", from=s.created_at | time) }}">{{ t("sessions-end") }}</button></p>
+</form>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% if sessions | length > 1 %}
+<form method="post" action="/account/sessions/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="end" value="others">
+<p><button type="submit">{{ t("sessions-end-others") }}</button></p>
+</form>
+{% endif %}
+<p><a href="/account/profile/">{{ t("your-profile") }}</a></p>
+{% endblock %}

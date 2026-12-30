@@ -289,6 +289,8 @@ pub struct Access {
     /// The highest privilege among `role_choices`.
     pub(crate) choice_privilege: Privilege,
     grants: Grants,
+    /// What its roles ask of its sessions (the strictest of several).
+    pub policy: crate::SessionPolicy,
     /// Names of the roles this came from (for display).
     pub roles: Vec<String>,
     /// The account (object grants name accounts as well as roles).
@@ -317,6 +319,7 @@ impl Access {
             role_choice_due: false,
             role_choices: Vec::new(),
             choice_privilege: Privilege::None,
+            policy: crate::SessionPolicy::default(),
         }
     }
 

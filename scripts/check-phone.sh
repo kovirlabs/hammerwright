@@ -105,10 +105,13 @@ echo /account/login/ > "$WORK/public-paths.txt"
 # The step a provider sign-in still owes on a privileged account (D056).
 echo /account/passkey-step/ > "$WORK/half-paths.txt"
 HALF=$(half_session phone@example.org)
+# The same page when the role asks for a second factor and there is none.
+"$E" user create --site "$site" --email phone-enrol@example.org --role contributor >/dev/null
+ENROL=$(enrol_session phone-enrol@example.org)
 # The confirmation page "Delete all but running" shows first (it changes nothing).
 # The Site maintenance page (D039) lists the dead mail jobs by kind; its
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".
-printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /account/passkeys/ /account/backup/ \
+printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /admin/users/1/ /admin/security/ /admin/security/roles/editor/ /account/passkeys/ /account/sessions/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
   /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"
@@ -121,6 +124,7 @@ ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}
 if [ -z "$ONLY" ]; then
   node "$TOOLS/phone-check.mjs" --base "http://localhost:$PORT" --out "$WORK/shots" \
     --public-paths "$WORK/public-paths.txt" --half-session "$HALF" --half-paths "$WORK/half-paths.txt" \
+    --enrol-session "$ENROL" --enrol-paths "$WORK/half-paths.txt" \
     --admin phone@example.org --admin-link "http://localhost:$PORT$SETUP" --admin-paths "$WORK/admin-paths.txt" \
     --editor phone-editor@example.org --editor-link "http://localhost:$PORT$ESETUP" --editor-paths "$WORK/editor-paths.txt" \
     --crawl /admin/ --max "${HAMMERWRIGHT_PHONE_MAX:-60}" --slow-runs "${HAMMERWRIGHT_PHONE_SLOW_RUNS:-3}"

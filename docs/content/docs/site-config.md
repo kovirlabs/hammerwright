@@ -121,8 +121,8 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `session_hours` | 12 | Sessions end this long after sign-in |
-| `idle_minutes` | 120 | ... or after this long without a request |
+| `session_hours` | 12 | Sessions end this long after sign-in. The upper bound: an administrator can only shorten it, per role ([sign-in rules](/docs/admin/#sign-in-rules-for-each-role)) |
+| `idle_minutes` | 120 | ... or after this long without a request. An upper bound too |
 | `require_totp_for_admins` | false | Retired (D012): `true` is refused; administrators never use TOTP, which follows the password policy |
 | `public_url` | `[site] base_url` | Base of links in messages (password reset); `ENGINE_PUBLIC_URL` overrides `base_url` too |
 | `behind_proxy` | false | Take the client address for rate limits from `X-Forwarded-For` (only behind Caddy or nginx) |

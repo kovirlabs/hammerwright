@@ -1,9 +1,39 @@
 {% extends "engine/base.html" %}
 {% block head %}<script type="module" src="/_engine/ui/passkey.mjs"></script>{% endblock %}
 {% block main %}
-<h1>{{ t("passkey-step-title") }}</h1>
+<h1>{{ t(title) }}</h1>
 {% if error %}<p role="alert"><strong>{{ t(error) }}</strong></p>{% endif %}
-<p>{{ t("passkey-step-intro") }}</p>
+{% if enrol %}
+<p>{{ t("second-factor-intro") }}</p>
+<form method="post" action="/account/passkey-step/" data-passkey="register">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<input type="hidden" name="action" value="add">
+<input type="hidden" name="credential" value="">
+<p data-passkey-status hidden role="alert">{{ t("passkey-failed") }}</p>
+<p><button type="submit">{{ t("second-factor-add-passkey") }}</button></p>
+</form>
+<p data-passkey-unsupported hidden>{{ t("passkey-unsupported") }}</p>
+{% if totp %}
+<section aria-labelledby="totp-heading">
+<h2 id="totp-heading">{{ t("second-factor-totp") }}</h2>
+{% if totp.qr %}<figure>{{ totp.qr }}<figcaption>{{ t("totp-qr-caption") }}</figcaption></figure>{% endif %}
+<p>{{ t("totp-key") }} <code>{{ totp.secret }}</code></p>
+<form method="post" action="/account/passkey-step/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<input type="hidden" name="action" value="totp">
+<input type="hidden" name="secret" value="{{ totp.secret }}">
+<p>
+<label for="code">{{ t("totp-code") }}</label>
+<input id="code" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" autocomplete="one-time-code" required>
+</p>
+<p><button type="submit">{{ t("totp-turn-on") }}</button></p>
+</form>
+</section>
+{% endif %}
+{% else %}
+<p>{% if privileged %}{{ t("passkey-step-intro") }}{% else %}{{ t("second-factor-prove") }}{% endif %}</p>
 <form method="post" action="/account/passkey-step/" data-passkey="step">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ next }}">
@@ -21,6 +51,7 @@
 </p>
 <p><button type="submit">{{ t("recheck-code-button") }}</button></p>
 </form>
+{% endif %}
 <form method="post" action="/account/logout/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p><button type="submit">{{ t("recheck-cancel") }}</button></p>

@@ -21,7 +21,7 @@ use crate::sql;
 use crate::access::{Access, Grants, Privilege};
 use crate::passkeys::{new_code, recovery_hash};
 use crate::recheck::{CHANGE_MINUTES, Proof};
-use crate::{Auth, AuthError, Session, User};
+use crate::{Auth, AuthError, Session, SessionPolicy, User};
 
 /// How long a privileged role change waits for a second administrator.
 pub const REQUEST_HOURS: i64 = 24;
@@ -48,6 +48,8 @@ pub struct Role {
     pub version: i32,
     /// Accounts holding it.
     pub users: i64,
+    /// What it asks of their sign-ins and sessions.
+    pub policy: SessionPolicy,
 }
 
 /// Whether `s` is a valid role name: `[a-z][a-z0-9_]{0,39}`.
@@ -148,6 +150,49 @@ pub(crate) async fn active_admin_count(ex: impl Exec) -> Result<i64> {
 
 type JsonCol = sqlx::types::Json<serde_json::Value>;
 
+/// [`SessionPolicy`] as stored on a role.
+#[derive(sqlx::FromRow)]
+struct PolicyCols {
+    second_factor: bool,
+    session_minutes: Option<i32>,
+    idle_minutes: Option<i32>,
+    max_sessions: Option<i32>,
+}
+
+impl From<PolicyCols> for SessionPolicy {
+    fn from(c: PolicyCols) -> SessionPolicy {
+        SessionPolicy {
+            second_factor: c.second_factor,
+            session_minutes: c.session_minutes,
+            idle_minutes: c.idle_minutes,
+            max_sessions: c.max_sessions,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct HeldRow {
+    name: String,
+    privilege: Option<String>,
+    grants: JsonCol,
+    choose: bool,
+    held: bool,
+    #[sqlx(flatten)]
+    policy: PolicyCols,
+}
+
+#[derive(sqlx::FromRow)]
+struct RoleRow {
+    name: String,
+    label: String,
+    privilege: Option<String>,
+    grants: JsonCol,
+    version: i32,
+    users: i64,
+    #[sqlx(flatten)]
+    policy: PolicyCols,
+}
+
 pub(crate) async fn access_for(auth: &Auth, user_id: i64) -> Result<Access> {
     let mut acc = role_access(auth.db(), user_id).await?;
     if !acc.is_privileged() {
@@ -159,12 +204,16 @@ pub(crate) async fn access_for(auth: &Auth, user_id: i64) -> Result<Access> {
 /// [`access_for`] without the grants on single items: one query, whatever
 /// the account's roles are and whether or not it exists.
 pub(crate) async fn role_access(db: &Db, user_id: i64) -> Result<Access> {
-    let rows: Vec<(String, Option<String>, JsonCol, bool)> =
-        sql::ROLES_OF_USER.bind(user_id).fetch_all(db).await?;
-    let choose = rows.iter().any(|r| r.3);
+    let rows: Vec<HeldRow> = sql::ROLES_OF_USER.bind(user_id).fetch_all(db).await?;
+    let choose = rows.iter().any(|r| r.choose);
+    let mut policy = SessionPolicy::default();
     let mut parsed: Vec<(String, Privilege, Grants)> = rows
         .into_iter()
-        .map(|(name, privilege, grants, _)| {
+        .filter_map(|r| {
+            policy = policy.and(r.policy.into());
+            r.held.then_some((r.name, r.privilege, r.grants))
+        })
+        .map(|(name, privilege, grants)| {
             let g: Grants = serde_json::from_value(grants.0)
                 .with_context(|| format!("role `{name}` has invalid grants"))?;
             Ok((name, Privilege::parse(privilege.as_deref()), g))
@@ -187,6 +236,7 @@ pub(crate) async fn role_access(db: &Db, user_id: i64) -> Result<Access> {
     }
     let mut acc = Access::from_roles(parsed.iter().map(|(n, p, g)| (n.as_str(), *p, g)));
     acc.user_id = Some(user_id);
+    acc.policy = policy;
     acc.role_choice_due = !choices.is_empty();
     acc.role_choices = choices;
     acc.choice_privilege = choice_privilege;
@@ -196,20 +246,20 @@ pub(crate) async fn role_access(db: &Db, user_id: i64) -> Result<Access> {
 impl Auth {
     /// Every role, admin roles first, then by name.
     pub async fn roles(&self) -> Result<Vec<Role>> {
-        let rows: Vec<(String, String, Option<String>, JsonCol, i32, i64)> =
-            sql::ROLES.q().fetch_all(self.db()).await?;
+        let rows: Vec<RoleRow> = sql::ROLES.q().fetch_all(self.db()).await?;
         rows.into_iter()
-            .map(|(name, label, privilege, grants, version, users)| {
-                let privilege = Privilege::parse(privilege.as_deref());
+            .map(|r| {
+                let privilege = Privilege::parse(r.privilege.as_deref());
                 Ok(Role {
                     is_admin: privilege.is_admin(),
                     privilege,
-                    grants: serde_json::from_value(grants.0)
-                        .with_context(|| format!("role `{name}` has invalid grants"))?,
-                    name,
-                    label,
-                    version,
-                    users,
+                    grants: serde_json::from_value(r.grants.0)
+                        .with_context(|| format!("role `{}` has invalid grants", r.name))?,
+                    name: r.name,
+                    label: r.label,
+                    version: r.version,
+                    users: r.users,
+                    policy: r.policy.into(),
                 })
             })
             .collect()

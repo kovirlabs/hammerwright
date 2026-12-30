@@ -23,7 +23,7 @@ them yourself.
 | --- | --- |
 | Independent penetration test? | **No**, not yet. The [reviews in the repository](https://github.com/kovirlabs/hammerwright/tree/main/docs/security-reviews) are the project's own |
 | SOC 2 report or ISO 27001 certificate? | **No**, neither, for the project or the software. The [mapping below](#control-mapping) is a starting point for an operator |
-| Multi-factor sign-in? | Yes: passkeys that check a PIN or biometric. Required by default for administrators and developers, optional for editors |
+| Multi-factor sign-in? | Yes: passkeys that check a PIN or biometric. Required by default for administrators and developers. An administrator can [require a second factor](/docs/admin/#sign-in-rules-for-each-role) of each other role; that is off by default |
 | Single sign-on? | [OpenID Connect](/docs/oidc/) in a build with `oidc`, [SAML 2.0](/docs/saml/) in one with `saml`. [SCIM 2.0](/docs/provisioning/) makes and blocks accounts, off by default |
 | Encrypted in transit? | Yes from the browser to the front door, with the shipped Caddy files. Connections behind it are [the operator's to secure](#encryption-in-transit) |
 | Encrypted at rest? | **Only** stored credentials and two-factor secrets. Content, personal data, uploads and backups are [not encrypted by the product](#encryption-at-rest) |
@@ -53,6 +53,13 @@ them yourself.
 - A session that began without a passkey or recovery code stops working if
   its account is given a privileged role. A passkey or recovery codes added
   in such a session don't change that: sign in again with them.
+- Each content role, and members, can be made to use a second factor: a
+  passkey, or a password with a two-factor code where passwords are allowed.
+  Emailed codes and a provider's own checks don't meet it. Signed-in accounts
+  without one are stopped at their next request.
+- Each role can have a shorter session, a shorter idle time and a limit on
+  sessions at once. People can end their own sessions, and account managers
+  those of accounts that are not privileged.
 - Privileged accounts cannot use the admin without a passkey, and
   administrators also need a backup for it, by default
   (`[auth] admin_passkeys`).
@@ -89,9 +96,12 @@ them yourself.
 **What is not provided**
 
 - No LDAP, and no sign-in rule by network or country.
-- Editors cannot be made to use a passkey: one who never adds one keeps
-  signing in by emailed code, so their mailbox is the only factor. With a
+- A second factor is off for editors, contributors and members until an
+  administrator requires it. Until then an editor who never adds a passkey
+  signs in by emailed code, so their mailbox is the only factor. With a
   provider, that provider's checks are the only ones.
+- The first second factor is added after an ordinary sign-in. Someone who
+  already has that person's mailbox or password could add theirs first.
 - `[auth] admin_passkeys = 0` lets a privileged account that is signed in
   use the admin without a passkey or a backup on file. Signing in with a
   provider still needs the passkey.
@@ -100,6 +110,7 @@ them yourself.
 [`passkeys.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/passkeys.rs),
 [`signin.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/signin.rs),
 [`policy.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/policy.rs),
+[`session_policy.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/session_policy.rs),
 [`backup.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/backup.rs),
 [`oidc.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/oidc.rs),
 [`saml.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/saml.rs),

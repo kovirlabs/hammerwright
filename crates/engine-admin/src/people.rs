@@ -194,12 +194,25 @@ async fn user_page(
         }),
         None => Vec::new(),
     };
+    // Only for those who may end them.
+    let sessions = match user {
+        Some(u) => match a.auth().may_end_sessions_of(s, u).await {
+            Ok(true) => a.auth().sessions_of(u, Some(s)).await.map(Some),
+            Ok(false) => Ok(None),
+            Err(e) => Err(e),
+        },
+        None => Ok(None),
+    };
+    let sessions = match sessions {
+        Ok(v) => v,
+        Err(e) => return a.error(s, e),
+    };
     a.page(
         status,
         "admin/user.html",
         a.base(s, &title),
         context! {
-            account => user, values, errors, roles, notice, identities,
+            account => user, values, errors, roles, notice, identities, sessions,
             roles_feature => cfg!(feature = "roles"),
             is_self => user.is_some_and(|u| u.id == s.user.id),
         },
@@ -460,6 +473,38 @@ pub(crate) async fn send_reset(
     }
 }
 
+/// `POST /admin/users/{id}/sessions/`: `end` = a session's id, or `all`.
+pub(crate) async fn end_sessions(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<i64>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Err(r) = users_allowed(&a, &s) {
+        return *r;
+    }
+    let u = match a.auth().user(id).await {
+        Ok(Some(u)) => u,
+        Ok(None) => return a.not_found(&s),
+        Err(e) => return a.error(&s, e),
+    };
+    let which = match form.get("end").unwrap_or("") {
+        "all" => None,
+        one => Some(one),
+    };
+    let actor = Admin::actor(&s, &headers);
+    match a.auth().end_sessions_of(&s, &u, which, &actor).await {
+        Ok(_) => see_other(&format!("/admin/users/{id}/?notice=sessions-ended")),
+        Err(AuthError::Invalid(_)) => a.forbidden(&s, "end the sessions of a privileged account"),
+        Err(e) => a.error(&s, e),
+    }
+}
+
 pub(crate) async fn user_totp_off(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -623,7 +668,7 @@ pub(crate) async fn enable_totp(
     }
     match a
         .auth()
-        .enable_totp(s.user.id, secret, form.get("code").unwrap_or(""))
+        .enable_totp_in(&s, secret, form.get("code").unwrap_or(""))
         .await
     {
         Ok(true) => see_other("/admin/profile/?notice=totp-on"),

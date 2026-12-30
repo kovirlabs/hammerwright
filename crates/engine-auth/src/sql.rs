@@ -115,12 +115,34 @@ engine_db::statements! {
     // ----- sessions ------------------------------------------------------------------
     INSERT_SESSION = "INSERT INTO engine_sessions
             (token_hash, user_id, csrf_token, stage, created_at, last_seen_at, expires_at, ip, user_agent,
-             checked_at, proved)
-        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $5, $9)";
+             checked_at, proved, method, totp)
+        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $5, $9, $10, $11)";
+    // The account's sessions past the newest $4 that count towards the limit.
+    TRIM_SESSIONS = "DELETE FROM engine_sessions WHERE token_hash IN (
+        SELECT token_hash FROM engine_sessions WHERE user_id = $1 AND stage = 'full'
+            AND expires_at > $2 AND last_seen_at > $3
+        ORDER BY created_at DESC, token_hash DESC OFFSET $4)";
+    SESSION_TOTP = "UPDATE engine_sessions SET totp = true WHERE token_hash = $1";
+    SESSIONS_OF = "SELECT token_hash, stage, created_at, last_seen_at, ip, user_agent
+        FROM engine_sessions WHERE user_id = $1 AND expires_at > $2 AND last_seen_at > $3
+            AND stage = 'full'
+        ORDER BY created_at DESC, token_hash DESC LIMIT 200";
+    // $2: sessions::session_id.
+    DELETE_SESSION_OF = "DELETE FROM engine_sessions
+        WHERE user_id = $1 AND encode(substr(token_hash, 1, 8), 'hex') = $2";
     TOUCH_LOGIN = "UPDATE engine_users SET last_login_at = $2 WHERE id = $1";
     PRUNE_SESSIONS = "DELETE FROM engine_sessions WHERE expires_at < $1";
+    // With the site's password switch, and when the account's newer sessions
+    // were last seen: what a role's policy asks (sessions.rs), in one query.
     SESSION = "SELECT s.user_id, s.csrf_token, s.stage, (s.last_seen_at < $4) AS stale,
-            s.checked_at, s.checked_with, s.proved
+            s.checked_at, s.checked_with, s.proved, s.method, s.totp, s.created_at,
+            s.last_seen_at, coalesce((SELECT passwords FROM engine_auth_policy WHERE id), false)
+                AS passwords,
+            ARRAY(SELECT extract(epoch FROM n.last_seen_at)::bigint FROM engine_sessions n
+                WHERE n.user_id = s.user_id AND n.stage = 'full' AND n.expires_at > $2
+                    AND n.last_seen_at > $3
+                    AND (n.created_at, n.token_hash) > (s.created_at, s.token_hash)
+                ORDER BY n.last_seen_at DESC LIMIT 50) AS newer
         FROM engine_sessions s JOIN engine_users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.active
           AND s.last_seen_at > $3";
@@ -206,11 +228,37 @@ engine_db::statements! {
         JOIN engine_user_roles ur ON ur.user_id = u.id
         JOIN engine_roles r ON r.name = ur.role
         WHERE u.active AND r.is_admin";
-    ROLES_OF_USER = "SELECT r.name, r.privilege, r.grants, ur.choose FROM engine_roles r
-        JOIN engine_user_roles ur ON ur.role = r.name
-        WHERE ur.user_id = $1 ORDER BY r.name";
+    // With what each role asks of sessions. An account without a role gets the
+    // `member` row for that alone (`held` false).
+    ROLES_OF_USER = "SELECT r.name, r.privilege, r.grants, ur.choose, true AS held,
+            r.second_factor, r.session_minutes, r.idle_minutes, r.max_sessions
+        FROM engine_roles r JOIN engine_user_roles ur ON ur.role = r.name
+        WHERE ur.user_id = $1
+        UNION ALL SELECT r.name, NULL, '{}'::jsonb, false, false,
+            r.second_factor, r.session_minutes, r.idle_minutes, r.max_sessions
+        FROM engine_roles r WHERE r.name = 'member'
+            AND NOT EXISTS (SELECT 1 FROM engine_user_roles WHERE user_id = $1)
+        ORDER BY 1";
+    LOCK_SESSION_POLICY = "SELECT privilege, second_factor, session_minutes, idle_minutes,
+            max_sessions
+        FROM engine_roles WHERE name = $1 FOR NO KEY UPDATE";
+    SET_SESSION_POLICY = "UPDATE engine_roles SET second_factor = $2, session_minutes = $3,
+        idle_minutes = $4, max_sessions = $5 WHERE name = $1";
+    // $1: passwords are on. The accounts of each role, and those with neither a
+    // passkey nor a password and TOTP.
+    ENROLMENT = "WITH held AS (
+            SELECT user_id, role FROM engine_user_roles
+            UNION ALL SELECT id, 'member' FROM engine_users u
+                WHERE NOT EXISTS (SELECT 1 FROM engine_user_roles r WHERE r.user_id = u.id))
+        SELECT h.role, count(*), count(*) FILTER (WHERE
+            NOT EXISTS (SELECT 1 FROM engine_passkeys p WHERE p.user_id = u.id)
+            AND NOT ($1 AND u.totp_secret IS NOT NULL
+                AND u.password_hash NOT LIKE '!unusable!%'))
+        FROM held h JOIN engine_users u ON u.id = h.user_id
+        WHERE u.active GROUP BY h.role";
     ROLES = "SELECT r.name, r.label, r.privilege, r.grants, r.version,
-            (SELECT count(*) FROM engine_user_roles ur WHERE ur.role = r.name) AS users
+            (SELECT count(*) FROM engine_user_roles ur WHERE ur.role = r.name) AS users,
+            r.second_factor, r.session_minutes, r.idle_minutes, r.max_sessions
         FROM engine_roles r ORDER BY r.privilege IS NULL, r.privilege DESC, r.name";
     INSERT_ROLE = "INSERT INTO engine_roles (name, label, grants) VALUES ($1, $2, $3)
         ON CONFLICT (name) DO NOTHING";

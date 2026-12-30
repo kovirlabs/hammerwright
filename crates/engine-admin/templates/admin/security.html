@@ -55,6 +55,22 @@
 </form>
 </section>
 {% endif %}
+{% if role_policies %}
+<section aria-labelledby="role-policy-heading">
+<h2 id="role-policy-heading">{{ t("admin-role-policy") }}</h2>
+<p>{{ t("admin-role-policy-hint") }}</p>
+<ul>
+{% for r in role_policies %}
+<li>{% if r.editable %}<a href="/admin/security/roles/{{ r.name }}/">{{ r.label }}</a>{% else %}{{ r.label }}{% endif %}:
+{% if r.privileged %}{{ t("admin-role-policy-privileged") }}{% elif r.policy.second_factor %}{{ t("admin-role-policy-on") }}{% else %}{{ t("admin-role-policy-off") }}{% endif %}
+{% if not r.privileged %}{{ t("admin-role-policy-missing", missing=r.enrolment.missing, accounts=r.enrolment.accounts) }}{% endif %}
+{% if r.policy.session_minutes %}{{ t("admin-role-policy-session") }}: {{ r.policy.session_minutes }}.{% endif %}
+{% if r.policy.idle_minutes %}{{ t("admin-role-policy-idle") }}: {{ r.policy.idle_minutes }}.{% endif %}
+{% if r.policy.max_sessions %}{{ t("admin-role-policy-max") }}: {{ r.policy.max_sessions }}.{% endif %}</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
 {% if provisioning.sources or provisioning.mapping %}
 <section aria-labelledby="groups-heading">
 <h2 id="groups-heading">{{ t("admin-group-roles") }}</h2>

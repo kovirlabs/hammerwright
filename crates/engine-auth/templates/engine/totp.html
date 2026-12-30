@@ -11,4 +11,8 @@
 </p>
 <p><button type="submit">{{ t("continue") }}</button></p>
 </form>
+<form method="post" action="/account/logout/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit">{{ t("recheck-cancel") }}</button></p>
+</form>
 {% endblock %}

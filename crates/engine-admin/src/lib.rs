@@ -918,6 +918,7 @@ pub fn router(admin: Admin) -> Router {
             get(people::user_form).post(people::save_user),
         )
         .route("/admin/users/{id}/reset/", post(people::send_reset))
+        .route("/admin/users/{id}/sessions/", post(people::end_sessions))
         .route("/admin/users/{id}/totp-off/", post(people::user_totp_off))
         .route("/admin/profile/", get(people::profile))
         .route("/admin/security/", get(security::page).post(security::save))
@@ -933,6 +934,10 @@ pub fn router(admin: Admin) -> Router {
             post(security::revoke_token),
         )
         .route("/admin/security/groups/", post(security::add_group))
+        .route(
+            "/admin/security/roles/{name}/",
+            get(security::policy_page).post(security::save_policy),
+        )
         .route(
             "/admin/security/groups/{id}/delete/",
             post(security::delete_group),

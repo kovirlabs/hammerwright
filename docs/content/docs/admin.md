@@ -67,7 +67,8 @@ they are hashed with Argon2id and need at least 12 characters (length,
 not symbols, makes them strong). Sessions are stored in the database; the browser only holds a
 random token in a cookie that is `Secure`, `HttpOnly`, `SameSite=Lax` and
 `__Host-` prefixed. Sessions end after `[auth] session_hours` (12) or
-`idle_minutes` (120) without a request, and on sign-out.
+`idle_minutes` (120) without a request, and on sign-out; a
+[role's own rules](#sign-in-rules-for-each-role) can end them sooner.
 
 After 5 failed sign-ins for an account (or 30 from one address) within 15
 minutes, sign-in is refused for a while, even with the right password.
@@ -301,6 +302,42 @@ work is done from an editor or contributor account. Every admin page
 checks the account's role on the server, whatever its menu shows. A
 developer can build and change forms made in the admin but never sees
 their submissions, which hold personal data.
+
+### Sign-in rules for each role
+
+`/admin/security/` lists the roles with what each one asks. An
+administrator changes a content role's rules, a super-admin also those of
+`super_admin`, `admin` and `developer`. Saving needs a passkey check from the
+last five minutes, and writes the old and new values to the audit log.
+
+- **Require a second factor** (content roles and `member`; off by default).
+  It is met by a passkey, or by a password with a two-factor code (TOTP)
+  while the site has [passwords on](#signing-in). An emailed code doesn't
+  count, with or without TOTP, and neither does what a sign-in provider says
+  it checked. The page shows how many accounts would have to add one.
+- **Longest session** and **longest time without activity**, in minutes: at
+  least 15 and 5, at most the host's `[auth] session_hours` and
+  `idle_minutes`. Empty means the host's.
+- **Most sessions at once** (1 to 50, empty for no limit). A sign-in over the
+  limit ends the oldest one.
+
+An account without a role follows the rules of `member`. Stricter rules reach
+people who are signed in at their next request. Someone whose second factor is
+missing then sees only one page, where they use the one they have or add their
+first, and go on to where they were. Until then they are not signed in. An
+account that loses its last passkey adds a new one the same way.
+
+Super-admins, administrators and developers always need a passkey, and no
+setting here changes that.
+
+### Ending sessions
+
+`/account/sessions/` (linked from the profile page) shows where an account is
+signed in. Its owner can end one session or all the others. Someone with the
+users right finds the same list, without network addresses, on the account's
+page under `/admin/users/`, and can end one or all; only a super-admin can do
+that for a super-admin, administrator or developer. Ending another account's
+sessions is in the audit log.
 
 ### Privileged role changes
 

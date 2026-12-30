@@ -1,0 +1,31 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("admin-role-policy-for", role=role.label) }}</h1>
+{% if errors.credential or errors.role %}<p role="alert"><strong>{{ errors.credential or errors.role }}.</strong></p>{% endif %}
+{% if not fresh %}<p>{{ t("admin-role-policy-passkey") }} <a href="{{ recheck }}">{{ t("admin-role-policy-confirm") }}</a></p>{% endif %}
+<form method="post" action="/admin/security/roles/{{ role.name }}/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if privileged %}
+<p>{{ t("admin-role-policy-privileged") }}</p>
+{% else %}
+<p id="enrol-count">{{ t("admin-role-policy-missing", missing=enrolment.missing, accounts=enrolment.accounts) }}</p>
+<p>
+<input id="second_factor" name="second_factor" type="checkbox" value="yes" aria-describedby="enrol-count second-factor-hint{% if errors.second_factor %} second-factor-error{% endif %}"{% if errors.second_factor %} aria-invalid="true"{% endif %}{% if values.second_factor %} checked{% endif %}>
+<label for="second_factor">{{ t("admin-role-policy-second-factor") }}</label>
+{% if errors.second_factor %}<small id="second-factor-error" role="alert"><strong>{{ errors.second_factor }}.</strong></small>{% endif %}
+</p>
+<p id="second-factor-hint"><small>{{ t("admin-role-policy-second-factor-hint") }}</small></p>
+{% endif %}
+{% for f in limits %}
+<p>
+<label for="{{ f.name }}">{{ t(f.label) }}</label>
+<input id="{{ f.name }}" name="{{ f.name }}" type="number" min="{{ f.min }}" max="{{ f.max }}" step="1" value="{{ f.value }}" aria-describedby="{{ f.name }}-hint{% if errors[f.name] %} {{ f.name }}-error{% endif %}"{% if errors[f.name] %} aria-invalid="true"{% endif %}>
+<small id="{{ f.name }}-hint">{% if f.name == "max_sessions" %}{{ t("admin-role-policy-empty-any") }}{% else %}{{ t("admin-role-policy-empty-host", max=f.max) }}{% endif %}</small>
+{% if errors[f.name] %}<small id="{{ f.name }}-error" role="alert"><strong>{{ errors[f.name] }}.</strong></small>{% endif %}
+</p>
+{% endfor %}
+<p>{{ t("admin-role-policy-at-once") }}</p>
+<p><button type="submit">{{ t("admin-save") }}</button></p>
+</form>
+<p><a href="/admin/security/">{{ t("admin-security") }}</a></p>
+{% endblock %}

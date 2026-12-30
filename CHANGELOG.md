@@ -42,6 +42,14 @@ change are in [DECISIONS.md](DECISIONS.md).
   Privileged roles and accounts that hold one are never touched; a try is
   refused, audited and raised as the operator alert `provisioning_refused`.
 - The control room's "revoke all" also revokes SCIM tokens.
+- **Sign-in rules for each role** at `/admin/security/` (docs: "Admin").
+  Content roles and members can be made to use a second factor (a passkey, or a
+  password with TOTP), and every role can have shorter sessions and a limit on
+  how many at once. `[auth] session_hours` and `idle_minutes` are the upper
+  bounds. Off by default. Stricter rules reach existing sessions at their next
+  request.
+- **`/account/sessions/`** lists an account's own sessions and ends them.
+  Account managers can end those of others on the account's admin page.
 - Templates have `accounts.providers`, the sign-in providers of both
   protocols with the address their form posts to (`start`). `accounts.oidc`
   stays as it was; a site with its own `login_form` needs the new list to
