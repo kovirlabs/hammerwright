@@ -315,7 +315,10 @@ pub(crate) fn split_permitted<'a>(
     let mut ok = Vec::new();
     let mut refused = Vec::new();
     for id in ids {
-        let acc = access.for_item(ty, grants.get(id).copied().unwrap_or_default());
+        // Bulk actions do not check a role's limits yet: only the object
+        // grants of a limited role count here.
+        let g = grants.get(id).copied().unwrap_or_default();
+        let acc = access.for_item(ty, g, |_| false);
         match items.iter().find(|i| i.id == *id) {
             Some(item) if acc.can(ty, Action::View) && acc.can(ty, right) => ok.push((item, acc)),
             _ => refused.push(*id),

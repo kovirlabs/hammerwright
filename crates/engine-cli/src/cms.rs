@@ -728,6 +728,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                     to_version,
                     version,
                     |_| true,
+                    None,
                     &actor(author),
                 ))
                 .map_err(save_error)?;

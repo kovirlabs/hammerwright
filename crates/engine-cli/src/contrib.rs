@@ -330,7 +330,9 @@ impl ActingAs {
             ty,
             id,
         ))?;
-        Ok(self.access.for_item(ty, g))
+        // `--as` does not check a role's limits yet: only the object grants of
+        // a limited role count here.
+        Ok(self.access.for_item(ty, g, |_| false))
     }
 
     /// Refuse `cmd` unless the account may run it. `Ok(Some(..))`: a list
@@ -414,6 +416,7 @@ impl ActingAs {
                         user_id: self.access.user_id.unwrap_or(0),
                         roles: self.access.roles.clone(),
                         action: "view",
+                        within: None,
                     }));
                 }
             }

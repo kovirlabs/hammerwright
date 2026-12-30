@@ -38,8 +38,9 @@ use axum::response::{IntoResponse, Response};
 use engine_auth::notify::Message;
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{Access, Action, Auth, People, Session};
+use engine_content::scope::in_section;
 use engine_content::store::{Changes, Item, Key, SaveError, Status, Working};
-use engine_content::types::{FieldKind, TypeDef};
+use engine_content::types::TypeDef;
 use minijinja::{Value, context};
 
 use crate::Admin;
@@ -217,37 +218,12 @@ impl Step {
     }
 }
 
-/// Whether a definition's section (`''`, `path:<prefix>`, `term:<name>`)
-/// covers `item`.
-pub fn section_matches(section: &str, t: &TypeDef, item: &Item) -> bool {
-    if section.is_empty() {
-        return true;
-    }
-    if let Some(p) = section.strip_prefix("path:") {
-        let path = format!("/{}", item.slug.trim_start_matches('/'));
-        let p = format!("/{}", p.trim().trim_start_matches('/'));
-        return path.starts_with(&p);
-    }
-    if let Some(term) = section.strip_prefix("term:") {
-        let term = term.trim();
-        let is = |v: &serde_json::Value| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(term));
-        return t
-            .fields
-            .iter()
-            .filter(|f| matches!(f.kind, FieldKind::Terms))
-            .filter_map(|f| item.fields.get(&f.name).and_then(|v| v.as_array()))
-            .flatten()
-            .any(|v| is(v) || ["slug", "name"].iter().any(|k| v.get(*k).is_some_and(is)));
-    }
-    false
-}
-
 /// The definition for `item`: one for its section over one for the whole
 /// type. `None`: the one-step workflow.
 pub fn definition_for<'d>(defs: &'d [Def], t: &TypeDef, item: &Item) -> Option<&'d Def> {
     defs.iter()
         .filter(|d| d.item_type == t.name && !d.steps.is_empty())
-        .filter(|d| section_matches(&d.section, t, item))
+        .filter(|d| d.section.is_empty() || in_section(&d.section, t, item))
         .max_by_key(|d| !d.section.is_empty())
 }
 
@@ -742,6 +718,13 @@ pub(crate) async fn preview(
     Path((ty, id)): Path<(String, i64)>,
 ) -> Response {
     let s = match a.require(&headers, &uri).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let Some(t) = a.store().registry().get(&ty) else {
+        return a.not_found(&s);
+    };
+    let s = match crate::content::narrowed_pub(&a, s, t, id).await {
         Ok(s) => s,
         Err(r) => return *r,
     };

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use engine_core::scope::Scope;
 use serde::{Deserialize, Serialize};
 
 /// An action on items of a content type.
@@ -90,6 +91,13 @@ pub struct TypeGrant {
     /// Fields with less than write access.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, FieldAccess>,
+    /// The sections and languages all of the above is limited to (`None`:
+    /// the whole type). Absent from the JSON of a role without limits, and
+    /// a key an engine from before limits does not know: with
+    /// `deny_unknown_fields` it refuses the role's accounts during a
+    /// rolling deploy instead of reading the role as unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Scope>,
 }
 
 impl TypeGrant {
@@ -113,8 +121,19 @@ impl TypeGrant {
         }
     }
 
-    /// Union with another grant (most permissive wins).
+    /// Union with another grant (most permissive wins). An account holds
+    /// one role (D039), so two different limits never meet in practice;
+    /// if they did, one grant could not say which rights go with which
+    /// limit, so a limited grant then adds nothing.
     fn union(&mut self, other: &TypeGrant) {
+        if self.only != other.only {
+            match (&self.only, &other.only) {
+                (None, _) => {}
+                (_, None) => *self = other.clone(),
+                _ => *self = TypeGrant::default(),
+            }
+            return;
+        }
         // A field restricted in only one of the grants is as open as the
         // other grant leaves it (absent = write).
         let names: Vec<String> = self
@@ -302,6 +321,9 @@ pub struct Access {
     /// Fields of the one item at hand that nobody may change here,
     /// whatever their role: a library's, in a local copy (D055).
     held: Option<(String, Vec<String>)>,
+    /// After [`Access::for_item`] or [`Access::for_new`]: the type and the
+    /// roles' own grant on it, which still decides about its other items.
+    roles_grant: Option<(String, Option<TypeGrant>)>,
 }
 
 impl Access {
@@ -316,6 +338,7 @@ impl Access {
             user_id: None,
             objects: BTreeMap::new(),
             held: None,
+            roles_grant: None,
             role_choice_due: false,
             role_choices: Vec::new(),
             choice_privilege: Privilege::None,
@@ -448,10 +471,42 @@ impl Access {
         self.all_content
     }
 
+    /// What the roles alone grant on the type, whatever item these rights
+    /// were narrowed to.
+    fn by_role(&self, type_name: &str) -> Option<&TypeGrant> {
+        match &self.roles_grant {
+            Some((t, g)) if t == type_name => g.as_ref(),
+            _ => self.grant(type_name),
+        }
+    }
+
+    /// The part of the type the role is limited to, if it is.
+    pub fn limit(&self, type_name: &str) -> Option<&Scope> {
+        if self.all_content {
+            return None;
+        }
+        self.by_role(type_name)?.only.as_ref()
+    }
+
+    /// Whether the roles allow `a` on the type, or on the part of it they
+    /// are limited to ([`Access::limit`]): what decides whether to offer
+    /// something, never whether an item may be touched.
+    pub fn role_can(&self, type_name: &str, a: Action) -> bool {
+        self.all_content
+            || self
+                .by_role(type_name)
+                .is_some_and(|g| g.view && g.allows(a))
+    }
+
+    /// Whether the roles allow `a` on every item of the type.
+    pub fn can_all(&self, type_name: &str, a: Action) -> bool {
+        self.role_can(type_name, a) && self.limit(type_name).is_none()
+    }
+
     /// Whether `a` is allowed on some item of the type: by a role, or by
     /// an object grant on at least one item.
     pub fn can_some(&self, type_name: &str, a: Action) -> bool {
-        self.can(type_name, a)
+        self.role_can(type_name, a)
             || self
                 .objects
                 .get(type_name)
@@ -459,32 +514,73 @@ impl Access {
     }
 
     /// Whether `a` is allowed on one item that the user's object grants
-    /// give `item` on.
-    pub fn can_item(&self, type_name: &str, a: Action, item: ObjectActions) -> bool {
-        self.can(type_name, a) || (item.has(a) && item.has(Action::View))
+    /// give `item` on; `covered` says whether the role's limits cover it.
+    pub fn can_item(
+        &self,
+        type_name: &str,
+        a: Action,
+        item: ObjectActions,
+        covered: impl FnOnce(&Scope) -> bool,
+    ) -> bool {
+        self.for_item(type_name, item, covered).can(type_name, a)
     }
 
-    /// Whether a list of the type must be limited to the items object
-    /// grants open (the roles do not let the user see the whole type).
+    /// Whether a list of the type must be limited to some items: those the
+    /// role's limits cover and those object grants open.
     pub fn needs_item_filter(&self, type_name: &str) -> bool {
-        !self.can(type_name, Action::View)
+        !self.can_all(type_name, Action::View)
     }
 
-    /// These rights for one item: the type's rights plus what the user's
-    /// object grants give on it (`item`). With a grant to edit, every
-    /// field the type's rights do not restrict is writable.
-    pub fn for_item(&self, type_name: &str, item: ObjectActions) -> Access {
-        if self.all_content || item.is_empty() {
+    /// These rights for one item: the role's rights, if its limits cover
+    /// the item (`covered`, only asked when there are limits), plus what
+    /// the user's object grants give on it (`item`). With a grant to edit,
+    /// every field the type's rights do not restrict is writable.
+    pub fn for_item(
+        &self,
+        type_name: &str,
+        item: ObjectActions,
+        covered: impl FnOnce(&Scope) -> bool,
+    ) -> Access {
+        let own = self.by_role(type_name).cloned();
+        let limit = own.as_ref().and_then(|g| g.only.as_ref());
+        if self.all_content || (item.is_empty() && limit.is_none() && self.roles_grant.is_none()) {
             return self.clone();
         }
-        let mut acc = self.clone();
-        let mut g = self.grants.for_type(type_name).cloned().unwrap_or_default();
+        let within = limit.is_none_or(covered);
+        let mut g = match own.clone().unwrap_or_default() {
+            g if within => g,
+            // Only its field rules: a grant on the item opens no field the
+            // role hides.
+            g => TypeGrant {
+                fields: g.fields,
+                ..TypeGrant::default()
+            },
+        };
+        g.only = None;
         for a in [Action::View, Action::Edit, Action::Publish, Action::Delete] {
             if item.has(a) {
                 g.set(a, true);
             }
         }
-        acc.grants.types.insert(type_name.to_string(), g);
+        self.narrowed(type_name, own, g)
+    }
+
+    /// These rights for a new item of the type. A limited role may create
+    /// inside its limits: the save must carry them (`Changes::within` in
+    /// `engine-content`), which checks the item as it is stored.
+    pub fn for_new(&self, type_name: &str) -> Access {
+        let own = self.by_role(type_name).cloned();
+        let Some(mut g) = own.clone().filter(|g| g.only.is_some()) else {
+            return self.clone();
+        };
+        g.only = None;
+        self.narrowed(type_name, own, g)
+    }
+
+    fn narrowed(&self, type_name: &str, own: Option<TypeGrant>, now: TypeGrant) -> Access {
+        let mut acc = self.clone();
+        acc.roles_grant = Some((type_name.to_string(), own));
+        acc.grants.types.insert(type_name.to_string(), now);
         acc
     }
 
@@ -492,10 +588,16 @@ impl Access {
         self.grants.for_type(type_name)
     }
 
-    /// Whether the user may do `a` on items of `type_name`. Every action
-    /// needs `view`.
+    /// Whether the user may do `a` on any item of `type_name`, or on the
+    /// one item these rights are for ([`Access::for_item`]). Every action
+    /// needs `view`. A role limited to part of the type is refused here
+    /// until the item is known, so code that does not ask about the item
+    /// refuses such a role instead of ignoring its limits.
     pub fn can(&self, type_name: &str, a: Action) -> bool {
-        self.all_content || self.grant(type_name).is_some_and(|g| g.view && g.allows(a))
+        self.all_content
+            || self
+                .grant(type_name)
+                .is_some_and(|g| g.view && g.allows(a) && g.only.is_none())
     }
 
     /// These rights with `fields` of the item at hand read-only.
@@ -683,5 +785,107 @@ mod tests {
         assert!(sup.is_super_admin() && sup.is_admin());
         // Without `roles`, the one kind of account does everything.
         assert!(Access::full().can("article", Action::Publish) && Access::full().is_super_admin());
+    }
+
+    const NEWS: &str = r#"{"types": {"article": {"view": true, "edit": true, "create": true,
+        "fields": {"notes": "none"},
+        "only": {"sections": ["path:/news"], "locales": ["de"]}}}}"#;
+
+    #[test]
+    fn a_limited_role_is_refused_until_the_item_is_known() {
+        let g = grants(NEWS);
+        let a = Access::from_roles([("news", Privilege::None, &g)]);
+        assert!(!a.can("article", Action::View) && !a.can("article", Action::Create));
+        assert!(a.can_some("article", Action::Edit) && a.role_can("article", Action::Create));
+        assert!(!a.role_can("article", Action::Delete));
+        assert!(a.needs_item_filter("article"));
+        assert_eq!(a.limit("article").unwrap().locales, ["de"]);
+
+        let inside = a.for_item("article", ObjectActions::NONE, |_| true);
+        assert!(inside.can("article", Action::Edit) && !inside.can("article", Action::Delete));
+        // Narrowed to one item, lists of the type stay limited.
+        assert!(inside.needs_item_filter("article") && inside.limit("article").is_some());
+        let outside = a.for_item("article", ObjectActions::NONE, |_| false);
+        assert!(!outside.can("article", Action::View));
+        // Narrowing again starts from the role, not from the last item.
+        let again = inside.for_item("article", ObjectActions::NONE, |_| false);
+        assert!(!again.can("article", Action::View));
+        let new = a.for_new("article");
+        assert!(new.can("article", Action::Create) && new.limit("article").is_some());
+    }
+
+    #[test]
+    fn object_grants_add_to_a_limited_role_on_one_item() {
+        let g = grants(NEWS);
+        let a = Access::from_roles([("news", Privilege::None, &g)]);
+        let publish = ObjectActions::from_flags(true, false, true, false);
+        // Outside the limits: exactly what the grant gives.
+        let out = a.for_item("article", publish, |_| false);
+        assert!(out.can("article", Action::View) && out.can("article", Action::Publish));
+        assert!(!out.can("article", Action::Edit));
+        assert_eq!(
+            out.field("article", "notes", Action::View),
+            FieldAccess::None
+        );
+        // Inside: the role's rights and the grant's.
+        let within = a.for_item("article", publish, |_| true);
+        assert!(within.can("article", Action::Edit) && within.can("article", Action::Publish));
+        assert!(a.can_item("article", Action::Publish, publish, |_| false));
+        assert!(!a.can_item("article", Action::Edit, publish, |_| false));
+    }
+
+    #[test]
+    fn differing_limits_never_widen() {
+        let limited = grants(NEWS);
+        let whole = grants(r#"{"types": {"article": {"view": true}}}"#);
+        let other =
+            grants(r#"{"types": {"article": {"view": true, "only": {"locales": ["fr"]}}}}"#);
+        let a = Access::from_roles([
+            ("news", Privilege::None, &limited),
+            ("reader", Privilege::None, &whole),
+        ]);
+        assert!(a.can("article", Action::View) && !a.can_some("article", Action::Edit));
+        let b = Access::from_roles([
+            ("news", Privilege::None, &limited),
+            ("fr", Privilege::None, &other),
+        ]);
+        assert!(!b.can_some("article", Action::View));
+    }
+
+    /// What an engine from before limits does with such a role in a
+    /// rolling deploy: its `TypeGrant` refuses the unknown key, so the
+    /// account gets an error there and never the whole type.
+    #[test]
+    fn an_older_engine_refuses_a_limited_role() {
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Before {
+            #[serde(default)]
+            view: bool,
+            #[serde(default)]
+            create: bool,
+            #[serde(default)]
+            edit: bool,
+            #[serde(default)]
+            delete: bool,
+            #[serde(default)]
+            publish: bool,
+            #[serde(default)]
+            fields: BTreeMap<String, FieldAccess>,
+        }
+        let mut g = grants(NEWS).types["article"].clone();
+        let json = |g: &TypeGrant| serde_json::to_string(g).unwrap();
+        let e = serde_json::from_str::<Before>(&json(&g)).unwrap_err();
+        assert!(e.to_string().contains("unknown field `only`"), "{e}");
+        // A role without limits is stored as before.
+        g.only = None;
+        assert!(serde_json::from_str::<Before>(&json(&g)).is_ok());
+        assert!(
+            serde_json::from_str::<Grants>(
+                r#"{"types": {"a": {"only": {"section": ["path:/x"]}}}}"#
+            )
+            .is_err()
+        );
     }
 }

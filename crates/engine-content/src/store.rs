@@ -21,6 +21,7 @@ use serde_json::{Map, Value as Json};
 use engine_db::Db;
 pub use engine_lifecycle::{Action, Actor, ActorKind};
 
+use crate::scope::{Scope, covers};
 use crate::slug;
 use crate::types::{FieldDef, FieldKind, Registry, TypeDef};
 use crate::value::{self, RelRef, ValidationErrors, Value};
@@ -322,6 +323,11 @@ pub struct Changes {
     /// when the page moved on since the draft was made ([`Store::save`];
     /// default: the one it was made from).
     pub rebase: Option<i32>,
+    /// The part of the type the writer is limited to (their role's): a
+    /// new item must be in it, and no save takes an item into or out of
+    /// it. Checked on the values as saved, after hooks, in the save's
+    /// transaction.
+    pub within: Option<Scope>,
 }
 
 impl Changes {
@@ -381,6 +387,9 @@ pub struct Granted {
     pub user_id: i64,
     pub roles: Vec<String>,
     pub action: &'static str,
+    /// Also every item in this part of the type: what the account's role
+    /// allows `action` on.
+    pub within: Option<Scope>,
 }
 
 impl Default for ListQuery {
@@ -933,6 +942,7 @@ fn translation_changes(t: &TypeDef, source: &Item, locale: &str, default: &str) 
                 .map_or(source.version, |x| x.version),
         ),
         rebase: None,
+        within: None,
     }
 }
 
@@ -1539,6 +1549,7 @@ impl Store {
     /// are staged. Only fields for which `keep` says yes are restored (the
     /// admin keeps those the user may not write); slug and status stay.
     /// Recorded as an update, with a note, in the audit log.
+    #[allow(clippy::too_many_arguments)]
     pub async fn restore(
         &self,
         type_name: &str,
@@ -1546,6 +1557,7 @@ impl Store {
         version: i32,
         expected_version: i32,
         keep: impl Fn(&str) -> bool,
+        within: Option<Scope>,
         actor: &Actor,
     ) -> Result<Saved, SaveError> {
         let t = self.reg.require(type_name)?;
@@ -1555,6 +1567,7 @@ impl Store {
             .map(|r| (r.op, r.data));
         let mut ch = revision_changes(t, id, version, rev, keep)?;
         ch.slug = None;
+        ch.within = within;
         let note = Some(format!("restored version {version}"));
         let mut b = self.batch().await?;
         let s = b
@@ -2042,10 +2055,17 @@ mod imp {
                 })
                 .collect();
             let r = param(&mut binds, format!("{{{}}}", roles.join(",")));
+            let within = match &g.within {
+                Some(w) => format!(
+                    " OR ({})",
+                    crate::scope::condition(w, t, |v| param(&mut binds, v))
+                ),
+                None => String::new(),
+            };
             sql.push_str(&format!(
-                " AND id IN (SELECT g.item_id FROM engine_object_grants g \
+                " AND (id IN (SELECT g.item_id FROM engine_object_grants g \
                  WHERE g.content_type = {a} AND g.can_{action} \
-                 AND (g.user_id = {u}::bigint OR g.role = ANY({r}::text[])))"
+                 AND (g.user_id = {u}::bigint OR g.role = ANY({r}::text[]))){within})"
             ));
         }
         Ok((sql, binds))
@@ -2883,6 +2903,9 @@ mod imp {
         let item = fetch(&mut tx, t, &Key::Id(id), false)
             .await?
             .context("created item vanished")?;
+        if let Some(sc) = &ch.within {
+            crate::scope::hold(sc, t, true, covers(sc, t, &item), &item)?;
+        }
         revision(&mut tx, &item, item.version, "create", actor).await?;
         let ev = event(
             t,
@@ -3188,6 +3211,11 @@ mod imp {
         let s = staged(tx, t, &live)
             .await?
             .context("staged draft vanished")?;
+        if let Some(sc) = &ch.within {
+            let on = covers(sc, t, &live);
+            let before = on && old.as_ref().is_none_or(|o| covers(sc, t, &o.item));
+            crate::scope::hold(sc, t, before, on && covers(sc, t, &s.item), &s.item)?;
+        }
         Ok(Saved::Staged(s))
     }
 
@@ -3383,6 +3411,9 @@ mod imp {
         let item = fetch(&mut tx, t, &Key::Id(id), false)
             .await?
             .context("updated item vanished")?;
+        if let Some(sc) = &ch.within {
+            crate::scope::hold(sc, t, covers(sc, t, &current), covers(sc, t, &item), &item)?;
+        }
         revision(&mut tx, &item, item.version, "update", actor).await?;
         let ev = event(
             t,

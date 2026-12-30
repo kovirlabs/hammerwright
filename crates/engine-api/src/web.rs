@@ -10,6 +10,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use engine_auth::{Access, Action, Auth, FieldAccess, User};
+#[cfg(feature = "roles")]
+use engine_content::scope;
 use engine_content::store::{Changes, Item, Key, ListQuery, SaveError, Status};
 use engine_content::types::TypeDef;
 use engine_content::{ContentSite, Store};
@@ -200,6 +202,12 @@ impl Caller {
         tokens::can(&self.access, &self.token, ty, a)
     }
 
+    /// The token and the account's role allow `a` on the type, or on the
+    /// part of it the role is limited to.
+    fn role_can(&self, ty: &str, a: Action) -> bool {
+        self.token.allows(ty, a) && self.access.role_can(ty, a)
+    }
+
     /// The token allows `a` on the type and the account may do it on some
     /// item (a role, or an object grant on at least one).
     fn can_some(&self, ty: &str, a: Action) -> bool {
@@ -208,20 +216,50 @@ impl Caller {
 
     /// The caller's rights on one item: the account's object grants on it
     /// added (one query; none when the roles allow the whole type).
-    async fn for_item(self, api: &Api, ty: &str, id: i64) -> Result<Caller, ApiError> {
+    ///
+    /// A limited role's rights count when its limits cover the item: the
+    /// live version to read it, and with `draft` (to read the draft or
+    /// change anything) also the draft staged over it (one more query, for
+    /// limited roles only).
+    async fn for_item(
+        self,
+        api: &Api,
+        t: &TypeDef,
+        item: &Item,
+        draft: bool,
+    ) -> Result<Caller, ApiError> {
         #[cfg(feature = "roles")]
-        if !self.access.sees_all_content() && self.access.objects.contains_key(ty) {
-            let g =
-                engine_auth::objects::actions_on_one(api.inner.store.db(), &self.access, ty, id)
+        {
+            let ty = t.name.as_str();
+            let covered = match self.access.limit(ty) {
+                Some(scope) if draft => api
+                    .inner
+                    .store
+                    .working(ty, &Key::Id(item.id))
                     .await
-                    .map_err(ApiError::internal)?;
+                    .map_err(ApiError::internal)?
+                    .is_some_and(|w| scope::covers_working(scope, t, &w)),
+                Some(scope) => scope::covers(scope, t, item),
+                None if self.access.objects.contains_key(ty) => true,
+                None => return Ok(self),
+            };
+            let g = engine_auth::objects::actions_on_one(
+                api.inner.store.db(),
+                &self.access,
+                ty,
+                item.id,
+            )
+            .await
+            .map_err(ApiError::internal)?;
             let mut c = self;
-            c.access = c.access.for_item(ty, g);
-            return Ok(c);
+            c.access = c.access.for_item(ty, g, |_| covered);
+            Ok(c)
         }
         #[cfg(not(feature = "roles"))]
-        let _ = (api, ty, id);
-        Ok(self)
+        {
+            let _ = (api, t, item, draft);
+            Ok(self)
+        }
     }
 
     /// Refuse `a` on the item this caller was narrowed to
@@ -326,12 +364,9 @@ fn type_of<'a>(api: &'a Api, c: &Caller, ty: &str, a: Action) -> Result<&'a Type
             format!("There is no content type `{ty}`."),
         ));
     }
-    let allowed = if a == Action::Create {
-        c.can(&t.name, a)
-    } else {
-        c.can_some(&t.name, a)
-    };
-    if !allowed {
+    // No object grant gives `create`; a limited role may create, and the
+    // save checks that the new item is inside its limits.
+    if !c.can_some(&t.name, a) {
         let what = match a {
             Action::Create => "create",
             Action::Edit => "change",
@@ -388,10 +423,10 @@ async fn index(State(api): State<Api>, headers: HeaderMap, client: Client) -> Ap
                 "name": t.name, "label": t.label, "singleton": t.singleton,
                 "url": format!("/api/v1/content/{}/", t.name),
                 "can": {
-                    "create": c.can(&t.name, Action::Create),
-                    "edit": c.can(&t.name, Action::Edit),
-                    "delete": c.can(&t.name, Action::Delete),
-                    "publish": c.can(&t.name, Action::Publish),
+                    "create": c.role_can(&t.name, Action::Create),
+                    "edit": c.role_can(&t.name, Action::Edit),
+                    "delete": c.role_can(&t.name, Action::Delete),
+                    "publish": c.role_can(&t.name, Action::Publish),
                 },
             })
         })
@@ -495,13 +530,18 @@ async fn list(
         search: q.q.clone(),
         ..Default::default()
     };
-    // Only the items object grants open, when the roles do not open the
-    // type (filtered in SQL).
+    // Only the items the role's limits cover and those object grants
+    // open, when the roles do not open the whole type (filtered in SQL).
     if c.access.needs_item_filter(&t.name) {
         lq.granted = Some(engine_content::store::Granted {
             user_id: c.access.user_id.unwrap_or(0),
             roles: c.access.roles.clone(),
             action: "view",
+            within: c
+                .access
+                .limit(&t.name)
+                .filter(|_| c.access.role_can(&t.name, Action::View))
+                .cloned(),
         });
     }
     let store = &api.inner.store;
@@ -561,7 +601,7 @@ async fn get_one(
     let c = caller(&api, &headers, &client).await?;
     let t = type_of(&api, &c, &ty, Action::View)?.clone();
     let item = find(&api, &t, &key).await?;
-    let c = c.for_item(&api, &t.name, item.id).await?;
+    let c = c.for_item(&api, &t, &item, q.draft).await?;
     c.check_item(&t.name, Action::View)?;
     if q.draft {
         // Work in progress: for those who may change the item.
@@ -735,6 +775,7 @@ fn changes(c: &Caller, t: &TypeDef, b: Body, a: Action) -> Result<Changes, ApiEr
         group: b.group,
         source_version: None,
         rebase: None,
+        within: c.access.limit(&t.name).cloned(),
     })
 }
 
@@ -781,8 +822,9 @@ async fn create(
     Path(ty): Path<String>,
     body: Bytes,
 ) -> ApiResult {
-    let c = caller(&api, &headers, &client).await?;
+    let mut c = caller(&api, &headers, &client).await?;
     let t = type_of(&api, &c, &ty, Action::Create)?.clone();
+    c.access = c.access.for_new(&t.name);
     let b = parse_body(&body)?;
     let ch = changes(&c, &t, b, Action::Create)?;
     let item = api
@@ -813,7 +855,7 @@ async fn update(
     let b = parse_body(&body)?;
     let expected = expected_version(&headers, b.version)?;
     let item = find(&api, &t, &key).await?;
-    let c = c.for_item(&api, &t.name, item.id).await?;
+    let c = c.for_item(&api, &t, &item, true).await?;
     c.check_item(&t.name, Action::Edit)?;
     let ch = changes(&c, &t, b, Action::Edit)?;
     let saved = api
@@ -848,7 +890,7 @@ async fn delete(
     let t = type_of(&api, &c, &ty, Action::Delete)?.clone();
     let expected = expected_version(&headers, q.version)?;
     let item = find(&api, &t, &key).await?;
-    let c = c.for_item(&api, &t.name, item.id).await?;
+    let c = c.for_item(&api, &t, &item, true).await?;
     c.check_item(&t.name, Action::Delete)?;
     api.inner
         .store

@@ -134,6 +134,12 @@ fn field_view(
                 .get(f.to.as_deref().unwrap_or(""))
                 .cloned()
                 .unwrap_or_default();
+            // Keep a value the list does not offer (outside the role's
+            // limits, or past the list's end): saving must not drop it.
+            let cur = display(f.kind, v);
+            if !cur.is_empty() && !options.iter().any(|(id, _)| *id == cur) {
+                options.push((cur.clone(), format!("#{cur}")));
+            }
         }
         // The media library's images, when it is compiled in (else a
         // number input).
@@ -350,6 +356,7 @@ pub fn parse(
         }
     }
     let mut p = Parsed::default();
+    p.changes.within = access.limit(&t.name).cloned();
     for f in &t.fields {
         let acc = access.field(&t.name, &f.name, action);
         let was_sent = sent(form, &f.name);

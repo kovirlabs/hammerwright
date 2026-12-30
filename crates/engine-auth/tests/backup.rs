@@ -210,7 +210,9 @@ async fn emailed_code_by_role_and_passkeys() {
                 ..Default::default()
             },
         );
-        auth.create_role("writer", "Writer", &g).await.unwrap();
+        auth.create_role("writer", "Writer", &g, &engine_lifecycle::Actor::console())
+            .await
+            .unwrap();
         let cases = [
             ("admin@example.org", "admin", true),
             ("editor@example.org", "editor", false),

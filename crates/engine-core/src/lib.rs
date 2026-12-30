@@ -46,6 +46,7 @@ pub mod readings;
 pub mod redirects;
 pub mod resources;
 pub mod routes;
+pub mod scope;
 pub mod securitytxt;
 pub mod seo;
 pub mod serve;

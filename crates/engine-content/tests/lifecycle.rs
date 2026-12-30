@@ -309,7 +309,15 @@ async fn rules_checks_hooks_audit_and_restore() {
 
     // Restore: version 1's fields as a new version, noted in the log.
     let restored = store
-        .restore("event", ev.id, 1, ev.version, |_| true, &Actor::console())
+        .restore(
+            "event",
+            ev.id,
+            1,
+            ev.version,
+            |_| true,
+            None,
+            &Actor::console(),
+        )
         .await
         .unwrap();
     let restored = restored.into_item();
@@ -317,7 +325,15 @@ async fn rules_checks_hooks_audit_and_restore() {
     assert_eq!(restored.version, ev.version + 1);
     assert_eq!(restored.status, Status::Draft, "status stays as it is");
     let conflict = store
-        .restore("event", ev.id, 1, ev.version, |_| true, &Actor::console())
+        .restore(
+            "event",
+            ev.id,
+            1,
+            ev.version,
+            |_| true,
+            None,
+            &Actor::console(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(conflict, SaveError::Conflict { .. }), "{conflict}");

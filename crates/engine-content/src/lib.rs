@@ -21,6 +21,7 @@ pub mod redirects;
 pub mod render;
 pub mod sanitize;
 pub mod schema;
+pub mod scope;
 pub mod seed;
 pub mod shared;
 pub mod site;

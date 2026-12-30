@@ -245,9 +245,7 @@ pub(crate) async fn save(
         return a.flash_to(here, Flash::error("admin-wf-error-type"));
     }
     let section = form.get("section").unwrap_or("").trim();
-    let section_ok = section.is_empty()
-        || ((section.starts_with("path:") || section.starts_with("term:")) && section.len() > 5);
-    if !section_ok || section.chars().count() > 200 {
+    if !(section.is_empty() || engine_content::scope::valid_section(section)) {
         return a.flash_to(here, Flash::error("admin-wf-error-section"));
     }
     let name = form.get("name").unwrap_or("").trim();

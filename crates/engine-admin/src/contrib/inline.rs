@@ -156,7 +156,10 @@ pub(crate) async fn save(
             &t.name,
             id,
             version,
-            &Changes::default().set(&field, Json::String(raw)),
+            &Changes {
+                within: s.access.limit(&t.name).cloned(),
+                ..Changes::default().set(&field, Json::String(raw))
+            },
             &Admin::actor(&s, &headers),
         )
         .await;

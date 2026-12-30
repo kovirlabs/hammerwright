@@ -10485,3 +10485,39 @@ docs: "Provisioning (SCIM) and roles from groups".
 - **A privileged role's limits are a super-admin's to set,** so an
   administrator can't loosen them.
 - **A recovery code is no passkey for the policy page,** as for SCIM tokens.
+
+### Roles limited to sections and languages
+
+Spec v1.3 "Fine-grained permissions", chunk 1 of 2: the model, the admin's
+item pages and lists, and the content API.
+
+- **Decision:** a role's `TypeGrant` has an optional `only` (sections and
+  languages; an item must match one of each list that isn't empty). Without
+  it the stored JSON is as before.
+- **Unknown to older nodes on purpose.** `deny_unknown_fields` makes an engine
+  from before limits refuse the role's grants, so its accounts get an error
+  there during a rolling deploy. Rejected: a column of its own, which an older
+  node would ignore and read the role as unlimited.
+- **Refused until the item is known.** `Access::can` is false for a limited
+  type. Only `for_item`, told whether the limits cover the item, or `for_new`
+  opens it, so a path nobody has adapted refuses the role. `role_can` says
+  what to offer, `can_all` whether a list needs a filter.
+- **The save holds the limit.** `Changes::within` is checked in the save's own
+  transaction, on the item as stored after hooks: a new item must be covered,
+  and a change may not alter whether it is. That covers slug, terms, restores
+  and staged drafts, also for an item opened by an object grant, which would
+  otherwise be a way to gain the role's other rights on it.
+- **Staged drafts (D053):** opening or changing an item needs both the live
+  version and the draft covered. Lists and a plain API read go by the live
+  version, which is what they show.
+- **One reading of a section:** `engine_content::scope`, for workflow
+  definitions and limits, with the SQL form beside it. `path:` is a prefix of
+  the slug, as workflows already had it.
+- **An item without a language is outside every language limit.** Reading it
+  as the default language would open types nobody thought of.
+- **Two different limits never add up.** One role per account (D039) means
+  they don't meet; if they did, the limited grant would add nothing.
+- **Cost:** none for other roles. A limited role costs one more read of the
+  item on item pages and API changes, and a condition in the list query.
+- **Role changes are audited.** Making and editing a role wrote no audit row
+  before; now both do, with the rights before and after.

@@ -119,6 +119,38 @@ pub(crate) fn error(status: StatusCode, code: &str, message: &str) -> Response {
     )
 }
 
+/// The session with its rights on item `id` ([`crate::contrib::narrow`]),
+/// if they allow `right`. An item a limited role may not even see answers
+/// as if it did not exist.
+pub(crate) async fn on_item(
+    a: &Admin,
+    s: engine_auth::Session,
+    t: &engine_content::types::TypeDef,
+    id: i64,
+    right: Action,
+) -> Result<engine_auth::Session, Refusal> {
+    let s = match crate::contrib::narrow(a, s, &t.name, id).await {
+        Ok(s) => s,
+        Err(b) => return Err(Box::new(server_error(b.1))),
+    };
+    if s.access.can(&t.name, right) {
+        return Ok(s);
+    }
+    if s.access.limit(&t.name).is_some() && !s.access.can(&t.name, Action::View) {
+        return Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such item",
+        )));
+    }
+    let verb = if right == Action::View { "see" } else { "edit" };
+    Err(Box::new(error(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        &format!("you may not {verb} these items"),
+    )))
+}
+
 pub(crate) async fn get_item(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -131,13 +163,10 @@ pub(crate) async fn get_item(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return error(StatusCode::NOT_FOUND, "not_found", "no such content type");
     };
-    if !s.access.can(&t.name, Action::View) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "you may not see these items",
-        );
-    }
+    let s = match on_item(&a, s, &t, id, Action::View).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     let item = match a.store().working(&t.name, &Key::Id(id)).await {
         Ok(Some(w)) => w,
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such item"),
@@ -266,13 +295,10 @@ pub(crate) async fn put_blocks(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return error(StatusCode::NOT_FOUND, "not_found", "no such content type");
     };
-    if !s.access.can(&t.name, Action::Edit) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "you may not edit these items",
-        );
-    }
+    let s = match on_item(&a, s, &t, id, Action::Edit).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     match t.field(&field) {
         Some(f) if f.kind == FieldKind::Blocks => {}
         _ => return error(StatusCode::NOT_FOUND, "not_found", "no such block field"),
@@ -305,7 +331,10 @@ pub(crate) async fn put_blocks(
             "\"blocks\" must be a list",
         );
     };
-    let ch = Changes::default().set(&field, blocks);
+    let ch = Changes {
+        within: s.access.limit(&t.name).cloned(),
+        ..Changes::default().set(&field, blocks)
+    };
     match a
         .store()
         .save(

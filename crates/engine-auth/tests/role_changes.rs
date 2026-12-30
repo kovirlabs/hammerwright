@@ -100,9 +100,15 @@ async fn role_set_and_privileged_changes() {
     // Privileged roles cannot be edited.
     let r = auth.role("admin").await.unwrap().unwrap();
     assert!(
-        auth.update_role("admin", r.version, "X", &Default::default())
-            .await
-            .is_err()
+        auth.update_role(
+            "admin",
+            r.version,
+            "X",
+            &Default::default(),
+            &engine_lifecycle::Actor::console()
+        )
+        .await
+        .is_err()
     );
 
     let sup = user(&auth, "sup@example.org", &["super_admin"]).await;
@@ -932,7 +938,12 @@ async fn deleting_a_role_offers_no_role_never_held() {
     };
     let root = user(&auth, "root@example.org", &["super_admin"]).await;
     let role = auth
-        .create_role("reviewer", "Reviewer", &Default::default())
+        .create_role(
+            "reviewer",
+            "Reviewer",
+            &Default::default(),
+            &engine_lifecycle::Actor::console(),
+        )
         .await
         .unwrap();
     let mut held = Vec::new();
@@ -963,7 +974,13 @@ async fn deleting_a_role_offers_no_role_never_held() {
 
     // A new label or new rights change nobody's choices.
     let role = auth
-        .update_role("reviewer", role.version, "Checker", &Default::default())
+        .update_role(
+            "reviewer",
+            role.version,
+            "Checker",
+            &Default::default(),
+            &engine_lifecycle::Actor::console(),
+        )
         .await
         .unwrap();
     for (u, kept, ..) in &held {

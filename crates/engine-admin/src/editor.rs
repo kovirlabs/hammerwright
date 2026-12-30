@@ -168,9 +168,10 @@ async fn page(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return a.not_found(&s);
     };
-    if !s.access.can(&t.name, Action::View) {
-        return a.not_found(&s);
-    }
+    let s = match crate::content::narrowed_pub(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     let item = match a.store().working(&t.name, &Key::Id(id)).await {
         Ok(Some(w)) => w.draft().clone(),
         Ok(None) => return a.not_found(&s),
@@ -243,9 +244,10 @@ async fn frame(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return a.not_found(&s);
     };
-    if !s.access.can(&t.name, Action::View) {
-        return a.not_found(&s);
-    }
+    let s = match crate::content::narrowed_pub(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     if valid_tab(&q.tab)
         && let Some(html) = a
             .frames()
@@ -325,6 +327,7 @@ async fn writer(
     a: &Admin,
     headers: &HeaderMap,
     ty: &str,
+    id: i64,
     body: &Bytes,
 ) -> Result<(Session, TypeDef, Json), Refusal> {
     let s = gated(a, headers).await?;
@@ -342,13 +345,7 @@ async fn writer(
             "no such content type",
         )));
     };
-    if !s.access.can(&t.name, Action::Edit) {
-        return Err(Box::new(error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "you may not edit these items",
-        )));
-    }
+    let s = crate::blocksapi::on_item(a, s, &t, id, Action::Edit).await?;
     let Ok(body) = serde_json::from_slice::<Json>(body) else {
         return Err(Box::new(error(
             StatusCode::BAD_REQUEST,
@@ -366,7 +363,7 @@ async fn preview(
     Path((ty, id)): Path<(String, i64)>,
     body: Bytes,
 ) -> Response {
-    let (s, t, body) = match writer(&a, &headers, &ty, &body).await {
+    let (s, t, body) = match writer(&a, &headers, &ty, id, &body).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -384,6 +381,7 @@ async fn preview(
     };
     let ch = Changes {
         fields,
+        within: s.access.limit(&t.name).cloned(),
         ..Changes::default()
     };
     // The same validation as a save: the values are stored-form JSON.
@@ -443,7 +441,7 @@ async fn save(
     Path((ty, id)): Path<(String, i64)>,
     body: Bytes,
 ) -> Response {
-    let (s, t, body) = match writer(&a, &headers, &ty, &body).await {
+    let (s, t, body) = match writer(&a, &headers, &ty, id, &body).await {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -464,6 +462,7 @@ async fn save(
     };
     let mut ch = Changes {
         fields,
+        within: s.access.limit(&t.name).cloned(),
         ..Changes::default()
     };
     match body.get("status") {

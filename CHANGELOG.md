@@ -48,6 +48,14 @@ change are in [DECISIONS.md](DECISIONS.md).
   how many at once. `[auth] session_hours` and `idle_minutes` are the upper
   bounds. Off by default. Stricter rules reach existing sessions at their next
   request.
+- **Roles limited to sections and languages** (docs: "Admin"). A content
+  role's rights on a type can cover only some sections (`path:<prefix>`,
+  `term:<name>`, as in workflows) and languages. The admin's lists, counts,
+  search and item pages, the visual editor and the content API keep to them,
+  and no save takes an item across a limit. Bulk actions, imports,
+  translations, reviews, releases, sharing and environments refuse a limited
+  role for now.
+- Making a role and changing its rights are in the audit log.
 - **`/account/sessions/`** lists an account's own sessions and ends them.
   Account managers can end those of others on the account's admin page.
 - Templates have `accounts.providers`, the sign-in providers of both

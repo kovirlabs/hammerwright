@@ -799,7 +799,15 @@ async fn a_save_stages_over_a_published_item() {
     assert_eq!(s.item().fields["title"], "Three");
     // A restore is a save like any other.
     let r = store
-        .restore("post", a.id, 1, s.item().version, |f| f == "title", &me)
+        .restore(
+            "post",
+            a.id,
+            1,
+            s.item().version,
+            |f| f == "title",
+            None,
+            &me,
+        )
         .await
         .unwrap();
     assert!(r.is_staged());

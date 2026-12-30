@@ -274,6 +274,7 @@ impl Auth {
         name: &str,
         label: &str,
         grants: &Grants,
+        actor: &engine_lifecycle::Actor,
     ) -> Result<Role, AuthError> {
         let label = label.trim();
         let mut errs = Vec::new();
@@ -286,19 +287,25 @@ impl Auth {
         if label.is_empty() || label.chars().count() > 100 {
             errs.push(("label".into(), "must be 1 to 100 characters".into()));
         }
+        errs.extend(check_limits(grants));
         if !errs.is_empty() {
             return Err(AuthError::Invalid(errs));
         }
         let g = serde_json::to_value(grants).context("grants")?;
+        let mut tx = self.db().begin().await?;
         let done = sql::INSERT_ROLE
             .bind(name)
             .bind(label)
-            .bind(g)
-            .execute(self.db())
+            .bind(g.clone())
+            .execute(&mut tx)
             .await?;
         if done == 0 {
             return Err(AuthError::invalid("name", "is already a role"));
         }
+        let entry = role_entry(actor, "create", name, None, (label, &g));
+        crate::outbox::audit(&mut tx, &entry).await?;
+        tx.commit().await?;
+        self.relay_now().await;
         self.role(name).await?.ok_or(AuthError::NotFound)
     }
 
@@ -310,23 +317,47 @@ impl Auth {
         expected_version: i32,
         label: &str,
         grants: &Grants,
+        actor: &engine_lifecycle::Actor,
     ) -> Result<Role, AuthError> {
         let label = label.trim();
         if label.is_empty() || label.chars().count() > 100 {
             return Err(AuthError::invalid("label", "must be 1 to 100 characters"));
         }
+        let errs = check_limits(grants);
+        if !errs.is_empty() {
+            return Err(AuthError::Invalid(errs));
+        }
         let g = serde_json::to_value(grants).context("grants")?;
+        // What the audit row says it was: the update below only happens if
+        // this is still the version being changed.
+        let before = self
+            .role(name)
+            .await?
+            .filter(|r| r.version == expected_version);
+        let mut tx = self.db().begin().await?;
         let updated: Option<i32> = sql::UPDATE_ROLE
             .bind(name)
             .bind(expected_version)
             .bind(label)
-            .bind(g)
+            .bind(g.clone())
             .bind(Timestamp::now())
-            .scalar_opt(self.db())
+            .scalar_opt(&mut tx)
             .await?;
-        if updated.is_none() {
+        let (Some(_), Some(before)) = (updated, before) else {
+            drop(tx);
             return Err(self.role_problem(name, expected_version).await?);
-        }
+        };
+        let was = serde_json::to_value(&before.grants).context("grants")?;
+        let entry = role_entry(
+            actor,
+            "update",
+            name,
+            Some((&before.label, &was)),
+            (label, &g),
+        );
+        crate::outbox::audit(&mut tx, &entry).await?;
+        tx.commit().await?;
+        self.relay_now().await;
         self.role(name).await?.ok_or(AuthError::NotFound)
     }
 
@@ -392,6 +423,54 @@ pub struct RoleRequest {
 
 /// The roles an account may choose on upgrade (R14).
 pub const UPGRADE_CHOICES: [&str; 4] = ["super_admin", "admin", "developer", "editor"];
+
+/// The audit row of a role made or changed: its label and rights (with
+/// their limits), before and after, as far as they differ.
+fn role_entry(
+    actor: &engine_lifecycle::Actor,
+    action: &str,
+    name: &str,
+    before: Option<(&str, &serde_json::Value)>,
+    after: (&str, &serde_json::Value),
+) -> Queued {
+    let mut change = serde_json::Map::new();
+    let was = |v: Option<serde_json::Value>| v.unwrap_or_default();
+    for (key, from, to) in [
+        ("label", was(before.map(|b| b.0.into())), after.0.into()),
+        ("grants", was(before.map(|b| b.1.clone())), after.1.clone()),
+    ] {
+        if from != to {
+            change.insert(key.into(), serde_json::json!({ "from": from, "to": to }));
+        }
+    }
+    Queued::operator(actor, action, "role", name, change, None)
+}
+
+/// The limits of a role must say something: no empty limit (it would limit
+/// nothing), no section that covers nothing by a slip of the pen.
+fn check_limits(g: &Grants) -> Vec<(String, String)> {
+    let mut errs = Vec::new();
+    for (ty, tg) in &g.types {
+        let Some(only) = &tg.only else { continue };
+        if only.is_empty() {
+            errs.push((
+                format!("only.{ty}"),
+                "must name a section or language".into(),
+            ));
+        }
+        if !only
+            .sections
+            .iter()
+            .all(|s| engine_core::scope::valid_section(s))
+        {
+            errs.push((
+                format!("only.{ty}"),
+                "must have sections like path:/news- or term:sport, one on each line".into(),
+            ));
+        }
+    }
+    errs
+}
 
 fn refuse(msg: &str) -> AuthError {
     AuthError::invalid("roles", msg)

@@ -598,6 +598,7 @@ async fn contrib_set_and_seo() {
             "guest",
             "Guest",
             &engine_cli::engine_auth::Grants::default(),
+            &engine_content::store::Actor::console(),
         )
         .await
         .unwrap();
@@ -734,7 +735,12 @@ async fn contrib_set_and_seo() {
     .unwrap();
     app.context()
         .auth()
-        .create_role("partial", "Partial", &partial)
+        .create_role(
+            "partial",
+            "Partial",
+            &partial,
+            &engine_content::store::Actor::console(),
+        )
         .await
         .unwrap();
     let puser = app.create_user("partial@example.org", &["partial"]).await;

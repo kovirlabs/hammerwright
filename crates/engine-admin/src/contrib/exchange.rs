@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::{Action, FieldAccess};
 use engine_content::exchange;
+use engine_content::scope::covers;
 use engine_content::store::ListQuery;
 use minijinja::context;
 
@@ -67,7 +68,7 @@ pub(crate) async fn export(
         .iter()
         .map(|i| {
             let g = grants.get(&i.id).copied().unwrap_or_default();
-            (i.id, s.access.for_item(&t.name, g))
+            (i.id, s.access.for_item(&t.name, g, |sc| covers(sc, &t, i)))
         })
         .collect();
     let sees = |acc: &engine_auth::Access, n: &str| {
@@ -184,7 +185,12 @@ pub(crate) async fn import(
         let acc = match r.id {
             Some(id) => s
                 .access
-                .for_item(&t.name, grants.get(&id).copied().unwrap_or_default()),
+                // A limited role does not import yet: refused.
+                .for_item(
+                    &t.name,
+                    grants.get(&id).copied().unwrap_or_default(),
+                    |_| false,
+                ),
             None => s.access.clone(),
         };
         let (right, word) = match r.id {

@@ -22,7 +22,8 @@ use axum::Router;
 use axum::routing::{get, post};
 use engine_auth::access::ObjectActions;
 use engine_auth::{Access, Action, FieldAccess, Session};
-use engine_content::store::{FieldFilter, Granted, ListQuery, Status};
+use engine_content::scope::covers_working;
+use engine_content::store::{FieldFilter, Granted, Key, ListQuery, Status};
 use engine_content::types::{FieldDef, FieldKind, TypeDef};
 use minijinja::{Value, context};
 use serde_json::Value as Json;
@@ -185,7 +186,8 @@ impl ListFilters {
     }
 }
 
-/// The object-grant filter of a list, when `access` needs one.
+/// The filter of a list, when `access` does not open the whole type: the
+/// role's limits and the object grants.
 pub(crate) fn granted(t: &TypeDef, access: &Access, action: &'static str) -> Option<Granted> {
     let a = match action {
         "edit" => Action::Edit,
@@ -193,14 +195,25 @@ pub(crate) fn granted(t: &TypeDef, access: &Access, action: &'static str) -> Opt
         "delete" => Action::Delete,
         _ => Action::View,
     };
-    if access.can(&t.name, a) {
+    if access.can_all(&t.name, a) {
         return None;
     }
     Some(Granted {
         user_id: access.user_id.unwrap_or(0),
         roles: access.roles.clone(),
         action,
+        within: access
+            .limit(&t.name)
+            .filter(|_| access.role_can(&t.name, a))
+            .cloned(),
     })
+}
+
+/// The filter for the choices of a relation to `t`: a role limited in that
+/// type is only offered items it may see. Other accounts see every choice.
+pub(crate) fn limited_to(t: &TypeDef, access: &Access) -> Option<Granted> {
+    access.limit(&t.name)?;
+    granted(t, access, "view")
 }
 
 /// Whether `access` may see field `name` of the type (by its roles; an
@@ -290,6 +303,7 @@ pub(crate) async fn filter_fields(
                             status: None,
                             limit: Some(200),
                             order: "title".into(),
+                            granted: limited_to(&tt, access),
                             ..Default::default()
                         },
                     )
@@ -331,22 +345,36 @@ pub(crate) async fn item_grants(
     }
 }
 
-/// The session with its rights on one item: its object grants on it
-/// added. On an error, the session back with it.
+/// The session with its rights on one item: its role's, if the role's
+/// limits cover the item as it is live and as its staged draft would make
+/// it, and its object grants on it. On an error, the session back with it.
 pub(crate) async fn narrow(
     a: &Admin,
     mut s: Session,
     ty: &str,
     id: i64,
 ) -> Result<Session, Box<(Session, anyhow::Error)>> {
-    if s.access.sees_all_content() || !s.access.objects.contains_key(ty) {
+    let limited = s.access.limit(ty).is_some();
+    if s.access.sees_all_content() || !(limited || s.access.objects.contains_key(ty)) {
         return Ok(s);
     }
-    match item_grants(a, &s, ty, &[id]).await {
-        Ok(g) => {
-            s.access = s
-                .access
-                .for_item(ty, g.get(&id).copied().unwrap_or_default());
+    let found = async {
+        let g = item_grants(a, &s, ty, &[id]).await?;
+        // Only a limited role needs the item for this.
+        let w = match limited {
+            true => a.store().working(ty, &Key::Id(id)).await?,
+            false => None,
+        };
+        anyhow::Ok((g.get(&id).copied().unwrap_or_default(), w))
+    }
+    .await;
+    match found {
+        Ok((g, w)) => {
+            let t = a.store().registry().get(ty);
+            s.access = s.access.for_item(ty, g, |scope| {
+                t.zip(w.as_ref())
+                    .is_some_and(|(t, w)| covers_working(scope, t, w))
+            });
             Ok(s)
         }
         Err(e) => Err(Box::new((s, e))),

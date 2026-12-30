@@ -303,6 +303,45 @@ checks the account's role on the server, whatever its menu shows. A
 developer can build and change forms made in the admin but never sees
 their submissions, which hold personal data.
 
+### Roles limited to sections or languages
+
+A content role (editor, contributor and the roles made here) can be limited
+in each content type. Under **Accounts → Roles**, open the role and, below the
+type's rights, **Limit to sections or languages**:
+
+- **Sections**, one on each line. `path:/news-` covers items whose slug
+  starts with `news-`; `term:sport` covers items with that term, by its slug
+  or name. An item needs one of the sections.
+- **Languages** (sites with several, types that can be translated). An item
+  needs one of the ticked languages, and with sections too, both. An item of
+  a type that can't be translated has no language, so a language limit under
+  "Every other type" shuts the role out of those types.
+
+Left empty, nothing is limited. Super-admins, administrators and developers
+hold no content rights and can't be limited.
+
+A limited account doesn't see other items in the admin's lists, counts,
+search and relation choices, and their addresses answer "not found". Its API
+tokens have the same limits. It can create items inside its limits, but no
+save can take an item into or out of them by changing its slug, terms or
+language. While someone else's staged draft would move an item out, the
+account still finds the live version in lists and the API but can't open the
+draft or change the item.
+
+A [permission on one item](/docs/admin-tools/#object-level-permissions) still adds only the
+rights it names on that item, also outside the limits. The item can't then be
+moved inside.
+
+A change reaches people who are signed in at their next request and is in the
+audit log with the old and new rights. In a
+[rolling deploy](/docs/scale-out/#rolling-deploys), a node from before v0.1.3
+answers an account of a limited role with an error, never with the whole type.
+Set limits once every node runs the new version.
+
+These don't work for a limited role yet and refuse it: bulk actions, CSV and
+translation import, making and comparing translations, reviews, releases,
+sharing, environments and `engine content --as`.
+
 ### Sign-in rules for each role
 
 `/admin/security/` lists the roles with what each one asks. An

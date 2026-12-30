@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::web::{FormData, see_other, url_encode};
 use engine_auth::{Access, Action, FieldAccess, Session};
+use engine_content::scope::covers;
 use engine_content::store::{
     Item, Key, ListQuery, SaveError, Saved, Status, Working, shown_version,
 };
@@ -62,6 +63,7 @@ async fn relation_options(
                     status: None,
                     limit: Some(500),
                     order: "title".into(),
+                    granted: crate::contrib::limited_to(tt, access),
                     ..Default::default()
                 },
             )
@@ -111,15 +113,18 @@ pub(crate) async fn dashboard(State(a): State<Admin>, headers: HeaderMap, uri: U
     };
     let mut types = Vec::new();
     for t in a.store().registry().types() {
-        if !s.access.can(&t.name, Action::View) {
+        if !s.access.role_can(&t.name, Action::View) {
             continue;
         }
+        let granted = crate::contrib::granted(t, &s.access, "view");
         let all = ListQuery {
             status: None,
+            granted: granted.clone(),
             ..Default::default()
         };
         let drafts = ListQuery {
             status: Some(Status::Draft),
+            granted,
             ..Default::default()
         };
         let (n, d) = match (
@@ -131,7 +136,7 @@ pub(crate) async fn dashboard(State(a): State<Admin>, headers: HeaderMap, uri: U
         };
         types.push(context! {
             name => t.name, label => t.label, singleton => t.singleton, count => n, drafts => d,
-            can_create => s.access.can(&t.name, Action::Create),
+            can_create => s.access.role_can(&t.name, Action::Create),
         });
     }
     a.page(
@@ -238,7 +243,11 @@ pub(crate) async fn list(
         .map(|i| {
             let acc = s
                 .access
-                .for_item(&t.name, grants.get(&i.id).copied().unwrap_or_default());
+                .for_item(
+                    &t.name,
+                    grants.get(&i.id).copied().unwrap_or_default(),
+                    |scope| covers(scope, &t, i),
+                );
             let values = forms::item_values(&t, i);
             let cols: Vec<Value> = t
                 .admin_list
@@ -279,7 +288,11 @@ pub(crate) async fn list(
         .filter(|fd| crate::contrib::may_see(&t, &s.access, &fd.name))
         .map(|fd| context! { name => fd.name, label => forms::label_of(fd) })
         .collect();
-    let authors = a.store().creators(&t.name).await.unwrap_or_default();
+    // Everybody who ever made an item: not for a role that sees only some.
+    let authors = match s.access.limit(&t.name) {
+        Some(_) => Vec::new(),
+        None => a.store().creators(&t.name).await.unwrap_or_default(),
+    };
     let filter_fields = crate::contrib::filter_fields(&a, &t, &s.access, &f).await;
     let set_fields: Vec<Value> = t
         .fields
@@ -310,10 +323,12 @@ pub(crate) async fn list(
             locale => f.locale.clone(),
             back,
             export => format!("/admin/content/{ty}/export.csv?{}", f.query_string(None)),
-            can_create => s.access.can(&t.name, Action::Create),
-            can_bulk => s.access.can_some(&t.name, Action::Edit)
-                || s.access.can_some(&t.name, Action::Publish)
-                || s.access.can_some(&t.name, Action::Delete),
+            can_create => s.access.role_can(&t.name, Action::Create),
+            // Bulk actions refuse a limited role.
+            can_bulk => s.access.limit(&t.name).is_none()
+                && [Action::Edit, Action::Publish, Action::Delete]
+                    .iter()
+                    .any(|x| s.access.can_some(&t.name, *x)),
             can_import => s.access.can(&t.name, Action::Create) || s.access.can(&t.name, Action::Edit),
             notice => pairs.iter().find(|(k, _)| k == "notice").map(|(_, v)| v.clone()),
         },
@@ -519,6 +534,9 @@ pub(crate) async fn new_form(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // A limited role creates inside its limits; the save checks the item.
+    let mut s = s;
+    s.access = s.access.for_new(&t.name);
     if !s.access.can(&t.name, Action::Create) {
         return a.forbidden(&s, &format!("create {} items", t.name));
     }
@@ -556,6 +574,9 @@ pub(crate) async fn create(
         Ok(t) => t.clone(),
         Err(r) => return *r,
     };
+    // A limited role creates inside its limits; the save checks the item.
+    let mut s = s;
+    s.access = s.access.for_new(&t.name);
     if !s.access.can(&t.name, Action::Create) {
         return a.forbidden(&s, &format!("create {} items", t.name));
     }
@@ -1462,6 +1483,7 @@ pub(crate) async fn restore(
             version,
             expected,
             |name| access.field(&t.name, name, Action::Edit) == FieldAccess::Write,
+            access.limit(&t.name).cloned(),
             &Admin::actor(&s, &headers),
         )
         .await

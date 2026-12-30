@@ -717,13 +717,44 @@ pub(crate) async fn disable_totp(
 mod role_pages {
     use super::*;
     use engine_auth::{Action, FieldAccess, Grants, TypeGrant};
+    use engine_content::scope::Scope;
+
+    /// The limits part of a grid row: the sections, one on each line, and
+    /// the languages to tick. A stored language the site no longer has
+    /// stays on the form: leaving it out would lift the limit on save.
+    fn limits(a: &Admin, tg: &TypeGrant, translatable: bool) -> Value {
+        let only = tg.only.clone().unwrap_or_default();
+        let site = a.store().registry().locales();
+        let mut locales: Vec<(String, String)> = Vec::new();
+        if translatable && site.list().len() > 1 {
+            locales.extend(
+                site.list()
+                    .iter()
+                    .map(|l| (l.tag.to_string(), l.name.clone())),
+            );
+        }
+        for l in &only.locales {
+            if !locales.iter().any(|(tag, _)| tag == l) {
+                locales.push((l.clone(), l.clone()));
+            }
+        }
+        let locales: Vec<Value> = locales
+            .into_iter()
+            .map(|(tag, name)| {
+                let on = only.locales.contains(&tag);
+                context! { tag, name, on }
+            })
+            .collect();
+        context! { sections => only.sections.join("\n"), locales, on => tg.only.is_some() }
+    }
 
     /// The grid of a role form: one row per type (and `*`).
     fn grid(a: &Admin, g: &Grants) -> Vec<Value> {
         let reg = a.store().registry();
         let mut rows = vec![{
             let tg = g.types.get("*").cloned().unwrap_or_default();
-            context! { name => "*", label => "Every other type", grant => tg, fields => Vec::<Value>::new() }
+            let only = limits(a, &tg, true);
+            context! { name => "*", label => "Every other type", grant => tg, fields => Vec::<Value>::new(), only }
         }];
         for t in reg.types() {
             let own = g.types.get(&t.name);
@@ -736,7 +767,8 @@ mod role_pages {
                     context! { name => f.name, label => f.label.clone().unwrap_or_else(|| f.name.clone()), level => level.as_str() }
                 })
                 .collect();
-            rows.push(context! { name => t.name, label => t.label, grant => tg, own => own.is_some(), fields });
+            let only = limits(a, &tg, t.translatable);
+            rows.push(context! { name => t.name, label => t.label, grant => tg, own => own.is_some(), fields, only });
         }
         rows
     }
@@ -776,6 +808,22 @@ mod role_pages {
                     }
                 }
             }
+            let only = Scope {
+                sections: form
+                    .get(&format!("only.{n}.sections"))
+                    .unwrap_or("")
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                locales: form
+                    .all(&format!("only.{n}.locale"))
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            };
+            tg.only = (!only.is_empty()).then_some(only);
             if n == "*" && tg == TypeGrant::default() {
                 continue;
             }
@@ -882,7 +930,11 @@ mod role_pages {
             form.get("name").unwrap_or(""),
             form.get("label").unwrap_or(""),
         );
-        match a.auth().create_role(name, label, &g).await {
+        match a
+            .auth()
+            .create_role(name, label, &g, &Admin::actor(&s, &headers))
+            .await
+        {
             Ok(r) => see_other(&format!("/admin/roles/{}/?notice=created", r.name)),
             Err(AuthError::Invalid(errs)) => {
                 role_page(
@@ -961,7 +1013,7 @@ mod role_pages {
             .get("_version")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        match a.auth().update_role(&name, version, label, &g).await {
+        match a.auth().update_role(&name, version, label, &g, &Admin::actor(&s, &headers)).await {
             Ok(_) => see_other(&format!("/admin/roles/{name}/?notice=saved")),
             Err(AuthError::Invalid(errs)) => {
                 role_page(&a, &s, StatusCode::UNPROCESSABLE_ENTITY, Some(&role), &name, label, &g, errors_map(errs), None).await

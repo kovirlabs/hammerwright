@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1630
+[ar] 1635
 account-profile
 add-passkey
 add-to-cart
@@ -655,10 +655,15 @@ admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save
 admin-save-form
@@ -1634,7 +1639,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1454
+[bn] 1459
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2280,10 +2285,15 @@ admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish
@@ -3090,7 +3100,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1370
+[es] 1375
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3679,10 +3689,15 @@ admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish
@@ -4462,7 +4477,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1370
+[fr] 1375
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5051,10 +5066,15 @@ admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish
@@ -5834,7 +5854,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1454
+[hi] 1459
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6480,10 +6500,15 @@ admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish
@@ -7290,7 +7315,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1370
+[pt] 1375
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7879,10 +7904,15 @@ admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish
@@ -8662,7 +8692,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1454
+[sw] 1459
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -9308,10 +9338,15 @@ admin-role-confirm-host-intro
 admin-role-confirm-intro
 admin-role-confirm-passkey
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish
@@ -10118,7 +10153,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1370
+[zh-Hans] 1375
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -10707,10 +10742,15 @@ admin-role-choice
 admin-role-choice-button
 admin-role-choice-intro
 admin-role-decline
+admin-role-languages
+admin-role-languages-help
+admin-role-limits
 admin-role-request-row
 admin-role-requests
 admin-role-requests-intro
 admin-role-requests-none
+admin-role-sections
+admin-role-sections-help
 admin-row
 admin-save-form
 admin-save-publish

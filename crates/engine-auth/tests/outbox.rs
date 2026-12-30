@@ -158,9 +158,14 @@ async fn a_deleted_account_or_role_is_cleaned_up_in_the_site() {
     )
     .await
     .unwrap();
-    auth.create_role("desk", "Desk", &engine_auth::Grants::default())
-        .await
-        .unwrap();
+    auth.create_role(
+        "desk",
+        "Desk",
+        &engine_auth::Grants::default(),
+        &engine_lifecycle::Actor::console(),
+    )
+    .await
+    .unwrap();
     let view = (true, false, false, false);
     for who in [Who::User(ann), Who::User(bob), Who::Role("desk".into())] {
         objects::grant(&auth, "page", 1, &who, view, "t")

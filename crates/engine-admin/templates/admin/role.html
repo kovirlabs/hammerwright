@@ -39,6 +39,26 @@
 <label for="t-{{ row.name | replace('*', 'all') }}-{{ act }}">{{ act | capitalize }}</label>
 {% endfor %}
 </p>
+{% set rid = row.name | replace('*', 'all') %}
+{% set oerr = errors["only." ~ row.name] %}
+<details{% if row.only.on or oerr %} open{% endif %}>
+<summary>{{ t("admin-role-limits") }}</summary>
+<p>
+<label for="s-{{ rid }}">{{ t("admin-role-sections") }}</label>
+<textarea id="s-{{ rid }}" name="only.{{ row.name }}.sections" rows="3" spellcheck="false" autocapitalize="none" aria-describedby="s-{{ rid }}-help{% if oerr %} s-{{ rid }}-error{% endif %}">{{ row.only.sections }}</textarea>
+<small id="s-{{ rid }}-help">{{ t("admin-role-sections-help") }}</small>
+{% if oerr %}<small id="s-{{ rid }}-error" role="alert"><strong>{{ t("admin-role-limits") }}: {{ oerr }}.</strong></small>{% endif %}
+</p>
+{% if row.only.locales %}
+<fieldset>
+<legend>{{ t("admin-role-languages") }}</legend>
+{% for l in row.only.locales %}
+<p><input id="l-{{ rid }}-{{ l.tag }}" name="only.{{ row.name }}.locale" type="checkbox" value="{{ l.tag }}"{% if l.on %} checked{% endif %}> <label for="l-{{ rid }}-{{ l.tag }}">{{ l.name }}</label></p>
+{% endfor %}
+<p><small>{{ t("admin-role-languages-help") }}</small></p>
+</fieldset>
+{% endif %}
+</details>
 {% if row.fields %}
 <table tabindex="0">
 <caption>Fields of {{ row.label }}</caption>

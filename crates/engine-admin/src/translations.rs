@@ -98,8 +98,12 @@ pub(crate) fn panel(a: &Admin, s: &Session, t: &TypeDef, item: &Item) -> Option<
     }
     let default = t.default_locale.clone();
     let source = source_version(item, &default);
+    let limited = s.access.limit(&t.name).is_some();
     let langs: Vec<Value> = entries(a, item)
         .into_iter()
+        // The other languages' items are not checked against a role's
+        // limits yet, so a limited role is not told about them.
+        .filter(|e| e.current || !limited)
         .map(|e| {
             context! {
                 tag => e.tag,
@@ -117,7 +121,7 @@ pub(crate) fn panel(a: &Admin, s: &Session, t: &TypeDef, item: &Item) -> Option<
     let this_is_source = item.locale.as_deref() == Some(default.as_str());
     Some(context! {
         list => langs,
-        can_create => s.access.can(&t.name, Action::Create),
+        can_create => !limited && s.access.can(&t.name, Action::Create),
         create_url => format!("/admin/content/{}/{}/translate/", t.name, item.id),
         compare_url => format!("/admin/content/{}/{}/translations/", t.name, item.id),
         // A translation can be marked up to date with the source's current
