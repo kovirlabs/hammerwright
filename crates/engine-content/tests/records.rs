@@ -30,9 +30,10 @@ async fn backfill_stamp_clock_and_rollback() {
     };
     let db = &t.db;
     let all = engine_content::migrations();
+    // As it was then: later migrations build on this one.
     let before: Vec<_> = all
         .iter()
-        .filter(|m| m.id != "content/0004_records")
+        .take_while(|m| m.id != "content/0004_records")
         .cloned()
         .collect();
     migrate::apply(db, &before).await.unwrap();
