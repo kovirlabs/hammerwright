@@ -307,6 +307,7 @@ async fn the_site_login_reads_no_account_table() {
         "engine_oidc_identities",
         "engine_saml_attempts",
         "engine_saml_assertions",
+        "engine_saml_entities",
         "engine_organisations",
         "engine_org_members",
         "engine_org_invitations",

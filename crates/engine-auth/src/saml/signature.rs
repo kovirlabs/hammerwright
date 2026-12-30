@@ -1,4 +1,5 @@
-//! The one signature a sign-in rests on: the assertion's own.
+//! The one signature a sign-in rests on: the assertion's own. A federation's
+//! signature of its metadata is checked by the same code ([`signature`]).
 //!
 //! Signature wrapping (a valid signature over one element, and a reader that
 //! looks at another) is answered twice. The document may hold one assertion,
@@ -84,27 +85,50 @@ fn base64_of(doc: &Doc, at: Node) -> Result<Vec<u8>, String> {
         .map_err(|_| "a signature value is not base64".into())
 }
 
-/// Check the signature of `assertion`, the document's only one, and return
-/// the assertion as it was signed, a document of its own.
-pub fn verified(doc: &Doc, assertion: Node, keys: &[Key]) -> Result<Doc, String> {
+/// What a signature that holds says of the element it is in: the digest of
+/// its canonical form.
+pub struct Signed {
+    /// The `InclusiveNamespaces` prefixes of that form.
+    pub prefixes: Vec<String>,
+    pub algorithm: &'static digest::Algorithm,
+    value: Vec<u8>,
+}
+
+impl Signed {
+    /// Whether `digest` is that of `what`.
+    pub fn is(&self, digest: &digest::Digest, what: &str) -> Result<(), String> {
+        if digest.as_ref() != self.value {
+            return Err(format!("the {what} was changed after it was signed"));
+        }
+        Ok(())
+    }
+}
+
+/// Check the signature of `at`, an element called `what` in errors, and
+/// return the element as it was signed, a document of its own.
+pub fn verified(doc: &Doc, at: Node, what: &str, keys: &[Key]) -> Result<Doc, String> {
     if !doc.ids_are_unique() {
         return Err("two elements have the same ID".into());
     }
-    let id = doc
-        .attr(assertion, "ID")
-        .filter(|i| !i.is_empty())
-        .ok_or("the assertion has no ID")?;
-    let sig = match doc.children(assertion, DS, "Signature")[..] {
+    let sig = match doc.children(at, DS, "Signature")[..] {
         [one] => one,
-        [] => {
-            return Err(
-                "the assertion is not signed (a signature on the response alone is not enough: \
-                 set the provider to sign assertions)"
-                    .into(),
-            );
-        }
-        _ => return Err("the assertion has more than one signature".into()),
+        [] => return Err(format!("the {what} is not signed")),
+        _ => return Err(format!("the {what} has more than one signature")),
     };
+    let signed = signature(doc, sig, what, keys)?;
+    let bytes = doc.canonical(at, Some(sig), &signed.prefixes)?;
+    signed.is(&digest::digest(signed.algorithm, &bytes), what)?;
+    Doc::parse(&bytes)
+}
+
+/// Check that `sig` is a signature by one of `keys` of the element it is
+/// directly in. The digest of that element is the caller's to compare.
+pub fn signature(doc: &Doc, sig: Node, what: &str, keys: &[Key]) -> Result<Signed, String> {
+    let id = doc
+        .parent(sig)
+        .and_then(|p| doc.attr(p, "ID"))
+        .filter(|i| !i.is_empty())
+        .ok_or_else(|| format!("the {what} has no ID"))?;
     let known = ["SignedInfo", "SignatureValue", "KeyInfo"];
     if doc
         .elements(sig)
@@ -130,14 +154,16 @@ pub fn verified(doc: &Doc, assertion: Node, keys: &[Key]) -> Result<Doc, String>
     }
     let algorithm = algorithm(uri_of(doc, method))?;
 
-    // What the reference says must be: this assertion, without its
+    // What the reference says must be: this element, without its
     // signature, in canonical form.
     if doc
         .attr(reference, "URI")
         .and_then(|u| u.strip_prefix('#'))
         .is_none_or(|u| u != id)
     {
-        return Err("the signature is of another element than the assertion it is in".into());
+        return Err(format!(
+            "the signature is of another element than the {what} it is in"
+        ));
     }
     let parts: Vec<Node> = doc.elements(reference).collect();
     let [transforms, digest_method, digest_value] = parts[..] else {
@@ -163,19 +189,19 @@ pub fn verified(doc: &Doc, assertion: Node, keys: &[Key]) -> Result<Doc, String>
     if uri_of(doc, canonical) != EXC_C14N {
         return Err(only_exclusive.into());
     }
-    let digest_algorithm = digest_algorithm(uri_of(doc, digest_method))?;
-    let digest_value = base64_of(doc, digest_value)?;
+    let digest = digest_algorithm(uri_of(doc, digest_method))?;
+    let value = base64_of(doc, digest_value)?;
 
     // The signature first: only a provider's own document is worth
     // canonicalising whole.
     let signed = doc.canonical(info, None, &prefixes(doc, c14n)?)?;
-    let value = base64_of(doc, doc.child(sig, DS, "SignatureValue")?)?;
-    if !keys.iter().any(|k| k.verifies(algorithm, &signed, &value)) {
+    let made = base64_of(doc, doc.child(sig, DS, "SignatureValue")?)?;
+    if !keys.iter().any(|k| k.verifies(algorithm, &signed, &made)) {
         return Err("its signature is not one of the configured certificates'".into());
     }
-    let bytes = doc.canonical(assertion, Some(sig), &prefixes(doc, canonical)?)?;
-    if digest::digest(digest_algorithm, &bytes).as_ref() != digest_value {
-        return Err("the assertion was changed after it was signed".into());
-    }
-    Doc::parse(&bytes)
+    Ok(Signed {
+        prefixes: prefixes(doc, canonical)?,
+        algorithm: digest,
+        value,
+    })
 }

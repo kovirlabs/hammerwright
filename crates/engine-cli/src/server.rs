@@ -591,6 +591,8 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                 handlers,
                 config: jobs_cfg,
                 schedules,
+                #[cfg(feature = "saml")]
+                federations,
                 ..
             } = parts;
             let mut stop = stop_tx.subscribe();
@@ -606,6 +608,19 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
                     .map(|a| a.kind.to_string())
                     .chain([crate::backup::KIND.to_string()])
                     .collect();
+            }
+            // A federation that is new here, or whose settings changed,
+            // doesn't wait for its schedule.
+            #[cfg(feature = "saml")]
+            {
+                let names = federations.saml_unfetched().await?;
+                if !names.is_empty() {
+                    let kind = engine_auth::saml::feeds::JOB;
+                    let jobs = engine_jobs::Jobs::new(db.clone());
+                    let new = serde_json::json!({});
+                    jobs.enqueue_merged(kind, "federations", &names, new, Default::default())
+                        .await?;
+                }
             }
             println!(
                 "Job workers: {} ({} kinds)",
@@ -1285,8 +1300,15 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .collect();
             say!("Single sign-on with: {}", names.join(", "));
         }
+        #[cfg(all(feature = "saml", not(feature = "jobs")))]
+        if let Some(f) = auth.saml_federations().first() {
+            anyhow::bail!(
+                "[[auth.saml_federation]] `{}`: fetching metadata needs the `jobs` feature",
+                f.name
+            );
+        }
         #[cfg(feature = "saml")]
-        if !auth.saml_providers().is_empty() {
+        if !(auth.saml_providers().is_empty() && auth.saml_federations().is_empty()) {
             app = app.merge(cm::guard(
                 engine_auth::saml::router(web.clone()),
                 &reg,
@@ -1296,6 +1318,7 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .saml_providers()
                 .iter()
                 .map(|p| p.name.as_str())
+                .chain(auth.saml_federations().iter().map(|f| f.name.as_str()))
                 .collect();
             say!("Single sign-on (SAML) with: {}", names.join(", "));
         }

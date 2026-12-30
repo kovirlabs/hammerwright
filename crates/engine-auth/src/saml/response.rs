@@ -8,8 +8,9 @@
 use engine_db::Timestamp;
 
 use super::cert::Key;
-use super::signature::verified;
+use super::signature::{DS, verified};
 use super::xml::{Doc, Node};
+use super::{EPPN, PAIRWISE_ID, SUBJECT_ID, Subject};
 use crate::sso::Claims;
 
 pub const SAML: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
@@ -72,6 +73,13 @@ pub struct Expect<'a> {
     /// The provider's entity id.
     pub idp: &'a str,
     pub keys: &'a [Key],
+    /// Which of its identifiers the person is known by.
+    pub subject: Subject,
+    /// The scopes the provider may use, in lower case.
+    pub scopes: &'a [String],
+    /// Its addresses count only in those scopes: a federation's member
+    /// vouches for its own people.
+    pub scoped_email: bool,
     /// The site's entity id.
     pub sp: &'a str,
     /// Where the site takes responses.
@@ -189,7 +197,14 @@ pub fn check(doc: &Doc, e: &Expect) -> Result<Verified, Refused> {
         [] => return Err("there is no assertion".into()),
         _ => return Err("there must be one assertion, directly in the response".into()),
     };
-    let a = verified(doc, assertion, e.keys)?;
+    if doc.children(assertion, DS, "Signature").is_empty() {
+        return Err(
+            "the assertion is not signed (a signature on the response alone is not enough: set \
+             the provider to sign assertions)"
+                .into(),
+        );
+    }
+    let a = verified(doc, assertion, "assertion", e.keys)?;
     from_assertion(&a, request_id, e)
 }
 
@@ -263,14 +278,21 @@ fn from_assertion(a: &Doc, request_id: &str, e: &Expect) -> Result<Verified, Ref
         }
     }
 
-    let email = attribute(a, e.email_attribute);
+    let email = attribute(a, e.email_attribute)
+        // An identifier used as an address is still a scoped one.
+        .filter(|v| !SCOPED.contains(&e.email_attribute) || in_scope(v, e.scopes));
     Ok(Verified {
         claims: Claims {
             issuer: e.idp.to_string(),
-            subject: name_id(a, subject, e)?,
+            subject: match e.subject.attribute() {
+                None => name_id(a, subject, e)?,
+                Some(name) => scoped_id(a, name, e)?,
+            },
             // Nothing in SAML says whether an address was checked;
             // `create_accounts` is where the site says it trusts them.
-            email_verified: email.is_some(),
+            email_verified: email
+                .as_deref()
+                .is_some_and(|m| !e.scoped_email || in_domain(m, e.scopes)),
             email,
             // An account's name holds 100 characters.
             name: attribute(a, e.name_attribute).map(|n| n.chars().take(100).collect()),
@@ -322,6 +344,72 @@ fn name_id(a: &Doc, subject: Node, e: &Expect) -> Result<String, Refused> {
         return Err(none("its NameID is not 1-255 characters"));
     }
     Ok(value)
+}
+
+/// Attributes whose values are `something@scope`.
+const SCOPED: [&str; 3] = [PAIRWISE_ID, SUBJECT_ID, EPPN];
+
+/// Whether what follows the one `@` of `v` is a scope of the provider.
+fn in_scope(v: &str, scopes: &[String]) -> bool {
+    v.split_once('@').is_some_and(|(id, scope)| {
+        !id.is_empty() && scopes.iter().any(|s| s.eq_ignore_ascii_case(scope))
+    })
+}
+
+/// Whether the address `v` is in a scope of the provider, or in a domain
+/// below one.
+fn in_domain(v: &str, scopes: &[String]) -> bool {
+    let Some((_, domain)) = v.rsplit_once('@') else {
+        return false;
+    };
+    let domain = domain.to_ascii_lowercase();
+    scopes.iter().any(|s| {
+        domain
+            .strip_suffix(s.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
+}
+
+/// The person's lasting identifier in the attribute `name`, which must be
+/// in the provider's own scope. What is kept is its SHA-256: it is only
+/// ever compared, and reads like an address.
+fn scoped_id(a: &Doc, name: &str, e: &Expect) -> Result<String, Refused> {
+    let none = |detail: String| refuse(Why::NoPersistentId, detail);
+    let values: Vec<Node> = a
+        .children(Doc::ROOT, SAML, "AttributeStatement")
+        .into_iter()
+        .flat_map(|s| a.children(s, SAML, "Attribute"))
+        .filter(|n| a.attr(*n, "Name") == Some(name))
+        .flat_map(|n| a.children(n, SAML, "AttributeValue"))
+        .collect();
+    let [value] = values[..] else {
+        return Err(none(format!(
+            "it has {} values of {name}, and one is needed: set the provider to send it",
+            values.len()
+        )));
+    };
+    let value = a.value(value)?;
+    if value.len() > 255 || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(none(format!("its {name} is malformed")));
+    }
+    if !in_scope(&value, e.scopes) {
+        return Err(format!(
+            "its {name} is not in a scope of the provider ({})",
+            match e.scopes {
+                [] => "it has none".into(),
+                some => some.join(", "),
+            }
+        )
+        .into());
+    }
+    // These identifiers are the same whatever their letters' case.
+    let text = format!("{name}\n{}", value.to_lowercase());
+    let hash = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    Ok(format!(
+        "{}:{}",
+        e.subject.as_str(),
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, hash)
+    ))
 }
 
 /// The first value of the attribute called `name`; none when it is missing,

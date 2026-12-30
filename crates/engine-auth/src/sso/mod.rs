@@ -81,8 +81,18 @@ impl<'a> From<&'a crate::saml::ProviderConfig> for Provider<'a> {
     }
 }
 
+impl<'a> From<&'a crate::saml::FederationConfig> for Provider<'a> {
+    fn from(f: &'a crate::saml::FederationConfig) -> Self {
+        Provider {
+            name: &f.name,
+            label: &f.label,
+            creates_accounts: f.create_accounts,
+        }
+    }
+}
+
 impl crate::Auth {
-    /// The issuers of the configured providers, as identities have them.
+    /// The issuers of the providers configured one by one, as identities have them.
     pub(crate) fn configured_issuers(&self) -> Vec<String> {
         let cfg = self.config();
         cfg.oidc

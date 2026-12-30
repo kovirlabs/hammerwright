@@ -35,6 +35,7 @@
 //!
 //! [[auth.oidc]]               # single sign-on providers (`oidc` feature, see [`oidc`])
 //! [[auth.saml]]               # SAML identity providers (`saml` feature, see [`saml`])
+//! [[auth.saml_federation]]    # and federations of them
 //! [auth.organisations]         # organisations and teams (`organisations` feature, see `orgs`)
 //! ```
 
@@ -161,6 +162,8 @@ pub fn migrations() -> Vec<Migration> {
     v.push(m!("auth/0016_passkey_step", "0016_passkey_step.sql"));
     #[cfg(feature = "saml")]
     v.push(m!("saml/0001_attempts", "saml_0001_attempts.sql"));
+    #[cfg(feature = "saml")]
+    v.push(m!("saml/0002_federations", "saml_0002_federations.sql"));
     #[cfg(feature = "organisations")]
     v.push(m!(
         "organisations/0005_sealed_invitations",
@@ -271,6 +274,13 @@ pub struct AuthConfig {
     /// SAML identity providers (`[[auth.saml]]`, `saml` feature).
     #[serde(default)]
     pub saml: Vec<saml::ProviderConfig>,
+    /// SAML federations (`[[auth.saml_federation]]`, `saml` feature).
+    #[serde(default)]
+    pub saml_federation: Vec<saml::FederationConfig>,
+    /// The certificates in this site's own SAML metadata: the current one,
+    /// and the next beside it while it changes.
+    #[serde(default)]
+    pub saml_certificates: Vec<String>,
     /// Organisations and teams (`[auth.organisations]`, `organisations`
     /// feature).
     #[cfg(feature = "organisations")]
@@ -372,6 +382,8 @@ impl AuthConfig {
         let open = cfg.registration == Registration::Open;
         oidc::check_providers(&mut cfg.oidc, open)?;
         saml::check_providers(&mut cfg.saml)?;
+        saml::check_federations(&mut cfg.saml_federation, &cfg.saml)?;
+        saml::check_own_certificates(&mut cfg.saml_certificates)?;
         #[cfg(feature = "organisations")]
         cfg.organisations.check()?;
         cfg.site_key = sitekey::SiteKey::load(

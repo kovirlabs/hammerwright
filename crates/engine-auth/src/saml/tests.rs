@@ -9,7 +9,7 @@ use super::response::{Expect, Refused, Verified, Why, check};
 use super::signature::{DS, ENVELOPED, EXC_C14N};
 use super::testidp::{Answer, SIGNATURE, TestIdp};
 use super::xml::Doc;
-use super::{ProviderConfig, check_providers};
+use super::{ProviderConfig, Subject, check_providers};
 
 const IDP: &str = "https://idp.example.edu/idp";
 const SITE: &str = "https://site.example.org";
@@ -29,6 +29,9 @@ fn judge(xml: &str, keys: &[Key], now: Timestamp) -> Result<Verified, Refused> {
             name_attribute: "urn:oid:2.16.840.1.113730.3.1.241",
             now,
             request_minutes: 10,
+            subject: Subject::NameId,
+            scopes: &[],
+            scoped_email: false,
         },
     )
 }
@@ -850,4 +853,84 @@ fn providers_are_checked() {
     assert!(e.contains("this name"), "{e}");
     let e = read(&format!("{one}{}", one.replace("\"campus\"", "\"two\"")));
     assert!(e.unwrap_err().to_string().contains("same entity_id"));
+}
+
+/// Identifiers and addresses count only in the provider's own scopes.
+#[test]
+fn scoped_identifiers_stay_in_their_scope() {
+    use super::{EPPN, PAIRWISE_ID, SUBJECT_ID};
+    let idp = TestIdp::new();
+    let keys = [Key::from_certificate(&idp.certificate()).unwrap()];
+    let scopes = ["a.example".to_string()];
+    let ask = |subject, email_attribute, scopes: &[String], email: &str, more: &[(&str, &str)]| {
+        let mut a = Answer::new(IDP, SITE, "_req", "ada");
+        a.format = a.format.replace("persistent", "transient");
+        a.email = email.into();
+        let own = |(n, v): &(&str, &str)| (n.to_string(), v.to_string());
+        a.attributes = more.iter().map(own).collect();
+        let doc = Doc::parse(idp.answer(&a).as_bytes()).unwrap();
+        let e = Expect {
+            idp: IDP,
+            keys: &keys,
+            sp: SP,
+            acs: ACS,
+            email_attribute,
+            name_attribute: "urn:oid:2.16.840.1.113730.3.1.241",
+            now: Timestamp::now(),
+            request_minutes: 10,
+            subject,
+            scopes,
+            scoped_email: true,
+        };
+        check(&doc, &e).map(|v| v.claims)
+    };
+    let mail = "urn:oid:0.9.2342.19200300.100.1.3";
+    let mut seen = std::collections::BTreeSet::new();
+    for (subject, name) in [
+        (Subject::PairwiseId, PAIRWISE_ID),
+        (Subject::SubjectId, SUBJECT_ID),
+        (Subject::Eppn, EPPN),
+    ] {
+        let id = |v: &str| ask(subject, mail, &scopes, "ada@a.example", &[(name, v)]);
+        let c = id("ada1@a.example").unwrap();
+        // Compared whatever the case, and not kept readable.
+        assert_eq!(c.subject, id("ADA1@A.example").unwrap().subject);
+        assert_ne!(c.subject, id("ada2@a.example").unwrap().subject);
+        assert!(c.subject.starts_with(subject.as_str()), "{}", c.subject);
+        assert!(!c.subject.contains("ada1"), "{}", c.subject);
+        // The same text in another attribute is another identity.
+        assert!(seen.insert(c.subject));
+        for bad in [
+            "ada1@b.example",
+            "ada1@x.a.example",
+            "ada1@a.example@b.example",
+            "ada1@b.example@a.example",
+            "ada1",
+            "@a.example",
+        ] {
+            let e = id(bad).unwrap_err();
+            assert_eq!(e.why, Why::Invalid, "{bad}");
+            assert!(e.detail.contains("not in a scope"), "{bad}: {e:?}");
+        }
+        let none = ask(subject, mail, &[], "x", &[(name, "ada1@a.example")]);
+        assert!(none.unwrap_err().detail.contains("it has none"));
+        // None, or a choice of them: nobody.
+        let e = ask(subject, mail, &scopes, "x", &[]).unwrap_err();
+        assert_eq!(e.why, Why::NoPersistentId);
+        let two = [(name, "ada1@a.example"), (name, "bob1@a.example")];
+        let e = ask(subject, mail, &scopes, "x", &two).unwrap_err();
+        assert_eq!(e.why, Why::NoPersistentId);
+    }
+    // An address of somebody else's domain is shown, never taken as checked.
+    let address = |v: &str| {
+        let id = [(PAIRWISE_ID, "ada1@a.example")];
+        let c = ask(Subject::PairwiseId, mail, &scopes, v, &id).unwrap();
+        c.email_verified
+    };
+    assert!(address("ada@a.example") && address("ada@Mail.A.example"));
+    assert!(!address("ada@b.example") && !address("ada@xa.example") && !address("a.example"));
+    // An identifier used as the address keeps its rule.
+    let id = [(PAIRWISE_ID, "ada1@a.example"), (EPPN, "ada@b.example")];
+    let c = ask(Subject::PairwiseId, EPPN, &scopes, "x", &id).unwrap();
+    assert_eq!((c.email, c.email_verified), (None, false));
 }

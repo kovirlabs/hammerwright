@@ -84,7 +84,7 @@ them yourself.
 
 **What is not provided**
 
-- No SAML, SCIM or LDAP, and no sign-in rule by network or country.
+- No SCIM or LDAP, and no sign-in rule by network or country.
 - Editors cannot be made to use a passkey: one who never adds one keeps
   signing in by emailed code, so their mailbox is the only factor. With a
   provider, that provider's checks are the only ones.
@@ -98,7 +98,8 @@ them yourself.
 [`policy.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/policy.rs),
 [`backup.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/backup.rs),
 [`oidc.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/oidc.rs),
-[`saml.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/saml.rs)
+[`saml.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/saml.rs),
+[`saml_federation.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/saml_federation.rs)
 (sign-in);
 [`admin_origin.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/admin_origin.rs)
 (admin address);

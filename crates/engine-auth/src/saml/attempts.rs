@@ -53,6 +53,7 @@ impl Auth {
     pub async fn saml_begin(
         &self,
         provider: &str,
+        entity_id: &str,
         purpose: Purpose,
         user_id: Option<i64>,
         next: &str,
@@ -73,14 +74,25 @@ impl Auth {
             .bind(next)
             .bind(now)
             .bind(now.plus_minutes(STATE_MINUTES))
+            .bind(entity_id)
             .execute(self.db())
             .await?;
         Ok(s)
     }
 
-    /// Take a verified answer of `provider`: once for its assertion, and
+    /// The `provider` the request with this ID went to, if it is in progress.
+    pub async fn saml_asked(&self, request_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(sql::ASKED.bind(request_id).scalar_opt(self.db()).await?)
+    }
+
+    /// Take a verified answer of the entity `entity_id` of `provider`: once for its assertion, and
     /// once for its request.
-    pub async fn saml_answer(&self, provider: &str, v: &Verified) -> anyhow::Result<Accepted> {
+    pub async fn saml_answer(
+        &self,
+        provider: &str,
+        entity_id: &str,
+        v: &Verified,
+    ) -> anyhow::Result<Accepted> {
         let ticket = secret::token();
         let answer = cipher(&ticket)
             .encrypt(
@@ -109,6 +121,7 @@ impl Auth {
             .bind(now)
             .bind(secret::hash_token(&ticket))
             .bind(answer)
+            .bind(entity_id)
             .scalar_opt(&mut tx)
             .await?;
         // The assertion is used up either way.

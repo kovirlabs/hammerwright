@@ -1395,7 +1395,7 @@ async fn profile_view(
 /// longer configured.
 async fn sso_view(auth: &Auth, user_id: i64) -> anyhow::Result<Vec<Value>> {
     let cfg = auth.config();
-    if cfg.oidc.is_empty() && cfg.saml.is_empty() {
+    if cfg.oidc.is_empty() && cfg.saml.is_empty() && cfg.saml_federation.is_empty() {
         return Ok(Vec::new());
     }
     // Either protocol's route unlinks any identity; this one exists.
@@ -1422,6 +1422,22 @@ async fn sso_view(auth: &Auth, user_id: i64) -> anyhow::Result<Vec<Value>> {
         let link = format!("/account/{protocol}/{name}/link/");
         out.push(context! { label, issuer, linked, link, unlink, configured => true });
     }
+    // A federation's: each linked one under its own name, and the way to
+    // link another.
+    #[cfg(feature = "saml")]
+    {
+        let issuers: Vec<String> = ids.iter().map(|i| i.issuer.clone()).collect();
+        for (issuer, label) in auth.federated_names(&issuers).await? {
+            if let Some(n) = ids.iter().position(|i| i.issuer == issuer) {
+                let linked = ids.remove(n);
+                out.push(context! { label, issuer, linked, unlink, configured => true });
+            }
+        }
+        for f in &cfg.saml_federation {
+            let link = format!("/account/saml/{}/link/", f.name);
+            out.push(context! { label => f.label, link, unlink, configured => true });
+        }
+    }
     // What is left is of providers no longer configured.
     for i in ids {
         out.push(context! {
@@ -1435,7 +1451,7 @@ async fn sso_view(auth: &Auth, user_id: i64) -> anyhow::Result<Vec<Value>> {
 /// providers' origins (`form-action`): the button posts here, and the
 /// answer redirects to the provider, which browsers check against the
 /// submitting page's policy.
-fn allow_sso_form_action(auth: &Auth, mut r: Response) -> Response {
+fn allow_sso_form_action(auth: &Auth, r: Response) -> Response {
     let cfg = auth.config();
     let origins: Vec<String> = cfg
         .oidc
@@ -1443,6 +1459,11 @@ fn allow_sso_form_action(auth: &Auth, mut r: Response) -> Response {
         .map(|p| p.issuer_origin())
         .chain(cfg.saml.iter().map(|p| crate::oidc::origin_of(&p.sso_url)))
         .collect();
+    allow_form_action(r, &origins)
+}
+
+/// Let the page's forms lead to `origins` too.
+pub(crate) fn allow_form_action(mut r: Response, origins: &[String]) -> Response {
     if origins.is_empty() {
         return r;
     }
@@ -1475,6 +1496,12 @@ pub fn sso_buttons(cfg: &crate::AuthConfig) -> Vec<Value> {
         .iter()
         .map(|p| button("oidc", &p.name, &p.label))
         .chain(cfg.saml.iter().map(|p| button("saml", &p.name, &p.label)))
+        // Leads on to the page where one of its providers is chosen.
+        .chain(
+            cfg.saml_federation
+                .iter()
+                .map(|f| button("saml", &f.name, &f.label)),
+        )
         .collect()
 }
 

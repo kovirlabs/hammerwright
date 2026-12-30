@@ -58,6 +58,9 @@ pub struct Parts {
     /// server's worker.
     #[cfg(feature = "workflow")]
     pub preview: engine_admin::preview::Slot,
+    /// For what a server fetches at its start.
+    #[cfg(feature = "saml")]
+    pub federations: engine_auth::Auth,
 }
 
 /// The engine's own recurring jobs.
@@ -152,6 +155,7 @@ pub fn parts(
             Ok(())
         }
     });
+    let mut schedules = engine_schedules();
     // Outbound webhooks (`[[webhooks]]`): the deliveries the lifecycle
     // queued in each save's transaction.
     if let Some(w) = engine_webhooks::Webhooks::from_config(&cfg.webhooks)? {
@@ -252,6 +256,45 @@ pub fn parts(
             }
         });
     }
+    // Federations' metadata (`saml`): what identity providers there are.
+    #[cfg(feature = "saml")]
+    let federations = alerts_auth(
+        cfg,
+        pools,
+        public_url,
+        #[cfg(feature = "mail")]
+        None,
+    )?;
+    #[cfg(feature = "saml")]
+    {
+        let auth = federations.clone();
+        for f in auth.saml_federations() {
+            schedules.push(Schedule {
+                name: format!("{}.{}", engine_auth::saml::feeds::JOB, f.name),
+                kind: engine_auth::saml::feeds::JOB.into(),
+                every: Duration::from_secs(u64::from(f.refresh_minutes) * 60),
+                payload: serde_json::json!({ "federations": [f.name] }),
+            });
+        }
+        let site = site.to_path_buf();
+        if !auth.saml_federations().is_empty() {
+            handlers.register(engine_auth::saml::feeds::JOB, move |ctx| {
+                let (auth, site) = (auth.clone(), site.clone());
+                async move {
+                    let names = ctx.payload["federations"].as_array().cloned();
+                    let mut failed = None;
+                    for name in names.unwrap_or_default() {
+                        let name = name.as_str().unwrap_or_default();
+                        if let Err(e) = auth.saml_refresh(name, &site).await {
+                            eprintln!("saml: {name}: {e:#}");
+                            failed = Some(e);
+                        }
+                    }
+                    failed.map_or(Ok(()), Err)
+                }
+            });
+        }
+    }
     // The site crate's (App::job).
     crate::app::register_jobs(
         &mut handlers,
@@ -260,7 +303,6 @@ pub fn parts(
         Some(&mailer),
     );
     crate::backup::register(&mut handlers, site, cfg)?;
-    let mut schedules = engine_schedules();
     schedules.extend(crate::backup::schedules(site, cfg)?);
     Ok(Parts {
         handlers,
@@ -272,6 +314,8 @@ pub fn parts(
         mailer,
         #[cfg(feature = "workflow")]
         preview,
+        #[cfg(feature = "saml")]
+        federations,
     })
 }
 

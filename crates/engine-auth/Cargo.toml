@@ -17,7 +17,7 @@ roles = []
 organisations = ["roles", "engine-core/organisations"]
 oidc = ["dep:reqwest", "engine-core/oidc"]
 # Single sign-on with SAML 2.0 identity providers (see `saml`).
-saml = ["dep:quick-xml", "dep:flate2", "engine-core/saml"]
+saml = ["dep:quick-xml", "dep:flate2", "dep:reqwest", "engine-core/saml"]
 # The software passkey (`webauthn::softkey`) and the pretend SAML provider
 # (`saml::testidp`) for tests of other crates.
 softkey = []

@@ -1,0 +1,29 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("saml-choose-title") }}</h1>
+<p>{{ t("saml-choose-intro", provider=provider) }}</p>
+<form method="get" action="{{ here }}" role="search">
+<input type="hidden" name="next" value="{{ next }}">
+{% if link %}<input type="hidden" name="link" value="1">{% endif %}
+<p>
+<label for="saml-q">{{ t("saml-choose-search") }}</label>
+<input id="saml-q" name="q" type="search" value="{{ q }}" maxlength="200" autocomplete="organization">
+</p>
+<p><button type="submit">{{ t("search") }}</button></p>
+</form>
+{% if entities %}
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<ul>
+{% for e in entities %}
+<li><button type="submit" name="entity" value="{{ e.id }}" style="max-width:100%;white-space:normal;overflow-wrap:anywhere">{{ e.name }}</button></li>
+{% endfor %}
+</ul>
+</form>
+{% if more %}<p role="status">{{ t("saml-choose-more") }}</p>{% endif %}
+{% else %}
+<p role="status">{{ t("saml-choose-none") }}</p>
+{% endif %}
+<p><a href="{% if link %}/account/profile/{% else %}/account/login/{% endif %}">{% if link %}{{ t("your-profile") }}{% else %}{{ t("back-to-sign-in") }}{% endif %}</a></p>
+{% endblock %}

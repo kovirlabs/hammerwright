@@ -1,4 +1,5 @@
-//! A pretend identity provider for tests (feature `softkey`): its own key
+//! A pretend identity provider, and a pretend federation of them, for tests
+//! (feature `softkey`): its own key
 //! and certificate, and responses signed with this module's own
 //! canonicalisation. That one is checked against other software's in
 //! `tests.rs`, so an error in it doesn't cancel itself out here.
@@ -12,7 +13,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as 
 
 use super::response::{PERSISTENT, SAML, SAMLP};
 use super::signature::{DS, ENVELOPED, EXC_C14N};
-use super::xml::{Doc, attr};
+use super::xml::{Doc, Node, Part, Sink, attr, stream};
 
 /// Where a signature goes in the XML given to [`TestIdp::sign`].
 pub const SIGNATURE: &str = "{signature}";
@@ -35,6 +36,8 @@ pub struct Answer {
     pub name: String,
     pub issued: Timestamp,
     pub ends: Timestamp,
+    /// More attributes: name and value.
+    pub attributes: Vec<(String, String)>,
 }
 
 impl Answer {
@@ -53,6 +56,7 @@ impl Answer {
             name: "Someone".into(),
             issued: now,
             ends: now.plus_minutes(5),
+            attributes: Vec::new(),
         }
     }
 
@@ -73,7 +77,16 @@ impl Answer {
              </saml:AuthnStatement><saml:AttributeStatement>\
              <saml:Attribute Name=\"{mail}\"><saml:AttributeValue>{email}</saml:AttributeValue>\
              </saml:Attribute><saml:Attribute Name=\"{display}\"><saml:AttributeValue>{name}\
-             </saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>",
+             </saml:AttributeValue></saml:Attribute>{more}</saml:AttributeStatement>\
+             </saml:Assertion>",
+            more = self
+                .attributes
+                .iter()
+                .map(|(name, value)| format!(
+                    "<saml:Attribute Name=\"{name}\"><saml:AttributeValue>{value}\
+                     </saml:AttributeValue></saml:Attribute>"
+                ))
+                .collect::<String>(),
             id = self.assertion_id,
             idp = self.idp,
             format = self.format,
@@ -149,7 +162,33 @@ impl TestIdp {
     pub fn sign(&self, xml: &str, id: &str) -> String {
         let doc = Doc::parse(xml.replace(SIGNATURE, "").as_bytes()).unwrap();
         let canonical = doc.canonical(doc.with_id(id).unwrap(), None, &[]).unwrap();
-        let digest = STANDARD.encode(digest::digest(&digest::SHA256, &canonical));
+        self.sign_digest(xml, id, digest::digest(&digest::SHA256, &canonical))
+    }
+
+    /// Sign a federation's metadata ([`aggregate`]) of any length.
+    pub fn sign_metadata(&self, xml: &str) -> String {
+        struct Digesting(digest::Context, bool);
+        impl Sink for Digesting {
+            fn container(&self, doc: &Doc, at: Node) -> bool {
+                doc.is(at, super::metadata::MD, "EntitiesDescriptor")
+            }
+            fn part(&mut self, _: &Doc, _: Node) -> Result<Part, String> {
+                Ok(match std::mem::replace(&mut self.1, false) {
+                    true => Part::Signature(Vec::new()),
+                    false => Part::Content,
+                })
+            }
+            fn canonical(&mut self, bytes: &[u8]) {
+                self.0.update(bytes);
+            }
+        }
+        let mut d = Digesting(digest::Context::new(&digest::SHA256), true);
+        stream(xml.replacen(SIGNATURE, "<here/>", 1).as_bytes(), &mut d).unwrap();
+        self.sign_digest(xml, "_federation", d.0.finish())
+    }
+
+    fn sign_digest(&self, xml: &str, id: &str, digest: digest::Digest) -> String {
+        let digest = STANDARD.encode(digest);
         let info = format!(
             "<ds:SignedInfo xmlns:ds=\"{DS}\">\
              <ds:CanonicalizationMethod Algorithm=\"{EXC_C14N}\"></ds:CanonicalizationMethod>\
@@ -185,6 +224,88 @@ impl TestIdp {
     pub fn answer(&self, a: &Answer) -> String {
         self.sign(&a.response(&a.assertion()), &a.assertion_id)
     }
+}
+
+/// An identity provider as its federation describes it.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub entity_id: String,
+    pub name: String,
+    pub authority: String,
+    pub sso_url: String,
+    pub certificates: Vec<String>,
+    pub scope: String,
+}
+
+impl Member {
+    /// `host`: its scope, and where its entity id and address are.
+    pub fn new(host: &str, name: &str, idp: &TestIdp) -> Member {
+        Member {
+            entity_id: format!("https://idp.{host}/idp"),
+            name: name.into(),
+            authority: "https://federation.example".into(),
+            sso_url: format!("https://idp.{host}/sso"),
+            certificates: vec![idp.certificate()],
+            scope: host.into(),
+        }
+    }
+
+    /// Its `EntityDescriptor`, with `more` attributes and [`SIGNATURE`]
+    /// where one of its own goes.
+    pub fn descriptor(&self, more: &str) -> String {
+        let keys: String = self
+            .certificates
+            .iter()
+            .map(|c| {
+                format!(
+                    "<md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"{DS}\">\
+                     <ds:X509Data><ds:X509Certificate>{c}</ds:X509Certificate></ds:X509Data>\
+                     </ds:KeyInfo></md:KeyDescriptor>"
+                )
+            })
+            .collect();
+        format!(
+            "<md:EntityDescriptor xmlns:md=\"{md}\" entityID=\"{id}\"{more}>{SIGNATURE}\
+             <md:Extensions><rpi:RegistrationInfo \
+             xmlns:rpi=\"urn:oasis:names:tc:SAML:metadata:rpi\" \
+             registrationAuthority=\"{authority}\"/></md:Extensions>\
+             <md:IDPSSODescriptor protocolSupportEnumeration=\"{SAMLP}\"><md:Extensions>\
+             <shibmd:Scope xmlns:shibmd=\"urn:mace:shibboleth:metadata:1.0\" regexp=\"false\">\
+             {scope}</shibmd:Scope><ui:UIInfo xmlns:ui=\"urn:oasis:names:tc:SAML:metadata:ui\">\
+             <ui:DisplayName xml:lang=\"en\">{name}</ui:DisplayName></ui:UIInfo></md:Extensions>\
+             {keys}<md:SingleSignOnService \
+             Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" \
+             Location=\"{sso}\"/></md:IDPSSODescriptor></md:EntityDescriptor>",
+            md = super::metadata::MD,
+            id = self.entity_id,
+            authority = self.authority,
+            scope = self.scope,
+            name = self.name,
+            sso = self.sso_url,
+        )
+    }
+
+    /// As an aggregate has it: not signed by itself.
+    pub fn listed(&self) -> String {
+        self.descriptor("").replace(SIGNATURE, "")
+    }
+
+    /// As an MDQ service answers, signed by `federation`.
+    pub fn answer(&self, federation: &TestIdp, until: Timestamp) -> String {
+        let more = format!(" ID=\"_entity\" validUntil=\"{}\"", until.iso());
+        federation.sign(&self.descriptor(&more), "_entity")
+    }
+}
+
+/// A federation's document around `inner`, to be signed with
+/// [`TestIdp::sign_metadata`].
+pub fn aggregate(inner: &str, until: Timestamp) -> String {
+    format!(
+        "<md:EntitiesDescriptor xmlns:md=\"{}\" ID=\"_federation\" validUntil=\"{}\">\
+         {SIGNATURE}{inner}</md:EntitiesDescriptor>",
+        super::metadata::MD,
+        until.iso()
+    )
 }
 
 /// The ID and the text of the request in a redirect to the provider.

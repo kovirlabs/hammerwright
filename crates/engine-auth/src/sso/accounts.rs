@@ -290,10 +290,17 @@ impl Auth {
             .scalar_opt(&mut tx)
             .await?
             .unwrap_or_default();
-        let others = rows
+        #[allow(unused_mut)]
+        let mut others = rows
             .iter()
             .filter(|r| r.issuer != issuer && configured.contains(&r.issuer))
             .count();
+        #[cfg(feature = "saml")]
+        if others == 0 {
+            let rest = rows.iter().map(|r| r.issuer.clone());
+            let rest = rest.filter(|i| i != issuer).collect();
+            others = self.usable_federated(rest, &mut tx).await?;
+        }
         if !password::is_usable(&hash) && others == 0 {
             return Ok(UnlinkOutcome::LastWay);
         }

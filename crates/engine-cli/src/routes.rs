@@ -468,6 +468,12 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
     ),
     (
         "saml",
+        &["GET"],
+        "/account/saml/{name}/",
+        "with [[auth.saml_federation]]",
+    ),
+    (
+        "saml",
         &["POST"],
         "/account/saml/{name}/start/",
         "with [[auth.saml]] providers",

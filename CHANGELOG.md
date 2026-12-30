@@ -17,6 +17,19 @@ change are in [DECISIONS.md](DECISIONS.md).
   encrypted, and the NameID must be persistent. Accounts, linking and the
   passkey for privileged roles work as with OpenID Connect. Off by default
   and in no preset.
+- **SAML federations** (InCommon, and eduGAIN through your own federation;
+  docs: "Single sign-on (SAML)"). `[[auth.saml_federation]]` takes identity
+  providers from signed metadata: an aggregate, an MDQ service or a file, with
+  the federation's certificate pinned and an allow list by entity id or
+  registration authority. A background job refreshes it, the last good copy
+  counts until its `validUntil`, and every signing key a provider publishes is
+  accepted. People choose their provider on a page that works without
+  JavaScript. Scoped identifiers must be in the provider's own scope. Needs
+  `jobs`.
+- `[[auth.saml]]` takes `subject` (`pairwise-id`, `subject-id`,
+  `eduPersonPrincipalName`; the persistent NameID stays the default) and
+  `scopes`. `[auth] saml_certificates` publishes certificates in the site's own
+  metadata, the next one beside the current one.
 - Templates have `accounts.providers`, the sign-in providers of both
   protocols with the address their form posts to (`start`). `accounts.oidc`
   stays as it was; a site with its own `login_form` needs the new list to

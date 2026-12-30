@@ -10177,6 +10177,7 @@ logins.
 | `engine_oidc_states` | plain | random values that live minutes; no personal data |
 | `engine_saml_attempts.answer` | sealed, key from a one-time ticket | waits minutes for the browser; the rest of the row is random |
 | `engine_saml_assertions` | plain | the provider's random ids, until they expire |
+| `engine_saml_entities` | plain | institutions' public metadata; nobody's personal data |
 | `engine_auth_policy.changed_by`, `engine_outbox.body` | plain | the actor's name for the audit log, which is plain in the site's database; the outbox empties at once |
 | `engine_alerts.subject`, `.detail` | plain | for operators, account ids mostly; belongs to no one account |
 | `engine_door_devices.label` | plain | an administrator's label for a device, shown to all administrators |
@@ -10322,5 +10323,51 @@ Envelope encryption, chunk 2 of 2. `engine_lifecycle::addressindex`,
   refused on every node; each request also takes one answer.
 - **Not supported, and said so to the visitor:** sign-ins started at the
   provider, and encrypted assertions. Also not: signed requests, single
-  logout, artifact binding. Later jobs: a federation's metadata feed, roles
-  from groups, SCIM.
+  logout, artifact binding. Later jobs: roles from groups, SCIM.
+
+### SAML federations (v0.1.3, 2026-12-30)
+
+`saml/metadata.rs`, `saml/feeds.rs`, migration `saml/0002`; docs: "Single
+sign-on (SAML)", Federations.
+
+- **One XML parser and one signature check.** `xml::stream` runs the parser of
+  `Doc::parse` and drops each entity once it is read and digested, so memory is
+  bounded by the largest entity, not by the document. Checked against lxml
+  (libxml2) and OpenSSL (`fixtures/federation.xml`). Comments are passed over
+  in metadata, as real feeds have them and the canonical form leaves them out;
+  the text around one is read as one text. Responses still refuse them.
+  Measured (release build, factory host, 2026-12-30): a signed aggregate of
+  103 MB with 10,000 entities, 5,000 of them kept, takes 3.6 s and 4 MB of
+  anonymous memory.
+- **The signature must come first in the document,** as the schema has it. The
+  whole root element is digested as it is read, and nothing found in it is
+  returned before the digest matches, so there is no reference to resolve and
+  nothing to wrap. Rejected: reading the document twice (a file could change in
+  between, and a download would have to be stored).
+- **`validUntil` is required.** Without it, an old copy could be played back for
+  ever. A shorter one than the copy before is accepted: a federation may
+  shorten it after an incident.
+- **Kept in the users database, not in memory:** a sign-in reads one row, a
+  second node needs no fetch of its own, and idle memory doesn't grow with the
+  federation. Rows count only under a hash of the settings that chose them, so
+  a certificate taken out of `site.toml` takes what it vouched for with it.
+- **MDQ needs `entities`.** It can't list a registrar's members, and looking up
+  whatever a visitor types would let anyone make the server send requests.
+- **One identifier per provider, chosen in the settings** (`pairwise-id` by
+  default in a federation). Rejected: taking the best one sent, as a provider
+  that starts to send a better one would lock its people out.
+  `eduPersonPrincipalName` is possible but never the default: some
+  institutions reassign it.
+- **Scoped identifiers are stored as SHA-256** with the attribute's name. They
+  read like addresses and are only ever compared.
+- **In a federation an address is confirmed only in a scope of the provider**
+  or a domain below one. `create_accounts` would otherwise let any member make
+  accounts for anyone's address.
+- **Pattern scopes don't count.** Matching them needs a regular expression from
+  outside, and one that matches too much lets one member speak for another.
+- **Several certificates of different keys in one `KeyDescriptor` are skipped:**
+  it is a chain, and nothing says which key is the entity's.
+- **The site publishes certificates but has no key** (`saml_certificates`, `use`
+  is `signing`): federations ask for one, and the engine signs nothing.
+- **An answer must be from the entity its request went to**
+  (`engine_saml_attempts.entity_id`), not only from the same federation.

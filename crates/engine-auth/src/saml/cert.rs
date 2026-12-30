@@ -139,6 +139,30 @@ impl Key {
         })
     }
 
+    /// As the database keeps the key of a federation's member.
+    pub fn to_text(&self) -> String {
+        let kind = match self.kind {
+            Kind::Rsa => "rsa",
+            Kind::P256 => "p256",
+            Kind::P384 => "p384",
+        };
+        format!("{kind}:{}", STANDARD.encode(&self.bytes))
+    }
+
+    /// From [`Key::to_text`].
+    pub fn from_text(text: &str) -> Option<Key> {
+        let (kind, bytes) = text.split_once(':')?;
+        Some(Key {
+            kind: match kind {
+                "rsa" => Kind::Rsa,
+                "p256" => Kind::P256,
+                "p384" => Kind::P384,
+                _ => return None,
+            },
+            bytes: STANDARD.decode(bytes).ok()?,
+        })
+    }
+
     /// Whether `sig` is this key's signature of `message`. A key of another
     /// kind than the algorithm's never is.
     pub fn verifies(&self, algorithm: Algorithm, message: &[u8], sig: &[u8]) -> bool {

@@ -137,11 +137,13 @@ Accounts (`auth` feature); every key is optional. See [the admin](/docs/admin/).
 | `verify_email` | true | Registered accounts follow an emailed link before they can sign in |
 | `breached_passwords` | none | A breached-password file made by `engine user breached-import`; new passwords on it are refused (see [admin](/docs/admin/#breached-passwords)) |
 
-### [[auth.oidc]] and [[auth.saml]]
+### [[auth.oidc]], [[auth.saml]] and [[auth.saml_federation]]
 
 Sign-in providers, one table each: OpenID Connect (`oidc` feature, see [its
 keys](/docs/oidc/#setting-up-a-provider)) and SAML 2.0 (`saml` feature, see
-[its keys](/docs/saml/#setting-up-a-provider)).
+[its keys](/docs/saml/#setting-up-a-provider)). `[[auth.saml_federation]]` takes
+SAML providers from a federation's signed metadata (see
+[its keys](/docs/saml/#federations)).
 
 ```toml
 [[auth.saml]]

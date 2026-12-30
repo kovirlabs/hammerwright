@@ -6,6 +6,12 @@
 //! instructions or CDATA (what a signature covers and what a reader sees
 //! must be the same text); UTF-8 only; element names in ASCII; and limits on
 //! size, depth and the number of elements and attributes.
+//!
+//! A federation's metadata is read by the same code ([`stream`]), but a part
+//! at a time, as it can be a hundred megabytes. Comments are passed over
+//! there, as in the canonical form its signature covers.
+
+use std::io::{BufRead, Read};
 
 use quick_xml::events::{BytesStart, Event};
 
@@ -18,6 +24,10 @@ const MAX_ATTRIBUTES: usize = 64;
 /// Canonical text repeats namespace declarations, so it can be longer than
 /// the document; past this it is refused.
 const MAX_CANONICAL: usize = 2 * MAX_BYTES;
+/// The same limits for one part of a [`stream`]: an entity's metadata, which
+/// may hold logos and hundreds of addresses.
+const MAX_PART_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PART_ELEMENTS: usize = 32 * 1024;
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
@@ -129,6 +139,307 @@ fn attribute_value(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// What an event did to the tree.
+enum Step {
+    Opened(Node),
+    Closed(Node),
+    Other,
+}
+
+/// A document being read: the one parser behind [`Doc::parse`] and
+/// [`stream`].
+struct Builder {
+    doc: Doc,
+    open: Vec<Node>,
+    first: bool,
+    /// Pass over comments (else they are refused).
+    comments: bool,
+    max_elements: usize,
+}
+
+impl Builder {
+    fn new(comments: bool, max_elements: usize) -> Builder {
+        Builder {
+            doc: Doc {
+                elements: Vec::new(),
+            },
+            open: Vec::new(),
+            first: true,
+            comments,
+            max_elements,
+        }
+    }
+
+    fn event(&mut self, ev: Event) -> Result<Step, String> {
+        let doc = &mut self.doc;
+        let first = std::mem::replace(&mut self.first, false);
+        match ev {
+            Event::Decl(d) if first => {
+                if let Some(enc) = d.encoding() {
+                    let enc = enc.map_err(|_| "a bad XML declaration")?;
+                    if !enc.eq_ignore_ascii_case(b"utf-8") {
+                        return Err("only UTF-8 is supported".into());
+                    }
+                }
+            }
+            Event::Start(e) => {
+                if self.open.is_empty() && !doc.elements.is_empty() {
+                    return Err("more than one root element".into());
+                }
+                if self.open.len() >= MAX_DEPTH {
+                    return Err("elements are nested too deeply".into());
+                }
+                if doc.elements.len() >= self.max_elements {
+                    return Err("too many elements".into());
+                }
+                let id = doc.element(&e, self.open.last().copied())?;
+                self.open.push(id);
+                return Ok(Step::Opened(id));
+            }
+            Event::End(_) => {
+                let id = self.open.pop().ok_or("an end tag without its start")?;
+                return Ok(Step::Closed(id));
+            }
+            Event::Text(t) => {
+                let t = characters(&t)?;
+                if t.contains("]]>") {
+                    return Err("a `]]>` in text".into());
+                }
+                match self.open.last() {
+                    Some(at) => doc.text(*at, &t.replace("\r\n", "\n").replace('\r', "\n")),
+                    None if t.trim_matches([' ', '\t', '\r', '\n']).is_empty() => {}
+                    None => return Err("text outside the root element".into()),
+                }
+            }
+            Event::GeneralRef(g) => {
+                let name = std::str::from_utf8(&g).map_err(|_| "text is not UTF-8")?;
+                let c = reference(name)?;
+                let at = self.open.last().ok_or("text outside the root element")?;
+                doc.text(*at, c.encode_utf8(&mut [0; 4]));
+            }
+            // The text on both sides of it is one text, for a reader as for
+            // a signature.
+            Event::Comment(_) if self.comments => {}
+            Event::DocType(_) => return Err("a document type (DTD) is refused".into()),
+            Event::Comment(_) => return Err("comments are refused".into()),
+            Event::CData(_) => return Err("CDATA is refused".into()),
+            _ => return Err("processing instructions are refused".into()),
+        }
+        Ok(Step::Other)
+    }
+
+    fn finished(&self) -> Result<(), String> {
+        if !self.open.is_empty() || self.doc.elements.is_empty() {
+            return Err("the document is cut short".into());
+        }
+        Ok(())
+    }
+}
+
+/// Text of the document, all of it characters XML allows.
+fn characters(raw: &[u8]) -> Result<&str, String> {
+    let t = std::str::from_utf8(raw).map_err(|_| "text is not UTF-8")?;
+    if !t.chars().all(is_xml_char) {
+        return Err("the document has a character XML does not allow".into());
+    }
+    Ok(t)
+}
+
+fn configure<R>(r: &mut quick_xml::Reader<R>) {
+    let c = r.config_mut();
+    c.check_end_names = true;
+    c.allow_unmatched_ends = false;
+    c.allow_dangling_amp = false;
+    c.expand_empty_elements = true;
+}
+
+// ----- a part at a time -----------------------------------------------------------------
+
+/// What [`stream`] is to do with a part.
+pub enum Part {
+    /// It belongs to the canonical form.
+    Content,
+    /// It is the signature of the document, left out of the canonical form,
+    /// with the `InclusiveNamespaces` prefixes for all of it. Must come
+    /// before any other part.
+    Signature(Vec<String>),
+}
+
+/// What [`stream`] hands a document to.
+pub trait Sink {
+    /// Whether this element, just opened directly in the document or in
+    /// another container, is read a child at a time.
+    fn container(&self, doc: &Doc, at: Node) -> bool;
+    /// A whole child of a container; it is dropped afterwards. The document
+    /// has it and the start tags of the containers around it.
+    fn part(&mut self, doc: &Doc, at: Node) -> Result<Part, String>;
+    /// The next bytes of the document's canonical form.
+    fn canonical(&mut self, bytes: &[u8]);
+}
+
+/// A reader that gives out so many bytes until it is told to go on.
+struct Budget<R> {
+    inner: R,
+    left: usize,
+}
+
+impl<R: BufRead> Read for Budget<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.fill_buf()?.read(buf)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> BufRead for Budget<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let left = self.left;
+        let b = self.inner.fill_buf()?;
+        if left == 0 && !b.is_empty() {
+            return Err(std::io::Error::other(format!(
+                "one part of the document is over {} KiB",
+                MAX_PART_BYTES / 1024
+            )));
+        }
+        Ok(&b[..b.len().min(left)])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.left -= n;
+        self.inner.consume(n);
+    }
+}
+
+/// A container whose end has not come.
+struct Container {
+    node: Node,
+    /// Its start tag is in the canonical form.
+    started: bool,
+    /// How many declarations were written before it.
+    before: usize,
+}
+
+/// The canonical form of a document being streamed.
+#[derive(Default)]
+struct Canon {
+    containers: Vec<Container>,
+    written: Vec<(String, String)>,
+    inclusive: Vec<String>,
+}
+
+impl Canon {
+    /// Write what is open and not written yet: start tags, and the text in
+    /// the innermost container so far.
+    fn catch_up(&mut self, doc: &mut Doc, out: &mut String) {
+        for c in &mut self.containers {
+            if !c.started {
+                c.started = true;
+                c.before = self.written.len();
+                let mut w = refs(&self.written);
+                doc.start_tag(c.node, &self.inclusive, &mut w, out);
+                let new: Vec<_> = w[c.before..].iter().map(|(p, u)| own(p, u)).collect();
+                self.written.extend(new);
+            }
+            for child in std::mem::take(&mut doc.elements[c.node].children) {
+                if let Child::Text(t) = child {
+                    escape(out, &t, false);
+                }
+            }
+        }
+    }
+}
+
+fn own(p: &str, u: &str) -> (String, String) {
+    (p.to_string(), u.to_string())
+}
+
+fn refs(written: &[(String, String)]) -> Vec<(&str, &str)> {
+    written
+        .iter()
+        .map(|(p, u)| (p.as_str(), u.as_str()))
+        .collect()
+}
+
+/// Read a document of any length, with the memory of its largest part. A
+/// root element that is no container is one part, given to `sink` whole and
+/// with nothing of its canonical form.
+pub fn stream(input: impl BufRead, sink: &mut impl Sink) -> Result<(), String> {
+    let mut r = quick_xml::Reader::from_reader(Budget {
+        inner: input,
+        left: MAX_PART_BYTES,
+    });
+    configure(&mut r);
+    let mut b = Builder::new(true, MAX_PART_ELEMENTS);
+    let mut canon = Canon::default();
+    let mut buf = Vec::new();
+    let mut out = String::new();
+    loop {
+        buf.clear();
+        let ev = match r.read_event_into(&mut buf) {
+            Ok(Event::Eof) => break,
+            Ok(ev) => ev,
+            Err(quick_xml::Error::Io(e)) => return Err(e.to_string()),
+            Err(_) => {
+                return Err(format!(
+                    "not well-formed XML at byte {}",
+                    r.buffer_position()
+                ));
+            }
+        };
+        let at = match b.event(ev)? {
+            Step::Other => continue,
+            Step::Opened(at) => {
+                let inside = b.open.len() - 1;
+                if inside == canon.containers.len() && sink.container(&b.doc, at) {
+                    canon.containers.push(Container {
+                        node: at,
+                        started: false,
+                        before: 0,
+                    });
+                    r.get_mut().left = MAX_PART_BYTES;
+                }
+                continue;
+            }
+            Step::Closed(at) => at,
+        };
+        if canon.containers.last().is_some_and(|c| c.node == at) {
+            canon.catch_up(&mut b.doc, &mut out);
+            let e = &b.doc.elements[at];
+            end_tag(&mut out, e);
+            let c = canon
+                .containers
+                .pop()
+                .ok_or("an end tag without its start")?;
+            canon.written.truncate(c.before);
+        } else if b.open.len() == canon.containers.len() {
+            match sink.part(&b.doc, at)? {
+                _ if canon.containers.is_empty() => {}
+                Part::Content => {
+                    canon.catch_up(&mut b.doc, &mut out);
+                    let mut w = refs(&canon.written);
+                    let max = out.len() + 2 * MAX_PART_BYTES;
+                    b.doc
+                        .write(at, None, &canon.inclusive, &mut w, max, &mut out)?;
+                }
+                Part::Signature(prefixes) => {
+                    canon.inclusive = prefixes;
+                    canon.catch_up(&mut b.doc, &mut out);
+                }
+            }
+        } else {
+            continue;
+        }
+        sink.canonical(out.as_bytes());
+        out.clear();
+        r.get_mut().left = MAX_PART_BYTES;
+        // Done with it. The root stays: a second one is refused.
+        if at != Doc::ROOT {
+            b.doc.elements.truncate(at);
+        }
+    }
+    b.finished()
+}
+
 impl Doc {
     /// Parse a whole document. The error says what is wrong, without
     /// quoting the document.
@@ -138,78 +449,20 @@ impl Doc {
         }
         let text = std::str::from_utf8(bytes).map_err(|_| "the document is not UTF-8")?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        if !text.chars().all(is_xml_char) {
-            return Err("the document has a character XML does not allow".into());
-        }
         let mut r = quick_xml::Reader::from_str(text);
-        let c = r.config_mut();
-        c.check_end_names = true;
-        c.allow_unmatched_ends = false;
-        c.allow_dangling_amp = false;
-        c.expand_empty_elements = true;
-        let mut doc = Doc {
-            elements: Vec::new(),
-        };
-        let mut open: Vec<Node> = Vec::new();
-        let mut first = true;
+        configure(&mut r);
+        let mut b = Builder::new(false, MAX_ELEMENTS);
         loop {
             let ev = r
                 .read_event()
                 .map_err(|_| format!("not well-formed XML at byte {}", r.buffer_position()))?;
-            match ev {
-                Event::Eof => break,
-                Event::Decl(d) if first => {
-                    if let Some(enc) = d.encoding() {
-                        let enc = enc.map_err(|_| "a bad XML declaration")?;
-                        if !enc.eq_ignore_ascii_case(b"utf-8") {
-                            return Err("only UTF-8 is supported".into());
-                        }
-                    }
-                }
-                Event::Start(e) => {
-                    if open.is_empty() && !doc.elements.is_empty() {
-                        return Err("more than one root element".into());
-                    }
-                    if open.len() >= MAX_DEPTH {
-                        return Err("elements are nested too deeply".into());
-                    }
-                    if doc.elements.len() >= MAX_ELEMENTS {
-                        return Err("too many elements".into());
-                    }
-                    let id = doc.element(&e, open.last().copied())?;
-                    open.push(id);
-                }
-                Event::End(_) => {
-                    open.pop().ok_or("an end tag without its start")?;
-                }
-                Event::Text(t) => {
-                    let t = std::str::from_utf8(&t).map_err(|_| "text is not UTF-8")?;
-                    if t.contains("]]>") {
-                        return Err("a `]]>` in text".into());
-                    }
-                    match open.last() {
-                        Some(at) => doc.text(*at, &t.replace("\r\n", "\n").replace('\r', "\n")),
-                        None if t.trim_matches([' ', '\t', '\r', '\n']).is_empty() => {}
-                        None => return Err("text outside the root element".into()),
-                    }
-                }
-                Event::GeneralRef(g) => {
-                    let name = std::str::from_utf8(&g).map_err(|_| "text is not UTF-8")?;
-                    let c = reference(name)?;
-                    let at = open.last().ok_or("text outside the root element")?;
-                    doc.text(*at, c.encode_utf8(&mut [0; 4]));
-                }
-                Event::DocType(_) => return Err("a document type (DTD) is refused".into()),
-                Event::Comment(_) => return Err("comments are refused".into()),
-                Event::CData(_) => return Err("CDATA is refused".into()),
-                _ => return Err("processing instructions are refused".into()),
+            if matches!(ev, Event::Eof) {
+                break;
             }
-            first = false;
+            b.event(ev)?;
         }
-        if !open.is_empty() || doc.elements.is_empty() {
-            return Err("the document is cut short".into());
-        }
-        Ok(doc)
+        b.finished()?;
+        Ok(b.doc)
     }
 
     fn element(&mut self, e: &BytesStart, parent: Option<Node>) -> Result<Node, String> {
@@ -221,8 +474,7 @@ impl Doc {
             if decls.len() + attrs.len() >= MAX_ATTRIBUTES {
                 return Err("too many attributes".into());
             }
-            let raw = std::str::from_utf8(&a.value).map_err(|_| "text is not UTF-8")?;
-            let value = attribute_value(raw)?;
+            let value = attribute_value(characters(&a.value)?)?;
             let (p, l) = split_name(a.key.as_ref())?;
             let declares = match (p.as_str(), l.as_str()) {
                 ("", "xmlns") => Some(String::new()),
@@ -368,6 +620,15 @@ impl Doc {
             .map(|a| a.value.as_str())
     }
 
+    /// An attribute in the namespace `ns`.
+    pub fn attr_ns(&self, at: Node, ns: &str, name: &str) -> Option<&str> {
+        self.elements[at]
+            .attrs
+            .iter()
+            .find(|a| a.ns == ns && a.local == name)
+            .map(|a| a.value.as_str())
+    }
+
     /// The text of an element that holds only text, without the white space
     /// around it.
     pub fn value(&self, at: Node) -> Result<String, String> {
@@ -418,7 +679,14 @@ impl Doc {
         inclusive: &[String],
     ) -> Result<Vec<u8>, String> {
         let mut out = String::new();
-        self.write(at, without, inclusive, &mut Vec::new(), &mut out)?;
+        self.write(
+            at,
+            without,
+            inclusive,
+            &mut Vec::new(),
+            MAX_CANONICAL,
+            &mut out,
+        )?;
         Ok(out.into_bytes())
     }
 
@@ -430,10 +698,36 @@ impl Doc {
         without: Option<Node>,
         inclusive: &'a [String],
         written: &mut Vec<(&'a str, &'a str)>,
+        max: usize,
         out: &mut String,
     ) -> Result<(), String> {
-        let e = &self.elements[at];
         let before = written.len();
+        self.start_tag(at, inclusive, written, out);
+        let e = &self.elements[at];
+        for c in &e.children {
+            match c {
+                Child::Text(t) => escape(out, t, false),
+                Child::Element(n) if Some(*n) == without => {}
+                Child::Element(n) => self.write(*n, without, inclusive, written, max, out)?,
+            }
+            if out.len() > max {
+                return Err("the canonical form is too long".into());
+            }
+        }
+        end_tag(out, e);
+        written.truncate(before);
+        Ok(())
+    }
+
+    /// The start tag of `at`; what it declares is added to `written`.
+    fn start_tag<'a>(
+        &'a self,
+        at: Node,
+        inclusive: &'a [String],
+        written: &mut Vec<(&'a str, &'a str)>,
+        out: &mut String,
+    ) {
+        let e = &self.elements[at];
         let mut prefixes: Vec<&str> = std::iter::once(e.prefix.as_str())
             .chain(
                 e.attrs
@@ -476,22 +770,13 @@ impl Doc {
             out.push('"');
         }
         out.push('>');
-        for c in &e.children {
-            match c {
-                Child::Text(t) => escape(out, t, false),
-                Child::Element(n) if Some(*n) == without => {}
-                Child::Element(n) => self.write(*n, without, inclusive, written, out)?,
-            }
-            if out.len() > MAX_CANONICAL {
-                return Err("the canonical form is too long".into());
-            }
-        }
-        out.push_str("</");
-        push_name(out, &e.prefix, &e.local);
-        out.push('>');
-        written.truncate(before);
-        Ok(())
     }
+}
+
+fn end_tag(out: &mut String, e: &Element) {
+    out.push_str("</");
+    push_name(out, &e.prefix, &e.local);
+    out.push('>');
 }
 
 fn push_name(out: &mut String, prefix: &str, local: &str) {
