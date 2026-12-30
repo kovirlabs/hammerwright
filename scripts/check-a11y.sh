@@ -261,7 +261,7 @@ check_site() {
     rm -f "$site/a11y.passkey" "$site/a11y-editor.passkey" "$site/a11y-dev.passkey"
     printf '/admin/\n/admin/models/\n/account/passkeys/\n' > "$site/dev-paths.txt"
     if ls "$site"/forms/*.toml >/dev/null 2>&1; then printf '/admin/forms/\n/admin/forms/new/\n' >> "$site/dev-paths.txt"; fi
-    printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/sessions/\n/account/backup/\n/admin/security/roles/editor/\n/admin/security/roles/admin/\n/search/?q=iron\n' > "$site/admin-paths.txt"
+    printf '/admin/\n/account/login/\n/account/reset/\n/account/passkeys/\n/account/sessions/\n/account/backup/\n/admin/security/roles/editor/\n/admin/roles/editor/\n/admin/security/roles/admin/\n/search/?q=iron\n' > "$site/admin-paths.txt"
     # The site's own readings, read-only (D032): the administrator's, at
     # every width the crawl uses (the phone run is one column).
     echo /admin/readings/ >> "$site/admin-paths.txt"

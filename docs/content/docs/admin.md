@@ -332,6 +332,10 @@ A [permission on one item](/docs/admin-tools/#object-level-permissions) still ad
 rights it names on that item, also outside the limits. The item can't then be
 moved inside.
 
+Two site-wide rights reach past the limits: renaming terms can change which
+items a `term:` section covers, and managing accounts and roles includes
+changing the limits. Leave both off for a role you mean to confine.
+
 A change reaches people who are signed in at their next request and is in the
 audit log with the old and new rights. In a
 [rolling deploy](/docs/scale-out/#rolling-deploys), a node from before v0.1.3

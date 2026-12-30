@@ -92,6 +92,10 @@ JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_staged_drafts (item_type, item_id, base_version, slug, fields, author)
   SELECT 'article', id, version - 1, slug, '{}', 'phone-editor@example.org' FROM content_article WHERE id = 2;
   $SHARE_SQL"
+# A role limited to sections: its form shows the limits open.
+JOBS_SQL="$JOBS_SQL;
+  INSERT INTO engine_roles (name, label, grants) VALUES ('phone_desk', 'Phone desk',
+    '{\"types\": {\"article\": {\"view\": true, \"only\": {\"sections\": [\"path:/news-\"], \"locales\": [\"en\"]}}}}')"
 check_sql "$JOBS_SQL" >/dev/null
 "$E" serve --site "$site" --port "$PORT" --no-workers >"$site/serve.log" 2>&1 &
 SERVER=$!
@@ -111,7 +115,7 @@ ENROL=$(enrol_session phone-enrol@example.org)
 # The confirmation page "Delete all but running" shows first (it changes nothing).
 # The Site maintenance page (D039) lists the dead mail jobs by kind; its
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".
-printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /admin/users/1/ /admin/security/ /admin/security/roles/editor/ /account/passkeys/ /account/sessions/ /account/backup/ \
+printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /admin/users/1/ /admin/security/ /admin/security/roles/editor/ /admin/roles/phone_desk/ /account/passkeys/ /account/sessions/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
   /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"

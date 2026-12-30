@@ -468,8 +468,10 @@ async fn saves_do_not_cross_a_limit() {
 
     // ----- a draft somebody else staged outside the section -------------------
     let i = article(&store, "news-live", "en", &[], Status::Published).await;
-    let mut away = Changes::default();
-    away.slug = Some("misc-live".into());
+    let away = Changes {
+        slug: Some("misc-live".into()),
+        ..Default::default()
+    };
     store
         .save("article", i.id, i.version, &away, &Actor::console())
         .await

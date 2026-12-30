@@ -280,6 +280,11 @@ async fn gate_item(
     else {
         return Err(Box::new(a.not_found(&s)));
     };
+    // Taking a library's value is not held to a role's limits yet, so a
+    // limited role is refused, item in reach or not.
+    if s.access.limit(ty).is_some() {
+        return Err(Box::new(a.not_found(&s)));
+    }
     let s = narrowed_pub(a, s, &def, id).await?;
     Ok((s, def))
 }

@@ -6,7 +6,10 @@ weight = 18
 
 The `api` feature (in the `app` preset) answers `/api/v1/` with JSON. It
 needs accounts and content: a token acts *as an account*, with that
-account's roles and per-field rights, narrowed by the token's scopes.
+account's roles and per-field rights, narrowed by the token's scopes. A role
+[limited to sections or languages](/docs/admin/#roles-limited-to-sections-or-languages)
+limits its tokens too: other items answer 404, and a save that would take an
+item into or out of the limits answers 422.
 
 ## Tokens
 
