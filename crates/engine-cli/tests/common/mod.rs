@@ -596,6 +596,46 @@ impl Browser {
         from(r.location()).unwrap_or_else(|| panic!("the door link led to {r:?}"))
     }
 
+    /// How far this browser gets towards a privileged role through the role
+    /// choice (D039) with the session it has: add a first passkey, then
+    /// choose `role`. Empty: it isn't even signed in.
+    #[allow(dead_code)]
+    pub fn reach_through_choice(&mut self, role: &str) -> Vec<&'static str> {
+        let mut reached = Vec::new();
+        let page = self.get("/account/passkeys/");
+        if page.status != 200 {
+            return reached;
+        }
+        reached.push("signed in");
+        let csrf = hidden(&page.body, "_csrf");
+        let opts = self.post(
+            "/account/passkey/options/",
+            &[("_csrf", &csrf), ("purpose", "register")],
+        );
+        let Ok(opts) = serde_json::from_str::<serde_json::Value>(&opts.body) else {
+            return reached;
+        };
+        let origin = format!("http://localhost:{}", self.port);
+        let credential = SoftKey::new().create(&opts, &origin);
+        let r = self.post(
+            "/account/passkeys/",
+            &[
+                ("_csrf", &csrf),
+                ("action", "add"),
+                ("credential", &credential),
+            ],
+        );
+        if r.status != 303 || r.location().starts_with("/account/login/") {
+            return reached;
+        }
+        reached.push("added a passkey");
+        let r = self.post("/admin/role-choice/", &[("_csrf", &csrf), ("role", role)]);
+        if (r.status, r.location()) == (303, "/admin/") {
+            reached.push("chose the role");
+        }
+        reached
+    }
+
     /// Register a software passkey for `email` through a setup link.
     fn enrol(&mut self, email: &str) -> SoftKey {
         let (db, site, key) = SITES

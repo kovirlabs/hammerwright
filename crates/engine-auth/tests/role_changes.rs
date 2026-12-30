@@ -696,17 +696,28 @@ async fn a_privileged_role_needs_a_session_begun_with_a_passkey() {
         .unwrap();
     assert_eq!(checked, None);
 
-    // A re-check proves the credential, so the session may carry the role.
+    // A re-check with a credential made since the session began (a passkey
+    // or a recovery code) proves no more than its sign-in did; one with an
+    // older credential proves it, so the session may carry the role.
     set("editor").await;
-    let s = reread(&auth, &other).await;
+    let recheck = async |token: &str, proof: Proof<'_>| {
+        let s = reread(&auth, token).await;
+        assert!(auth.recheck(&s, proof, None).await.unwrap());
+        assert!(reread(&auth, token).await.checked_within(1));
+    };
     let answer = assert_with(&auth, &ed, &mut ed_key).await;
-    assert!(
-        auth.recheck(&s, Proof::Passkey(&answer), None)
-            .await
-            .unwrap()
-    );
+    recheck(&other, Proof::Passkey(&answer)).await;
+    let codes = auth.new_recovery_codes(ed.id).await.unwrap();
+    recheck(&other, Proof::Code(&codes[0])).await;
+    let later = start(Stage::Full, SignedBy::Other).await;
+    let answer = assert_with(&auth, &ed, &mut ed_key).await;
+    recheck(&later, Proof::Passkey(&answer)).await;
+    let by_code = start(Stage::Full, SignedBy::Other).await;
+    recheck(&by_code, Proof::Code(&codes[1])).await;
     set("admin").await;
-    assert!(auth.session(&other).await.unwrap().is_some());
+    assert!(auth.session(&other).await.unwrap().is_none());
+    assert!(auth.session(&later).await.unwrap().is_some());
+    assert!(auth.session(&by_code).await.unwrap().is_some());
 
     // A stage this release doesn't know is not signed in.
     exec_sql(
@@ -753,5 +764,156 @@ async fn the_passkey_stage_can_be_undone() {
     // Left: the full session begun with a passkey, and the TOTP one.
     let left = query_i64(t.users(), "SELECT count(*) FROM engine_sessions").await;
     assert_eq!(left.unwrap(), 2);
+    t.cleanup().await;
+}
+
+const PW: &str = "a long enough password 1";
+
+/// An account that held `roles` before one role per account (D039), so it
+/// still has to choose one.
+async fn undecided(t: &TestDb, auth: &Auth, email: &str, roles: [&str; 2]) -> User {
+    let first = [roles[0].to_string()];
+    let u = auth.create_user(email, "", Some(PW), &first).await.unwrap();
+    let q = format!(
+        "INSERT INTO engine_user_roles (user_id, role) VALUES ({}, '{}')",
+        u.id, roles[1]
+    );
+    engine_db::testing::exec_sql(t.users(), &q).await.unwrap();
+    engine_db::testing::exec_sql(
+        t.users(),
+        include_str!("../migrations/postgres/roles_0004_one_role.sql"),
+    )
+    .await
+    .unwrap();
+    auth.user(u.id).await.unwrap().unwrap()
+}
+
+/// A privileged role among those to choose from counts as held for every
+/// way to sign in (D056, D012, D009).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_privileged_choice_needs_a_passkey_at_every_sign_in() {
+    use engine_auth::SignedBy;
+    use engine_auth::policy::ProviderStep;
+
+    let Some((t, auth)) = setup("auth_choice_signin").await else {
+        return;
+    };
+    let shell = Actor::cli(None);
+    auth.set_passwords(true, true, &shell).await.unwrap();
+    let full = ProviderStep::Session(Stage::Full);
+    let owes = ProviderStep::Session(Stage::Passkey);
+    // (roles held, whether one is privileged)
+    for (i, (roles, privileged)) in [
+        (["editor", "super_admin"], true),
+        (["editor", "admin"], true),
+        (["member", "developer"], true),
+        (["editor", "contributor"], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let email = format!("two{i}@example.org");
+        let u = undecided(&t, &auth, &email, roles).await;
+        let acc = auth.access(&u).await.unwrap();
+        assert!(acc.role_choice_due && !acc.is_privileged(), "{roles:?}");
+        for with_key in [false, true] {
+            let what = format!("{roles:?}, passkey: {with_key}");
+            if with_key {
+                key(&auth, &u).await;
+            }
+            let u = auth.user(u.id).await.unwrap().unwrap();
+            let step = auth.provider_step(&u).await.unwrap();
+            let want = match (privileged, with_key) {
+                (true, true) => owes,
+                (true, false) => ProviderStep::NoPasskey,
+                (false, _) => full,
+            };
+            assert_eq!(step, want, "provider: {what}");
+            let r = auth.login(&email, PW, None).await.unwrap();
+            assert_eq!(matches!(r, LoginResult::Ok(_)), !privileged, "{what}");
+            assert_eq!(auth.may_use_password(&u).await.unwrap(), !privileged);
+            assert_eq!(auth.may_use_totp(&u).await.unwrap(), !privileged);
+            assert_eq!(
+                auth.email_code_refused(&u).await.unwrap(),
+                privileged || with_key,
+                "emailed code: {what}"
+            );
+            // A session there is already, by how it began.
+            for (by, valid) in [(SignedBy::Other, !privileged), (SignedBy::Passkey, true)] {
+                let token = auth
+                    .start_session(u.id, Stage::Full, by, None, "test")
+                    .await
+                    .unwrap();
+                let s = auth.session(&token).await.unwrap();
+                assert_eq!(s.is_some(), valid, "session by {by:?}: {what}");
+            }
+        }
+    }
+    t.cleanup().await;
+}
+
+/// The only administrator, with a choice due and no passkey, gets in with a
+/// setup link from the shell and chooses.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_administrator_chooses_after_a_setup_link() {
+    let Some((t, auth)) = setup("auth_choice_last").await else {
+        return;
+    };
+    let u = undecided(&t, &auth, "root@example.org", ["editor", "super_admin"]).await;
+    let link = auth.setup_link(u.id).await.unwrap();
+    let token = link.split("token=").nth(1).unwrap();
+    let opts = auth.passkey_creation_options(&u).await.unwrap();
+    let credential = SoftKey::new().create(&opts, ORIGIN);
+    let (u, _) = auth.finish_setup(token, &credential, "").await.unwrap();
+    let (_, s) = session(&auth, &u).await;
+    auth.choose_role(&s, "super_admin", &actor(&u))
+        .await
+        .unwrap();
+    let u = auth.user(u.id).await.unwrap().unwrap();
+    assert_eq!(roles_of(&u), ["super_admin"]);
+    t.cleanup().await;
+}
+
+/// Behind the rule on sessions, the choice itself refuses a privileged role
+/// to a session that proved only a passkey added in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passkey_added_in_the_session_chooses_no_privileged_role() {
+    use engine_auth::SignedBy;
+
+    let Some((t, auth)) = setup("auth_choice_proof").await else {
+        return;
+    };
+    user(&auth, "root@example.org", &["super_admin"]).await;
+    let u = undecided(&t, &auth, "two@example.org", ["editor", "contributor"]).await;
+    let token = auth
+        .start_session(u.id, Stage::Full, SignedBy::Other, None, "test")
+        .await
+        .unwrap();
+    let mut k = key(&auth, &u).await;
+    let answer = assert_with(&auth, &u, &mut k).await;
+    let s = reread(&auth, &token).await;
+    assert!(
+        auth.recheck(&s, Proof::Passkey(&answer), None)
+            .await
+            .unwrap()
+    );
+    let mut s = reread(&auth, &token).await;
+    assert!(s.checked_within(1) && !s.proved);
+    engine_db::testing::exec_sql(
+        t.users(),
+        &format!(
+            "INSERT INTO engine_user_roles (user_id, role) VALUES ({}, 'developer')",
+            u.id
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(auth.session(&token).await.unwrap().is_none());
+    s.access = auth.access(&u).await.unwrap();
+    let r = auth.choose_role(&s, "developer", &actor(&u)).await;
+    assert!(matches!(r, Err(AuthError::Invalid(_))), "{r:?}");
+    auth.choose_role(&s, "editor", &actor(&u)).await.unwrap();
+    let u = auth.user(u.id).await.unwrap().unwrap();
+    assert_eq!(roles_of(&u), ["editor"]);
     t.cleanup().await;
 }

@@ -79,7 +79,9 @@ change are in [DECISIONS.md](DECISIONS.md).
   administrator and developer accounts** (docs: "The admin", "Signing in").
   A recovery code works too. An account without a passkey is refused and needs
   a setup link (`engine user setup-link`). `[auth] admin_passkeys = 0` doesn't
-  change this. Other accounts sign in as before.
+  change this. Other accounts sign in as before. An account that still has to
+  choose its one role follows the same rule if one of these roles is among its
+  choices, and can't use a password or an emailed code either.
 - **Administrators and developers sign in once more after this upgrade.** A
   session now records whether a passkey was used, and one without it stops
   working when its account is given a privileged role; sessions from before

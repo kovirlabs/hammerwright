@@ -169,17 +169,21 @@ pub(crate) async fn role_access(db: &Db, user_id: i64) -> Result<Access> {
     // An account from before one role per account (D039) holds several:
     // it chooses one of them, and until then has only the lowest's rights.
     let mut choices: Vec<String> = Vec::new();
+    let mut privileged_choice = false;
     if parsed.len() > 1 {
         parsed.sort_by_key(|(n, p, _)| std::cmp::Reverse(rank(n, *p)));
         choices = parsed.iter().map(|(n, _, _)| n.clone()).collect();
+        privileged_choice = parsed.iter().any(|(_, p, _)| p.is_privileged());
         parsed.drain(..parsed.len() - 1);
     } else if choose {
         choices = UPGRADE_CHOICES.iter().map(|c| c.to_string()).collect();
+        privileged_choice = true;
     }
     let mut acc = Access::from_roles(parsed.iter().map(|(n, p, g)| (n.as_str(), *p, g)));
     acc.user_id = Some(user_id);
     acc.role_choice_due = !choices.is_empty();
     acc.role_choices = choices;
+    acc.privileged_choice = privileged_choice;
     Ok(acc)
 }
 
@@ -740,8 +744,10 @@ impl Auth {
     /// Upgrade: an account that held the old all-powerful `admin` (R14),
     /// or several roles (D039), chooses its one role from
     /// [`Access::role_choices`] after a fresh check. It held at least
-    /// these rights before, so this needs no second person. The choice is
-    /// audited and the site's administrators are alerted.
+    /// these rights before, so this needs no second person. A privileged
+    /// role needs a session that proved a credential from before it began
+    /// ([`Session::proved`]). The choice is audited and the site's
+    /// administrators are alerted.
     pub async fn choose_role(
         &self,
         s: &Session,
@@ -756,6 +762,16 @@ impl Auth {
         }
         if !s.access.role_choices.iter().any(|c| c == role) {
             return Err(refuse("is not one of the roles to choose from"));
+        }
+        // [`Auth::session`] gives no such session; this holds without it.
+        if !s.proved
+            && self
+                .privileges(&[role.to_string()])
+                .await?
+                .1
+                .is_privileged()
+        {
+            return Err(stale());
         }
         self.apply_roles(s.user.id, &[role.to_string()], actor, "chosen on upgrade")
             .await?;

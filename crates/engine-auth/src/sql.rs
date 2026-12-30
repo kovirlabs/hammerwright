@@ -115,8 +115,15 @@ engine_db::statements! {
         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.active
           AND s.last_seen_at > $3";
     TOUCH_SESSION = "UPDATE engine_sessions SET last_seen_at = $2 WHERE token_hash = $1";
-    RECHECK_SESSION = "UPDATE engine_sessions SET checked_at = $2, checked_with = $3, proved = true
-        WHERE token_hash = $1";
+    // $4: the hash of the recovery code used, if it was one. A credential
+    // made since the session began leaves `proved` as it was.
+    RECHECK_SESSION = "UPDATE engine_sessions s SET checked_at = $2, checked_with = $3,
+            proved = s.proved
+                OR EXISTS (SELECT 1 FROM engine_passkeys p WHERE p.user_id = s.user_id
+                    AND 'passkey:' || p.id = $3 AND p.created_at < s.created_at)
+                OR EXISTS (SELECT 1 FROM engine_recovery_codes c WHERE c.user_id = s.user_id
+                    AND c.code_hash = $4 AND c.created_at < s.created_at)
+        WHERE s.token_hash = $1";
     RECHECK_MINUTES = "SELECT recheck_minutes FROM engine_auth_policy";
     SET_RECHECK_MINUTES = "UPDATE engine_auth_policy SET recheck_minutes = $1, changed_by = $2,
         changed_at = $3";

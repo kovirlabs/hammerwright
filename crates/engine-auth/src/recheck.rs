@@ -78,7 +78,8 @@ impl Auth {
     }
 
     /// Re-check the session's account with `proof`; on success the session
-    /// counts as freshly checked (with that credential).
+    /// counts as freshly checked (with that credential), and as proved
+    /// ([`Session::proved`]) if the credential is older than the session.
     pub async fn recheck(
         &self,
         s: &Session,
@@ -88,10 +89,15 @@ impl Auth {
         let Some(with) = self.check_credential(s.user.id, proof, ip).await? else {
             return Ok(false);
         };
+        let code = match proof {
+            Proof::Code(c) => Some(recovery_hash(c)),
+            _ => None,
+        };
         sql::RECHECK_SESSION
             .bind(s.token_hash.clone())
             .bind(Timestamp::now())
             .bind(with)
+            .bind(code)
             .execute(self.db())
             .await?;
         Ok(true)

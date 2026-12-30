@@ -75,12 +75,11 @@ impl Default for Cache {
     }
 }
 
-/// Accounts that may never sign in with a password: those with
-/// administrator rights (the privileged roles, until the role set grows a
-/// super-admin and developer).
-/// Super-admins, admins and developers: never a password (D012).
+/// Super-admins, admins and developers, and accounts that may still choose
+/// one of those roles: never a password (D012) or an emailed code (D009),
+/// and a provider only with their passkey (D056).
 pub fn privileged(access: &Access) -> bool {
-    access.is_privileged()
+    access.signs_in_as_privileged()
 }
 
 /// What a sign-in through a provider gives an account.

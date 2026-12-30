@@ -47,7 +47,9 @@ in only after it. They have ten minutes. An account without a passkey is
 refused: open a setup link first (`engine user setup-link --email ...` on
 the server). This holds with `[auth] admin_passkeys = 0` too. Someone who
 signed in without a passkey and is then given one of these roles has to
-sign in again.
+sign in again. An account that still has to choose its one role after an
+upgrade follows all of these rules if one of these roles is among its
+choices.
 
 `/account/register/` (with `[auth] registration = "open"`) always leads
 with a passkey and the site's sign-in providers; with passwords on, a

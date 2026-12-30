@@ -337,6 +337,22 @@ fn scenario(db: &str) {
     assert!(r.body.contains("needs a passkey"), "{}", r.body);
     assert!(!d.jar.contains_key(SESSION));
 
+    // Nor is there a way round it through the choice an account with
+    // several old roles still has to make (D039).
+    let two = format!(
+        "INSERT INTO engine_user_roles (user_id, role) VALUES ({admin}, 'editor') \
+         RETURNING user_id"
+    );
+    sql(db, &two);
+    let mut d = Browser::new(port);
+    let request = start(&mut d);
+    let r = post_answer(port, &idp.answer(&answer(&request, "ada")));
+    let r = d.get(r.location());
+    let reached = d.reach_through_choice("admin");
+    assert!(reached.is_empty(), "through the provider: {reached:?}");
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(!d.jar.contains_key(SESSION));
+
     // 6. Failures count against the client's address, as passwords' do.
     let limited = (0..40).any(|_| post_answer(port, "x").status == 429);
     assert!(limited);

@@ -200,6 +200,7 @@ fn scenario(db: &str, issuer: &str, port: u16) {
     let out = std::process::Command::new(ENGINE)
         .args(["serve", "--site", s, "--port", &port.to_string()])
         .env("ENGINE_DATABASE_URL", db)
+        .envs(users_env(db))
         .env("ENGINE_SECRET_KEY", SITE_KEY)
         .env_remove("ENGINE_OIDC_DEX_CLIENT_SECRET")
         .output()
@@ -657,5 +658,64 @@ fn passkey_step(db: &str, issuer: &str, port: u16) {
             "WITH d AS (DELETE FROM engine_auth_events RETURNING 1) SELECT count(*) FROM d",
         );
     }
+
+    // An account from before one role per account that has yet to choose
+    // counts as holding the privileged role it may choose (D039, D056).
+    let me = "undecided@example.org";
+    let args = [
+        "user", "create", "--site", s, "--email", me, "--role", "editor",
+    ];
+    engine(db, &args, None);
+    let id = account_id(db, SITE_KEY, me);
+    let second = |role: &str| {
+        sql(
+            db,
+            &format!(
+                "INSERT INTO engine_user_roles (user_id, role) VALUES ({id}, '{role}') \
+                 RETURNING user_id"
+            ),
+        );
+    };
+    sql(
+        db,
+        &format!("UPDATE engine_oidc_identities SET user_id = {id} RETURNING user_id"),
+    );
+    second("super_admin");
+    let (mut b, r) = through_provider(port, dex_port);
+    let reached = b.reach_through_choice("super_admin");
+    assert!(reached.is_empty(), "through the provider: {reached:?}");
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(r.body.contains("setup link"), "{}", r.body);
+    assert!(no_session(&b));
+    // The setup link from the command line lets it in, to choose.
+    let mut b = Browser::new(port);
+    assert_eq!(b.sign_in(me).status, 303);
+    assert_eq!(b.get("/admin/").location(), "/admin/role-choice/");
+    // With that passkey the provider's sign-in owes it.
+    let (mut half, r) = through_provider(port, dex_port);
+    assert_eq!(r.location(), format!("{STEP}?next=/admin/"), "{}", r.body);
+    assert_eq!(half.get("/admin/role-choice/").status, 303);
+    let csrf = hidden(&b.get("/admin/role-choice/").body, "_csrf");
+    let r = b.post(
+        "/admin/role-choice/",
+        &[("_csrf", &csrf), ("role", "super_admin")],
+    );
+    assert_eq!((r.status, r.location()), (303, "/admin/"), "{}", r.body);
+    let roles = format!("SELECT count(*) FROM engine_user_roles WHERE user_id = {id}");
+    assert_eq!(sql(db, &roles), 1);
+    // Only unprivileged roles to choose from: one step, as before.
+    let one = format!(
+        "UPDATE engine_user_roles SET role = 'editor' WHERE user_id = {id} RETURNING user_id"
+    );
+    sql(db, &one);
+    second("contributor");
+    let (mut b, r) = through_provider(port, dex_port);
+    assert_eq!((r.status, r.location()), (303, "/admin/"), "{}", r.body);
+    let csrf = hidden(&b.get("/admin/role-choice/").body, "_csrf");
+    let r = b.post(
+        "/admin/role-choice/",
+        &[("_csrf", &csrf), ("role", "editor")],
+    );
+    assert_eq!((r.status, r.location()), (303, "/admin/"), "{}", r.body);
     drop(server);
 }

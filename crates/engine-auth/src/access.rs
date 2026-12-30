@@ -286,6 +286,8 @@ pub struct Access {
     /// The roles it may choose from when `role_choice_due`: the roles it
     /// held (D039), or the R14 choices for the old `admin`.
     pub role_choices: Vec<String>,
+    /// One of `role_choices` is a privileged role.
+    pub(crate) privileged_choice: bool,
     grants: Grants,
     /// Names of the roles this came from (for display).
     pub roles: Vec<String>,
@@ -314,6 +316,7 @@ impl Access {
             held: None,
             role_choice_due: false,
             role_choices: Vec::new(),
+            privileged_choice: false,
         }
     }
 
@@ -398,6 +401,14 @@ impl Access {
     /// need a second person or a second credential.
     pub fn is_privileged(&self) -> bool {
         self.privilege.is_privileged()
+    }
+
+    /// Privileged, or may become so by its own choice of role
+    /// (`role_choices`): what every rule on signing in asks. Such an
+    /// account has only its lowest role's rights until it chooses, but a
+    /// sign-in too weak for the role must not get to choose it (D056).
+    pub fn signs_in_as_privileged(&self) -> bool {
+        self.is_privileged() || self.privileged_choice
     }
 
     /// Security policy, the control room, granting privileged roles.

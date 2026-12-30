@@ -151,6 +151,10 @@ pub struct Session {
     /// the sign-in itself).
     pub checked_at: Timestamp,
     pub checked_with: Option<String>,
+    /// Whether it began with a passkey, recovery code or setup link, or
+    /// was re-checked with a passkey or code the account had before it
+    /// began. One added in the session proves no more than its sign-in.
+    pub proved: bool,
 }
 
 impl Session {
@@ -1258,8 +1262,9 @@ impl Auth {
 
     /// The session for a cookie token, if it is valid (not expired, not
     /// idle too long, account active). Refreshes its last-seen time. A
-    /// session of a privileged account that began without a passkey is not
-    /// valid: the role was given after it began (D056).
+    /// session of a privileged account ([`crate::policy::privileged`]) that
+    /// began without a passkey is not valid: the role was given after it
+    /// began (D056).
     pub async fn session(&self, token: &str) -> anyhow::Result<Option<Session>> {
         if !secret::is_token(token) {
             return Ok(None);
@@ -1293,7 +1298,7 @@ impl Auth {
             return Ok(None);
         };
         let access = self.access(&user).await?;
-        if stage == Stage::Full && !proved && access.is_privileged() {
+        if stage == Stage::Full && !proved && crate::policy::privileged(&access) {
             return Ok(None);
         }
         Ok(Some(Session {
@@ -1304,6 +1309,7 @@ impl Auth {
             access,
             checked_at,
             checked_with,
+            proved,
         }))
     }
 

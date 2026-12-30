@@ -10271,6 +10271,20 @@ Envelope encryption, chunk 2 of 2. `engine_lifecycle::addressindex`,
   deploy a session that an old node starts for one of them isn't accepted by a
   new node; the other way round works. Rejected: trusting them, which keeps the
   gap open for the length of a session.
+- **A role still to be chosen counts as held (2026-12-30).** An account with
+  several roles from before D039 has only the lowest one's rights until it
+  chooses. It was therefore not privileged here, and a provider's sign-in
+  without a passkey could add a first one and choose `super_admin`; a password
+  or an emailed code could do the same. `policy::privileged` now asks
+  `Access::signs_in_as_privileged`, which is also true when one of the choices
+  is a privileged role, for providers, passwords, TOTP, emailed codes and the
+  session rule above. The account's rights until it chooses are unchanged.
+  Without a passkey it needs a setup link, as other privileged accounts do.
+- **A re-check proves only what was there before the session.** `proved` is set
+  by a passkey or recovery code older than the session; one made in it counts
+  as a fresh check but not as proof. `choose_role` also refuses a privileged
+  role to a session without it. Rejected: asking for the credential's age in
+  `choose_role` only, which leaves a role given later to a session like that.
 
 ### SAML sign-in (`saml`, v0.1.3, 2026-12-29)
 
