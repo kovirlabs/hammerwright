@@ -1,6 +1,6 @@
 +++
 title = "Backups and point-in-time restore"
-description = "Scheduled backups of the database, media and published output to a folder or a bucket, WAL archiving for point-in-time recovery, retention, and a restore checked file by file."
+description = "Scheduled backups of the database, media and published output to a folder or a bucket, WAL archiving for point-in-time recovery, retention, encryption with a key of its own, and a restore checked file by file."
 weight = 33
 +++
 
@@ -22,7 +22,9 @@ keep_daily = 7                    # the newest backup of each of the last 7 days
 keep_weekly = 4                   # and of each of the last 4 weeks
 # fast_checkpoint = false         # true: start at once, with a burst of writes
 # max_rate = "32M"                # pg_basebackup --max-rate
-# staging = ".backup-staging"     # a bucket target's staging folder
+# staging = ".backup-staging"     # where a bucket or encrypted backup is put together
+# encrypt = true                  # see Encryption
+# key_file = "/etc/hammerwright/backup.key"
 ```
 
 With `target = "s3"`, `bucket`, `prefix`, `endpoint`, `region`,
@@ -60,7 +62,8 @@ SHA-256, so a table file, photo or page that did not change since the last
 backup is neither stored nor uploaded again. A manifest,
 `backups/<id>.json`, lists every file with its size and SHA-256; it is
 written last, so a backup without a manifest never happened. A folder
-target takes the base backup's files by rename, with no copy.
+target takes the base backup's files by rename, with no copy (unless the
+backup is [encrypted](#encryption)).
 
 A backup reads only the database, the media folder and the published
 output: never the site folder, the capsule store or a key file. The cell's
@@ -70,6 +73,99 @@ backup; restore them from where you keep them.
 The media and published output are as of the base backup. A media file
 uploaded after it is in the next backup; the published output can always
 be rebuilt from the database with `engine rebuild`.
+
+## Encryption
+
+Without it, whoever can read the target can read the whole database. With
+`encrypt = true`, everything that goes to the target (files, WAL segments
+and manifests) is encrypted first:
+
+```sh
+engine backup new-key --out /etc/hammerwright/backup.key
+```
+
+```toml
+[backup]
+target = "s3"
+bucket = "example-backups"
+encrypt = true
+key_file = "/etc/hammerwright/backup.key"
+```
+
+**Keep a copy of the key away from this machine and away from the
+backups.** Without it nobody can restore an encrypted backup, and beside
+the backups it protects nothing. It is a key of its own, not the site key,
+and use one per site.
+
+The engine takes the key from the first of these that is set. It is never
+in `site.toml`, and a `key_file` inside the target, the media folder or
+the output is refused.
+
+1. the environment variable `ENGINE_BACKUP_KEY`;
+2. the file `[backup] key_file`, which only its owner may write and only
+   its owner and group may read (mode `0600` or `0640`);
+3. the systemd credential `engine_backup_key`
+   (`LoadCredential=engine_backup_key:/etc/hammerwright/backup.key`).
+
+`archive_command` and `restore_command` run as PostgreSQL's user, so that
+user needs the key too: a file of mode `0640`, with a group both users are
+in, serves the two of them. With a bucket it also needs to write to the
+`staging` folder when a segment is pushed again after a crash or is larger
+than 32 MiB (what it writes there is encrypted).
+
+A missing or wrong key is an error. Nothing is then stored or read
+unencrypted instead: a failed `wal-push` makes PostgreSQL keep the segment
+and try again, so watch its log, or `pg_wal` grows.
+
+### What it protects, and what still shows
+
+Each file is encrypted with ChaCha20-Poly1305 in chunks of 64 KiB, under a
+key derived for that file and bound to its name. A changed byte, a cut or
+reordered file, or one file put in another's place is refused by
+`restore` and `wal-fetch`. Files are named by a keyed hash instead of
+their SHA-256, so an unchanged file is still stored once, and nobody
+without the key can test whether a known file is in the backup.
+
+Someone who can read the target still sees:
+
+- how many files there are, their sizes (48 bytes plus 16 for each 64 KiB
+  more than the plain ones) and when they were written;
+- the time of each backup, and which files are new since the one before;
+- the names of the WAL segments, and so how much the database writes;
+- which files were encrypted with the same backup key.
+
+Someone who can write to the target can delete backups, and encryption
+does not show that a newer one is gone. Use the bucket's versioning or
+object lock for that.
+
+**Only the target is encrypted.** While a backup runs, the `staging`
+folder on the site's own disk holds the base backup as plain files. The
+folder of each backup is private (mode `0700`) and removed when it ends,
+also after an error, Ctrl-C or SIGTERM. If the engine is killed outright
+or the machine stops, it stays until the next `engine backup run` removes
+it. An encrypted backup never stages inside a folder target, so `staging`
+needs room for the database, and must be outside the target. A restored
+folder is plain too.
+
+### Turning it on, changing the key
+
+Turning it on changes nothing that is there. The next backup stores every
+file again, encrypted, and the unencrypted backups go as
+[retention](#retention) removes them; delete them sooner if the target has
+been read by someone else. Until then `list` shows them, and `restore`
+takes one with `--allow-plain`. It asks for that because nothing proves
+who wrote an unencrypted backup.
+
+To change the key, make a new one and keep the old one for reading as
+`ENGINE_BACKUP_KEY_PREVIOUS`, `previous_key_file` or the credential
+`engine_backup_key_previous` (several old keys: one per line). New files
+use the new key, and the next backup stores every file again. Keep the old
+key until `engine backup list` works without it. If a backup's key is
+missing, `list` names the backup, `prune` removes nothing, and `restore`
+stops rather than take an older backup in its place.
+
+`engine doctor` says whether backups are encrypted and warns about an
+unencrypted bucket.
 
 ## The schedule
 
@@ -108,6 +204,11 @@ manifest. It adds `recovery.signal` and, in `postgresql.auto.conf`, a
 (turn archiving back on once you have checked the result). `--engine`
 names the binary `restore_command` runs, if it is not this one.
 
+If a WAL file can't be fetched for another reason than not being there (no
+key, changed bytes, no network), `wal-fetch` exits with 200 and PostgreSQL
+stops the recovery. It does not take that for the end of the archive and
+open the database too early; start it again once the cause is gone.
+
 Start PostgreSQL of the backup's major version on `db/`: it replays the
 archived WAL up to the time, stops before the first transaction committed
 after it, and opens for writes. Point the site's media folder and output
@@ -122,3 +223,8 @@ time. The restored data folder is recovered in a fresh container with no
 network, and the check requires exactly the rows up to the time, the media
 and published files of the backup, and that neither the signing key nor
 the site key appears in any backup file.
+
+It does so twice, with plain and with encrypted backups. The encrypted run
+also requires that a known text in a row, a media file and a page appears
+nowhere in the target, that a stopped or failed backup leaves nothing in
+the staging folder, and that a changed byte or a wrong key is refused.

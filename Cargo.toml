@@ -137,3 +137,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+# Hashes every byte of a backup and of the published files.
+[profile.dev.package.sha2]
+opt-level = 3

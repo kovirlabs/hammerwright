@@ -43,6 +43,11 @@ pub fn run(site: &Path) -> Result<()> {
     if let Some(cdn) = &cdn {
         print!("{}", cdn_report(cdn));
     }
+    #[cfg(feature = "db-postgres")]
+    if loaded.is_some() {
+        let (cfg, _) = engine_core::builder::load_config(site)?;
+        print!("{}", crate::backup::doctor_report(site, &cfg));
+    }
     if loaded.is_some() {
         print!("{}", database(site));
         print!("{}", compartments(site));

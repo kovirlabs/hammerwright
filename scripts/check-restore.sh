@@ -13,21 +13,33 @@
 # the media and published files of the backup, and nothing after, must be
 # there; and no backup file may hold the signing keys (D017).
 #
-# The shared `wrought-test-*` containers are not used. The container
-# `wrought-test-restore` is removed afterwards, also on failure.
+# All of it twice, at the same time: with plain backups and with encrypted
+# ones ([backup] encrypt). The encrypted run also requires that a known text
+# in a row, a media file and a page appears nowhere in the target (the plain
+# run finds it, so the search works), that a stopped or failed backup leaves
+# no plain file in the staging folder, and that a changed byte or a wrong key
+# is refused.
+#
+# The shared `wrought-test-*` containers are not used. The containers
+# `wrought-test-restore-plain` and `-sealed` are removed afterwards, also on
+# failure.
 #
 #   scripts/check-restore.sh
 #
 # HAMMERWRIGHT_ENGINE: an engine binary (default: build the app preset).
 # HAMMERWRIGHT_PG_BIN: PostgreSQL's bin folder (default: the newest
-#   /usr/lib/postgresql/*/bin). HAMMERWRIGHT_RESTORE_PORT (default 24590).
+#   /usr/lib/postgresql/*/bin). HAMMERWRIGHT_RESTORE_PORT (default 24590; the
+#   encrypted run takes the next one). HAMMERWRIGHT_RESTORE_DIR: where the
+#   work folders go (default target/; /dev/shm saves minutes on a busy disk).
 set -eu
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
 
 REPO="$PWD"
-NAME=wrought-test-restore
+MODE="${1:-}" # plain or sealed: one run, started by this script itself
+NAME="wrought-test-restore-$MODE"
 PORT="${HAMMERWRIGHT_RESTORE_PORT:-24590}"
+[ "$MODE" != sealed ] || PORT=$((PORT + 1))
 IMAGE="${HAMMERWRIGHT_RESTORE_IMAGE:-debian:trixie-slim}"
 
 fail() {
@@ -43,7 +55,37 @@ export PATH="$PGBIN:$PATH"
 
 # target/ is missing on a cold cache (no cargo build has run yet).
 mkdir -p "$REPO/target"
-WORK="$(mktemp -d "$REPO/target/check-restore.XXXXXX")"
+
+ENGINE="${HAMMERWRIGHT_ENGINE:-}"
+if [ -z "$ENGINE" ]; then
+  echo "== building the engine (app preset)"
+  cargo build -q -p engine-cli --features app
+  ENGINE="$REPO/target/debug/engine"
+fi
+[ -x "$ENGINE" ] || fail "no engine binary at $ENGINE"
+
+if [ -z "$MODE" ]; then
+  export HAMMERWRIGHT_ENGINE="$ENGINE"
+  LOGS="$(mktemp -d "$REPO/target/check-restore-logs.XXXXXX")"
+  scripts/check-restore.sh plain >"$LOGS/plain" 2>&1 &
+  PLAIN=$!
+  scripts/check-restore.sh sealed >"$LOGS/sealed" 2>&1 &
+  SEALED=$!
+  trap 'kill $PLAIN $SEALED 2>/dev/null || true; wait; rm -rf "$LOGS"' EXIT
+  trap 'exit 130' INT TERM
+  bad=
+  wait $PLAIN || bad="$bad plain"
+  wait $SEALED || bad="$bad sealed"
+  for m in plain sealed; do
+    echo "=== $m backups"
+    cat "$LOGS/$m"
+  done
+  [ -z "$bad" ] || fail "failed:$bad"
+  echo "check-restore: ok"
+  exit 0
+fi
+
+WORK="$(mktemp -d "${HAMMERWRIGHT_RESTORE_DIR:-$REPO/target}/check-restore.XXXXXX")"
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   [ -f "$WORK/primary/postmaster.pid" ] &&
@@ -55,14 +97,8 @@ trap 'exit 130' INT TERM
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 require_free_port "$PORT"
 
-ENGINE="${HAMMERWRIGHT_ENGINE:-}"
-if [ -z "$ENGINE" ]; then
-  echo "== building the engine (app preset)"
-  cargo build -q -p engine-cli --features app
-  ENGINE="$REPO/target/debug/engine"
-fi
-[ -x "$ENGINE" ] || fail "no engine binary at $ENGINE"
 unset ENGINE_DATABASE_URL ENGINE_DATABASE_DIRECT_URL 2>/dev/null || true
+unset ENGINE_BACKUP_KEY ENGINE_BACKUP_KEY_PREVIOUS 2>/dev/null || true
 
 # The signing keys live outside the site (the capsule store, D017) and in
 # the environment; neither may reach a backup.
@@ -90,15 +126,26 @@ dir = "media"
 target = "$WORK/backups"
 fast_checkpoint = true
 EOF
+MARKER="known-text-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+if [ "$MODE" = sealed ]; then
+  "$ENGINE" backup new-key --out "$WORK/backup.key" 2>/dev/null
+  cat >>"$SITE/site.toml" <<EOF
+encrypt = true
+key_file = "$WORK/backup.key"
+staging = "$WORK/staging"
+EOF
+fi
 
 echo "== a primary with WAL archived by engine backup wal-push ($PGBIN)"
-initdb -D "$WORK/primary" -U check --auth=trust -E UTF8 >/dev/null
+initdb --no-sync -D "$WORK/primary" -U check --auth=trust -E UTF8 >/dev/null
 cat >>"$WORK/primary/postgresql.conf" <<EOF
 port = $PORT
 listen_addresses = '127.0.0.1'
 unix_socket_directories = '$WORK'
 wal_level = replica
 archive_mode = on
+# No crash is tested here; the disk may be a busy shared one.
+fsync = off
 archive_command = '$ENGINE backup wal-push --site $SITE %p'
 EOF
 pg_ctl -D "$WORK/primary" -l "$WORK/primary.log" -w start >/dev/null
@@ -108,14 +155,49 @@ sql() { psql -X -q -t -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U check -d 
 sql "create table probe (n int primary key, at timestamptz not null default clock_timestamp())"
 sql "insert into probe (n) select generate_series(1, 10)"
 head -c 300000 /dev/urandom >"$SITE/media/1/photo.jpg"
-echo '<h1>Home</h1>' >"$SITE/public/index.html"
+echo "$MARKER" >"$SITE/media/1/note.txt"
+sql "create table note (t text)"
+sql "insert into note values ('$MARKER')"
+echo "<h1>Home</h1><p>$MARKER</p>" >"$SITE/public/index.html"
 echo '<h1>About</h1>' >"$SITE/public/about/index.html"
+
+if [ "$MODE" = sealed ]; then
+  echo "== a stopped or failed backup leaves no plain file"
+  empty() { [ -z "$(find "$WORK/staging" -type f ! -name .lock)" ]; }
+  # Slow enough to be stopped half-way: the database is over 20 MB.
+  cp "$SITE/site.toml" "$WORK/site.toml.kept"
+  echo 'max_rate = "1M"' >>"$SITE/site.toml"
+  "$ENGINE" backup run --site "$SITE" >"$WORK/stopped.txt" 2>&1 &
+  RUN=$!
+  i=0
+  until [ -n "$(find "$WORK/staging" -path '*/db/base/*' -type f 2>/dev/null | head -n 1)" ]; do
+    i=$((i + 1))
+    [ $i -lt 300 ] || fail "the slow backup did not start: $(tail -n 3 "$WORK/stopped.txt")"
+    sleep 0.1
+  done
+  [ -z "$(find "$WORK/staging" -mindepth 1 -maxdepth 1 -type d -perm /077)" ] ||
+    fail "the staging folder is not private"
+  kill -TERM $RUN
+  wait $RUN && fail "a stopped backup succeeded"
+  grep -q "stopped by a signal" "$WORK/stopped.txt" || fail "not stopped: $(cat "$WORK/stopped.txt")"
+  empty || fail "a stopped backup left plain files in the staging folder"
+  cp "$WORK/site.toml.kept" "$SITE/site.toml"
+  # Fails after the base backup, on a published file it can't read.
+  echo x >"$SITE/public/unreadable"
+  chmod 000 "$SITE/public/unreadable"
+  "$ENGINE" backup run --site "$SITE" >/dev/null 2>&1 && fail "an unreadable file was passed over"
+  rm -f "$SITE/public/unreadable"
+  empty || fail "a failed backup left plain files in the staging folder"
+  ok "private while it runs, empty after a signal and after an error"
+fi
 
 echo "== engine backup run"
 "$ENGINE" backup run --site "$SITE" | tee "$WORK/run1.txt"
 grep -q '^backup .*restorable from' "$WORK/run1.txt" || fail "backup run said nothing"
 
 sql "insert into probe (n) select generate_series(11, 20)"
+# Again, for the WAL: the segment of the first is pruned.
+sql "insert into note values ('$MARKER')"
 head -c 1000 /dev/urandom >"$SITE/media/1/after.jpg"
 sleep 1
 T="$(sql "select to_char(clock_timestamp() at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")"
@@ -138,6 +220,58 @@ grep -rqF "$CELL_KEY" "$WORK/backups" && fail "the cell's signing key is in the 
 grep -rqF "$SITE_KEY" "$WORK/backups" && fail "the site key is in the backup"
 ok "neither key is in $WORK/backups"
 
+echo "== what the target shows"
+if [ "$MODE" = plain ]; then
+  for d in objects wal; do
+    grep -rqF "$MARKER" "$WORK/backups/$d" || fail "the known text is not in plain $d: the search is broken"
+  done
+  ok "the known text is found in plain files and WAL"
+else
+  "$ENGINE" backup list --site "$SITE" | grep -q encrypted || fail "the backup is not encrypted"
+  PHOTO="$(sha256sum "$SITE/media/1/photo.jpg" | cut -d' ' -f1)"
+  for w in "$MARKER" photo.jpg "$PHOTO" "$(cat "$WORK/backup.key")"; do
+    grep -raqF "$w" "$WORK/backups" && fail "$w is in the encrypted target"
+    find "$WORK/backups" | grep -qF "$w" && fail "$w is a name in the encrypted target"
+  done
+  [ -z "$(find "$WORK/backups" -type f ! -name '*.enc' ! -name .lock)" ] || fail "a plain file is in the target"
+  empty || fail "plain files are left in the staging folder"
+  ok "not the known text, a file name, a file's SHA-256 or the key; the staging folder is empty"
+
+  echo "== a changed byte and a wrong key are refused"
+  cp -a "$WORK/backups" "$WORK/kept"
+  # Change the middle byte of a file.
+  flip() {
+    at=$(($(stat -c %s "$1") / 2))
+    old="$(od -An -N1 -j$at -tu1 "$1" | tr -d ' ')"
+    printf "\\$(printf %03o $(((old + 1) % 256)))" | dd of="$1" bs=1 seek=$at conv=notrunc 2>/dev/null
+  }
+  refused() { # WHAT COMMAND...
+    what="$1"
+    shift
+    "$@" >"$WORK/refused.txt" 2>&1 && fail "$what was accepted"
+    ok "$what: $(tail -n 1 "$WORK/refused.txt" | cut -c1-160)"
+  }
+  flip "$(find "$WORK/backups/objects" -type f -size +100k | head -n 1)"
+  refused "a changed file" "$ENGINE" backup restore --site "$SITE" --to "$T" --into "$WORK/refused1"
+  grep -q "does not open" "$WORK/refused.txt" || fail "refused for another reason"
+  flip "$WORK/backups/wal/$SEG.enc"
+  rc=0
+  "$ENGINE" backup wal-fetch --site "$SITE" "$SEG" "$WORK/segment" 2>/dev/null || rc=$?
+  [ $rc -gt 125 ] || fail "wal-fetch of a changed segment exits $rc: PostgreSQL would end the recovery there"
+  [ ! -e "$WORK/segment" ] || fail "a changed segment was written"
+  ok "a changed WAL segment: exit $rc, which stops a recovery"
+  flip "$(find "$WORK/backups/backups" -type f | head -n 1)"
+  refused "a changed manifest" "$ENGINE" backup restore --site "$SITE" --to "$T" --into "$WORK/refused2"
+  grep -q "does not open" "$WORK/refused.txt" || fail "refused for another reason"
+  rm -rf "$WORK/backups"
+  mv "$WORK/kept" "$WORK/backups"
+  ENGINE_BACKUP_KEY="$("$ENGINE" backup new-key 2>/dev/null)"
+  export ENGINE_BACKUP_KEY
+  refused "a wrong key" "$ENGINE" backup restore --site "$SITE" --to "$T" --into "$WORK/refused3"
+  grep -q "another key" "$WORK/refused.txt" || fail "refused for another reason"
+  unset ENGINE_BACKUP_KEY
+fi
+
 echo "== engine backup restore --to $T"
 "$ENGINE" backup restore --site "$SITE" --to "$T" --into "$WORK/restored"
 cmp -s "$SITE/media/1/photo.jpg" "$WORK/restored/media/1/photo.jpg" || fail "media file missing or different"
@@ -145,6 +279,7 @@ cmp -s "$SITE/media/1/photo.jpg" "$WORK/restored/media/1/photo.jpg" || fail "med
 cmp -s "$SITE/public/index.html" "$WORK/restored/public/index.html" &&
   cmp -s "$SITE/public/about/index.html" "$WORK/restored/public/about/index.html" ||
   fail "published files missing or different"
+grep -qF "$MARKER" "$WORK/restored/media/1/note.txt" || fail "the media text file is missing"
 [ "$(find "$WORK/restored/public" -type f | wc -l)" = 2 ] || fail "extra published files"
 ok "media and published output as of the backup, checked against its manifest"
 
@@ -171,6 +306,7 @@ GOT="$(rsql "select count(*) || ' ' || min(n) || ' ' || max(n) from probe")"
 [ "$GOT" = "20 1 20" ] || fail "expected rows 1-20, got (count min max) $GOT"
 LATE="$(rsql "select count(*) from probe where at > '$T'")"
 [ "$LATE" = 0 ] || fail "$LATE row(s) from after $T"
+[ "$(rsql "select string_agg(t, ' ') from note")" = "$MARKER $MARKER" ] || fail "the note's text is not the one written"
 rsql "insert into probe (n) values (31)"
 ok "exactly rows 1-20 (up to $T), and the restored server takes writes"
 
@@ -179,4 +315,3 @@ echo "== the backup is listed, pruning keeps it"
 "$ENGINE" backup prune --site "$SITE" --dry-run | grep -q '1 backup(s) kept, 0 removed' ||
   fail "prune would remove the only backup"
 ok "list and prune"
-echo "check-restore: ok"
