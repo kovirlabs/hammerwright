@@ -503,6 +503,48 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
         "with [[auth.saml]] providers",
     ),
     (
+        "roles",
+        &["GET", "POST"],
+        "/_engine/scim/v2/Users",
+        "with [auth.scim] enabled",
+    ),
+    (
+        "roles",
+        &["GET", "PUT", "PATCH", "DELETE"],
+        "/_engine/scim/v2/Users/{id}",
+        "with [auth.scim] enabled",
+    ),
+    (
+        "roles",
+        &["GET", "POST"],
+        "/_engine/scim/v2/Groups",
+        "with [auth.scim] enabled",
+    ),
+    (
+        "roles",
+        &["GET", "PUT", "PATCH", "DELETE"],
+        "/_engine/scim/v2/Groups/{id}",
+        "with [auth.scim] enabled",
+    ),
+    (
+        "roles",
+        &["GET"],
+        "/_engine/scim/v2/ServiceProviderConfig",
+        "with [auth.scim] enabled",
+    ),
+    (
+        "roles",
+        &["GET"],
+        "/_engine/scim/v2/ResourceTypes",
+        "with [auth.scim] enabled",
+    ),
+    (
+        "roles",
+        &["GET"],
+        "/_engine/scim/v2/Schemas",
+        "with [auth.scim] enabled",
+    ),
+    (
         "admin",
         &["GET", "POST", "PUT"],
         "/admin/",

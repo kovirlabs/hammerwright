@@ -1300,6 +1300,17 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .collect();
             say!("Single sign-on with: {}", names.join(", "));
         }
+        // Among the API's requests: a provider that sends its whole directory
+        // must not hold up people signing in.
+        #[cfg(feature = "roles")]
+        if auth.config().scim.enabled {
+            app = app.merge(cm::guard(
+                engine_auth::scim::web::router(auth.clone()),
+                &reg,
+                Compartment::Api,
+            ));
+            say!("SCIM at http://{addr}{}/", engine_auth::scim::web::BASE);
+        }
         #[cfg(all(feature = "saml", not(feature = "jobs")))]
         if let Some(f) = auth.saml_federations().first() {
             anyhow::bail!(

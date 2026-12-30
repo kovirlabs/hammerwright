@@ -37,6 +37,7 @@ pub mod fragments;
 pub mod generations;
 pub mod host;
 pub mod i18n;
+pub mod limit;
 pub mod limits;
 pub mod log;
 pub mod memory;

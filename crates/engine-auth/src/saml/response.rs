@@ -86,6 +86,7 @@ pub struct Expect<'a> {
     pub acs: &'a str,
     pub email_attribute: &'a str,
     pub name_attribute: &'a str,
+    pub groups_attribute: Option<&'a str>,
     pub now: Timestamp,
     /// How long after its request an answer is taken.
     pub request_minutes: i64,
@@ -296,6 +297,8 @@ fn from_assertion(a: &Doc, request_id: &str, e: &Expect) -> Result<Verified, Ref
             email,
             // An account's name holds 100 characters.
             name: attribute(a, e.name_attribute).map(|n| n.chars().take(100).collect()),
+            // Without the attribute the person is in no group.
+            groups: e.groups_attribute.map(|n| values(a, n)),
         },
         request_id: request_id.to_string(),
         assertion_id,
@@ -422,4 +425,15 @@ fn attribute(a: &Doc, name: &str) -> Option<String> {
         .and_then(|n| a.children(n, SAML, "AttributeValue").first().copied())
         .and_then(|v| a.value(v).ok())
         .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
+}
+
+/// Every value of the attributes called `name` that is plain text.
+fn values(a: &Doc, name: &str) -> Vec<String> {
+    a.children(Doc::ROOT, SAML, "AttributeStatement")
+        .into_iter()
+        .flat_map(|s| a.children(s, SAML, "Attribute"))
+        .filter(|n| a.attr(*n, "Name") == Some(name))
+        .flat_map(|n| a.children(n, SAML, "AttributeValue"))
+        .filter_map(|v| a.value(v).ok())
+        .collect()
 }

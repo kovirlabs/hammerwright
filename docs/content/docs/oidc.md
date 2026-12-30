@@ -65,6 +65,7 @@ hour.
 | `public` | `false` | A public client: PKCE only, no client secret (then the variable must not be set). |
 | `create_accounts` | `registration = "open"` | Make an account for someone who signs in with the provider and has none here. Needs `roles`. |
 | `allowed_hosts` | `[]` | Other hosts (names only) the provider's endpoints may be on; by default only the issuer's host. |
+| `groups_claim` | none | The ID token's claim with the person's groups, for [roles from groups](/docs/provisioning/#roles-from-groups). Needs `roles`. |
 
 Several providers can be listed (each its own `[[auth.oidc]]`), but not two
 with the same issuer.

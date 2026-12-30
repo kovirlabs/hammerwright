@@ -75,6 +75,7 @@ There is no secret to keep: certificates are public.
 | `create_accounts` | `false` | Make an account for someone who signs in and has none here. Needs `roles`. |
 | `email_attribute` | `urn:oid:0.9.2342.19200300.100.1.3` (`mail`) | The `Name` of the attribute with the email address. |
 | `name_attribute` | `urn:oid:2.16.840.1.113730.3.1.241` (`displayName`) | The `Name` of the attribute with the display name. |
+| `groups_attribute` | none | The `Name` of the attribute with the person's groups, for [roles from groups](/docs/provisioning/#roles-from-groups). Needs `roles`. |
 | `subject` | `name-id` | The identifier people are known by: see [Identifiers](#identifiers). |
 | `scopes` | `[]` | The domains its scoped identifiers may have. Needed with any other `subject` than `name-id`. |
 

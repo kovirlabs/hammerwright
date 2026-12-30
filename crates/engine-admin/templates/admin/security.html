@@ -55,6 +55,90 @@
 </form>
 </section>
 {% endif %}
+{% if provisioning.sources or provisioning.mapping %}
+<section aria-labelledby="groups-heading">
+<h2 id="groups-heading">{{ t("admin-group-roles") }}</h2>
+<p>{{ t("admin-group-roles-hint") }}</p>
+{% if provisioning.mapping %}
+<div role="region" aria-labelledby="groups-heading" tabindex="0">
+<table>
+<thead><tr><th scope="col">{{ t("admin-group-priority") }}</th><th scope="col">{{ t("admin-group-source") }}</th><th scope="col">{{ t("admin-group-name") }}</th><th scope="col">{{ t("admin-group-role") }}</th><th scope="col">{{ t("admin-group-remove") }}</th></tr></thead>
+<tbody>
+{% for m in provisioning.mapping %}
+<tr><td>{{ m.priority }}</td><td><code>{{ m.source }}</code></td><td>{{ m.group_name }}</td><td>{{ m.role }}</td><td>
+<form method="post" action="/admin/security/groups/{{ m.id }}/delete/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit" aria-label="{{ t("admin-group-remove-one", group=m.group_name) }}">{{ t("admin-group-remove") }}</button>
+</form></td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% if provisioning.sources %}
+<form method="post" action="/admin/security/groups/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="group-source">{{ t("admin-group-source") }}</label>
+<select id="group-source" name="source"{% if errors.source %} aria-invalid="true" aria-describedby="group-source-error"{% endif %}>{% for x in provisioning.sources %}<option value="{{ x }}">{{ x }}</option>{% endfor %}</select>
+{% if errors.source %}<small id="group-source-error" role="alert"><strong>{{ errors.source }}.</strong></small>{% endif %}
+</p>
+<p>
+<label for="group-name">{{ t("admin-group-name") }}</label>
+<input id="group-name" name="group" required maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false"{% if errors.group %} aria-invalid="true" aria-describedby="group-name-error"{% endif %}>
+{% if errors.group %}<small id="group-name-error" role="alert"><strong>{{ errors.group }}.</strong></small>{% endif %}
+</p>
+<p>
+<label for="group-role">{{ t("admin-group-role") }}</label>
+<select id="group-role" name="role"{% if errors.role %} aria-invalid="true" aria-describedby="group-role-error"{% endif %}>{% for r in provisioning.roles %}<option value="{{ r.name }}">{{ r.label }}</option>{% endfor %}</select>
+{% if errors.role %}<small id="group-role-error" role="alert"><strong>{{ errors.role }}.</strong></small>{% endif %}
+</p>
+<p>
+<label for="group-priority">{{ t("admin-group-priority") }}</label>
+<input id="group-priority" name="priority" type="number" min="1" max="10000" step="1" value="{{ provisioning.next }}" required{% if errors.priority %} aria-invalid="true" aria-describedby="group-priority-error"{% endif %}>
+{% if errors.priority %}<small id="group-priority-error" role="alert"><strong>{{ errors.priority }}.</strong></small>{% endif %}
+</p>
+<p><button type="submit">{{ t("admin-group-add") }}</button></p>
+</form>
+{% endif %}
+</section>
+{% endif %}
+{% if provisioning.scim %}
+<section aria-labelledby="scim-heading">
+<h2 id="scim-heading">{{ t("admin-scim") }}</h2>
+<p>{{ t("admin-scim-hint") }} <code>{{ provisioning.address }}</code></p>
+{% if secret %}
+<div role="status"><p>{{ t("admin-scim-secret") }}</p><p><code>{{ secret }}</code></p></div>
+{% endif %}
+{% if provisioning.tokens %}
+<div role="region" aria-labelledby="scim-heading" tabindex="0">
+<table>
+<thead><tr><th scope="col">{{ t("admin-scim-token-name") }}</th><th scope="col">{{ t("admin-scim-token") }}</th><th scope="col">{{ t("admin-scim-made") }}</th><th scope="col">{{ t("admin-scim-used") }}</th><th scope="col">{{ t("admin-scim-revoke") }}</th></tr></thead>
+<tbody>
+{% for k in provisioning.tokens %}
+<tr><td>{{ k.name }}</td><td><code>{{ k.prefix }}…</code></td><td>{{ k.created_at }}</td><td>{{ k.last_used_at or t("admin-scim-never") }}</td><td>
+{% if k.revoked_at %}{{ t("admin-scim-revoked", at=k.revoked_at) }}{% else %}
+<form method="post" action="/admin/security/scim/{{ k.id }}/revoke/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit" aria-label="{{ t("admin-scim-revoke-one", name=k.name) }}">{{ t("admin-scim-revoke") }}</button>
+</form>{% endif %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+<form method="post" action="/admin/security/scim/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p>
+<label for="token_name">{{ t("admin-scim-token-name") }}</label>
+<input id="token_name" name="token_name" required maxlength="100" autocomplete="off" aria-describedby="scim-passkey{% if errors.name %} token-name-error{% endif %}"{% if errors.name %} aria-invalid="true"{% endif %}>
+{% if errors.name %}<small id="token-name-error" role="alert"><strong>{{ errors.name }}.</strong></small>{% endif %}
+</p>
+<p id="scim-passkey">{{ t("admin-scim-passkey") }}</p>
+<p><button type="submit">{{ t("admin-scim-make") }}</button></p>
+</form>
+</section>
+{% endif %}
 <section aria-labelledby="breached-heading">
 <h2 id="breached-heading">{{ t("admin-breached-passwords") }}</h2>
 <p>{% if breached %}{{ t("admin-breached-list", count=breached) }}{% else %}{{ t("admin-breached-none") }}{% endif %}</p>

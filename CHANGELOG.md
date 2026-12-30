@@ -30,6 +30,18 @@ change are in [DECISIONS.md](DECISIONS.md).
   `eduPersonPrincipalName`; the persistent NameID stays the default) and
   `scopes`. `[auth] saml_certificates` publishes certificates in the site's own
   metadata, the next one beside the current one.
+- **SCIM 2.0 provisioning** (`roles` feature, `[auth.scim] enabled = true`, off
+  by default; docs: "Provisioning (SCIM) and roles from groups"). An identity
+  provider makes, changes and blocks accounts and keeps groups at
+  `/_engine/scim/v2`, with a token of its own made at `/admin/security/`.
+  Blocking ends sessions and API tokens at once. DELETE blocks and erases
+  nothing. A client reaches only accounts it made.
+- **Roles from groups**, one table at `/admin/security/` for SCIM groups, the
+  claim named by `[[auth.oidc]] groups_claim` and the attribute named by
+  `[[auth.saml]] groups_attribute`. The first match in the given order counts.
+  Privileged roles and accounts that hold one are never touched; a try is
+  refused, audited and raised as the operator alert `provisioning_refused`.
+- The control room's "revoke all" also revokes SCIM tokens.
 - Templates have `accounts.providers`, the sign-in providers of both
   protocols with the address their form posts to (`start`). `accounts.oidc`
   stays as it was; a site with its own `login_form` needs the new list to

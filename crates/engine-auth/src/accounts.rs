@@ -1,7 +1,7 @@
 //! Accounts, sign-in, sessions, password resets and rate limits.
 
 use anyhow::Context;
-use engine_db::Timestamp;
+use engine_db::{Timestamp, Tx};
 use engine_lifecycle::userkeys;
 use serde::Serialize;
 
@@ -192,7 +192,7 @@ pub enum Registered {
 }
 
 /// A new account's checked fields.
-struct NewAccount {
+pub(crate) struct NewAccount {
     email: String,
     name: String,
     /// The password's hash, or an unusable one.
@@ -319,6 +319,17 @@ impl Auth {
             .bind(limit)
             .fetch_all(self.db())
             .await?;
+        self.fill(rows).await
+    }
+
+    /// The accounts `ids`, by id.
+    #[cfg(feature = "roles")]
+    pub(crate) async fn users_of(&self, ids: &[i64]) -> anyhow::Result<Vec<User>> {
+        let rows: Vec<UserRow> = sql::USERS_OF.bind(ids).fetch_all(self.db()).await?;
+        self.fill(rows).await
+    }
+
+    async fn fill(&self, rows: Vec<UserRow>) -> anyhow::Result<Vec<User>> {
         let mut roles = self
             .roles_of_all(rows.iter().map(|r| r.person.id).collect())
             .await?;
@@ -419,7 +430,7 @@ impl Auth {
 
     /// Check a new account's fields and hash its password. Never looks at
     /// the accounts there are: the result says nothing about the address.
-    async fn check_account(
+    pub(crate) async fn check_account(
         &self,
         email: &str,
         name: &str,
@@ -469,11 +480,29 @@ impl Auth {
         roles: &[String],
         verified: bool,
     ) -> Result<Option<User>, AuthError> {
+        let Some((tx, id, _)) = self.begin_account(new, roles, verified, "").await? else {
+            return Ok(None);
+        };
+        tx.commit().await?;
+        Ok(Some(self.user(id).await?.ok_or(AuthError::NotFound)?))
+    }
+
+    /// [`Self::insert_account`] up to the commit, for a caller with more to
+    /// write in the same transaction: the transaction, the new id, and
+    /// `external_id` (its id at a SCIM client) as it is to be stored.
+    pub(crate) async fn begin_account(
+        &self,
+        new: NewAccount,
+        roles: &[String],
+        verified: bool,
+        external_id: &str,
+    ) -> Result<Option<(Tx, i64, String)>, AuthError> {
         // The id first: the sealed values are bound to it.
         let id: i64 = sql::NEXT_USER_ID.q().scalar(self.db()).await?;
         let values = [
             (userkeys::USER_EMAIL, new.email.as_str()),
             (userkeys::USER_NAME, new.name.as_str()),
+            (userkeys::SCIM_EXTERNAL_ID, external_id),
         ];
         let sealed = self.user_keys().seal_new(id, values).await?;
         // Before the transaction: it holds one connection, never two.
@@ -486,12 +515,12 @@ impl Auth {
             index = self.index().await?;
             tx = self.db().begin().await?;
         }
-        let (email_s, name_s, key) = match sealed {
+        let (email_s, name_s, external, key) = match sealed {
             Some(s) => {
-                let [e, n] = s.values;
-                (Some(e), Some(n), Some(s.key))
+                let [e, n, x] = s.values;
+                (Some(e), Some(n), x, Some(s.key))
             }
-            None => (None, None, None),
+            None => (None, None, external_id.to_string(), None),
         };
         let made: Option<i64> = sql::INSERT_USER
             .bind(id)
@@ -522,8 +551,7 @@ impl Auth {
         crate::roles::set_user_roles(&mut tx, id, roles).await?;
         #[cfg(not(feature = "roles"))]
         let _ = roles;
-        tx.commit().await?;
-        Ok(Some(self.user(id).await?.ok_or(AuthError::NotFound)?))
+        Ok(Some((tx, id, external)))
     }
 
     /// Registration (`[auth] registration = "open"`): create an account with
@@ -687,6 +715,44 @@ impl Auth {
         expected_version: i32,
         ch: &UserChanges,
     ) -> Result<User, AuthError> {
+        let mut tx = self.begin_update(id, expected_version, ch).await?;
+        // A block made here is not a SCIM client's to lift.
+        #[cfg(feature = "roles")]
+        if ch.active == Some(true) {
+            crate::scim::sql::FORGET_BLOCK
+                .bind(id)
+                .execute(&mut tx)
+                .await?;
+        }
+        // Checked inside the transaction, after the change.
+        let admins: i64 = {
+            #[cfg(feature = "roles")]
+            {
+                crate::roles::active_admin_count(&mut tx).await?
+            }
+            #[cfg(not(feature = "roles"))]
+            {
+                sql::ACTIVE_COUNT.q().scalar(&mut tx).await?
+            }
+        };
+        if admins == 0 {
+            return Err(AuthError::invalid(
+                "roles",
+                "would leave the site without an active administrator",
+            ));
+        }
+        tx.commit().await?;
+        self.user(id).await?.ok_or(AuthError::NotFound)
+    }
+
+    /// The change of [`Self::update_user`] in a transaction that still has
+    /// to be checked and committed. It holds the account's row.
+    pub(crate) async fn begin_update(
+        &self,
+        id: i64,
+        expected_version: i32,
+        ch: &UserChanges,
+    ) -> Result<Tx, AuthError> {
         let mut errs = Vec::new();
         let email = ch.email.as_deref().map(normalize_email);
         if let Some(e) = &email
@@ -793,25 +859,7 @@ impl Auth {
         if ch.active == Some(false) {
             sql::DELETE_SESSIONS_OF.bind(id).execute(&mut tx).await?;
         }
-        // Checked inside the transaction, after the change.
-        let admins: i64 = {
-            #[cfg(feature = "roles")]
-            {
-                crate::roles::active_admin_count(&mut tx).await?
-            }
-            #[cfg(not(feature = "roles"))]
-            {
-                sql::ACTIVE_COUNT.q().scalar(&mut tx).await?
-            }
-        };
-        if admins == 0 {
-            return Err(AuthError::invalid(
-                "roles",
-                "would leave the site without an active administrator",
-            ));
-        }
-        tx.commit().await?;
-        self.user(id).await?.ok_or(AuthError::NotFound)
+        Ok(tx)
     }
 
     /// Why `password` is refused as a new password for `email`, if it is:

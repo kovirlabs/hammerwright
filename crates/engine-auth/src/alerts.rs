@@ -40,6 +40,10 @@ pub mod kind {
     /// An upgraded account chose its one role (R14, D039; `detail`:
     /// `user_id`, `role`, `from`).
     pub const ROLE_CHOSEN: &str = "role_chosen";
+    /// A provider or SCIM client asked for something it may not do to a
+    /// privileged role or an account that holds one (`detail`: `source`,
+    /// `what`, `user_id`).
+    pub const PROVISIONING_REFUSED: &str = "provisioning_refused";
     /// The storage floor was reached: site writes are refused (D033;
     /// `detail`: `free_mib`, `floor_mib`).
     pub const STORAGE_FULL: &str = "storage_full";

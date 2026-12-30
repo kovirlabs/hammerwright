@@ -10,6 +10,8 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "roles")]
+use axum::extract::Path;
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
@@ -41,6 +43,8 @@ async fn view(
     status: StatusCode,
     notice: Option<String>,
     errors: BTreeMap<String, String>,
+    // A new SCIM token's secret, shown this once.
+    secret: Option<String>,
 ) -> Response {
     let policy = match a.auth().password_policy().await {
         Ok(p) => p,
@@ -54,6 +58,13 @@ async fn view(
         Ok(p) => p,
         Err(e) => return a.error(s, e),
     };
+    #[cfg(feature = "roles")]
+    let provisioning = match provisioning(a).await {
+        Ok(p) => p,
+        Err(e) => return a.error(s, e),
+    };
+    #[cfg(not(feature = "roles"))]
+    let provisioning = context! {};
     a.page(
         status,
         "admin/security.html",
@@ -66,7 +77,7 @@ async fn view(
             changed_by => policy.changed_by,
             changed_at => policy.changed_at.map(|t| t.to_string()),
             breached => a.auth().config().breached.as_ref().map(|l| l.entries()),
-            recheck_minutes, notice, errors,
+            recheck_minutes, notice, errors, secret, provisioning,
         },
     )
 }
@@ -84,7 +95,7 @@ pub(crate) async fn page(
     if let Err(r) = allowed(&a, &s) {
         return *r;
     }
-    view(&a, &s, StatusCode::OK, q.notice, BTreeMap::new()).await
+    view(&a, &s, StatusCode::OK, q.notice, BTreeMap::new(), None).await
 }
 
 /// `POST /admin/security/`: `passwords` = `on` (with `acknowledge`,
@@ -126,6 +137,7 @@ pub(crate) async fn save(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     None,
                     errs.into_iter().collect(),
+                    None,
                 )
                 .await
             }
@@ -161,9 +173,182 @@ pub(crate) async fn save(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 None,
                 errs.into_iter().collect(),
+                None,
             )
             .await
         }
         Err(e) => a.error(&s, anyhow::anyhow!(e)),
     }
+}
+
+/// What the page shows of SCIM and of the roles groups give.
+#[cfg(feature = "roles")]
+async fn provisioning(a: &Admin) -> anyhow::Result<minijinja::Value> {
+    let auth = a.auth();
+    let sources = auth.group_sources();
+    let scim = auth.config().scim.enabled;
+    let tokens = if scim {
+        auth.scim_tokens().await?
+    } else {
+        Vec::new()
+    };
+    let tokens: Vec<_> = tokens
+        .into_iter()
+        .map(|t| {
+            context! {
+                id => t.id, name => t.name, prefix => t.prefix,
+                created_at => t.created_at.iso(),
+                last_used_at => t.last_used_at.map(|x| x.iso()),
+                revoked_at => t.revoked_at.map(|x| x.iso()),
+            }
+        })
+        .collect();
+    let mapping = auth.group_roles().await?;
+    // Only roles a group may give.
+    let roles: Vec<_> = auth
+        .roles()
+        .await?
+        .into_iter()
+        .filter(|r| !r.is_admin && !r.privilege.is_privileged())
+        .map(|r| context! { name => r.name, label => r.label })
+        .collect();
+    let next = mapping.iter().map(|m| m.priority).max().unwrap_or(0) + 10;
+    Ok(context! {
+        scim, tokens, sources, mapping, roles, next,
+        address => format!("{}{}", auth.public_url(), engine_auth::scim::web::BASE),
+    })
+}
+
+/// The answer to one of the forms below.
+#[cfg(feature = "roles")]
+async fn answer(
+    a: &Admin,
+    s: &Session,
+    done: Result<(), engine_auth::AuthError>,
+    notice: &str,
+) -> Response {
+    match done {
+        Ok(()) => see_other(&format!("/admin/security/?notice={notice}")),
+        Err(engine_auth::AuthError::Invalid(errs)) => {
+            let errs = errs.into_iter().collect();
+            view(a, s, StatusCode::UNPROCESSABLE_ENTITY, None, errs, None).await
+        }
+        Err(engine_auth::AuthError::NotFound) => a.not_found(s),
+        Err(e) => a.error(s, anyhow::anyhow!(e)),
+    }
+}
+
+/// `POST /admin/security/scim/`: make a token (`token_name`), after a fresh
+/// passkey check. Its secret is on the page that answers, never in a URL.
+#[cfg(feature = "roles")]
+pub(crate) async fn new_token(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Err(r) = allowed(&a, &s) {
+        return *r;
+    }
+    let passkey = s.checked_with.as_deref();
+    if !passkey.is_some_and(|w| w.starts_with("passkey:")) {
+        return Admin::recheck_redirect("/admin/security/");
+    }
+    if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
+        return r;
+    }
+    let name = form.get("token_name").unwrap_or("");
+    let actor = Admin::actor(&s, &headers);
+    match a.auth().create_scim_token(&s, name, &actor).await {
+        Ok(secret) => {
+            let errs = BTreeMap::new();
+            view(&a, &s, StatusCode::CREATED, None, errs, Some(secret)).await
+        }
+        Err(e) => answer(&a, &s, Err(e), "").await,
+    }
+}
+
+/// `POST /admin/security/scim/{id}/revoke/`: the safer side, no re-check.
+#[cfg(feature = "roles")]
+pub(crate) async fn revoke_token(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<i64>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Err(r) = allowed(&a, &s) {
+        return *r;
+    }
+    let actor = Admin::actor(&s, &headers);
+    let done = a.auth().revoke_scim_token(id, &actor).await;
+    answer(&a, &s, done, "scim-revoked").await
+}
+
+/// `POST /admin/security/groups/`: give a group (`source`, `group`) a role
+/// (`role`) at a place in the order (`priority`), after a fresh check.
+#[cfg(feature = "roles")]
+pub(crate) async fn add_group(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Err(r) = allowed(&a, &s) {
+        return *r;
+    }
+    if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
+        return r;
+    }
+    let get = |name| form.get(name).unwrap_or("");
+    let priority = get("priority").trim().parse().unwrap_or(0);
+    let actor = Admin::actor(&s, &headers);
+    let done = a
+        .auth()
+        .add_group_role(
+            &s,
+            get("source"),
+            get("group"),
+            get("role"),
+            priority,
+            &actor,
+        )
+        .await;
+    answer(&a, &s, done, "groups-saved").await
+}
+
+/// `POST /admin/security/groups/{id}/delete/`, after a fresh check.
+#[cfg(feature = "roles")]
+pub(crate) async fn delete_group(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<i64>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if let Err(r) = allowed(&a, &s) {
+        return *r;
+    }
+    if let Some(r) = Admin::change_recheck(&s, "/admin/security/") {
+        return r;
+    }
+    let actor = Admin::actor(&s, &headers);
+    let done = a.auth().delete_group_role(&s, id, &actor).await;
+    answer(&a, &s, done, "groups-saved").await
 }

@@ -51,11 +51,17 @@ pub struct Claims {
     /// The provider vouches for the address.
     pub email_verified: bool,
     pub name: Option<String>,
+    /// The person's groups at the provider; `None` when its settings name no
+    /// claim or attribute for them, or it said it left them out.
+    #[serde(default)]
+    pub groups: Option<Vec<String>>,
 }
 
 /// What the account rules need to know of a provider's settings.
 #[derive(Debug, Clone, Copy)]
 pub struct Provider<'a> {
+    /// `oidc` or `saml`; with `name`, the source of its groups.
+    pub protocol: &'static str,
     pub name: &'a str,
     pub label: &'a str,
     pub creates_accounts: bool,
@@ -64,6 +70,7 @@ pub struct Provider<'a> {
 impl<'a> From<&'a crate::oidc::ProviderConfig> for Provider<'a> {
     fn from(p: &'a crate::oidc::ProviderConfig) -> Self {
         Provider {
+            protocol: "oidc",
             name: &p.name,
             label: &p.label,
             creates_accounts: p.creates_accounts(),
@@ -74,6 +81,7 @@ impl<'a> From<&'a crate::oidc::ProviderConfig> for Provider<'a> {
 impl<'a> From<&'a crate::saml::ProviderConfig> for Provider<'a> {
     fn from(p: &'a crate::saml::ProviderConfig) -> Self {
         Provider {
+            protocol: "saml",
             name: &p.name,
             label: &p.label,
             creates_accounts: p.create_accounts,
@@ -84,6 +92,7 @@ impl<'a> From<&'a crate::saml::ProviderConfig> for Provider<'a> {
 impl<'a> From<&'a crate::saml::FederationConfig> for Provider<'a> {
     fn from(f: &'a crate::saml::FederationConfig) -> Self {
         Provider {
+            protocol: "saml",
             name: &f.name,
             label: &f.label,
             creates_accounts: f.create_accounts,

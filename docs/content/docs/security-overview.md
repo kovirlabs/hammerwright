@@ -24,7 +24,7 @@ them yourself.
 | Independent penetration test? | **No**, not yet. The [reviews in the repository](https://github.com/kovirlabs/hammerwright/tree/main/docs/security-reviews) are the project's own |
 | SOC 2 report or ISO 27001 certificate? | **No**, neither, for the project or the software. The [mapping below](#control-mapping) is a starting point for an operator |
 | Multi-factor sign-in? | Yes: passkeys that check a PIN or biometric. Required by default for administrators and developers, optional for editors |
-| Single sign-on? | [OpenID Connect](/docs/oidc/) in a build with `oidc`, [SAML 2.0](/docs/saml/) in one with `saml`. No SCIM |
+| Single sign-on? | [OpenID Connect](/docs/oidc/) in a build with `oidc`, [SAML 2.0](/docs/saml/) in one with `saml`. [SCIM 2.0](/docs/provisioning/) makes and blocks accounts, off by default |
 | Encrypted in transit? | Yes from the browser to the front door, with the shipped Caddy files. Connections behind it are [the operator's to secure](#encryption-in-transit) |
 | Encrypted at rest? | **Only** stored credentials and two-factor secrets. Content, personal data, uploads and backups are [not encrypted by the product](#encryption-at-rest) |
 | Audit log? | Yes, for content, privileged roles and operations. Sign-ins and several account changes are [not in it](#logging-and-audit) |
@@ -88,7 +88,7 @@ them yourself.
 
 **What is not provided**
 
-- No SCIM or LDAP, and no sign-in rule by network or country.
+- No LDAP, and no sign-in rule by network or country.
 - Editors cannot be made to use a passkey: one who never adds one keeps
   signing in by emailed code, so their mailbox is the only factor. With a
   provider, that provider's checks are the only ones.

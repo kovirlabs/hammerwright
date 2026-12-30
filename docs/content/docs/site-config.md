@@ -154,6 +154,16 @@ sso_url = "https://idp.example.edu/idp/profile/SAML2/Redirect/SSO"
 certificates = ["MIID..."]
 ```
 
+### [auth.scim]
+
+SCIM 2.0 provisioning (`roles` feature), off by default. See
+[its keys](/docs/provisioning/#turning-scim-on).
+
+```toml
+[auth.scim]
+enabled = true
+```
+
 ### [auth.key_service]
 
 An external key service wraps the accounts' data keys instead of the site

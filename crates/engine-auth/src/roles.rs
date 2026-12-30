@@ -72,6 +72,10 @@ pub(crate) async fn set_user_roles(
     let mut names: Vec<String> = roles.to_vec();
     names.sort();
     names.dedup();
+    sql::LOCK_ACCOUNTS
+        .bind(&[user_id][..])
+        .execute(&mut *tx)
+        .await?;
     check_role_set(&mut *tx, &names).await?;
     sql::CLEAR_USER_ROLES
         .bind(user_id)

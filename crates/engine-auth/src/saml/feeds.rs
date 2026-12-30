@@ -50,6 +50,8 @@ pub struct Idp {
     pub keys: Vec<Key>,
     pub email_attribute: String,
     pub name_attribute: String,
+    /// Never for a federation: any member could name any group.
+    pub groups_attribute: Option<String>,
     pub subject: Subject,
     pub scopes: Vec<String>,
     /// Its addresses count only in its scopes.
@@ -66,6 +68,7 @@ impl From<&ProviderConfig> for Idp {
             keys: p.keys.clone(),
             email_attribute: p.email_attribute.clone(),
             name_attribute: p.name_attribute.clone(),
+            groups_attribute: p.groups_attribute.clone(),
             subject: p.subject,
             scopes: p.scopes.clone(),
             scoped_email: false,
@@ -492,6 +495,7 @@ impl Auth {
             keys: r.keys.iter().filter_map(|k| Key::from_text(k)).collect(),
             email_attribute: f.email_attribute.clone(),
             name_attribute: f.name_attribute.clone(),
+            groups_attribute: None,
             subject: f.subject,
             scopes: r.scopes,
             scoped_email: true,

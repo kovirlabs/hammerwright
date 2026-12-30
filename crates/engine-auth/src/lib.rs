@@ -36,6 +36,7 @@
 //! [[auth.oidc]]               # single sign-on providers (`oidc` feature, see [`oidc`])
 //! [[auth.saml]]               # SAML identity providers (`saml` feature, see [`saml`])
 //! [[auth.saml_federation]]    # and federations of them
+//! [auth.scim]                 # accounts kept by an identity provider (`roles`, see `scim`)
 //! [auth.organisations]         # organisations and teams (`organisations` feature, see `orgs`)
 //! ```
 
@@ -45,6 +46,8 @@ pub mod alerts;
 pub mod breached;
 pub mod devices;
 pub mod door;
+#[cfg(feature = "roles")]
+pub mod groups;
 pub mod keys;
 pub mod notify;
 #[cfg(feature = "roles")]
@@ -60,6 +63,8 @@ pub mod recheck;
 #[cfg(feature = "roles")]
 pub mod roles;
 pub mod saml;
+#[cfg(feature = "roles")]
+pub mod scim;
 pub mod sealing;
 pub mod secret;
 pub mod signin;
@@ -174,6 +179,7 @@ pub fn migrations() -> Vec<Migration> {
         v.push(m!("roles/0006_outbox", "roles_0006_outbox.sql"));
         v.extend(engine_db::refs::migrations());
         v.push(site!("roles/0007_grant_refs", "roles_0007_grant_refs.sql"));
+        v.push(m!("roles/0008_provisioning", "roles_0008_provisioning.sql"));
     }
     v
 }
@@ -281,6 +287,10 @@ pub struct AuthConfig {
     /// and the next beside it while it changes.
     #[serde(default)]
     pub saml_certificates: Vec<String>,
+    /// Accounts and groups kept by an identity provider (`[auth.scim]`,
+    /// `roles` feature).
+    #[serde(default)]
+    pub scim: ScimConfig,
     /// Organisations and teams (`[auth.organisations]`, `organisations`
     /// feature).
     #[cfg(feature = "organisations")]
@@ -295,6 +305,33 @@ pub struct AuthConfig {
     /// The opened `breached_passwords` list.
     #[serde(skip)]
     pub breached: Option<Arc<breached::BreachedList>>,
+}
+
+/// `[auth.scim]`: SCIM 2.0 provisioning, off unless `enabled`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScimConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Requests per token per minute.
+    #[serde(default = "default_scim_requests")]
+    pub requests_per_minute: u32,
+    /// Requests with a missing or bad token per client address per minute.
+    #[serde(default = "default_scim_bad_tokens")]
+    pub bad_tokens_per_minute: u32,
+}
+
+fn default_scim_requests() -> u32 {
+    600
+}
+fn default_scim_bad_tokens() -> u32 {
+    30
+}
+
+impl Default for ScimConfig {
+    fn default() -> Self {
+        toml::from_str("").expect("defaults")
+    }
 }
 
 /// Who may create accounts.
@@ -380,6 +417,15 @@ impl AuthConfig {
             );
         }
         let open = cfg.registration == Registration::Open;
+        if cfg.scim.enabled && !cfg!(feature = "roles") {
+            anyhow::bail!(
+                "[auth.scim] needs the `roles` feature: without roles every account is an \
+                 administrator"
+            );
+        }
+        if cfg.scim.requests_per_minute == 0 || cfg.scim.bad_tokens_per_minute == 0 {
+            anyhow::bail!("[auth.scim] limits must be at least 1");
+        }
         oidc::check_providers(&mut cfg.oidc, open)?;
         saml::check_providers(&mut cfg.saml)?;
         saml::check_federations(&mut cfg.saml_federation, &cfg.saml)?;

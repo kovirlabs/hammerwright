@@ -45,6 +45,7 @@ fn claims(issuer: &str, sub: &str, email: &str, verified: bool) -> IdClaims {
         email: Some(email.into()),
         email_verified: verified,
         name: Some("Someone".into()),
+        groups: None,
     }
 }
 

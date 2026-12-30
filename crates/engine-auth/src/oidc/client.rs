@@ -334,6 +334,7 @@ impl Oidc {
             issuer: &p.cfg.issuer,
             client_id: &p.cfg.client_id,
             nonce,
+            groups_claim: p.cfg.groups_claim.as_deref(),
             now: unix_now(),
         };
         let mut keys = p.keys.lock().await;
@@ -486,6 +487,7 @@ mod tests {
             public,
             create_accounts: Some(false),
             allowed_hosts: Vec::new(),
+            groups_claim: None,
         }
     }
 

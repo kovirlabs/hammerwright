@@ -927,6 +927,18 @@ pub fn router(admin: Admin) -> Router {
     let r = design::routes(r);
     #[cfg(feature = "roles")]
     let r = r
+        .route("/admin/security/scim/", post(security::new_token))
+        .route(
+            "/admin/security/scim/{id}/revoke/",
+            post(security::revoke_token),
+        )
+        .route("/admin/security/groups/", post(security::add_group))
+        .route(
+            "/admin/security/groups/{id}/delete/",
+            post(security::delete_group),
+        );
+    #[cfg(feature = "roles")]
+    let r = r
         .route("/admin/role-requests/", get(rolechanges::page))
         .route(
             "/admin/role-requests/{id}/approve/",

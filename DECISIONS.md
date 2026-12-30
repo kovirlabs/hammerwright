@@ -10162,6 +10162,8 @@ logins.
 | `engine_sessions.ip`, `.user_agent` | sealed now | written at sign-in, never in a condition |
 | `engine_known_devices.name` | sealed now | written only; devices are found by `device_hash` |
 | `engine_oidc_identities.email` | sealed now | displayed; identities are found by issuer and subject |
+| `engine_scim_users.external_id` | sealed, SHA-256 beside it | some providers send a user name; found by the hash |
+| `engine_groups.name`, `.external_id` | plain | names of groups, not of people; compared and joined on |
 | `engine_users.email`, `.name` | sealed in `email_sealed`, `name_sealed` | found by `engine_user_index`; see "Sealed addresses and names" |
 | `engine_email_signins.email` | keyed hash | only counts wrong codes; lives minutes |
 | `engine_org_invitations.email` | sealed in `email_sealed`, hash in `email_index` | there may be no account, so the index key's sealing key |
@@ -10400,3 +10402,51 @@ sign-on (SAML)", Federations.
   is `signing`): federations ask for one, and the engine signs nothing.
 - **An answer must be from the entity its request went to**
   (`engine_saml_attempts.entity_id`), not only from the same federation.
+
+### SCIM and roles from groups (v0.1.3, 2026-12-30)
+
+`engine-auth/src/scim/`, `engine-auth/src/groups/`, migration `roles/0008`;
+docs: "Provisioning (SCIM) and roles from groups".
+
+- **A setting, not a Cargo feature.** It adds no dependency, and without
+  `[auth.scim] enabled` its routes aren't there. It is part of `roles`, as
+  without roles every account is an administrator.
+- **At `/_engine/scim/v2`,** a reserved path already, so no site's page can be
+  in its way. In the `Api` compartment, so that a directory sent whole holds up
+  nobody's sign-in.
+- **A client reaches only accounts it made** (`engine_scim_users`). An address
+  in use is a 409 and the account is not found by a filter, or a client would
+  match it and go on to change it. That is the sign-in rule of `sso/`: an address
+  proves nothing. Rejected for now: linking an account whose owner has linked the
+  provider, as SCIM's `externalId` needn't be the provider's subject.
+- **`userName` is the address.** `emails` is read only. Two addresses for one
+  account would need a rule for which one counts.
+- **DELETE blocks,** and the client gets 404 from then on. Making it again takes
+  the same `externalId`: an address can pass to someone else. Erasing is the
+  privacy job's.
+- **A client lifts only its own block** (`engine_scim_users.blocked`), else the
+  next full sync would undo an administrator's.
+- **API tokens are revoked, not only dead** while the account is blocked: one made
+  before someone left shouldn't work when they return. A block in the admin
+  still leaves them, as before.
+- **One place for all sources.** The groups of a provider's sign-in are kept
+  too (only those in the table), so the role is worked out over all of an
+  account's groups at once. Rejected: deciding from the source at hand, which
+  makes the role depend on who spoke last.
+- **`priority` is unique over all sources,** so there is never a tie.
+- **`engine_mapped_roles`** remembers that a role came from a group. Without it,
+  leaving the last group couldn't be told from a role given by hand.
+- **Privileged accounts are asked for with the account's row held.** Every
+  change of a role takes that row first (`set_user_roles`), so one made at
+  the same time is seen or waits. A group with an administrator in it is still
+  changed; only that account's role is refused, or one person would stop a
+  whole group.
+- **What changes nothing is not refused.** Clients send whole profiles again and
+  again; an alert each time would teach people to ignore them. The same for an
+  administrator's groups at a sign-in: told when they are new.
+- **Locks in one order:** the mapping (advisory, shared for uses and alone for
+  changes), the group, then accounts by id.
+- **No `displayName eq` for groups,** as the filters were set for this job. Entra
+  ID has to match groups by `externalId`.
+- **Audit rows say that an address changed, not which:** the log is plain text.
+- **No groups from federations:** any member could name any group.

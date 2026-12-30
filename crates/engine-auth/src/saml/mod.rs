@@ -163,6 +163,10 @@ pub struct ProviderConfig {
     /// The `Name` of the attribute with the display name.
     #[serde(default = "display_name")]
     pub name_attribute: String,
+    /// The `Name` of the attribute with the person's groups, for the roles
+    /// in `/admin/security/`. Unset: groups are not looked at.
+    #[serde(default)]
+    pub groups_attribute: Option<String>,
     /// The identifier people are known by.
     #[serde(default = "name_id")]
     pub subject: Subject,
@@ -423,6 +427,7 @@ pub fn check_providers(providers: &mut [ProviderConfig]) -> anyhow::Result<()> {
             anyhow::bail!("{at}: sso_url {e}");
         }
         check_attributes(&at, &p.email_attribute, &p.name_attribute)?;
+        crate::oidc::check_groups(&at, "groups_attribute", p.groups_attribute.as_deref())?;
         for s in &mut p.scopes {
             *s = s.to_lowercase();
             if s.is_empty() || s.contains(|c: char| c == '@' || c.is_whitespace()) {

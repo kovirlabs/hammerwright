@@ -59,6 +59,11 @@ pub const PROVIDER_EMAIL: Column = Column {
     column: "email",
 };
 
+/// Found by its SHA-256 beside it.
+pub const SCIM_EXTERNAL_ID: Column = Column {
+    table: "engine_scim_users",
+    column: "external_id",
+};
 /// Stored in `email_sealed` and `name_sealed`; written with the account and
 /// by the move ([`crate::addressindex`]), so not in [`COLUMNS`].
 pub const USER_EMAIL: Column = Column {
@@ -71,7 +76,13 @@ pub const USER_NAME: Column = Column {
 };
 
 /// Every column the background batch seals in place. No SQL may filter, join or sort on one.
-pub const COLUMNS: &[Column] = &[SESSION_IP, SESSION_AGENT, DEVICE_NAME, PROVIDER_EMAIL];
+pub const COLUMNS: &[Column] = &[
+    SESSION_IP,
+    SESSION_AGENT,
+    DEVICE_NAME,
+    PROVIDER_EMAIL,
+    SCIM_EXTERNAL_ID,
+];
 
 /// Whether a stored field is sealed.
 pub fn is_sealed(stored: &str) -> bool {

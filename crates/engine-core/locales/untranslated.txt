@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1607
+[ar] 1631
 account-profile
 add-passkey
 add-to-cart
@@ -183,6 +183,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -668,13 +677,28 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-search-titles
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-select
@@ -1611,7 +1635,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1431
+[bn] 1455
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -1762,6 +1786,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -2268,12 +2301,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -3044,7 +3092,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1347
+[es] 1371
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3195,6 +3243,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -3644,12 +3701,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -4393,7 +4465,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1347
+[fr] 1371
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4544,6 +4616,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -4993,12 +5074,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -5742,7 +5838,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1431
+[hi] 1455
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5893,6 +5989,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -6399,12 +6504,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -7175,7 +7295,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1347
+[pt] 1371
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7326,6 +7446,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -7775,12 +7904,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -8524,7 +8668,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1431
+[sw] 1455
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8675,6 +8819,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -9181,12 +9334,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link
@@ -9957,7 +10125,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1347
+[zh-Hans] 1371
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -10108,6 +10276,15 @@ admin-given-by
 admin-giver
 admin-giver-unnamed
 admin-gone
+admin-group-add
+admin-group-name
+admin-group-priority
+admin-group-remove
+admin-group-remove-one
+admin-group-role
+admin-group-roles
+admin-group-roles-hint
+admin-group-source
 admin-hammerwright-signature
 admin-help-text-optional
 admin-hidden
@@ -10557,12 +10734,27 @@ admin-sched-notice-saved
 admin-sched-save
 admin-sched-title
 admin-sched-unpublish-help
+admin-scim
+admin-scim-hint
+admin-scim-made
+admin-scim-make
+admin-scim-never
+admin-scim-passkey
+admin-scim-revoke
+admin-scim-revoke-one
+admin-scim-revoked
+admin-scim-secret
+admin-scim-token
+admin-scim-token-name
+admin-scim-used
 admin-scopes
 admin-search-addresses
 admin-security
+admin-security-groups-saved
 admin-security-passwords-off
 admin-security-passwords-on
 admin-security-recheck-saved
+admin-security-scim-revoked
 admin-see-it
 admin-see-this-batch-in-the-audit-log
 admin-send-a-password-reset-link

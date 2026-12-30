@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::signature;
 use serde::Deserialize;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 /// Clock difference tolerated between this server and the provider.
 pub const LEEWAY_SECONDS: i64 = 60;
@@ -169,6 +169,8 @@ pub struct Expect<'a> {
     pub issuer: &'a str,
     pub client_id: &'a str,
     pub nonce: &'a str,
+    /// The claim with the person's groups, if they are wanted.
+    pub groups_claim: Option<&'a str>,
     /// Seconds since the Unix epoch.
     pub now: i64,
 }
@@ -355,7 +357,36 @@ fn check_claims(payload: &str, expect: &Expect) -> Result<IdClaims, JwtError> {
         email: text("email"),
         email_verified,
         name: text("name").map(|n| n.chars().take(100).collect()),
+        groups: expect.groups_claim.and_then(|c| groups(&claims, c)),
     })
+}
+
+/// The groups in the claim `name`: a list of texts, or one text. A token
+/// without the claim says "in no group", unless it says that it left the
+/// claim out (OpenID Connect Core 5.6.2; Entra ID does with many groups).
+fn groups(claims: &Map<String, Json>, name: &str) -> Option<Vec<String>> {
+    match claims.get(name) {
+        Some(Json::Array(v)) => Some(
+            v.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect(),
+        ),
+        Some(Json::String(s)) => Some(vec![s.clone()]),
+        Some(Json::Null) => Some(Vec::new()),
+        Some(_) => None,
+        None if claims
+            .get("_claim_names")
+            .is_some_and(|c| c.get(name).is_some())
+            || claims.get("hasgroups").is_some_and(|h| h == true) =>
+        {
+            eprintln!(
+                "oidc: the token leaves out `{name}` (too many groups?): roles stay as they are"
+            );
+            None
+        }
+        None => Some(Vec::new()),
+    }
 }
 
 /// Verify an ID token with `key` (chosen with [`select_key`]) and check its
@@ -478,6 +509,7 @@ pub(crate) mod tests {
             issuer: ISS,
             client_id: "hammerwright",
             nonce: "n-123",
+            groups_claim: Some("groups"),
             now: NOW,
         }
     }
@@ -518,6 +550,20 @@ pub(crate) mod tests {
         // Tokens the tests sign with the RFC's key verify as RS256.
         let t = rsa_sign(&json!({"alg": "RS256"}), &json!({"iss": "joe"}));
         check_signature(&t, Alg::RS256, &key).unwrap();
+    }
+
+    #[test]
+    fn groups_missing_and_left_out_are_not_the_same() {
+        let said = |k: &str, v: Json| {
+            let c = with(claims(), k, v);
+            groups(c.as_object().unwrap(), "groups")
+        };
+        assert_eq!(said("groups", json!(["a", 1, "b"])).unwrap(), ["a", "b"]);
+        assert_eq!(said("groups", json!("a")).unwrap(), ["a"]);
+        assert_eq!(said("x", json!(1)), Some(vec![]));
+        assert_eq!(said("_claim_names", json!({ "groups": "src1" })), None);
+        assert_eq!(said("hasgroups", json!(true)), None);
+        assert_eq!(said("groups", json!({ "a": 1 })), None);
     }
 
     #[test]

@@ -34,6 +34,8 @@ fn catalogue() -> Vec<&'static Sql> {
         engine_auth::oidc::sql::ALL,
         engine_auth::saml::sql::ALL,
         engine_auth::sso::sql::ALL,
+        engine_auth::groups::sql::ALL,
+        engine_auth::scim::sql::ALL,
         engine_admin::workflow::sql::ALL,
         engine_admin::releases::sql::ALL,
         engine_forms::store::sql::ALL,

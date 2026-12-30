@@ -83,6 +83,10 @@ pub struct ProviderConfig {
     /// (authorization, token, keys) may be on. Empty: only the issuer's.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
+    /// The ID token's claim with the person's groups (often `groups`), for
+    /// the roles in `/admin/security/`. Unset: groups are not looked at.
+    #[serde(default)]
+    pub groups_claim: Option<String>,
 }
 
 fn default_scopes() -> Vec<String> {
@@ -216,6 +220,18 @@ pub fn check_endpoint(p: &ProviderConfig, url: &str) -> Result<(), String> {
     }
 }
 
+/// Check the name of the claim or attribute with a person's groups.
+pub(crate) fn check_groups(at: &str, key: &str, name: Option<&str>) -> anyhow::Result<()> {
+    let Some(name) = name else { return Ok(()) };
+    if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
+        anyhow::bail!("{at}: {key} must be 1-255 characters");
+    }
+    if !cfg!(feature = "roles") {
+        anyhow::bail!("{at}: {key} needs the `roles` feature");
+    }
+    Ok(())
+}
+
 /// Check a provider's `name` (of any protocol) and `label`; `at` says which
 /// one in the error.
 pub(crate) fn check_naming(at: &str, name: &str, label: &str) -> anyhow::Result<()> {
@@ -254,6 +270,7 @@ pub fn check_providers(
     for p in providers.iter_mut() {
         let at = format!("[[auth.oidc]] `{}`", p.name);
         check_naming(&at, &p.name, &p.label)?;
+        check_groups(&at, "groups_claim", p.groups_claim.as_deref())?;
         if !names.insert(p.name.clone()) {
             anyhow::bail!("{at}: two providers have this name");
         }

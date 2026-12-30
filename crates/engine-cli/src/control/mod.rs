@@ -913,6 +913,15 @@ impl ControlRoom {
                 .map_err(|e| format!("signing everyone out failed (database: {e:#})"))?;
             #[allow(unused_mut)]
             let mut msg = format!("{n} session(s) ended");
+            #[cfg(feature = "roles")]
+            {
+                let t = self
+                    .auth()
+                    .revoke_every_scim_token()
+                    .await
+                    .map_err(|e| format!("{msg}; revoking SCIM tokens failed: {e:#}"))?;
+                msg.push_str(&format!(", {t} SCIM token(s) revoked"));
+            }
             #[cfg(feature = "api")]
             {
                 let t = engine_api::TokenStore::new(self.reserved_pools().users().clone())

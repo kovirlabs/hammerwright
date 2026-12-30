@@ -27,7 +27,7 @@
 //!
 //! Cookies are not accepted (no CSRF exposure) and no CORS headers are sent.
 
-pub mod limit;
+pub use engine_core::limit;
 pub mod openapi;
 pub mod sql;
 pub mod tokens;

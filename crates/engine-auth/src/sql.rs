@@ -37,6 +37,16 @@ engine_db::statements! {
                 AS backup_codes
         FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
         WHERE u.id > $1 ORDER BY u.id LIMIT $2";
+    USERS_OF = "SELECT u.id, coalesce(u.email, u.email_sealed) AS email,
+            CASE WHEN u.email IS NULL THEN coalesce(u.name_sealed, '') ELSE u.name END AS name,
+            k.key_id, k.wrapped, u.active, u.totp_secret, u.version, u.created_at,
+            u.last_login_at, u.email_verified_at,
+            (SELECT count(*) FROM engine_passkeys p WHERE p.user_id = u.id) AS passkeys,
+            (SELECT count(*) FROM engine_recovery_codes r WHERE r.user_id = u.id
+                AND NOT r.pending AND r.confirmed_at IS NOT NULL AND r.used_at IS NULL)
+                AS backup_codes
+        FROM engine_users u LEFT JOIN engine_user_keys k ON k.user_id = u.id
+        WHERE u.id = ANY($1) ORDER BY u.id";
     USER_COUNT = "SELECT count(*) FROM engine_users";
     ACTIVE_COUNT = "SELECT count(*) FROM engine_users WHERE active";
     NEXT_USER_ID = "SELECT nextval(pg_get_serial_sequence('engine_users', 'id'))";
@@ -154,6 +164,9 @@ engine_db::statements! {
         WHERE user_id = $1 AND created_at > $2";
 
     // ----- roles -------------------------------------------------------------------------
+    // In the order of the ids, so that two changes of several accounts never
+    // wait for each other. Every change of a role takes it first.
+    LOCK_ACCOUNTS = "SELECT id FROM engine_users WHERE id = ANY($1) ORDER BY id FOR UPDATE";
     USER_ROLES = "SELECT role FROM engine_user_roles WHERE user_id = $1 ORDER BY role";
     ROLES_OF_USERS = "SELECT user_id, role FROM engine_user_roles WHERE user_id = ANY($1)
         ORDER BY user_id, role";

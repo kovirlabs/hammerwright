@@ -481,6 +481,7 @@ async fn read(web: &Web, posted: &str) -> anyhow::Result<Answer> {
             acs: &acs_url(web),
             email_attribute: &p.email_attribute,
             name_attribute: &p.name_attribute,
+            groups_attribute: p.groups_attribute.as_deref(),
             now: Timestamp::now(),
             request_minutes: STATE_MINUTES,
         },

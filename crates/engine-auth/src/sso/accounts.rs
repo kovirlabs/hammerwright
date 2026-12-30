@@ -157,6 +157,7 @@ impl Auth {
             if !user.email_verified && self.config().verify_email {
                 return Ok(SignInOutcome::Unverified(user));
             }
+            let user = self.with_provider_groups(user, provider, claims).await?;
             return Ok(SignInOutcome::Ok(user));
         }
         if !provider.creates_accounts {
@@ -226,7 +227,32 @@ impl Auth {
         if let Err(e) = self.notifier().send(msg).await {
             eprintln!("auth: could not send the welcome message: {e:#}");
         }
+        let user = self.with_provider_groups(user, provider, claims).await?;
         Ok(SignInOutcome::Created(user))
+    }
+
+    /// Before the session starts: the role the person's groups at the
+    /// provider give ([`crate::groups`]).
+    async fn with_provider_groups(
+        &self,
+        user: User,
+        provider: Provider<'_>,
+        claims: &Claims,
+    ) -> anyhow::Result<User> {
+        #[cfg(feature = "roles")]
+        if let Some(groups) = &claims.groups {
+            let source = crate::groups::provider_source(provider.protocol, provider.name);
+            if self.sync_groups(&source, user.id, groups).await? {
+                let id = user.id;
+                return self
+                    .user(id)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("account {id} vanished"));
+            }
+        }
+        #[cfg(not(feature = "roles"))]
+        let _ = (provider.protocol, claims);
+        Ok(user)
     }
 
     /// Link a verified identity to the signed-in account `user_id`.
@@ -282,9 +308,16 @@ impl Auth {
         let mut tx = self.db().begin().await?;
         sql::LOCK_USER.bind(user_id).execute(&mut tx).await?;
         let rows: Vec<IdentityRow> = sql::IDENTITIES_OF.bind(user_id).fetch_all(&mut tx).await?;
-        if !rows.iter().any(|r| r.issuer == issuer) {
+        let Some(linked) = rows.iter().find(|r| r.issuer == issuer) else {
             return Ok(UnlinkOutcome::NotLinked);
-        }
+        };
+        #[cfg(feature = "roles")]
+        let source = {
+            let saml = issuer.starts_with("saml:");
+            crate::groups::provider_source(if saml { "saml" } else { "oidc" }, &linked.provider)
+        };
+        #[cfg(not(feature = "roles"))]
+        let _ = linked;
         let hash: String = crate::sql::PASSWORD_HASH
             .bind(user_id)
             .scalar_opt(&mut tx)
@@ -310,6 +343,9 @@ impl Auth {
             .execute(&mut tx)
             .await?;
         tx.commit().await?;
+        // What its groups gave goes with it.
+        #[cfg(feature = "roles")]
+        self.sync_groups(&source, user_id, &[]).await?;
         Ok(UnlinkOutcome::Unlinked)
     }
 }

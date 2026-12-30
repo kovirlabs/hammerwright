@@ -26,6 +26,7 @@ fn judge(xml: &str, keys: &[Key], now: Timestamp) -> Result<Verified, Refused> {
             sp: SP,
             acs: ACS,
             email_attribute: "urn:oid:0.9.2342.19200300.100.1.3",
+            groups_attribute: Some("urn:groups"),
             name_attribute: "urn:oid:2.16.840.1.113730.3.1.241",
             now,
             request_minutes: 10,
@@ -120,6 +121,22 @@ fn other_softwares_signatures_hold() {
 fn with(xml: &str, from: &str, to: &str) -> String {
     assert!(xml.contains(from), "{from} in {xml}");
     xml.replace(from, to)
+}
+
+#[test]
+fn groups_are_every_value_of_their_attribute() {
+    let idp = TestIdp::new();
+    let keys = [Key::from_certificate(&idp.certificate()).unwrap()];
+    let mut a = Answer::new(IDP, SITE, "_req", "ada");
+    let groups = |a: &Answer| {
+        let v = judge(&idp.answer(a), &keys, Timestamp::now()).unwrap();
+        v.claims.groups
+    };
+    assert_eq!(groups(&a), Some(vec![]));
+    for (name, value) in [("urn:groups", "staff"), ("x", "y"), ("urn:groups", "b c")] {
+        a.attributes.push((name.into(), value.into()));
+    }
+    assert_eq!(groups(&a), Some(vec!["staff".into(), "b c".into()]));
 }
 
 #[test]
@@ -875,6 +892,7 @@ fn scoped_identifiers_stay_in_their_scope() {
             sp: SP,
             acs: ACS,
             email_attribute,
+            groups_attribute: Some("urn:groups"),
             name_attribute: "urn:oid:2.16.840.1.113730.3.1.241",
             now: Timestamp::now(),
             request_minutes: 10,
