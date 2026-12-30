@@ -128,7 +128,6 @@ fn session_id(hash: &[u8]) -> String {
 #[derive(sqlx::FromRow)]
 struct InfoRow {
     token_hash: Vec<u8>,
-    stage: String,
     created_at: Timestamp,
     last_seen_at: Timestamp,
     ip: Option<String>,
@@ -233,7 +232,7 @@ impl Auth {
         for r in rows {
             let ended = policy.ends(r.created_at, r.last_seen_at, &newer, now);
             newer.push(r.last_seen_at.unix());
-            if !ended && r.stage == "full" {
+            if !ended {
                 live.push(r);
             }
         }

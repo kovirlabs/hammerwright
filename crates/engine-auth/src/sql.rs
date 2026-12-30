@@ -123,7 +123,7 @@ engine_db::statements! {
             AND expires_at > $2 AND last_seen_at > $3
         ORDER BY created_at DESC, token_hash DESC OFFSET $4)";
     SESSION_TOTP = "UPDATE engine_sessions SET totp = true WHERE token_hash = $1";
-    SESSIONS_OF = "SELECT token_hash, stage, created_at, last_seen_at, ip, user_agent
+    SESSIONS_OF = "SELECT token_hash, created_at, last_seen_at, ip, user_agent
         FROM engine_sessions WHERE user_id = $1 AND expires_at > $2 AND last_seen_at > $3
             AND stage = 'full'
         ORDER BY created_at DESC, token_hash DESC LIMIT 200";
