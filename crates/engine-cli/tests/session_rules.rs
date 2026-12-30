@@ -222,6 +222,10 @@ fn scenario(db: &str) {
     let id = account_id(db, key.1, "ann@example.org");
     let user = format!("/admin/users/{id}/");
     assert!(boss.get(&user).body.contains("End all sessions"));
+    // The button's name is plain text: a `<time>` element would end the attribute.
+    let page = boss.get(&user).body;
+    let name = page.split("aria-label=\"End this session: ").nth(1);
+    assert!(name.is_some_and(|n| !n.split('"').next().unwrap().contains('<')));
     let csrf = hidden(&boss.get(&user).body, "_csrf");
     let r = boss.post(
         &format!("{user}sessions/"),
