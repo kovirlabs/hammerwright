@@ -771,14 +771,16 @@ const PW: &str = "a long enough password 1";
 
 /// An account that held `roles` before one role per account (D039), so it
 /// still has to choose one.
-async fn undecided(t: &TestDb, auth: &Auth, email: &str, roles: [&str; 2]) -> User {
+async fn undecided<const N: usize>(t: &TestDb, auth: &Auth, email: &str, roles: [&str; N]) -> User {
     let first = [roles[0].to_string()];
     let u = auth.create_user(email, "", Some(PW), &first).await.unwrap();
-    let q = format!(
-        "INSERT INTO engine_user_roles (user_id, role) VALUES ({}, '{}')",
-        u.id, roles[1]
-    );
-    engine_db::testing::exec_sql(t.users(), &q).await.unwrap();
+    for role in &roles[1..] {
+        let q = format!(
+            "INSERT INTO engine_user_roles (user_id, role) VALUES ({}, '{role}')",
+            u.id
+        );
+        engine_db::testing::exec_sql(t.users(), &q).await.unwrap();
+    }
     engine_db::testing::exec_sql(
         t.users(),
         include_str!("../migrations/postgres/roles_0004_one_role.sql"),
@@ -915,5 +917,78 @@ async fn a_passkey_added_in_the_session_chooses_no_privileged_role() {
     auth.choose_role(&s, "editor", &actor(&u)).await.unwrap();
     let u = auth.user(u.id).await.unwrap().unwrap();
     assert_eq!(roles_of(&u), ["editor"]);
+    t.cleanup().await;
+}
+
+/// Deleting a role leaves the accounts that held it with the roles they
+/// have left: a choice among several, none with one. Only an account that
+/// held the old all-powerful `admin` gets all the upgrade choices (R14).
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_role_offers_no_role_never_held() {
+    use engine_auth::roles::UPGRADE_CHOICES;
+
+    let Some((t, auth)) = setup("auth_choice_deleted").await else {
+        return;
+    };
+    let root = user(&auth, "root@example.org", &["super_admin"]).await;
+    let role = auth
+        .create_role("reviewer", "Reviewer", &Default::default())
+        .await
+        .unwrap();
+    let mut held = Vec::new();
+    // (roles held, choices once `reviewer` is gone, signs in as privileged)
+    let none: &[&str] = &[];
+    for (i, (roles, choices, privileged)) in [
+        (["editor", "reviewer"], none, false),
+        (["contributor", "reviewer"], none, false),
+        (["developer", "reviewer"], none, true),
+        (["super_admin", "reviewer"], none, true),
+        // Beside another role `admin` is from before the role set (R14).
+        (["admin", "reviewer"], &UPGRADE_CHOICES, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let u = undecided(&t, &auth, &format!("two{i}@example.org"), roles).await;
+        held.push((u, roles[0], choices, privileged));
+    }
+    let three = undecided(
+        &t,
+        &auth,
+        "three@example.org",
+        ["editor", "contributor", "reviewer"],
+    )
+    .await;
+    let only = user(&auth, "only@example.org", &["reviewer"]).await;
+
+    // A new label or new rights change nobody's choices.
+    let role = auth
+        .update_role("reviewer", role.version, "Checker", &Default::default())
+        .await
+        .unwrap();
+    for (u, kept, ..) in &held {
+        let acc = auth.access(u).await.unwrap();
+        assert_eq!(acc.role_choices, [*kept, "reviewer"]);
+    }
+
+    auth.delete_role("reviewer", role.version).await.unwrap();
+    for (u, kept, choices, privileged) in &held {
+        let u = auth.user(u.id).await.unwrap().unwrap();
+        assert_eq!(roles_of(&u), [*kept]);
+        let acc = auth.access(&u).await.unwrap();
+        assert_eq!(acc.role_choices, *choices, "{kept}");
+        assert_eq!(acc.role_choice_due, !choices.is_empty(), "{kept}");
+        assert_eq!(acc.signs_in_as_privileged(), *privileged, "{kept}");
+        let (_, s) = session(&auth, &u).await;
+        let r = auth.choose_role(&s, "super_admin", &actor(&u)).await;
+        assert_eq!(r.is_ok(), *kept == "admin", "{kept}: {r:?}");
+    }
+    let acc = auth.access(&three).await.unwrap();
+    assert_eq!(acc.role_choices, ["editor", "contributor"]);
+    assert!(acc.role_choice_due && !acc.signs_in_as_privileged());
+    let only = auth.user(only.id).await.unwrap().unwrap();
+    assert!(roles_of(&only).is_empty());
+    assert!(!auth.access(&only).await.unwrap().role_choice_due);
+    assert!(auth.access(&root).await.unwrap().is_super_admin());
     t.cleanup().await;
 }

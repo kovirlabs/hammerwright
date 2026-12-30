@@ -10285,6 +10285,21 @@ Envelope encryption, chunk 2 of 2. `engine_lifecycle::addressindex`,
   as a fresh check but not as proof. `choose_role` also refuses a privileged
   role to a session without it. Rejected: asking for the credential's age in
   `choose_role` only, which leaves a role given later to a session like that.
+- **It counts as held when others change the account too (2026-12-30).** The
+  admin's `guard_target` asked for the rights held now, so an account manager
+  could move an undecided account to their own address, and an administrator
+  one that may choose `super_admin`. It now asks `Access::protected_as`, the
+  highest privilege held or still to be chosen. `can_use_admin` is true for such
+  an account, or one whose lowest role opens no admin page (`member`) could never
+  reach the choice.
+- **The upgrade choices are for the old `admin` only (2026-12-30).** Deleting a
+  role takes its rows, and could leave one row still marked `choose`; that read
+  as the old `admin` (R14), and offered `super_admin` to an editor. The mark on a
+  single role now counts only on `admin`: a role set with `admin` and a role that
+  can be deleted is from before the role set, as it was refused from then on.
+  This is decided where the roles are read, so accounts already in that state are
+  right without a migration. Rejected: clearing the mark when a role is deleted,
+  which leaves those accounts as they are.
 
 ### SAML sign-in (`saml`, v0.1.3, 2026-12-29)
 

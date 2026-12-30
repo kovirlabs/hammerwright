@@ -286,8 +286,8 @@ pub struct Access {
     /// The roles it may choose from when `role_choice_due`: the roles it
     /// held (D039), or the R14 choices for the old `admin`.
     pub role_choices: Vec<String>,
-    /// One of `role_choices` is a privileged role.
-    pub(crate) privileged_choice: bool,
+    /// The highest privilege among `role_choices`.
+    pub(crate) choice_privilege: Privilege,
     grants: Grants,
     /// Names of the roles this came from (for display).
     pub roles: Vec<String>,
@@ -316,7 +316,7 @@ impl Access {
             held: None,
             role_choice_due: false,
             role_choices: Vec::new(),
-            privileged_choice: false,
+            choice_privilege: Privilege::None,
         }
     }
 
@@ -408,7 +408,14 @@ impl Access {
     /// account has only its lowest role's rights until it chooses, but a
     /// sign-in too weak for the role must not get to choose it (D056).
     pub fn signs_in_as_privileged(&self) -> bool {
-        self.is_privileged() || self.privileged_choice
+        self.protected_as().is_privileged()
+    }
+
+    /// The highest privilege it holds or may still choose: what every rule
+    /// on one account changing another asks of the one changed (D039).
+    /// Whoever takes over an undecided account gets to choose.
+    pub fn protected_as(&self) -> Privilege {
+        self.privilege.max(self.choice_privilege)
     }
 
     /// Security policy, the control room, granting privileged roles.
@@ -559,10 +566,11 @@ impl Access {
                 .any(|g| g.view && (g.create || g.edit))
     }
 
-    /// Whether the admin has anything to show this user.
+    /// Whether the admin has anything to show this user. Until an account
+    /// that may choose a privileged role has chosen, that is the choice.
     pub fn can_use_admin(&self) -> bool {
         self.admin
-            || self.privilege.is_privileged()
+            || self.signs_in_as_privileged()
             || self.grants.taxonomy
             || self.grants.users
             || self.grants.forms

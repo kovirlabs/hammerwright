@@ -81,7 +81,14 @@ change are in [DECISIONS.md](DECISIONS.md).
   a setup link (`engine user setup-link`). `[auth] admin_passkeys = 0` doesn't
   change this. Other accounts sign in as before. An account that still has to
   choose its one role follows the same rule if one of these roles is among its
-  choices, and can't use a password or an emailed code either.
+  choices, and can't use a password or an emailed code either. Only those who
+  could change an account with that role can change it.
+- **Deleting a role no longer offers an account roles it never held.** An account
+  from before one role per account, left with a single role, could choose
+  `super_admin`. It now keeps the role it has; only accounts with the old
+  all-powerful `admin` choose among all of them.
+- An account that may choose a privileged role but whose lowest role opens no
+  admin page (such as `member`) now gets to the choice.
 - **Administrators and developers sign in once more after this upgrade.** A
   session now records whether a passkey was used, and one without it stops
   working when its account is given a privileged role; sessions from before

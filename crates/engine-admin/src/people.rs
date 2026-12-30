@@ -53,16 +53,22 @@ async fn role_choices(a: &Admin) -> Vec<Value> {
 /// Privileged accounts are changed only by those above them: an
 /// administrator's by a super-administrator, a developer's by an
 /// administrator (otherwise an account manager could take one over
-/// through its email address).
+/// through its email address). An account that may still choose a
+/// privileged role counts as holding it ([`Access::protected_as`]).
+///
+/// [`Access::protected_as`]: engine_auth::Access::protected_as
 async fn guard_target(a: &Admin, s: &Session, target: &engine_auth::User) -> Result<(), Refusal> {
     if s.access.is_super_admin() {
         return Ok(());
     }
     match a.auth().access(target).await {
-        Ok(acc) if acc.is_admin() || (acc.is_privileged() && !s.access.is_admin()) => {
-            Err(Box::new(a.forbidden(s, "change a privileged account")))
+        Ok(acc) => {
+            let p = acc.protected_as();
+            if p.is_admin() || (p.is_privileged() && !s.access.is_admin()) {
+                return Err(Box::new(a.forbidden(s, "change a privileged account")));
+            }
+            Ok(())
         }
-        Ok(_) => Ok(()),
         Err(e) => Err(Box::new(a.error(s, e))),
     }
 }

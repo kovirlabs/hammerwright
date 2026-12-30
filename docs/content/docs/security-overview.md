@@ -48,7 +48,8 @@ them yourself.
   whatever the provider checked and whatever `[auth] admin_passkeys` says.
   Without a passkey it is refused.
 - An account from an older version that still has to choose its one role,
-  and may choose a privileged one, signs in under these same rules.
+  and may choose a privileged one, signs in under these same rules. Other
+  accounts can change it only if they could change one with that role.
 - A session that began without a passkey or recovery code stops working if
   its account is given a privileged role. A passkey or recovery codes added
   in such a session don't change that: sign in again with them.

@@ -169,21 +169,23 @@ pub(crate) async fn role_access(db: &Db, user_id: i64) -> Result<Access> {
     // An account from before one role per account (D039) holds several:
     // it chooses one of them, and until then has only the lowest's rights.
     let mut choices: Vec<String> = Vec::new();
-    let mut privileged_choice = false;
+    let mut choice_privilege = Privilege::None;
     if parsed.len() > 1 {
         parsed.sort_by_key(|(n, p, _)| std::cmp::Reverse(rank(n, *p)));
         choices = parsed.iter().map(|(n, _, _)| n.clone()).collect();
-        privileged_choice = parsed.iter().any(|(_, p, _)| p.is_privileged());
+        choice_privilege = parsed.iter().map(|r| r.1).max().unwrap_or_default();
         parsed.drain(..parsed.len() - 1);
-    } else if choose {
+    } else if choose && parsed.iter().any(|r| r.1 == Privilege::Admin) {
+        // The old all-powerful `admin` (R14). Any other single role with
+        // the mark is what a deleted role left of several: nothing to choose.
         choices = UPGRADE_CHOICES.iter().map(|c| c.to_string()).collect();
-        privileged_choice = true;
+        choice_privilege = Privilege::SuperAdmin;
     }
     let mut acc = Access::from_roles(parsed.iter().map(|(n, p, g)| (n.as_str(), *p, g)));
     acc.user_id = Some(user_id);
     acc.role_choice_due = !choices.is_empty();
     acc.role_choices = choices;
-    acc.privileged_choice = privileged_choice;
+    acc.choice_privilege = choice_privilege;
     Ok(acc)
 }
 

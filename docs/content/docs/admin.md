@@ -337,6 +337,12 @@ one on their next admin visit, after a fresh passkey check. Until they
 choose they have only the rights of their lowest role. The choice is
 written to the audit log and the site's administrators are alerted.
 
+Until then, an account that may choose a privileged role is protected as if
+it held that role: only those who could change such an account can change its
+address, role or two-factor codes, send it a reset link or suspend it.
+Deleting a role takes it off the accounts that held it. With one role left
+there is nothing to choose.
+
 **Roles** makes more. A role grants, per content type (or for "every other
 type"): view, create, edit, delete and publish; and per field: read and
 change, read only, or hidden. It can also allow managing terms, managing
