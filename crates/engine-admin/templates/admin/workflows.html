@@ -46,13 +46,13 @@
 {% if stuck %}<section class="card" aria-labelledby="wf-needs-user">
 <h2 id="wf-needs-user">{{ t("admin-wf-needs-user") }}</h2>
 <p>{{ t("admin-wf-needs-user-intro") }}</p>
-<ul>{% for d in stuck %}<li><a href="#wf-{{ d.id }}">{{ d.name }}</a></li>{% endfor %}</ul>
+<ul>{% for d in stuck %}<li><a class="kit-tap" href="#wf-{{ d.id }}">{{ d.name }}</a></li>{% endfor %}</ul>
 </section>{% endif %}
 {% set blocked = defs | selectattr("nobody") | list %}
 {% if blocked %}<section class="card" aria-labelledby="wf-nobody">
 <h2 id="wf-nobody">{{ t("admin-wf-nobody") }}</h2>
 <p>{{ t("admin-wf-nobody-intro") }}</p>
-<ul>{% for d in blocked %}<li><a href="#wf-{{ d.id }}">{{ d.name }}</a></li>{% endfor %}</ul>
+<ul>{% for d in blocked %}<li><a class="kit-tap" href="#wf-{{ d.id }}">{{ d.name }}</a></li>{% endfor %}</ul>
 </section>{% endif %}
 {% for d in defs %}
 <section class="card" aria-labelledby="wf-{{ d.id }}">
