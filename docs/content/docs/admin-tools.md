@@ -136,7 +136,7 @@ that one item:
 ### The console as an account
 
 `engine console --as ann@example.org` checks every `\content` command
-against that account's roles and object grants (a list shows what it may
+against that account's roles, their limits and its object grants (a list shows what it may
 see; a change it may not make is refused). Raw SQL and named queries are
 refused in that mode: they would bypass both. Without `--as`, the console
 is the site's owner at a shell, as before.

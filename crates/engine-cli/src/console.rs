@@ -407,17 +407,22 @@ impl Shell {
         if self.read_only && parsed.writes() {
             bail!("the console is read-only (--read-only): content changes are refused");
         }
+        #[allow(unused_mut)]
+        let mut reach = crate::contrib::Reach::default();
         #[cfg(feature = "roles")]
         if let Some(acting) = &self.acting {
-            if let Some(granted) = acting.check(app, &parsed)? {
-                return crate::contrib::list_granted(app, &parsed, granted);
+            reach = acting.check(app, &parsed)?;
+            if let (crate::cms::ContentCmd::List { .. }, Some(granted)) = (&parsed, &reach.granted)
+            {
+                return crate::contrib::list_granted(app, &parsed, granted.clone());
             }
             parsed.act_as(&acting.email);
         }
         let log = RequestLog::new();
         let started = Instant::now();
         engine_core::dev::on_thread(log.clone(), || {
-            crate::cms::content_with(app, parsed, engine_content::store::ActorKind::Console)
+            let kind = engine_content::store::ActorKind::Console;
+            crate::cms::content_with(app, parsed, kind, reach)
         })?;
         self.footer("done", started.elapsed(), &log);
         Ok(())

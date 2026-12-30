@@ -60,7 +60,7 @@ async fn page(
         .store()
         .registry()
         .types()
-        .filter(|t| s.access.can(&t.name, engine_auth::Action::View))
+        .filter(|t| s.access.role_can(&t.name, engine_auth::Action::View))
         .map(|t| context! { name => t.name, label => t.label })
         .collect();
     let created = created.map(|(t, secret)| context! { name => t.name, secret });

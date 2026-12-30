@@ -233,7 +233,7 @@ pub(crate) async fn list(
         Ok(x) => x,
         Err(e) => return a.error(&s, e),
     };
-    let grants = match crate::contrib::item_grants(&a, &s, &t.name, &ids).await {
+    let grants = match crate::contrib::item_grants(&a, &s.access, &t.name, &ids).await {
         Ok(g) => g,
         Err(e) => return a.error(&s, e),
     };
@@ -324,12 +324,10 @@ pub(crate) async fn list(
             back,
             export => format!("/admin/content/{ty}/export.csv?{}", f.query_string(None)),
             can_create => s.access.role_can(&t.name, Action::Create),
-            // Bulk actions refuse a limited role.
-            can_bulk => s.access.limit(&t.name).is_none()
-                && [Action::Edit, Action::Publish, Action::Delete]
-                    .iter()
-                    .any(|x| s.access.can_some(&t.name, *x)),
-            can_import => s.access.can(&t.name, Action::Create) || s.access.can(&t.name, Action::Edit),
+            can_bulk => [Action::Edit, Action::Publish, Action::Delete]
+                .iter()
+                .any(|x| s.access.can_some(&t.name, *x)),
+            can_import => s.access.role_can(&t.name, Action::Create) || s.access.role_can(&t.name, Action::Edit),
             notice => pairs.iter().find(|(k, _)| k == "notice").map(|(_, v)| v.clone()),
         },
     )
@@ -431,7 +429,13 @@ async fn form_page(
         },
         None => None,
     };
-    let translations = item.and_then(|i| crate::translations::panel(a, s, t, i));
+    let translations = match item {
+        Some(i) => match crate::translations::panel(a, s, t, i).await {
+            Ok(p) => p,
+            Err(e) => return a.error(s, e),
+        },
+        None => None,
+    };
     #[cfg(feature = "workflow")]
     let can_preview = a.preview().is_some();
     #[cfg(not(feature = "workflow"))]

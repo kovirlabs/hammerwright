@@ -13,6 +13,8 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::Session;
 use engine_auth::web::FormData;
+#[cfg(feature = "roles")]
+use engine_content::scope::may_meet;
 use engine_core::flash::Flash;
 use minijinja::context;
 
@@ -81,6 +83,58 @@ async fn admin_only(a: &Admin, headers: &HeaderMap, uri: &Uri) -> Result<Session
     Ok(s)
 }
 
+/// Per definition, whether nobody can complete each step: fewer active
+/// accounts than its quorum hold a role that names them, sees the type (at
+/// the last step, publishes it) and whose limits can meet the definition's
+/// section. By role, in three small queries, whatever the number of accounts.
+#[cfg(feature = "roles")]
+async fn nobody(a: &Admin, defs: &[Def]) -> anyhow::Result<Vec<Vec<bool>>> {
+    use engine_auth::{Access, Action};
+    let named: Vec<i64> = named_users(defs).collect();
+    let (roles, active, users) = tokio::try_join!(
+        a.auth().roles(),
+        a.auth().active_by_role(),
+        a.auth().content_users(&named)
+    )?;
+    let holders = |r: &engine_auth::roles::Role| active.get(&r.name).copied().unwrap_or(0);
+    let reg = a.store().registry();
+    let mut out = Vec::with_capacity(defs.len());
+    for d in defs {
+        let last = d.steps.len();
+        let stuck = |(i, st): (usize, &crate::workflow::Step)| {
+            let orphan = st.unfit || (st.role.is_none() && st.user_id.is_none());
+            let role = match st.user_id {
+                Some(u) => users.get(&u),
+                None => st.role.as_ref(),
+            };
+            let able: i64 = roles
+                .iter()
+                .filter(|r| orphan || role == Some(&r.name))
+                .filter(|r| {
+                    let acc = Access::from_roles([(r.name.as_str(), r.privilege, &r.grants)]);
+                    acc.role_can(&d.item_type, Action::View)
+                        && (!(orphan || i + 1 == last)
+                            || acc.role_can(&d.item_type, Action::Publish))
+                        && acc.limit(&d.item_type).is_none_or(|l| {
+                            reg.get(&d.item_type)
+                                .is_some_and(|t| may_meet(l, t, &d.section))
+                        })
+                })
+                .map(holders)
+                .sum();
+            able < i64::from(st.quorum)
+        };
+        out.push(d.steps.iter().enumerate().map(stuck).collect());
+    }
+    Ok(out)
+}
+
+/// Without `roles` every account may do everything.
+#[cfg(not(feature = "roles"))]
+async fn nobody(_: &Admin, defs: &[Def]) -> anyhow::Result<Vec<Vec<bool>>> {
+    Ok(defs.iter().map(|d| vec![false; d.steps.len()]).collect())
+}
+
 /// `GET /admin/workflows/`.
 pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -> Response {
     let s = match admin_only(&a, &headers, &uri).await {
@@ -99,14 +153,18 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
         Ok(p) => p,
         Err(e) => return a.error(&s, e),
     };
+    let nobody = match nobody(&a, &defs).await {
+        Ok(n) => n,
+        Err(e) => return a.error(&s, e),
+    };
     let reg = a.store().registry();
     let label = |ty: &str| {
         reg.get(ty)
             .map(|t| t.label.clone())
             .unwrap_or_else(|| ty.to_string())
     };
-    let rows = |d: Option<&Def>| {
-        let steps = d.map(|d| d.steps.as_slice()).unwrap_or_default();
+    let rows = |d: Option<(&Def, &Vec<bool>)>| {
+        let steps = d.map(|(d, _)| d.steps.as_slice()).unwrap_or_default();
         let blank = if d.is_none() { 3 } else { BLANK_ROWS };
         (0..(steps.len() + blank).min(MAX_STEPS))
             .map(|i| match steps.get(i) {
@@ -115,6 +173,7 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
                     due_hours => st.due_hours,
                     user => st.user_id.and_then(|u| people.get(u)).map(|p| p.email.clone()),
                     unfit => st.unfit,
+                    nobody => d.is_some_and(|(_, n)| n[i]),
                 },
                 None => context! { n => i + 1, quorum => 1, due_hours => 72 },
             })
@@ -122,10 +181,12 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
     };
     let list: Vec<_> = defs
         .iter()
-        .map(|d| {
+        .zip(&nobody)
+        .map(|(d, none)| {
             context! {
+                nobody => none.contains(&true),
                 id => d.id, ty => d.item_type, type_label => label(&d.item_type),
-                section => d.section, name => d.name, rows => rows(Some(d)),
+                section => d.section, name => d.name, rows => rows(Some((d, none))),
                 quality => crate::quality::form_rows(&engine_content::quality::Rules::parse(&d.quality)),
                 unfit => d.steps.iter().any(|st| st.unfit),
             }

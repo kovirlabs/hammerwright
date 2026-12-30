@@ -150,7 +150,7 @@
 <li lang="{{ l.tag }}"><span>{{ l.name }}</span>{% if l.source %} <small>({{ t("admin-translation-source") }})</small>{% endif %}:
 {% if l.current %}<strong>{{ t("admin-translation-this") }}</strong>, {{ t("status-" ~ l.status) }}{% if l.out_of_date %} <mark>{{ t("admin-translation-out-of-date") }}</mark>{% endif %}
 {% elif l.id %}<a href="{{ l.url }}">{{ t("admin-edit") }}</a>, {{ t("status-" ~ l.status) }}
-{% elif translations.can_create %}<form method="post" action="{{ translations.create_url }}" class="inline">
+{% elif l.can_create %}<form method="post" action="{{ translations.create_url }}" class="inline">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="locale" value="{{ l.tag }}">
 <button type="submit" class="outline">{{ t("admin-translation-create", language=l.name) }}</button>

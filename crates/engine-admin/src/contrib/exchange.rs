@@ -60,7 +60,7 @@ pub(crate) async fn export(
     // hide). A column is there when the user may see that field on some
     // exported item; a cell the user may not see on its item is empty.
     let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
-    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
+    let grants = match super::item_grants(&a, &s.access, &t.name, &ids).await {
         Ok(g) => g,
         Err(e) => return a.error(&s, e),
     };
@@ -96,7 +96,10 @@ pub(crate) async fn import_form(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return a.not_found(&s);
     };
-    if !(s.access.can(&t.name, Action::Create) || s.access.can(&t.name, Action::Edit)) {
+    // What a new item of theirs may hold: a limited role's rights inside its
+    // limits.
+    let fresh = s.access.for_new(&t.name);
+    if !(fresh.can(&t.name, Action::Create) || s.access.can_some(&t.name, Action::Edit)) {
         return a.forbidden(&s, &format!("import {} items", t.name));
     }
     let limits = engine_content::csv::Limits::for_machine();
@@ -108,7 +111,7 @@ pub(crate) async fn import_form(
             what => t.label,
             action => format!("/admin/content/{ty}/import/"),
             back => format!("/admin/content/{ty}/"),
-            columns => exchange::columns(&t, |n| s.access.field(&t.name, n, Action::Edit) == FieldAccess::Write),
+            columns => exchange::columns(&t, |n| fresh.field(&t.name, n, Action::Edit) == FieldAccess::Write),
             max_kib => limits.max_bytes / 1024, max_rows => limits.max_rows,
             dry_run => true,
         },
@@ -136,7 +139,8 @@ pub(crate) async fn import(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return a.not_found(&s);
     };
-    if !(s.access.can(&t.name, Action::Create) || s.access.can_some(&t.name, Action::Edit)) {
+    let fresh = s.access.for_new(&t.name);
+    if !(fresh.can(&t.name, Action::Create) || s.access.can_some(&t.name, Action::Edit)) {
         return a.forbidden(&s, &format!("import {} items", t.name));
     }
     let back = format!("/admin/content/{ty}/");
@@ -167,31 +171,26 @@ pub(crate) async fn import(
     // A column the user can write nowhere is refused for the whole file;
     // each row is then checked against its own item's rights below.
     let writable = |n: &str| {
-        s.access.field(&t.name, n, Action::Edit) == FieldAccess::Write
-            || s.access.field(&t.name, n, Action::Create) == FieldAccess::Write
+        fresh.field(&t.name, n, Action::Edit) == FieldAccess::Write
+            || fresh.field(&t.name, n, Action::Create) == FieldAccess::Write
             || s.access.objects.contains_key(&t.name)
     };
     let mut rows = match exchange::check(a.store(), &t, &table, writable) {
         Ok(r) => r,
         Err(e) => return refuse(e),
     };
-    // Rights per row: one query for the items' grants.
+    // Rights per row, read together; the save holds a role's limits on what
+    // the row makes of its item.
     let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
-    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
-        Ok(g) => g,
+    let rights = match super::rights_on(&a, &s.access, &t.name, &ids).await {
+        Ok(r) => r,
         Err(e) => return a.error(&s, e),
     };
     for r in &mut rows {
+        r.changes.within = s.access.limit(&t.name).cloned();
         let acc = match r.id {
-            Some(id) => s
-                .access
-                // A limited role does not import yet: refused.
-                .for_item(
-                    &t.name,
-                    grants.get(&id).copied().unwrap_or_default(),
-                    |_| false,
-                ),
-            None => s.access.clone(),
+            Some(id) => rights.on(id),
+            None => fresh.clone(),
         };
         let (right, word) = match r.id {
             Some(_) => (Action::Edit, "change"),

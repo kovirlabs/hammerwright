@@ -958,7 +958,7 @@ pub fn readable_types(store: &Store, access: &Access) -> BTreeMap<String, String
     store
         .registry()
         .types()
-        .filter(|t| access.can(&t.name, Action::View))
+        .filter(|t| access.role_can(&t.name, Action::View))
         .map(|t| (t.name.clone(), t.label.clone()))
         .collect()
 }

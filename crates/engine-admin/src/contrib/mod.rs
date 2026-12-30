@@ -16,7 +16,7 @@ mod inline;
 mod models;
 mod redirects;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::Router;
 use axum::routing::{get, post};
@@ -330,19 +330,99 @@ pub(crate) async fn filter_fields(
 /// without `roles` or when its roles open the type).
 pub(crate) async fn item_grants(
     a: &Admin,
-    s: &Session,
+    access: &Access,
     ty: &str,
     ids: &[i64],
 ) -> anyhow::Result<HashMap<i64, ObjectActions>> {
     #[cfg(feature = "roles")]
     {
-        engine_auth::objects::actions_on(a.store().db(), &s.access, ty, ids).await
+        engine_auth::objects::actions_on(a.store().db(), access, ty, ids).await
     }
     #[cfg(not(feature = "roles"))]
     {
-        let _ = (a, s, ty, ids);
+        let _ = (a, access, ty, ids);
         Ok(HashMap::new())
     }
+}
+
+/// An account's rights on some items of a type, read together
+/// ([`rights_on`]).
+pub(crate) struct Rights {
+    ty: String,
+    base: Access,
+    grants: HashMap<i64, ObjectActions>,
+    covered: HashSet<i64>,
+}
+
+impl Rights {
+    /// The rights on item `id`, one of those asked for: its role's, if the
+    /// role's limits cover it, and its object grants on it.
+    pub(crate) fn on(&self, id: i64) -> Access {
+        self.base.for_item(
+            &self.ty,
+            self.grants.get(&id).copied().unwrap_or_default(),
+            |_| self.covered.contains(&id),
+        )
+    }
+
+    pub(crate) fn can(&self, id: i64, a: Action) -> bool {
+        self.on(id).can(&self.ty, a)
+    }
+}
+
+/// [`narrow`] for many items: what `access` may do on each of `ids`, in a
+/// fixed number of queries (none for a role without limits or grants).
+pub(crate) async fn rights_on(
+    a: &Admin,
+    access: &Access,
+    ty: &str,
+    ids: &[i64],
+) -> anyhow::Result<Rights> {
+    Ok(Rights {
+        ty: ty.to_string(),
+        grants: item_grants(a, access, ty, ids).await?,
+        covered: match access.limit(ty) {
+            // A type the site no longer has covers nothing.
+            Some(scope) if a.store().registry().get(ty).is_some() => {
+                a.store().covered(ty, scope, ids).await?
+            }
+            _ => HashSet::new(),
+        },
+        base: access.clone(),
+    })
+}
+
+/// [`Rights`] on items of several types ([`rights_by_type`]).
+pub(crate) struct TypeRights(HashMap<String, Rights>);
+
+impl TypeRights {
+    /// Whether `a` is allowed on item `id` of `ty`, one of those asked for.
+    pub(crate) fn can(&self, ty: &str, id: i64, a: Action) -> bool {
+        self.0.get(ty).is_some_and(|r| r.can(id, a))
+    }
+
+    /// The rights on item `id` of `ty`, one of those asked for.
+    pub(crate) fn on(&self, ty: &str, id: i64) -> Access {
+        self.0.get(ty).map_or_else(Access::default, |r| r.on(id))
+    }
+}
+
+/// [`rights_on`] for items of several types: a fixed number of queries per
+/// type.
+pub(crate) async fn rights_by_type(
+    a: &Admin,
+    access: &Access,
+    items: Vec<(&str, i64)>,
+) -> anyhow::Result<TypeRights> {
+    let mut by: HashMap<&str, Vec<i64>> = HashMap::new();
+    for (ty, id) in items {
+        by.entry(ty).or_default().push(id);
+    }
+    let mut out = HashMap::with_capacity(by.len());
+    for (ty, ids) in by {
+        out.insert(ty.to_string(), rights_on(a, access, ty, &ids).await?);
+    }
+    Ok(TypeRights(out))
 }
 
 /// The session with its rights on one item: its role's, if the role's
@@ -359,7 +439,7 @@ pub(crate) async fn narrow(
         return Ok(s);
     }
     let found = async {
-        let g = item_grants(a, &s, ty, &[id]).await?;
+        let g = item_grants(a, &s.access, ty, &[id]).await?;
         // Only a limited role needs the item for this.
         let w = match limited {
             true => a.store().working(ty, &Key::Id(id)).await?,

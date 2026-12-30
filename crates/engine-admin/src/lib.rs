@@ -596,9 +596,9 @@ impl Admin {
                 // Content roles only (D039): those who may view a whole
                 // translatable type, on a site with more than one language.
                 translations => reg.locales().is_multilingual()
-                    && reg.types().any(|t| t.translatable && a.can(&t.name, Action::View)),
+                    && reg.types().any(|t| t.translatable && a.role_can(&t.name, Action::View)),
                 releases => cfg!(feature = "workflow")
-                    && (a.is_admin() || reg.types().any(|t| a.can(&t.name, Action::Edit))),
+                    && (a.is_admin() || reg.types().any(|t| a.role_can(&t.name, Action::Edit))),
                 media => self.has_media() && a.can_manage_media(),
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),

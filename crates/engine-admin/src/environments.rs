@@ -920,6 +920,9 @@ pub struct Change {
     pub what: String,
     /// Why it conflicts, or what to do after (a restart).
     pub note: String,
+    /// For content: its type, and the item here it would change, if any.
+    #[serde(skip)]
+    pub item: Option<(String, Option<i64>)>,
 }
 
 enum Act {
@@ -947,6 +950,9 @@ pub struct Plan {
     pub types: BTreeSet<String>,
     /// The fields it writes: type, field, and whether in a new item.
     pub writes: BTreeSet<(String, String, bool)>,
+    /// The part of each type the account applying it is limited to: every
+    /// item written is held to it, in the import's transaction.
+    pub within: BTreeMap<String, engine_core::scope::Scope>,
     /// The content types its difference names, written or not.
     pub named: BTreeSet<String>,
     /// A library's share (D055): the origin markers to write with it.
@@ -960,8 +966,9 @@ impl Plan {
         let idx = self.items.len();
         let kind = target.map_or(Kind::Added, |_| Kind::Changed);
         let label = item_label(&rec);
+        let here = target.map(|(id, _)| id);
         self.changes
-            .push(ch(Part::Content, kind, label, "as a draft"));
+            .push(item_ch(&rec.ty, here, kind, label, "as a draft"));
         self.types.insert(rec.ty.clone());
         self.acts.push(Act::Item(idx, target));
         self.items.push(rec);
@@ -1008,12 +1015,21 @@ pub async fn check_migrations(store: &Store, b: &Bundle) -> Result<(), String> {
     }
 }
 
+/// [`ch`] for an item: the one here it is about, or none yet.
+fn item_ch(ty: &str, here: Option<i64>, kind: Kind, what: String, note: &str) -> Change {
+    Change {
+        item: Some((ty.to_string(), here)),
+        ..ch(Part::Content, kind, what, note)
+    }
+}
+
 fn ch(part: Part, kind: Kind, what: impl Into<String>, note: impl Into<String>) -> Change {
     Change {
         part,
         kind,
         what: what.into(),
         note: note.into(),
+        item: None,
     }
 }
 
@@ -1323,7 +1339,7 @@ async fn plan_content(
                     p.writes.insert((rec.ty.clone(), name.clone(), true));
                 }
                 p.changes
-                    .push(ch(Part::Content, Kind::Added, label, "as a draft"));
+                    .push(item_ch(&rec.ty, None, Kind::Added, label, "as a draft"));
                 p.acts.push(Act::Item(idx, None));
             }
             Some(h) => {
@@ -1344,8 +1360,9 @@ async fn plan_content(
                     continue;
                 }
                 if h.updated_at > rec.updated_at && !overwrite {
-                    p.changes.push(ch(
-                        Part::Content,
+                    p.changes.push(item_ch(
+                        &rec.ty,
+                        Some(h.id),
                         Kind::Conflicting,
                         label,
                         "edited here after the bundle's copy: this site's edit wins (overwrite to replace it)",
@@ -1362,7 +1379,8 @@ async fn plan_content(
                         p.writes.insert((rec.ty.clone(), name.clone(), false));
                     }
                 }
-                p.changes.push(ch(Part::Content, Kind::Changed, label, how));
+                p.changes
+                    .push(item_ch(&rec.ty, Some(h.id), Kind::Changed, label, how));
                 p.acts.push(Act::Item(idx, Some((h.id, h.version))));
             }
         }
@@ -1684,10 +1702,12 @@ async fn apply_tx(
                 }
                 let locale = rec.locale.clone();
                 let mut over_live = false;
+                let within = plan.within.get(&rec.ty).cloned();
                 let item = match target {
                     Some((id, version)) => {
                         let c = Changes {
                             fields,
+                            within,
                             ..Default::default()
                         };
                         let saved = b
@@ -1713,21 +1733,30 @@ async fn apply_tx(
                                         )
                                     })?,
                             };
-                            let mut item = b
-                                .create_translation(&rec.ty, source_id, l, fields, false, actor)
-                                .await
-                                .map_err(why)?;
-                            if item.slug != rec.slug {
-                                let c = Changes {
-                                    slug: Some(rec.slug.clone()),
-                                    ..Default::default()
-                                };
-                                item = b
-                                    .update(&rec.ty, item.id, item.version, &c, actor)
-                                    .await
-                                    .map_err(why)?;
+                            // A translation starts as a copy of its source:
+                            // one outside the account's limits is not read.
+                            if let Some(scope) = &within
+                                && !made.values().any(|id| *id == source_id)
+                                && store
+                                    .covered(&rec.ty, scope, &[source_id])
+                                    .await?
+                                    .is_empty()
+                            {
+                                anyhow::bail!(
+                                    "{}/{} ({l}): your role does not cover its source",
+                                    rec.ty,
+                                    rec.slug
+                                );
                             }
-                            item
+                            let over = Changes {
+                                fields,
+                                slug: Some(rec.slug.clone()),
+                                within,
+                                ..Default::default()
+                            };
+                            b.create_translation(&rec.ty, source_id, l, over, false, actor)
+                                .await
+                                .map_err(why)?
                         }
                         _ => {
                             let c = Changes {
@@ -1735,6 +1764,7 @@ async fn apply_tx(
                                 slug: Some(rec.slug.clone()),
                                 status: Some(Status::Draft),
                                 locale: locale.clone(),
+                                within,
                                 ..Default::default()
                             };
                             b.create(&rec.ty, &c, actor).await.map_err(why)?

@@ -11,6 +11,8 @@
 //! approval, or, when no other account could approve, two distinct
 //! credentials of the one administrator, at least one a passkey (R15).
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use engine_db::{Db, Exec, Timestamp, Tx};
 use engine_lifecycle::audit::Queued;
@@ -376,13 +378,21 @@ impl Auth {
     }
 
     /// Of the accounts `ids`, those holding a role that does content work:
-    /// not only admin, super-admin or developer (D052). One query.
-    pub async fn content_users(&self, ids: &[i64]) -> Result<Vec<i64>> {
+    /// not only admin, super-admin or developer (D052), with that role. One
+    /// query.
+    pub async fn content_users(&self, ids: &[i64]) -> Result<HashMap<i64, String>> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(HashMap::new());
         }
-        let rows: Vec<(i64,)> = sql::CONTENT_USERS.bind(ids).fetch_all(self.db()).await?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        let rows: Vec<(i64, String)> = sql::CONTENT_USERS.bind(ids).fetch_all(self.db()).await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// How many active accounts hold each role; a role nobody active holds is
+    /// absent. One query.
+    pub async fn active_by_role(&self) -> Result<HashMap<String, i64>> {
+        let rows: Vec<(String, i64)> = sql::ACTIVE_BY_ROLE.q().fetch_all(self.db()).await?;
+        Ok(rows.into_iter().collect())
     }
 
     async fn role_problem(&self, name: &str, expected: i32) -> Result<AuthError> {

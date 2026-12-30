@@ -149,12 +149,11 @@ pub(crate) async fn run(
     // user may not see, or may not act on, is never listed by its title
     // or status (not even on the confirmation page), only counted as not
     // permitted by its number.
-    let grants = match super::item_grants(&a, &s, &t.name, &ids).await {
-        Ok(g) => g,
+    let rights = match super::rights_on(&a, &s.access, &t.name, &ids).await {
+        Ok(r) => r,
         Err(e) => return a.error(&s, e),
     };
-    let (permitted, refused) =
-        split_permitted(&s.access, &t.name, op.right(), &ids, &items, &grants);
+    let (permitted, refused) = split_permitted(&rights, &t.name, op.right(), &ids, &items);
     // The drafts staged over them: what the action is done to.
     let staged = match a.store().staged_versions(&t.name, &ids).await {
         Ok(v) => v,
@@ -189,6 +188,9 @@ pub(crate) async fn run(
             },
         );
     }
+    // Each save holds the role's limits itself too: a hook, or somebody
+    // else's change since the check above, takes no item across them.
+    let within = s.access.limit(&t.name).cloned();
     let batch = engine_content::lifecycle::new_batch();
     let actor = Admin::actor(&s, &headers).with_batch(batch.clone());
     let mut done = Vec::new();
@@ -218,7 +220,10 @@ pub(crate) async fn run(
                         &t.name,
                         item.id,
                         version,
-                        &Changes::default().status(want),
+                        &Changes {
+                            within: within.clone(),
+                            ..Changes::default().status(want)
+                        },
                         &actor,
                     )
                     .await
@@ -245,7 +250,10 @@ pub(crate) async fn run(
                         &t.name,
                         item.id,
                         version,
-                        &Changes::default().set(&field, Json::String(value)),
+                        &Changes {
+                            within: within.clone(),
+                            ..Changes::default().set(&field, Json::String(value))
+                        },
                         &actor,
                     )
                     .await
@@ -302,12 +310,11 @@ pub(crate) const NOT_PERMITTED: &str = "Not permitted (or no such item).";
 /// rights; the numbers of the others (not found, not visible, not
 /// allowed), which are never shown by title.
 pub(crate) fn split_permitted<'a>(
-    access: &engine_auth::Access,
+    rights: &super::Rights,
     ty: &str,
     right: Action,
     ids: &[i64],
     items: &'a [engine_content::store::Item],
-    grants: &std::collections::HashMap<i64, engine_auth::access::ObjectActions>,
 ) -> (
     Vec<(&'a engine_content::store::Item, engine_auth::Access)>,
     Vec<i64>,
@@ -315,10 +322,7 @@ pub(crate) fn split_permitted<'a>(
     let mut ok = Vec::new();
     let mut refused = Vec::new();
     for id in ids {
-        // Bulk actions do not check a role's limits yet: only the object
-        // grants of a limited role count here.
-        let g = grants.get(id).copied().unwrap_or_default();
-        let acc = access.for_item(ty, g, |_| false);
+        let acc = rights.on(*id);
         match items.iter().find(|i| i.id == *id) {
             Some(item) if acc.can(ty, Action::View) && acc.can(ty, right) => ok.push((item, acc)),
             _ => refused.push(*id),

@@ -14,6 +14,10 @@
 //! * Admins and super-admins schedule and publish (D039), after the
 //!   publish re-check (D020); both are audited. Every member must be
 //!   cleared first.
+//! * A role limited to sections or languages adds, takes again, removes and
+//!   copies only items its limits cover, and is shown the others by number.
+//!   It never publishes, schedules or rolls back a release: that writes
+//!   every member, and is the admins', whose roles have no limits.
 //! * Publishing writes every member in one transaction ([`publish`]): the
 //!   versioned save of each, the release's state, the audit rows. If any
 //!   member fails, nothing is published and the release is marked failed
@@ -32,18 +36,22 @@
 //!
 //! Releases are cell-local workflow state, not federated site data (D040).
 
+use std::collections::HashMap;
+
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use engine_auth::web::{FormData, see_other};
-use engine_auth::{Action, Session};
+use engine_auth::{Access, Action, Session};
 use engine_content::lifecycle::{Action as LAction, Event};
+use engine_content::scope::covers_working;
 use engine_content::store::{Actor, Changes, Item, Key, SaveError, Status, Store, Working, holds};
 use engine_core::i18n::fluent::Arg;
 use minijinja::{Value, context};
 
 use crate::Admin;
+use crate::contrib::TypeRights;
 use crate::preview::Preview;
 use crate::quality;
 
@@ -224,7 +232,7 @@ fn builds(a: &Admin, s: &Session) -> bool {
     a.store()
         .registry()
         .types()
-        .any(|t| s.access.can(&t.name, Action::Edit))
+        .any(|t| s.access.role_can(&t.name, Action::Edit))
 }
 
 /// Who sees releases: builders, and admins (who schedule and publish).
@@ -233,9 +241,18 @@ fn sees(a: &Admin, s: &Session) -> bool {
 }
 
 /// Who sees a member's draft (its title, its page in the preview, what the
-/// checks found): who may view its type, and admins, who publish releases.
-fn sees_member(s: &Session, ty: &str) -> bool {
-    s.access.is_admin() || s.access.can(ty, Action::View)
+/// checks found): who may view the item, and admins, who publish releases.
+fn sees_member(s: &Session, rights: &TypeRights, ty: &str, id: i64) -> bool {
+    s.access.is_admin() || rights.can(ty, id, Action::View)
+}
+
+/// The account's rights on a release's members.
+async fn member_rights(a: &Admin, s: &Session, ms: Vec<&Member>) -> anyhow::Result<TypeRights> {
+    let of = ms
+        .iter()
+        .map(|m| (m.item_type.as_str(), m.item_id))
+        .collect();
+    crate::contrib::rights_by_type(a, &s.access, of).await
 }
 
 /// The published version `w`'s draft replaces, if it ever had one.
@@ -331,17 +348,33 @@ async fn members(db: &engine_db::Db, id: i64) -> anyhow::Result<Vec<Member>> {
     Ok(sql::MEMBERS.bind(id).fetch_all(db).await?)
 }
 
+/// The members' items as stored now, by type and id: a fixed number of
+/// queries per type.
+async fn workings(store: &Store, ms: &[Member]) -> anyhow::Result<HashMap<(String, i64), Working>> {
+    let mut by: HashMap<&str, Vec<i64>> = HashMap::new();
+    for m in ms {
+        by.entry(&m.item_type).or_default().push(m.item_id);
+    }
+    let mut out = HashMap::with_capacity(ms.len());
+    for (ty, ids) in by {
+        if store.registry().get(ty).is_none() {
+            continue;
+        }
+        for w in store.workings(ty, &ids).await? {
+            out.insert((ty.to_string(), w.live.id), w);
+        }
+    }
+    Ok(out)
+}
+
 /// Each member with its item (as stored now) and standing.
 async fn standings(a: &Admin, id: i64) -> anyhow::Result<Vec<(Member, Option<Working>, Standing)>> {
     let ms = members(db(a), id).await?;
     let review: Vec<(String, i64)> = sql::IN_REVIEW.bind(id).fetch_all(db(a)).await?;
+    let mut items = workings(a.store(), &ms).await?;
     let mut out = Vec::with_capacity(ms.len());
     for m in ms {
-        let item = if a.store().registry().get(&m.item_type).is_some() {
-            a.store().working(&m.item_type, &Key::Id(m.item_id)).await?
-        } else {
-            None
-        };
+        let item = items.remove(&(m.item_type.clone(), m.item_id));
         let in_review = review
             .iter()
             .any(|(t, i)| *t == m.item_type && *i == m.item_id);
@@ -620,7 +653,7 @@ pub async fn publish_due(
             // owners are told why.
             Published::Failed(why) => {
                 if let Some(auth) = auth {
-                    tell_owners(auth, id, &why).await;
+                    tell_owners(auth, store.registry(), id, &why).await;
                 }
             }
         }
@@ -644,7 +677,7 @@ pub(crate) async fn open_release_of(
 
 /// Tell a held release's owners why it was not published
 /// (`release_held`).
-async fn tell_owners(auth: &engine_auth::Auth, id: i64, why: &str) {
+async fn tell_owners(auth: &engine_auth::Auth, reg: &engine_content::Registry, id: i64, why: &str) {
     let r = async {
         let owners: Vec<(i64,)> = sql::OWNERS.bind(id).fetch_all(auth.site()).await?;
         let name: Option<String> = sql::NAME.bind(id).scalar_opt(auth.site()).await?;
@@ -652,6 +685,11 @@ async fn tell_owners(auth: &engine_auth::Auth, id: i64, why: &str) {
         for (uid,) in owners {
             let Some(u) = auth.user(uid).await? else {
                 continue;
+            };
+            // The reason names members, perhaps outside the owner's limits.
+            let why = match reads_all(reg, &auth.access(&u).await?) {
+                true => why.to_string(),
+                false => tr("admin-rel-error-hidden"),
             };
             let msg = engine_auth::notify::Message {
                 to: u.email.clone(),
@@ -679,14 +717,12 @@ async fn tell_owners(auth: &engine_auth::Auth, id: i64, why: &str) {
 /// preview of the same state share one snapshot).
 pub(crate) async fn site_drafts(store: &Store, id: i64) -> anyhow::Result<(String, Vec<Item>)> {
     let ms = members(store.db(), id).await?;
-    let mut drafts = Vec::with_capacity(ms.len());
-    for m in &ms {
-        if store.registry().get(&m.item_type).is_some()
-            && let Some(w) = store.working(&m.item_type, &Key::Id(m.item_id)).await?
-        {
-            drafts.push(w.draft().clone());
-        }
-    }
+    let mut items = workings(store, &ms).await?;
+    let drafts: Vec<Item> = ms
+        .iter()
+        .filter_map(|m| items.remove(&(m.item_type.clone(), m.item_id)))
+        .map(|w| w.draft().clone())
+        .collect();
     let stamp: i64 = sql::STAMP.q().scalar(store.db()).await?;
     Ok((site_key(id, stamp, &drafts), drafts))
 }
@@ -986,17 +1022,28 @@ fn state_label(state: &str) -> String {
     tr(&format!("admin-rel-state-{state}"))
 }
 
-fn card(r: &Rel, people: &engine_auth::People) -> Value {
+/// `reads`: whether the account may read why it failed, which names members
+/// (their titles, what the checks found).
+fn card(r: &Rel, people: &engine_auth::People, reads: bool) -> Value {
     context! {
         id => r.id, name => r.name, state => r.state, state_label => state_label(&r.state),
         publish_at => r.publish_at.as_ref().map(|t| t.iso()),
         created_at => r.created_at.iso(), by => people.name(r.created_by), members => r.members,
-        error => r.last_error,
+        error => match reads || r.last_error.is_empty() {
+            true => r.last_error.clone(),
+            false => tr("admin-rel-error-hidden"),
+        },
         unpublish_at => r.unpublish_at.as_ref().map(|t| t.iso()),
         embargo_until => r.embargo_until.as_ref().map(|t| t.iso()),
         ended_at => r.ended_at.as_ref().map(|t| t.iso()),
         copied_from => r.copied_from,
     }
+}
+
+/// Whether the account sees every item a release may hold, without looking
+/// at the members.
+fn reads_all(reg: &engine_content::Registry, acc: &Access) -> bool {
+    acc.is_admin() || reg.types().all(|t| acc.can_all(&t.name, Action::View))
 }
 
 /// `GET /admin/releases/`: open releases first, as cards.
@@ -1020,7 +1067,8 @@ pub(crate) async fn list(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
         Ok(p) => p,
         Err(e) => return a.error(&s, e),
     };
-    let releases: Vec<Value> = rows.iter().map(|r| card(r, &people)).collect();
+    let reads = reads_all(a.store().registry(), &s.access);
+    let releases: Vec<Value> = rows.iter().map(|r| card(r, &people, reads)).collect();
     a.page(
         StatusCode::OK,
         "admin/releases.html",
@@ -1088,6 +1136,13 @@ pub(crate) async fn detail(
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
+    let rights = match member_rights(&a, &s, rows.iter().map(|(m, ..)| m).collect()).await {
+        Ok(r) => r,
+        Err(e) => return a.error(&s, e),
+    };
+    let sees_all = rows
+        .iter()
+        .all(|(m, ..)| sees_member(&s, &rights, &m.item_type, m.item_id));
     let open = OPEN.contains(&r.state.as_str());
     let reg = a.store().registry();
     let mut changed = false;
@@ -1099,7 +1154,7 @@ pub(crate) async fn detail(
             ready &= *st == Standing::Ready;
             let t = reg.get(&m.item_type);
             let title = match (t, item) {
-                (Some(t), Some(w)) if sees_member(&s, &m.item_type) => {
+                (Some(t), Some(w)) if sees_member(&s, &rights, &m.item_type, m.item_id) => {
                     crate::content::title_of(t, w.draft())
                 }
                 _ => format!("{} #{}", m.item_type, m.item_id),
@@ -1111,13 +1166,13 @@ pub(crate) async fn detail(
                 draft_shown => engine_content::store::shown_version(m.draft_version), live_version => m.live_version,
                 staged => m.staged,
                 standing => st.key(), standing_label => tr(&format!("admin-rel-standing-{}", st.key())),
-                can_change => open && s.access.can(&m.item_type, Action::Edit),
+                can_change => open && rights.can(&m.item_type, m.item_id, Action::Edit),
             }
         })
         .collect();
     let types: Vec<Value> = reg
         .types()
-        .filter(|t| s.access.can(&t.name, Action::Edit))
+        .filter(|t| s.access.role_can(&t.name, Action::Edit))
         .map(|t| context! { name => t.name, label => t.label })
         .collect();
     let query: Vec<(&str, &str)> = uri
@@ -1138,7 +1193,7 @@ pub(crate) async fn detail(
             .await;
             match r {
                 Ok(mut list) => {
-                    list.retain(|c| sees_member(&s, &c.item_type));
+                    list.retain(|c| sees_member(&s, &rights, &c.item_type, c.item_id));
                     Some(quality::panel(&list))
                 }
                 Err(e) => return a.error(&s, e),
@@ -1151,7 +1206,7 @@ pub(crate) async fn detail(
         Ok(p) => p,
         Err(e) => return a.error(&s, e),
     };
-    let rel = card(&r, &people);
+    let rel = card(&r, &people, sees_all);
     let title = r.name.clone();
     a.page(
         StatusCode::OK,
@@ -1227,7 +1282,11 @@ pub(crate) async fn act(
             let Some(m) = ms.iter().find(|m| m.id == mid) else {
                 return a.not_found(&s);
             };
-            if !s.access.can(&m.item_type, Action::Edit) {
+            let rights = match member_rights(&a, &s, vec![m]).await {
+                Ok(r) => r,
+                Err(e) => return a.error(&s, e),
+            };
+            if !rights.can(&m.item_type, m.item_id, Action::Edit) {
                 return a.forbidden(&s, &tr("admin-rel-forbidden-build"));
             }
             match sql::REMOVE.bind(mid).bind(id).execute(db(&a)).await {
@@ -1524,11 +1583,12 @@ pub(crate) async fn act(
 
 /// Make `w`'s current draft a member of open release `rel` (or take it
 /// again), held by the release's embargo if it has one. It is cleared now
-/// when no workflow covers it and `s` may publish it; else its review's
+/// when no workflow covers it and `acc` (the rights on it) may publish it; else its review's
 /// last approval clears it. `None` when the release is not open.
 async fn place(
     tx: &mut engine_db::Tx,
     s: &Session,
+    acc: &Access,
     rel: i64,
     t: &engine_content::types::TypeDef,
     defs: &[crate::workflow::Def],
@@ -1536,7 +1596,7 @@ async fn place(
 ) -> Result<Option<i64>, sqlx::Error> {
     let item = w.draft();
     let covered = crate::workflow::definition_for(defs, t, item).is_some();
-    let approved = (!covered && s.access.can(&t.name, Action::Publish)).then_some(item.version);
+    let approved = (!covered && acc.can(&t.name, Action::Publish)).then_some(item.version);
     let live = live_version(&mut *tx, w).await?;
     let added = sql::ADD
         .bind(rel)
@@ -1574,7 +1634,7 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
             "admin-rel-item-unknown-text",
         );
     };
-    if !s.access.can(&ty, Action::Edit) {
+    if !s.access.can_some(&ty, Action::Edit) {
         return a.forbidden(s, &tr("admin-rel-forbidden-build"));
     }
     if key.is_empty() {
@@ -1600,6 +1660,24 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
         Err(e) => return a.error(s, e),
     };
     let item = w.draft();
+    let rights = match crate::contrib::rights_on(a, &s.access, &ty, &[item.id]).await {
+        Ok(r) => r,
+        Err(e) => return a.error(s, e),
+    };
+    // An item the account may not see is as one that does not exist.
+    if !rights.can(item.id, Action::View) {
+        return say(
+            a,
+            s,
+            StatusCode::NOT_FOUND,
+            "admin-rel-item-unknown",
+            "admin-rel-item-unknown-text",
+        );
+    }
+    let acc = rights.on(item.id);
+    if !acc.can(&ty, Action::Edit) {
+        return a.forbidden(s, &tr("admin-rel-forbidden-build"));
+    }
     if item.status == Status::Published {
         return say(
             a,
@@ -1631,7 +1709,7 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
     };
     let r2 = async {
         let mut tx = db(a).begin().await?;
-        let added = place(&mut tx, s, r.id, &t, &defs, &w).await?;
+        let added = place(&mut tx, s, &acc, r.id, &t, &defs, &w).await?;
         tx.commit().await?;
         Ok(added)
     }
@@ -1748,7 +1826,7 @@ async fn confirm_rollback(a: &Admin, s: &Session, r: &Rel, list: Vec<(String, i6
         StatusCode::CONFLICT,
         "admin/release_rollback.html",
         a.base(s, &title),
-        context! { release => card(r, &people), items },
+        context! { release => card(r, &people, true), items },
     )
 }
 
@@ -1769,7 +1847,12 @@ async fn copy(a: &Admin, s: &Session, headers: &HeaderMap, r: &Rel) -> Response 
     };
     let name = engine_core::i18n::t("admin-rel-copy-name", &[("name", Arg::Str(r.name.clone()))]);
     let actor = Admin::actor(s, headers);
-    let result: anyhow::Result<i64> = async {
+    let grants = match member_rights(a, s, ms.iter().collect()).await {
+        Ok(r) => r,
+        Err(e) => return a.error(s, e),
+    };
+    // `None`: refused, nothing was copied.
+    let result: anyhow::Result<Option<i64>> = async {
         let mut batch = a.store().batch().await?;
         let new: i64 = sql::COPY
             .bind(name.as_str())
@@ -1781,7 +1864,7 @@ async fn copy(a: &Admin, s: &Session, headers: &HeaderMap, r: &Rel) -> Response 
             let Some(t) = a.store().registry().get(&m.item_type) else {
                 continue;
             };
-            if !s.access.can(&m.item_type, Action::Edit) {
+            if !grants.can(&m.item_type, m.item_id, Action::Edit) {
                 continue;
             }
             let mut w = match batch.working(&m.item_type, m.item_id).await {
@@ -1800,15 +1883,24 @@ async fn copy(a: &Admin, s: &Session, headers: &HeaderMap, r: &Rel) -> Response 
                     .stage_revision(&m.item_type, m.item_id, v, base, &actor)
                     .await?;
                 w.staged = Some(staged);
+                // What the release published may be outside a role's
+                // limits, though the item as it is now is not.
+                if let Some(scope) = s.access.limit(&t.name)
+                    && !covers_working(scope, t, &w)
+                {
+                    return Ok(None);
+                }
             }
-            place(batch.tx()?, s, new, t, &defs, &w).await?;
+            let acc = grants.on(&m.item_type, m.item_id);
+            place(batch.tx()?, s, &acc, new, t, &defs, &w).await?;
         }
         batch.commit().await?;
-        Ok(new)
+        Ok(Some(new))
     }
     .await;
     match result {
-        Ok(new) => see_other(&format!("/admin/releases/{new}/?notice=copied")),
+        Ok(Some(new)) => see_other(&format!("/admin/releases/{new}/?notice=copied")),
+        Ok(None) => a.forbidden(s, &tr("admin-rel-forbidden-build")),
         Err(e) => match e.downcast_ref::<sqlx::Error>() {
             Some(sqlx::Error::Database(d)) if d.code().as_deref() == Some("23505") => say(
                 a,
@@ -1836,6 +1928,10 @@ pub(crate) async fn item_schedule(
     };
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return a.not_found(&s);
+    };
+    let s = match crate::content::narrowed_pub(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
     };
     if !s.access.can(&ty, Action::Publish) {
         return a.forbidden(&s, &tr("admin-sched-forbidden"));
@@ -1886,9 +1982,13 @@ pub(crate) async fn item_schedule_set(
         Err(r) => return *r,
     };
     let here = format!("/admin/schedule/{ty}/{id}/");
-    if a.store().registry().get(&ty).is_none() {
+    let Some(t) = a.store().registry().get(&ty) else {
         return a.not_found(&s);
-    }
+    };
+    let s = match crate::content::narrowed_pub(&a, s, t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     if !s.access.can(&ty, Action::Publish) {
         return a.forbidden(&s, &tr("admin-sched-forbidden"));
     }
@@ -2020,7 +2120,12 @@ pub(crate) async fn preview(
         Err(e) => return a.error(&s, e),
     };
     // Every page may show any member (a list, a menu), so all or nothing.
-    if rows.iter().any(|(m, ..)| !sees_member(&s, &m.item_type)) {
+    let rights = match member_rights(&a, &s, rows.iter().map(|(m, ..)| m).collect()).await {
+        Ok(r) => r,
+        Err(e) => return a.error(&s, e),
+    };
+    let sees = |m: &Member| sees_member(&s, &rights, &m.item_type, m.item_id);
+    if rows.iter().any(|(m, ..)| !sees(m)) {
         return a.forbidden(&s, &tr("admin-rel-forbidden"));
     }
     // The drafts as stored now; a member published or deleted meanwhile

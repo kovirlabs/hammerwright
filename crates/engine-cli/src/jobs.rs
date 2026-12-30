@@ -206,6 +206,11 @@ pub fn parts(
             }
         });
     }
+    #[cfg(feature = "workflow")]
+    let store = {
+        let reg = engine_content::Registry::load(site)?;
+        engine_content::store::Store::new(db.clone(), std::sync::Arc::new(reg))
+    };
     // Due-soon and overdue notices of review steps (`workflow`).
     #[cfg(feature = "workflow")]
     {
@@ -217,10 +222,11 @@ pub fn parts(
             #[cfg(feature = "mail")]
             Some(&mailer).filter(|m| m.configured()),
         )?;
+        let notices = store.clone();
         handlers.register(engine_admin::workflow::DUE_KIND, move |_ctx| {
-            let auth = auth.clone();
+            let (auth, store) = (auth.clone(), notices.clone());
             async move {
-                let (soon, late) = engine_admin::workflow::due_notices(&auth).await?;
+                let (soon, late) = engine_admin::workflow::due_notices(&store, &auth).await?;
                 if soon + late > 0 {
                     eprintln!("workflow: {soon} review step(s) due soon, {late} overdue: notified");
                 }
@@ -234,8 +240,6 @@ pub fn parts(
     let preview = engine_admin::preview::Slot::default();
     #[cfg(feature = "workflow")]
     {
-        let reg = engine_content::Registry::load(site)?;
-        let store = engine_content::store::Store::new(db.clone(), std::sync::Arc::new(reg));
         // Held releases' owners are told (the log while no SMTP server
         // is set up).
         let auth = alerts_auth(

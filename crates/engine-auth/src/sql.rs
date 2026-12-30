@@ -285,7 +285,10 @@ engine_db::statements! {
         WHERE g.content_type = $1 AND g.item_id = $2
         ORDER BY g.role NULLS LAST, g.id";
     // Of the accounts in $1, those with a role that does content work (D052).
-    CONTENT_USERS = "SELECT DISTINCT ur.user_id
+    ACTIVE_BY_ROLE = "SELECT ur.role, count(*)
+        FROM engine_user_roles ur JOIN engine_users u ON u.id = ur.user_id
+        WHERE u.active GROUP BY ur.role";
+    CONTENT_USERS = "SELECT DISTINCT ON (ur.user_id) ur.user_id, ur.role
         FROM engine_user_roles ur JOIN engine_roles r ON r.name = ur.role
         WHERE ur.user_id = ANY($1) AND NOT r.is_admin AND r.privilege IS NULL";
     ROLE_EXISTS = "SELECT EXISTS (SELECT 1 FROM engine_roles WHERE name = $1)";

@@ -433,7 +433,7 @@ async fn fallback_pages_and_translation_status() {
     let langs = ["pl".to_string(), "ar".to_string()];
     let count = async |locale: &str, st: TranslationState| -> i64 {
         store
-            .translation_counts("article", &langs)
+            .translation_counts("article", &langs, None)
             .await
             .unwrap()
             .into_iter()
@@ -553,7 +553,14 @@ async fn fallback_pages_and_translation_status() {
         .unwrap();
     assert_eq!(count("pl", TranslationState::OutOfDate).await, 1);
     let rows = store
-        .translation_rows("article", &langs, Some(TranslationState::OutOfDate), 50, 0)
+        .translation_rows(
+            "article",
+            &langs,
+            Some(TranslationState::OutOfDate),
+            None,
+            50,
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -717,7 +724,7 @@ async fn xliff_export_and_import() {
         .await
         .assert_status(303);
     let pairs = store
-        .translation_pairs("article", "pl", &[], None, 10)
+        .translation_pairs("article", "pl", &[], None, None, 10)
         .await
         .unwrap();
     let a = pairs.iter().find(|p| p.id == ids[0]).unwrap();

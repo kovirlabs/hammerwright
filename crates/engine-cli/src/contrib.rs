@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_content::ContentApp;
 use engine_content::redirects::{Input, Redirects};
+use engine_content::scope::Scope;
 use engine_content::store::{Actor, ListQuery, Status};
 
 use crate::SiteArg;
@@ -19,6 +20,7 @@ pub(crate) fn export_content(
     type_name: &str,
     published: bool,
     out: Option<&Path>,
+    granted: Option<engine_content::store::Granted>,
 ) -> Result<()> {
     let t = app.store.registry().require(type_name)?.clone();
     let max = engine_content::csv::Limits::for_machine().max_rows;
@@ -31,6 +33,7 @@ pub(crate) fn export_content(
                 order: "oldest".into(),
                 limit: Some(1000),
                 offset: items.len() as i64,
+                granted: granted.clone(),
                 ..Default::default()
             },
         ))?;
@@ -64,14 +67,26 @@ pub(crate) fn import_content(
     file: &Path,
     dry_run: bool,
     publish: bool,
+    within: Option<Scope>,
     actor: &Actor,
 ) -> Result<()> {
     let t = app.store.registry().require(type_name)?.clone();
     let text = read_limited(file)?;
     let table = engine_content::csv::parse(&text, &engine_content::csv::Limits::for_machine())
         .map_err(anyhow::Error::msg)?;
-    let rows = engine_content::exchange::check(&app.store, &t, &table, |_| true)
+    let mut rows = engine_content::exchange::check(&app.store, &t, &table, |_| true)
         .map_err(anyhow::Error::msg)?;
+    if let Some(scope) = &within {
+        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+        let covered = app.rt.block_on(app.store.covered(type_name, scope, &ids))?;
+        for r in &mut rows {
+            r.changes.within = within.clone();
+            if r.id.is_some_and(|id| !covered.contains(&id)) {
+                let why = "is outside the account's role's limits (or does not exist)";
+                r.errors.push(("id".into(), why.into()));
+            }
+        }
+    }
     let batch = engine_content::lifecycle::new_batch();
     let actor = actor.clone().with_batch(batch.clone());
     let (mut saved, mut failed, mut staged) = (0usize, 0usize, 0usize);
@@ -297,6 +312,16 @@ pub fn redirects_cmd(cmd: RedirectsCmd) -> Result<()> {
     Ok(())
 }
 
+/// What a content command may reach when it runs as an account; everything
+/// by default (the command line itself).
+#[derive(Default)]
+pub(crate) struct Reach {
+    /// The items a list or an export holds.
+    pub granted: Option<engine_content::store::Granted>,
+    /// The part of the type a save is held to.
+    pub within: Option<Scope>,
+}
+
 /// Who console commands act as (`engine console --as EMAIL`): each content
 /// command is checked against that account's roles and object grants.
 #[cfg(feature = "roles")]
@@ -330,18 +355,18 @@ impl ActingAs {
             ty,
             id,
         ))?;
-        // `--as` does not check a role's limits yet: only the object grants of
-        // a limited role count here.
-        Ok(self.access.for_item(ty, g, |_| false))
+        let covered = match self.access.limit(ty) {
+            Some(scope) => !app
+                .rt
+                .block_on(app.store.covered(ty, scope, &[id]))?
+                .is_empty(),
+            None => true,
+        };
+        Ok(self.access.for_item(ty, g, |_| covered))
     }
 
-    /// Refuse `cmd` unless the account may run it. `Ok(Some(..))`: a list
-    /// to run with this object-grant filter.
-    pub(crate) fn check(
-        &self,
-        app: &ContentApp,
-        cmd: &crate::cms::ContentCmd,
-    ) -> Result<Option<engine_content::store::Granted>> {
+    /// Refuse `cmd` unless the account may run it; else what it may reach.
+    pub(crate) fn check(&self, app: &ContentApp, cmd: &crate::cms::ContentCmd) -> Result<Reach> {
         use crate::cms::ContentCmd as C;
         use engine_auth::{Action, FieldAccess};
         use engine_content::store::Key;
@@ -373,6 +398,10 @@ impl ActingAs {
                 }
                 Ok(())
             };
+        let held = |ty: &str| Reach {
+            granted: None,
+            within: self.access.limit(ty).cloned(),
+        };
         match cmd {
             C::List { type_name, .. } | C::Export { type_name, .. } => {
                 if !self.access.can_some(type_name, Action::View) {
@@ -407,17 +436,23 @@ impl ActingAs {
                     )));
                 }
                 if self.access.needs_item_filter(type_name) {
-                    if matches!(cmd, C::Export { .. }) {
+                    if matches!(cmd, C::Export { .. })
+                        && !self.access.role_can(type_name, Action::View)
+                    {
                         return Err(deny(&format!(
                             "export {type_name} items (their roles do not open the whole type)"
                         )));
                     }
-                    return Ok(Some(engine_content::store::Granted {
+                    let granted = engine_content::store::Granted {
                         user_id: self.access.user_id.unwrap_or(0),
                         roles: self.access.roles.clone(),
                         action: "view",
+                        within: self.access.limit(type_name).cloned(),
+                    };
+                    return Ok(Reach {
+                        granted: Some(granted),
                         within: None,
-                    }));
+                    });
                 }
             }
             C::Show { type_name, key, .. } | C::Revisions { type_name, key, .. } => {
@@ -429,13 +464,15 @@ impl ActingAs {
                 publish,
                 ..
             } => {
-                if !self.access.can(type_name, Action::Create) {
+                let acc = self.access.for_new(type_name);
+                if !acc.can(type_name, Action::Create) {
                     return Err(deny(&format!("create {type_name} items")));
                 }
-                if *publish && !self.access.can(type_name, Action::Publish) {
+                if *publish && !acc.can(type_name, Action::Publish) {
                     return Err(deny(&format!("publish {type_name} items")));
                 }
-                fields_ok(&self.access, type_name, set, Action::Create)?;
+                fields_ok(&acc, type_name, set, Action::Create)?;
+                return Ok(held(type_name));
             }
             C::Set {
                 type_name,
@@ -453,12 +490,14 @@ impl ActingAs {
                     return Err(deny(&format!("publish or unpublish this {type_name}")));
                 }
                 fields_ok(&acc, type_name, set, Action::Edit)?;
+                return Ok(held(type_name));
             }
             C::Publish { type_name, key, .. } | C::Unpublish { type_name, key, .. } => {
                 let (_, acc) = item(type_name, key.as_deref())?;
                 if !acc.can(type_name, Action::Publish) {
                     return Err(deny(&format!("publish or unpublish this {type_name}")));
                 }
+                return Ok(held(type_name));
             }
             C::Delete { type_name, key, .. } => {
                 let (_, acc) = item(type_name, Some(key))?;
@@ -471,6 +510,7 @@ impl ActingAs {
                 if !acc.can(type_name, Action::Edit) {
                     return Err(deny(&format!("change this {type_name}")));
                 }
+                return Ok(held(type_name));
             }
             C::Terms { .. } => {}
             // Content work (R14: privileged roles have none). An import
@@ -479,12 +519,13 @@ impl ActingAs {
             C::Import { type_name, .. } => {
                 if ![Action::Create, Action::Edit, Action::Publish]
                     .into_iter()
-                    .all(|a| self.access.can(type_name, a))
+                    .all(|a| self.access.role_can(type_name, a))
                 {
                     return Err(deny(&format!(
                         "import {type_name} items (it needs to create, edit and publish them)"
                     )));
                 }
+                return Ok(held(type_name));
             }
             C::Seed { .. } => {
                 let reg = app.store.registry();
@@ -499,7 +540,7 @@ impl ActingAs {
                 }
             }
         }
-        Ok(None)
+        Ok(Reach::default())
     }
 }
 

@@ -131,8 +131,11 @@ and
   administrators manage accounts and settings but cannot edit content;
   editors cannot reach settings; developers never see form submissions
   ([accounts and roles](/docs/admin/#accounts-and-roles)).
-- Custom roles grant rights per content type and per field. Every request
-  is checked on the server.
+- Custom roles grant rights per content type and per field, and can be
+  [limited to sections and languages](/docs/admin/#roles-limited-to-sections-or-languages)
+  of a type. Every request is checked on the server, also bulk actions,
+  imports, releases, reviews and the notices about them. A test fails when an
+  admin or API route is added without saying how it checks this.
 - Giving or taking a privileged role waits for a second administrator. A
   single administrator confirms it with two credentials, one a passkey.
 - Changing one's own passkeys or recovery codes needs a fresh check.

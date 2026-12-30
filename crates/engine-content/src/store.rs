@@ -98,6 +98,22 @@ pub fn out_of_date(locale: &str, default: &str, own: Option<i32>, source: Option
     locale != default && source.is_some_and(|s| own.is_none_or(|o| o < s))
 }
 
+/// `within` as a condition on a source item `s` and its translation `tr`
+/// (which may be missing), its parameters numbered after the first `used`.
+fn pairs_within(t: &TypeDef, within: Option<&Scope>, used: usize) -> (String, Vec<String>) {
+    let mut binds: Vec<String> = Vec::new();
+    let Some(scope) = within else {
+        return (String::new(), binds);
+    };
+    let cond = crate::scope::condition(scope, t, |v| {
+        binds.push(v);
+        format!("${}", used + binds.len())
+    });
+    let ids = format!("(SELECT id FROM {} WHERE {cond})", t.table());
+    let sql = format!(" AND s.id IN {ids} AND (tr.id IS NULL OR tr.id IN {ids})");
+    (sql, binds)
+}
+
 /// A source item's state in one language (the translations page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -740,15 +756,16 @@ impl Batch<'_> {
         Ok(item)
     }
 
-    /// [`Store::create_translation`], in the batch, with `fields` in place
-    /// of the source's values for those fields; not marked up to date
-    /// unless `up_to_date`.
+    /// [`Store::create_translation`], in the batch, with `over`'s fields in
+    /// place of the source's values for those fields, its slug, if it has
+    /// one, in place of the source's, and held to its `within`; not marked
+    /// up to date unless `up_to_date`.
     pub async fn create_translation(
         &mut self,
         type_name: &str,
         id: i64,
         locale: &str,
-        fields: Vec<(String, Json)>,
+        over: Changes,
         up_to_date: bool,
         actor: &Actor,
     ) -> Result<Item, SaveError> {
@@ -761,7 +778,11 @@ impl Batch<'_> {
             });
         };
         let mut ch = translation_changes(t, &source, locale, &st.reg.default_locale());
-        for (name, v) in fields {
+        ch.within = over.within;
+        if over.slug.is_some() {
+            ch.slug = over.slug;
+        }
+        for (name, v) in over.fields {
             match ch.fields.iter_mut().find(|(n, _)| *n == name) {
                 Some(slot) => slot.1 = v,
                 None => ch.fields.push((name, v)),
@@ -1191,28 +1212,33 @@ impl Store {
     /// default language's items are in it. One statement for every
     /// language (the default language's items joined to each language's
     /// translation by group).
+    /// Only pairs `within` covers are counted.
     pub async fn translation_counts(
         &self,
         type_name: &str,
         locales: &[String],
+        within: Option<&Scope>,
     ) -> anyhow::Result<Vec<(String, TranslationState, i64)>> {
         let t = self.reg.require(type_name)?;
         if !t.translatable || locales.is_empty() {
             return Ok(Vec::new());
         }
+        let (pairs, binds) = pairs_within(t, within, 2);
         let sql = format!(
             "SELECT l.tag AS locale, {TRANSLATION_STATE_SQL} AS state, count(*) AS n \
              FROM {table} s CROSS JOIN unnest($2::text[]) AS l(tag) \
              LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
                AND tr.locale = l.tag \
-             WHERE s.locale = $1 GROUP BY 1, 2",
+             WHERE s.locale = $1{pairs} GROUP BY 1, 2",
             table = t.table()
         );
-        let rows = engine_db::query(sql)
+        let mut q = engine_db::query(sql)
             .bind(self.reg.default_locale())
-            .bind(locales.to_vec())
-            .rows(&self.db)
-            .await?;
+            .bind(locales.to_vec());
+        for b in binds {
+            q.push(b);
+        }
+        let rows = q.rows(&self.db).await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             let state: String = r.get("state")?;
@@ -1234,6 +1260,7 @@ impl Store {
         type_name: &str,
         locales: &[String],
         state: Option<TranslationState>,
+        within: Option<&Scope>,
         limit: i64,
         offset: i64,
     ) -> anyhow::Result<Vec<TranslationRow>> {
@@ -1249,6 +1276,7 @@ impl Store {
                     .any(|c| c.name == **f && c.kind != FieldKind::Blocks)
             })
             .map_or_else(|| "NULL::text".to_string(), |f| format!("s.\"{f}\"::text"));
+        let (pairs, binds) = pairs_within(t, within, 5);
         let sql = format!(
             "SELECT * FROM (SELECT s.id, s.slug, {title} AS title, l.tag AS locale, \
                {TRANSLATION_STATE_SQL} AS state, tr.id AS translation, \
@@ -1256,19 +1284,21 @@ impl Store {
              FROM {table} s CROSS JOIN unnest($2::text[]) WITH ORDINALITY AS l(tag, n) \
              LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
                AND tr.locale = l.tag \
-             WHERE s.locale = $1) x \
+             WHERE s.locale = $1{pairs}) x \
              WHERE $3::text IS NULL OR x.state = $3 \
              ORDER BY x.changed DESC, x.id DESC, x.ln LIMIT $4 OFFSET $5",
             table = t.table()
         );
-        let rows = engine_db::query(sql)
+        let mut q = engine_db::query(sql)
             .bind(self.reg.default_locale())
             .bind(locales.to_vec())
             .bind(state.map(|s| s.as_str()))
             .bind(limit)
-            .bind(offset)
-            .rows(&self.db)
-            .await?;
+            .bind(offset);
+        for b in binds {
+            q.push(b);
+        }
+        let rows = q.rows(&self.db).await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             let st: String = r.get("state")?;
@@ -1296,12 +1326,14 @@ impl Store {
         locale: &str,
         states: &[TranslationState],
         groups_of: Option<&[i64]>,
+        within: Option<&Scope>,
         limit: i64,
     ) -> anyhow::Result<Vec<TranslationPair>> {
         let t = self.reg.require(type_name)?;
         if !t.translatable || groups_of.is_some_and(|g| g.is_empty()) {
             return Ok(Vec::new());
         }
+        let (pairs, binds) = pairs_within(t, within, 7);
         let sql = format!(
             "SELECT * FROM (SELECT s.id, s.version, to_jsonb(s) AS src, tr.id AS tr_id, \
                COALESCE(d.version, tr.version) AS tr_version, \
@@ -1311,12 +1343,12 @@ impl Store {
              LEFT JOIN engine_staged_drafts d ON d.item_type = $7 AND d.item_id = tr.id \
                AND tr.status = 'published' \
              WHERE s.locale = $1 AND (NOT $4 OR s.translation_group IN \
-               (SELECT g.translation_group FROM {table} g WHERE g.id = ANY($5)))) x \
+               (SELECT g.translation_group FROM {table} g WHERE g.id = ANY($5))){pairs}) x \
              WHERE cardinality($3::text[]) = 0 OR x.state = ANY($3) \
              ORDER BY x.id LIMIT $6",
             table = t.table()
         );
-        let rows = engine_db::query(sql)
+        let mut q = engine_db::query(sql)
             .bind(self.reg.default_locale())
             .bind(locale)
             .bind(
@@ -1328,9 +1360,11 @@ impl Store {
             .bind(groups_of.is_some())
             .bind(groups_of.unwrap_or_default().to_vec())
             .bind(limit)
-            .bind(t.name.as_str())
-            .rows(&self.db)
-            .await?;
+            .bind(t.name.as_str());
+        for b in binds {
+            q.push(b);
+        }
+        let rows = q.rows(&self.db).await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             let st: String = r.get("state")?;
@@ -1378,7 +1412,7 @@ impl Store {
     ) -> Result<Item, SaveError> {
         let mut b = self.batch().await?;
         let item = b
-            .create_translation(type_name, id, locale, Vec::new(), true, actor)
+            .create_translation(type_name, id, locale, Changes::default(), true, actor)
             .await?;
         b.commit().await?;
         Ok(item)
@@ -1482,6 +1516,28 @@ impl Store {
         };
         let staged = imp::staged(&mut c, t, &live).await?;
         Ok(Some(Working { live, staged }))
+    }
+
+    /// [`Self::working`] for many items, in a fixed number of queries and
+    /// no order; those that do not exist are left out.
+    pub async fn workings(&self, type_name: &str, ids: &[i64]) -> anyhow::Result<Vec<Working>> {
+        imp::workings(&self.db, self.reg.require(type_name)?, ids.to_vec()).await
+    }
+
+    /// Which of the items `ids` the scope covers, as they are live and as
+    /// the drafts staged over them would make them
+    /// ([`crate::scope::covers_working`]). A fixed number of queries.
+    pub async fn covered(
+        &self,
+        type_name: &str,
+        scope: &Scope,
+        ids: &[i64],
+    ) -> anyhow::Result<std::collections::HashSet<i64>> {
+        let t = self.reg.require(type_name)?;
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        imp::covered(&self.db, t, scope, ids).await
     }
 
     /// Stage `ch` as a draft over published item `id`, whose live version
@@ -1714,6 +1770,8 @@ impl Store {
 }
 
 mod imp {
+    use std::collections::{HashMap, HashSet};
+
     use super::*;
     use crate::sql;
     use anyhow::{Context, Result, bail};
@@ -3003,6 +3061,7 @@ mod imp {
 
     #[derive(sqlx::FromRow)]
     struct StagedRow {
+        item_id: i64,
         version: i32,
         base_version: i32,
         slug: String,
@@ -3018,60 +3077,170 @@ mod imp {
     where
         for<'a> &'a mut E: Exec,
     {
-        let row: Option<StagedRow> = sql::STAGED
+        Ok(staged_over(ex, t, std::slice::from_ref(live))
+            .await?
+            .remove(&live.id))
+    }
+
+    /// The drafts staged over `lives`, by item: one query, and one more per
+    /// terms field that some draft fills.
+    pub async fn staged_over<E>(
+        ex: &mut E,
+        t: &TypeDef,
+        lives: &[Item],
+    ) -> Result<HashMap<i64, Staged>>
+    where
+        for<'a> &'a mut E: Exec,
+    {
+        let ids: Vec<i64> = lives.iter().map(|i| i.id).collect();
+        let mut rows: Vec<StagedRow> = sql::STAGED
             .bind(t.name.as_str())
-            .bind(live.id)
-            .fetch_optional(&mut *ex)
+            .bind(ids)
+            .fetch_all(&mut *ex)
             .await?;
-        let Some(mut row) = row else { return Ok(None) };
-        let mut item = live.clone();
-        item.version = row.version;
-        item.status = Status::Draft;
-        item.slug = row.slug;
-        item.updated_at = row.updated_at.iso();
-        if row.source_version.is_some() {
-            item.source_version = row.source_version;
+        // Terms are stored as names; shown as terms ("id" 0: a new one,
+        // made when the draft is published).
+        for f in t.fields.iter().filter(|f| f.kind == FieldKind::Terms) {
+            let names = |r: &StagedRow| -> Option<Vec<(String, String)>> {
+                let mut terms: Vec<(String, String)> = r
+                    .fields
+                    .0
+                    .get(&f.name)?
+                    .as_array()?
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .filter_map(|n| Some((slug::slugify(n)?, n.to_string())))
+                    .collect();
+                terms.sort_by(|a, b| a.1.cmp(&b.1));
+                Some(terms)
+            };
+            let slugs: Vec<String> = rows
+                .iter()
+                .filter_map(names)
+                .flatten()
+                .map(|(s, _)| s)
+                .collect();
+            let known: HashMap<String, (i64, String)> = match slugs.is_empty() {
+                true => HashMap::new(),
+                false => sql::STAGED_TERMS
+                    .bind(f.vocabulary.as_deref().unwrap_or(""))
+                    .bind(slugs)
+                    .fetch_all::<(String, i64, String)>(&mut *ex)
+                    .await?
+                    .into_iter()
+                    .map(|(s, id, n)| (s, (id, n)))
+                    .collect(),
+            };
+            for r in &mut rows {
+                let Some(terms) = names(r) else { continue };
+                let v = terms
+                    .into_iter()
+                    .map(|(s, n)| match known.get(&s) {
+                        Some((id, n)) => serde_json::json!({"id": id, "slug": s, "name": n}),
+                        None => serde_json::json!({"id": 0, "slug": s, "name": n}),
+                    })
+                    .collect();
+                r.fields.0.insert(f.name.clone(), v);
+            }
         }
-        for f in &t.fields {
-            // A field added to the type since keeps the live value.
-            let Some(v) = row.fields.0.remove(&f.name) else {
+        let mut out = HashMap::with_capacity(rows.len());
+        for mut row in rows {
+            let Some(live) = lives.iter().find(|i| i.id == row.item_id) else {
                 continue;
             };
-            let v = match (f.kind, v) {
-                (FieldKind::Terms, Json::Array(names)) => {
-                    // Stored as names; shown as terms ("id" 0: a new one,
-                    // made when the draft is published).
-                    let mut terms: Vec<(String, String)> = names
-                        .iter()
-                        .filter_map(Json::as_str)
-                        .filter_map(|n| Some((slug::slugify(n)?, n.to_string())))
-                        .collect();
-                    let slugs: Vec<String> = terms.iter().map(|(s, _)| s.clone()).collect();
-                    let known: Vec<(String, i64, String)> = sql::STAGED_TERMS
-                        .bind(f.vocabulary.as_deref().unwrap_or(""))
-                        .bind(slugs)
-                        .fetch_all(&mut *ex)
-                        .await?;
-                    terms.sort_by(|a, b| a.1.cmp(&b.1));
-                    terms
-                        .into_iter()
-                        .map(|(s, n)| match known.iter().find(|k| k.0 == s) {
-                            Some((s, id, n)) => serde_json::json!({"id": id, "slug": s, "name": n}),
-                            None => serde_json::json!({"id": 0, "slug": s, "name": n}),
-                        })
-                        .collect()
+            let mut item = live.clone();
+            item.version = row.version;
+            item.status = Status::Draft;
+            item.slug = row.slug;
+            item.updated_at = row.updated_at.iso();
+            if row.source_version.is_some() {
+                item.source_version = row.source_version;
+            }
+            for f in &t.fields {
+                // A field added to the type since keeps the live value.
+                if let Some(v) = row.fields.0.remove(&f.name) {
+                    item.fields.insert(f.name.clone(), v);
                 }
-                (_, v) => v,
-            };
-            item.fields.insert(f.name.clone(), v);
+            }
+            out.insert(
+                live.id,
+                Staged {
+                    item,
+                    base: row.base_version,
+                    author: row.author,
+                    created_at: row.created_at.iso(),
+                    updated_at: row.updated_at.iso(),
+                },
+            );
         }
-        Ok(Some(Staged {
-            item,
-            base: row.base_version,
-            author: row.author,
-            created_at: row.created_at.iso(),
-            updated_at: row.updated_at.iso(),
-        }))
+        Ok(out)
+    }
+
+    /// See [`super::Store::covered`].
+    pub async fn covered(
+        db: &engine_db::Db,
+        t: &TypeDef,
+        scope: &Scope,
+        ids: &[i64],
+    ) -> Result<HashSet<i64>> {
+        let bind = |binds: &mut Vec<String>, v: String| {
+            binds.push(v);
+            format!("${}", binds.len())
+        };
+        let mut binds: Vec<String> = Vec::new();
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let ty = bind(&mut binds, t.name.clone());
+        let list = bind(&mut binds, format!("{{{list}}}"));
+        let cond = crate::scope::condition(scope, t, |v| bind(&mut binds, v));
+        let sql = format!(
+            "SELECT id, EXISTS (SELECT 1 FROM engine_staged_drafts d \
+               WHERE d.item_type = {ty} AND d.item_id = {table}.id) AS staged \
+             FROM {table} WHERE id = ANY({list}::bigint[]) AND ({cond})",
+            table = t.table()
+        );
+        let mut q = query(sql);
+        for b in binds {
+            q.push(b);
+        }
+        let (mut out, mut drafts) = (HashSet::new(), Vec::new());
+        for r in q.rows(db).await? {
+            let id: i64 = r.get("id")?;
+            match r.get("staged")? {
+                true => drafts.push(id),
+                false => {
+                    out.insert(id);
+                }
+            }
+        }
+        // Few items have a draft staged: only those are read whole.
+        for w in workings(db, t, drafts).await? {
+            if crate::scope::covers_working(scope, t, &w) {
+                out.insert(w.live.id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// See [`super::Store::workings`].
+    pub async fn workings(db: &engine_db::Db, t: &TypeDef, ids: Vec<i64>) -> Result<Vec<Working>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let q = ListQuery {
+            status: None,
+            ids: Some(ids),
+            ..Default::default()
+        };
+        let lives = list(db, t, &q).await?;
+        let mut c = db.acquire().await?;
+        let mut staged = staged_over(&mut c, t, &lives).await?;
+        Ok(lives
+            .into_iter()
+            .map(|live| Working {
+                staged: staged.remove(&live.id),
+                live,
+            })
+            .collect())
     }
 
     /// An item, its row locked, with its staged draft.

@@ -1319,6 +1319,7 @@ admin-rel-publish-at-utc = Publish at (UTC)
 admin-rel-items = Items
 admin-rel-created-by = Created by
 admin-rel-error = Why it failed
+admin-rel-error-hidden = The reason names items your role does not cover. Ask an administrator.
 admin-rel-back-to-list = All releases
 admin-rel-back = Back to the release
 admin-rel-changed = Changed since approval.
@@ -1501,6 +1502,9 @@ admin-q-err-unavailable-text = Quality checks need the site's renderer, which th
 admin-q-release-blocked = Quality checks block publishing: { $list }
 admin-q-check = Run the quality checks
 
+admin-wf-nobody = Nobody can complete this step
+admin-wf-nobody-text = Too few active accounts hold a role that may act on it here: check the role's rights and its sections and languages, or name someone else.
+admin-wf-nobody-intro = These workflows have a step that no active account, or fewer than it needs, can act on. Items will wait there until you change the step or a role.
 admin-wf-needs-user-intro = These workflows have a step that names an account without a content role. Give each such step an editor's email and save. Items waiting at such a step can be approved, or reassigned, by anyone who may publish the type.
 admin-wf-error-role-or-user = Give each step either a role or one person's email, not both.
 admin-wf-error-quorum = Approvals needed must be 1 to 20, and 1 for a step of one person.

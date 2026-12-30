@@ -180,9 +180,14 @@ async fn used(a: &Admin, s: &Session, m: &Media) -> anyhow::Result<Option<miniji
     };
     let all = store.used_by(m.id).await?;
     let mut items = Vec::new();
+    let uses = all
+        .iter()
+        .map(|u| (u.content_type.as_str(), u.item_id))
+        .collect();
+    let rights = crate::contrib::rights_by_type(a, &s.access, uses).await?;
     let shown: Vec<_> = all
         .iter()
-        .filter(|u| s.access.can(&u.content_type, Action::View))
+        .filter(|u| rights.can(&u.content_type, u.item_id, Action::View))
         .take(USED_SHOWN)
         .collect();
     // One query per content type (the uses come sorted by it).
@@ -193,6 +198,7 @@ async fn used(a: &Admin, s: &Session, m: &Media) -> anyhow::Result<Option<miniji
         };
         let q = ListQuery {
             ids: Some(group.iter().map(|u| u.item_id).collect()),
+            status: None,
             limit: Some(USED_SHOWN as i64),
             ..Default::default()
         };

@@ -63,6 +63,19 @@ pub fn covers_working(scope: &Scope, t: &TypeDef, w: &Working) -> bool {
     covers(scope, t, &w.live) && w.staged.as_ref().is_none_or(|s| covers(scope, t, &s.item))
 }
 
+/// Whether `scope` could cover some item of `t` that is in `section` (`''`:
+/// any item): for warnings only. Two paths are compared; a term says nothing
+/// about another term or a path, so those may meet.
+pub fn may_meet(scope: &Scope, t: &TypeDef, section: &str) -> bool {
+    let meets = |s: &String| match (parse(s), parse(section)) {
+        (Some(Section::Path(a)), Some(Section::Path(b))) => a.starts_with(b) || b.starts_with(a),
+        (Some(Section::Term(_)), _) => t.fields.iter().any(|f| f.kind == FieldKind::Terms),
+        (s, _) => s.is_some(),
+    };
+    (scope.sections.is_empty() || scope.sections.iter().any(meets))
+        && (scope.locales.is_empty() || t.translatable)
+}
+
 /// [`covers`] as an SQL condition on the type's table; `param` binds a
 /// text and gives its placeholder.
 pub(crate) fn condition(
@@ -170,4 +183,39 @@ pub(crate) fn hold(
         );
     }
     Err(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_that_can_meet_a_section() {
+        let t: TypeDef = {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("types")).unwrap();
+            std::fs::write(
+                dir.path().join("types/post.toml"),
+                "label = \"Post\"\n[[fields]]\nname = \"title\"\ntype = \"text\"\n",
+            )
+            .unwrap();
+            let reg = crate::Registry::load(dir.path()).unwrap();
+            reg.get("post").unwrap().clone()
+        };
+        let of = |s: &str| Scope {
+            sections: vec![s.into()],
+            ..Default::default()
+        };
+        assert!(may_meet(&of("path:news-"), &t, ""));
+        assert!(may_meet(&of("path:news-"), &t, "path:news-uk-"));
+        assert!(may_meet(&of("path:news-uk-"), &t, "path:news-"));
+        assert!(!may_meet(&of("path:news-"), &t, "path:blog-"));
+        // The type has no terms, and no languages.
+        assert!(!may_meet(&of("term:News"), &t, ""));
+        let pl = Scope {
+            locales: vec!["pl".into()],
+            ..Default::default()
+        };
+        assert!(!may_meet(&pl, &t, ""));
+    }
 }

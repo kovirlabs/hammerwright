@@ -224,6 +224,63 @@ fn scenario(db: &str) {
         );
         let (ok, out) = as_("ed@example.org", &import);
         assert!(ok, "an editor imports: {out}");
+
+        // A role limited to a section keeps to it.
+        let sql = "INSERT INTO engine_roles (name, label, grants) VALUES ('desk', 'Desk', \
+             '{\"types\": {\"update\": {\"view\": true, \"create\": true, \"edit\": true, \
+             \"publish\": true, \"delete\": true, \"only\": {\"sections\": [\"path:news-\"]}}}}')";
+        engine(db, &["console", "--site", s, "-c", sql], None);
+        let desk = "desk@example.org";
+        let args = [
+            "user", "create", "--site", s, "--email", desk, "--role", "desk",
+        ];
+        engine(db, &args, None);
+        let make = "\\content create update --set title=T --set body=B --slug";
+        let (ok, out) = as_(desk, &format!("{make} news-desk"));
+        assert!(ok, "{out}");
+        let (ok, out) = as_(desk, &format!("{make} elsewhere"));
+        assert!(!ok && out.contains("outside your role's sections"), "{out}");
+        let (ok, out) = as_(desk, "\\content list update --all");
+        assert!(
+            ok && out.contains("news-desk") && out.contains("(1 item)"),
+            "{out}"
+        );
+        let (ok, out) = as_(desk, "\\content export update");
+        assert!(ok && out.contains("news-desk"), "{out}");
+        assert!(!out.contains("from-the-console"), "{out}");
+        for cmd in ["show", "publish", "delete"] {
+            let (ok, out) = as_(desk, &format!("\\content {cmd} update from-the-console"));
+            assert!(!ok && out.contains("no update"), "{cmd}: {out}");
+        }
+        let id = engine(
+            db,
+            &[
+                "console",
+                "--site",
+                s,
+                "-c",
+                "SELECT 'id=' || id AS i FROM content_update WHERE slug = 'from-the-console'",
+            ],
+            None,
+        );
+        let id = id
+            .split("id=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        std::fs::write(&csv, format!("id,title\n{id},Taken\n")).unwrap();
+        let (ok, out) = as_(desk, &import);
+        assert!(
+            !ok && out.contains("outside the account's role's limits"),
+            "{out}"
+        );
+        engine(
+            db,
+            &["content", "delete", "--site", s, "update", "news-desk"],
+            None,
+        );
     }
 
     // Read-only: no writes, one statement, no content changes.

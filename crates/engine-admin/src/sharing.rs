@@ -673,6 +673,7 @@ impl Sharing {
         id: i64,
         version: i32,
         field: &str,
+        within: Option<engine_core::scope::Scope>,
         actor: &Actor,
     ) -> Result<(), engine_content::store::SaveError> {
         let Some(c) = self.copy(ty, id).await? else {
@@ -684,7 +685,10 @@ impl Sharing {
         };
         let v = self.local_value(&def.kind, def.to.as_deref(), v).await?;
         let mut b = self.store.batch().await?.from_library();
-        let ch = Changes::default().set(field, v);
+        let ch = Changes {
+            within,
+            ..Changes::default().set(field, v)
+        };
         b.save(ty, id, version, &ch, actor).await?;
         engine_db::query(
             "UPDATE engine_share_items SET overrides = array_remove(overrides, $3),

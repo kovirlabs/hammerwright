@@ -14,10 +14,15 @@ the `cms` and `app` presets) and live under **Releases** in the admin
 ## Who does what
 
 - **Editors** (anyone who may edit a content type) create releases, add
-  and remove items of types they may edit, and preview them.
+  and remove items they may edit, and preview them. An editor whose role is
+  [limited](/docs/admin/#roles-limited-to-sections-or-languages) does so only
+  for items inside the limits, sees the others by number, and can preview the
+  release only if they may see all of it.
 - **Admins and super-admins** schedule, unschedule and publish them. They
   hold no content rights (D039), so they cannot edit the items; the
-  approval below is what lets them publish what editors prepared.
+  approval below is what lets them publish what editors prepared. No content
+  role publishes, schedules or rolls back a release, limited or not, because
+  that writes every item in it.
 
 ## Building a release
 

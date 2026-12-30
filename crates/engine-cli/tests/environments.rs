@@ -568,13 +568,16 @@ fn web_scenario(db_a: &str, db_b: &str) {
         db_b,
         r#"INSERT INTO engine_roles (name, label, is_admin, grants) VALUES
            ('writer', 'Writer', false, '{"types": {"article": {"view": true, "create": true,
-             "edit": true, "fields": {"summary": "read"}}}}')"#,
+             "edit": true, "fields": {"summary": "read"}}}}'),
+           ('desk', 'Desk', false, '{"types": {"article": {"view": true, "create": true,
+             "edit": true, "only": {"sections": ["path:news-"]}}}}')"#,
     );
 
     for (who, role) in [
         ("admin", None),
         ("dev", Some("developer")),
         ("writer", Some("writer")),
+        ("desk", Some("desk")),
     ] {
         let email = format!("{who}@example.org");
         let mut args = vec![
@@ -668,6 +671,39 @@ fn web_scenario(db_a: &str, db_b: &str) {
     assert!(r.body.contains("article.summary"), "{}", r.body);
     assert!(!r.body.contains(APPLY), "no way to apply it is offered");
     assert_eq!(kept(), "0");
+
+    // --- A role limited to a section: nothing outside it, new or changed ----
+    let mut desk = Browser::new(port);
+    assert_eq!(desk.sign_in("desk@example.org").status, 303);
+    let kcsrf = hidden(&desk.get(PAGE).body, "_csrf");
+    let r = upload(&mut desk, &kcsrf, &content);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let token = hidden(&r.body, "token");
+    let articles = || sql_text(db_b, "SELECT count(*) FROM content_article");
+    let before = articles();
+    let r = desk.post(APPLY, &[("_csrf", &kcsrf), ("token", &token)]);
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert!(r.body.contains("Nothing was imported"), "{}", r.body);
+    assert_eq!(articles(), before);
+    // The item is here already, outside the section: refused, not named.
+    let args = ["--set", "title=Theirs", "--set", "body=Text."];
+    let make = ["content", "create", "--site", sb, "article"];
+    let slug = ["--slug", "from-the-copy"];
+    engine(db_b, &[&make[..], &args, &slug].concat(), None);
+    sql_exec(
+        db_b,
+        "UPDATE content_article SET updated_at = now() - interval '1 year'
+         WHERE slug = 'from-the-copy'",
+    );
+    let r = upload(&mut desk, &kcsrf, &content);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains(APPLY), "no way to apply it is offered");
+    assert!(!r.body.contains("from-the-copy"), "{}", r.body);
+    sql_exec(db_b, "DELETE FROM engine_bundle_imports");
+    sql_exec(
+        db_b,
+        "DELETE FROM content_article WHERE slug = 'from-the-copy'",
+    );
 
     assert_eq!(upload(&mut dev, "wrong", &build).status, 403);
     // One waiting bundle an account: the later upload replaces the earlier.

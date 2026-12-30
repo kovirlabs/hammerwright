@@ -19,8 +19,8 @@ Admins and super-admins define workflows under **Workflows**
 (`/admin/workflows/`). Each workflow has:
 
 - **A content type**, and optionally **a section**: leave it empty for the
-  whole type, write `path:/news/` for items whose address starts with
-  `/news/`, or `term:Policy` for items tagged with the term *Policy*. A
+  whole type, write `path:/news-` for items whose slug starts with
+  `news-`, or `term:Policy` for items tagged with the term *Policy*. A
   workflow for a section is used before the one for the whole type.
 - **Ordered steps.** Each step has a name and names either **a role** or
   **one person** (by email). The role is matched by name: `editor`, or a
@@ -41,6 +41,21 @@ Saving a workflow replaces its steps. Items already in review keep their
 step number (cut back to the last step if there are fewer now). Deleting a
 workflow leaves its items in review with the one-step review. Items sent
 before a workflow existed finish the review they started with.
+
+## People and limits
+
+A role can be [limited to sections or
+languages](/docs/admin/#roles-limited-to-sections-or-languages). A person can
+then decide a step only for items inside those limits, also when the step names
+their role or their account. Both the live version and the draft in review must
+be inside. Items outside don't show on their Review page, they can't be
+assigned to them, and they get no notices about them. If a step's assignee can
+no longer act on the item, its notices go to everybody else who can.
+
+The Workflows page warns when **nobody can complete this step**: fewer active
+accounts than its quorum hold a role that may act on it, counting each role's
+rights and whether its limits can meet the workflow's section. It can't tell
+whether a term's items also fall in another section, so it doesn't warn there.
 
 ## Going through the steps
 
@@ -142,7 +157,7 @@ log:
 | A step is due within 24 hours | its people (or the assignee) | `workflow_due` |
 | A step is past its due date | its people (or the assignee) | `workflow_due` |
 | The item is sent back or published | the author | `workflow_decision` |
-| One-step review: an item is sent | everyone who may publish | `workflow_review` |
+| One-step review: an item is sent | everyone who may publish it | `workflow_review` |
 
 The due-soon and overdue notices come from the built-in job
 `engine.workflow.due` (needs the `jobs` feature), which runs every 15

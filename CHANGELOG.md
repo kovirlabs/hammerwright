@@ -52,9 +52,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   role's rights on a type can cover only some sections (`path:<prefix>`,
   `term:<name>`, as in workflows) and languages. The admin's lists, counts,
   search and item pages, the visual editor and the content API keep to them,
-  and no save takes an item across a limit. Bulk actions, imports,
-  translations, reviews, releases, sharing and environments refuse a limited
-  role for now.
+  and no save takes an item across a limit. So do bulk actions, CSV, XLIFF
+  and bundle imports, translations, releases, item schedules, shared content,
+  a file's "used by" list and `engine console --as`.
+- **Workflow steps follow those limits** (docs: "Editorial workflow"). A
+  person decides a step only for items inside their role's limits; the Review
+  page, the people to assign, notifications and due-date reminders leave out
+  who can't act. The Workflows page warns of a step nobody can complete.
 - Making a role and changing its rights are in the audit log.
 - **`/account/sessions/`** lists an account's own sessions and ends them.
   Account managers can end those of others on the account's admin page.

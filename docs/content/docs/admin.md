@@ -342,9 +342,26 @@ audit log with the old and new rights. In a
 answers an account of a limited role with an error, never with the whole type.
 Set limits once every node runs the new version.
 
-These don't work for a limited role yet and refuse it: bulk actions, CSV and
-translation import, making and comparing translations, reviews, releases,
-sharing, environments and `engine content --as`.
+The limits hold wherever content is worked on:
+
+- **Bulk actions and CSV import** decide for each item. An item outside the
+  limits is counted as not permitted, never named, and the others go through.
+  CSV export holds only the items the account sees.
+- **Translations:** the panel, the comparison and the status page show only the
+  languages and items inside the limits. Making or exporting a translation
+  copies its source, so the limits must cover the source too: include the
+  site's default language in a translator's languages.
+- **XLIFF and environment bundles** are imported whole or not at all, so one
+  item outside the limits refuses the file. The refusal names the item only if
+  the account may see it.
+- **Releases:** the account adds and removes only items inside its limits, sees
+  other members by number, and previews the site only if it may see every
+  member. See [who publishes a release](/docs/content-releases/).
+- **Reviews:** see [people and limits](/docs/workflow/#people-and-limits).
+- **Shared content, a file's "used by" list and item schedules** follow the
+  same rule.
+- **`engine console --as`** checks the account's limits as the admin does.
+  `\content seed` still needs a role without limits.
 
 ### Sign-in rules for each role
 

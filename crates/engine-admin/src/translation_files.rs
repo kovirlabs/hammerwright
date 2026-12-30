@@ -98,7 +98,7 @@ pub(crate) async fn export(
     let reg = a.store().registry();
     let types: Vec<TypeDef> = reg
         .types()
-        .filter(|t| t.translatable && s.access.can(&t.name, Action::View))
+        .filter(|t| t.translatable && s.access.role_can(&t.name, Action::View))
         .filter(|t| arg("type").is_none_or(|n| n == t.name))
         .cloned()
         .collect();
@@ -148,6 +148,7 @@ pub(crate) async fn export(
                 lang,
                 if members.is_some() { &[] } else { states },
                 ids.as_deref(),
+                s.access.limit(&t.name),
                 limits.max_units as i64 + 1,
             )
             .await
@@ -155,8 +156,18 @@ pub(crate) async fn export(
             Ok(p) => p,
             Err(e) => return a.error(&s, e),
         };
+        // A translation's text is its staged draft's, which may be outside a
+        // role's limits though the live version is not.
+        let rights = match pair_rights(&a, &s, &t.name, &pairs).await {
+            Ok(r) => r,
+            Err(e) => return a.error(&s, e),
+        };
         let mut items = Vec::with_capacity(pairs.len());
         for p in &pairs {
+            let ids = [Some(p.id), p.translation.map(|(id, _)| id)];
+            if !ids.iter().flatten().all(|id| rights.can(*id, Action::View)) {
+                continue;
+            }
             let us: Vec<ExportUnit> = text_fields(t)
                 // As the edit form: not the fields hidden from this role.
                 .filter(|f| s.access.field(&t.name, &f.name, Action::Edit) != FieldAccess::None)
@@ -288,6 +299,21 @@ pub(crate) async fn releases(_: &Admin) -> Vec<Value> {
 
 // ---- import ---------------------------------------------------------------
 
+/// The account's rights on both sides of `pairs`, read together.
+async fn pair_rights(
+    a: &Admin,
+    s: &Session,
+    ty: &str,
+    pairs: &[TranslationPair],
+) -> anyhow::Result<crate::contrib::Rights> {
+    let ids: Vec<i64> = pairs
+        .iter()
+        .flat_map(|p| [Some(p.id), p.translation.map(|(id, _)| id)])
+        .flatten()
+        .collect();
+    crate::contrib::rights_on(a, &s.access, ty, &ids).await
+}
+
 /// One item's changes in an import.
 struct Change {
     ty: String,
@@ -377,7 +403,7 @@ async fn plan(
         let Some(t) = reg.get(&ty).filter(|t| t.translatable) else {
             return Err(format!("`{ty}` is not a translatable type of this site"));
         };
-        if !s.access.can(&t.name, Action::View) {
+        if !s.access.role_can(&t.name, Action::View) {
             return Err(format!(
                 "your roles do not allow you to work on {}",
                 t.label
@@ -386,30 +412,50 @@ async fn plan(
         let ids: Vec<i64> = items.keys().copied().collect();
         let pairs = a
             .store()
-            .translation_pairs(&ty, lang, &[], Some(&ids), ids.len() as i64 * 2)
+            .translation_pairs(&ty, lang, &[], Some(&ids), None, ids.len() as i64 * 2)
             .await
             .map_err(|e| format!("the site could not be read: {e:#}"))?;
+        let rights = pair_rights(a, s, &ty, &pairs)
+            .await
+            .map_err(|e| format!("the site could not be read: {e:#}"))?;
+        let fresh = s.access.for_new(&ty);
         for (id, us) in items {
             let Some(p) = pairs.iter().find(|p| p.id == id) else {
                 return Err(format!(
                     "{ty} #{id} is not one of this site's {default} items; export again"
                 ));
             };
-            let right = if p.translation.is_some() {
-                Action::Edit
-            } else {
-                Action::Create
+            // Changing a translation needs the right to edit it; making one
+            // copies its source, which must be one the account may see.
+            let sees = rights.can(id, Action::View);
+            let (right, acc, ok) = match p.translation {
+                Some((tr, _)) => {
+                    let acc = rights.on(tr);
+                    let ok = acc.can(&ty, Action::Edit);
+                    (Action::Edit, acc, ok)
+                }
+                None => {
+                    let ok = sees && fresh.can(&ty, Action::Create);
+                    (Action::Create, fresh.clone(), ok)
+                }
             };
-            if !s.access.can(&ty, right) {
-                return Err(format!(
-                    "your roles do not allow you to translate {}",
-                    t.label
-                ));
+            if !ok {
+                // Named only to an account that may see it.
+                return Err(match sees {
+                    true => format!(
+                        "your roles do not allow you to translate “{}” ({ty} #{id})",
+                        label_of(t, p)
+                    ),
+                    false => format!(
+                        "your roles do not allow you to translate some of the {} in the file",
+                        t.label
+                    ),
+                });
             }
             let mut c = Change {
                 ty: ty.clone(),
                 id,
-                label: label_of(t, p),
+                label: if sees { label_of(t, p) } else { String::new() },
                 translation: p.translation,
                 source_version: p.version,
                 fields: Vec::new(),
@@ -423,7 +469,7 @@ async fn plan(
                         u.field, t.label
                     ));
                 }
-                if s.access.field(&ty, &u.field, right) != FieldAccess::Write {
+                if acc.field(&ty, &u.field, right) != FieldAccess::Write {
                     return Err(format!(
                         "your roles do not allow you to change `{}` of {}",
                         u.field, t.label
@@ -504,7 +550,8 @@ pub(crate) fn may_import(a: &Admin, s: &Session) -> bool {
     !target_langs(a).is_empty()
         && a.store().registry().types().any(|t| {
             t.translatable
-                && (s.access.can(&t.name, Action::Edit) || s.access.can(&t.name, Action::Create))
+                && (s.access.role_can(&t.name, Action::Edit)
+                    || s.access.role_can(&t.name, Action::Create))
         })
 }
 
@@ -738,20 +785,22 @@ pub(crate) async fn import_apply(
         if !c.acts(with_stale) {
             continue;
         }
-        let fields = c.writes(with_stale);
+        let ch = engine_content::store::Changes {
+            fields: c.writes(with_stale),
+            source_version: c
+                .translation
+                .and(c.up_to_date().then_some(c.source_version)),
+            within: s.access.limit(&c.ty).cloned(),
+            ..Default::default()
+        };
         let r = match c.translation {
             None => {
                 made += 1;
-                b.create_translation(&c.ty, c.id, &p.lang, fields, c.up_to_date(), &actor)
+                b.create_translation(&c.ty, c.id, &p.lang, ch, c.up_to_date(), &actor)
                     .await
             }
             Some((id, version)) => {
                 changed += 1;
-                let ch = engine_content::store::Changes {
-                    fields,
-                    source_version: c.up_to_date().then_some(c.source_version),
-                    ..Default::default()
-                };
                 b.save(&c.ty, id, version, &ch, &actor).await.map(|d| {
                     staged += usize::from(d.is_staged());
                     d.into_item()

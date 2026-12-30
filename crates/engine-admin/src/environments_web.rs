@@ -17,7 +17,8 @@ use engine_auth::{Access, Action, FieldAccess, Session};
 use minijinja::{Value, context};
 
 use crate::Admin;
-use crate::environments::{self, Bundle, Kind, Limits, Part, Plan, Site};
+use crate::contrib::TypeRights;
+use crate::environments::{self, Bundle, Change, Kind, Limits, Part, Plan, Site};
 
 const HERE: &str = "/admin/environments/";
 
@@ -29,14 +30,24 @@ pub(crate) fn may_use(a: &Admin, acc: &Access) -> bool {
     a.site_dir().is_some()
         && (acc.can_develop()
             || acc.can_operate()
-            || a.store()
-                .registry()
-                .types()
-                .any(|t| acc.can(&t.name, Action::Create) && acc.can(&t.name, Action::Edit)))
+            || a.store().registry().types().any(|t| {
+                acc.role_can(&t.name, Action::Create) && acc.role_can(&t.name, Action::Edit)
+            }))
 }
 
-/// The parts of `p` the account may not apply, in words.
-fn refused_parts(s: &Session, p: &Plan) -> Vec<String> {
+/// The account's rights on the items here that `p` names.
+async fn rights(a: &Admin, s: &Session, p: &Plan) -> anyhow::Result<TypeRights> {
+    let named = p.changes.iter().filter_map(|c| c.item.as_ref());
+    let here = named
+        .filter_map(|(ty, id)| Some((ty.as_str(), (*id)?)))
+        .collect();
+    crate::contrib::rights_by_type(a, &s.access, here).await
+}
+
+/// The parts of `p` the account may not apply, in words. An item outside
+/// its role's limits refuses the import; it is named only if the account
+/// may see it.
+fn refused_parts(s: &Session, p: &Plan, rights: &TypeRights) -> Vec<String> {
     let acc = &s.access;
     let mut out = Vec::new();
     if p.touches(Part::Build) && !acc.can_develop() {
@@ -46,9 +57,21 @@ fn refused_parts(s: &Session, p: &Plan) -> Vec<String> {
         out.push(engine_core::i18n::t("admin-env-part-config", &[]));
     }
     for ty in &p.types {
-        if !(acc.can(ty, Action::Create) && acc.can(ty, Action::Edit)) {
+        if !(acc.role_can(ty, Action::Create) && acc.role_can(ty, Action::Edit)) {
             out.push(ty.clone());
         }
+    }
+    for c in p.changes.iter().filter(|c| c.kind != Kind::Conflicting) {
+        let Some((ty, Some(id))) = &c.item else {
+            continue;
+        };
+        if out.contains(ty) || rights.can(ty, *id, Action::Edit) {
+            continue;
+        }
+        out.push(match rights.can(ty, *id, Action::View) {
+            true => c.what.clone(),
+            false => ty.clone(),
+        });
     }
     // Field by field too, as the forms and the other imports.
     for (ty, field, new) in &p.writes {
@@ -63,13 +86,19 @@ fn refused_parts(s: &Session, p: &Plan) -> Vec<String> {
     out
 }
 
-/// Whether the account may read `part` of the difference: it names what
-/// this site has (files, flags, redirects, items).
-fn may_read(acc: &Access, p: &Plan, part: Part) -> bool {
-    match part {
+/// Whether the account may read `c` of the difference: it names what this
+/// site has (files, flags, redirects, items).
+fn may_read(acc: &Access, p: &Plan, rights: &TypeRights, c: &Change) -> bool {
+    match c.part {
         Part::Build => acc.can_develop(),
         Part::Config => acc.can_operate(),
-        Part::Content => p.named.iter().all(|t| acc.can(t, Action::View)),
+        Part::Content => {
+            p.named.iter().all(|t| acc.role_can(t, Action::View))
+                && match &c.item {
+                    Some((ty, Some(id))) => rights.can(ty, *id, Action::View),
+                    _ => true,
+                }
+        }
     }
 }
 
@@ -117,9 +146,9 @@ pub(crate) async fn form(State(a): State<Admin>, headers: HeaderMap, uri: Uri) -
     }
 }
 
-fn diff_ctx(acc: &Access, p: &Plan) -> Vec<Value> {
+fn diff_ctx(acc: &Access, p: &Plan, rights: &TypeRights) -> Vec<Value> {
     let mut changes = p.changes.clone();
-    changes.retain(|c| may_read(acc, p, c.part));
+    changes.retain(|c| may_read(acc, p, rights, c));
     changes.sort_by_key(|c| (c.kind, c.part));
     changes
         .iter()
@@ -173,7 +202,11 @@ pub(crate) async fn preview(
         Ok(p) => p,
         Err(e) => return bad(e),
     };
-    let refused = refused_parts(&s, &p);
+    let on = match rights(&a, &s, &p).await {
+        Ok(r) => r,
+        Err(e) => return a.error(&s, e),
+    };
+    let refused = refused_parts(&s, &p, &on);
     let pending = engine_content::lifecycle::random_hex(16);
     if refused.is_empty() && p.acts() {
         let db = a.store().db();
@@ -212,7 +245,7 @@ pub(crate) async fn preview(
             removed => p.count(Kind::Removed), conflicting => p.count(Kind::Conflicting),
             refused => refused.join(", "),
             acts => p.acts(),
-            changes => diff_ctx(&s.access, &p),
+            changes => diff_ctx(&s.access, &p, &on),
         },
     )
 }
@@ -261,14 +294,20 @@ pub(crate) async fn apply(
         Ok(b) => b,
         Err(e) => return bad(e),
     };
-    let p = match environments::plan(&site, &b, overwrite).await {
+    let mut p = match environments::plan(&site, &b, overwrite).await {
         Ok(p) => p,
         Err(e) => return bad(e),
     };
-    let refused = refused_parts(&s, &p);
+    let on = match rights(&a, &s, &p).await {
+        Ok(r) => r,
+        Err(e) => return a.error(&s, e),
+    };
+    let refused = refused_parts(&s, &p, &on);
     if !refused.is_empty() {
         return a.forbidden(&s, &refused.join(", "));
     }
+    let limit = |ty: &String| Some((ty.clone(), s.access.limit(ty)?.clone()));
+    p.within = p.types.iter().filter_map(limit).collect();
     let batch = engine_content::lifecycle::random_hex(8);
     let actor = Admin::actor(&s, &headers).with_batch(batch);
     let what = format!("from {} ({})", b.manifest.source, b.manifest.created_at);

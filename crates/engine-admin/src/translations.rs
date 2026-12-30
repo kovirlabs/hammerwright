@@ -18,8 +18,8 @@
 //!   translatable type are missing, drafts, out of date or up to date, and
 //!   a list filtered by language, type and state linking to each item's
 //!   translations. Two statements per type, whatever the number of items.
-//!   Content roles only (D039): a type is listed to those who may view
-//!   all of it.
+//!   Content roles only (D039): a type is listed to those who view it,
+//!   and a role limited to part of it sees that part.
 //!
 //! Every translation is saved, validated, hooked, audited and sent to
 //! webhooks as its own item, and object grants apply to each.
@@ -27,8 +27,8 @@
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
-use engine_auth::{Action, FieldAccess, Session};
-use engine_content::store::{Item, Key, Status, TranslationState, out_of_date};
+use engine_auth::{Access, Action, FieldAccess, Session};
+use engine_content::store::{Changes, Item, Key, ListQuery, Status, TranslationState, out_of_date};
 use engine_content::types::{FieldKind, TypeDef};
 use engine_core::web::FormData;
 use minijinja::{Value, context};
@@ -92,18 +92,24 @@ fn entries(a: &Admin, item: &Item) -> Vec<Entry> {
 
 /// The edit page's translations panel (`None` for a type that is not
 /// translatable).
-pub(crate) fn panel(a: &Admin, s: &Session, t: &TypeDef, item: &Item) -> Option<Value> {
+pub(crate) async fn panel(
+    a: &Admin,
+    s: &Session,
+    t: &TypeDef,
+    item: &Item,
+) -> anyhow::Result<Option<Value>> {
     if !t.translatable {
-        return None;
+        return Ok(None);
     }
     let default = t.default_locale.clone();
     let source = source_version(item, &default);
-    let limited = s.access.limit(&t.name).is_some();
-    let langs: Vec<Value> = entries(a, item)
+    let entries = entries(a, item);
+    let ids: Vec<i64> = entries.iter().filter_map(|e| e.id).collect();
+    let rights = crate::contrib::rights_on(a, &s.access, &t.name, &ids).await?;
+    let langs: Vec<Value> = entries
         .into_iter()
-        // The other languages' items are not checked against a role's
-        // limits yet, so a limited role is not told about them.
-        .filter(|e| e.current || !limited)
+        // A translation the account may not see is not named at all.
+        .filter(|e| e.current || e.id.is_none_or(|id| rights.can(id, Action::View)))
         .map(|e| {
             context! {
                 tag => e.tag,
@@ -112,6 +118,7 @@ pub(crate) fn panel(a: &Admin, s: &Session, t: &TypeDef, item: &Item) -> Option<
                 url => e.id.map(|id| edit_url(&t.name, id)),
                 status => e.status.map(|s| s.as_str()),
                 current => e.current,
+                can_create => makes(&s.access, &t.name, &e.tag),
                 source => e.tag == default,
                 // Only the item open here is read with its own mark.
                 out_of_date => e.current && out_of_date(&e.tag, &default, e.source_version, source),
@@ -119,9 +126,8 @@ pub(crate) fn panel(a: &Admin, s: &Session, t: &TypeDef, item: &Item) -> Option<
         })
         .collect();
     let this_is_source = item.locale.as_deref() == Some(default.as_str());
-    Some(context! {
+    Ok(Some(context! {
         list => langs,
-        can_create => !limited && s.access.can(&t.name, Action::Create),
         create_url => format!("/admin/content/{}/{}/translate/", t.name, item.id),
         compare_url => format!("/admin/content/{}/{}/translations/", t.name, item.id),
         // A translation can be marked up to date with the source's current
@@ -133,7 +139,16 @@ pub(crate) fn panel(a: &Admin, s: &Session, t: &TypeDef, item: &Item) -> Option<
             item.source_version,
             source,
         ),
-    })
+    }))
+}
+
+/// Whether to offer making a translation into `locale`: a limited role's
+/// languages must have it. The save checks the item itself.
+fn makes(access: &Access, ty: &str, locale: &str) -> bool {
+    access.role_can(ty, Action::Create)
+        && access
+            .limit(ty)
+            .is_none_or(|l| l.locales.is_empty() || l.locales.iter().any(|x| x == locale))
 }
 
 /// `POST /admin/content/<type>/<id>/translate/` (`locale`): make the
@@ -155,7 +170,8 @@ pub(crate) async fn create(
     if !t.translatable {
         return a.not_found(&s);
     }
-    if !s.access.can(&t.name, Action::Create) {
+    let locale = form.get("locale").unwrap_or("").to_string();
+    if !s.access.role_can(&t.name, Action::Create) {
         return a.forbidden(&s, &format!("create {} items", t.name));
     }
     // The source must be one the user may see (its object grants too).
@@ -163,12 +179,20 @@ pub(crate) async fn create(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let locale = form.get("locale").unwrap_or("").to_string();
-    match a
-        .store()
-        .create_translation(&t.name, id, &locale, &Admin::actor(&s, &headers))
-        .await
-    {
+    let over = Changes {
+        within: s.access.limit(&t.name).cloned(),
+        ..Default::default()
+    };
+    let actor = Admin::actor(&s, &headers);
+    let made = async {
+        let mut b = a.store().batch().await?;
+        let item = b
+            .create_translation(&t.name, id, &locale, over, true, &actor)
+            .await?;
+        b.commit().await?;
+        Ok(item)
+    };
+    match made.await {
         Ok(item) => a.flash_to(
             &edit_url(&t.name, item.id),
             engine_core::flash::Flash::success("admin-translation-created"),
@@ -229,7 +253,7 @@ pub(crate) async fn compare(
     let Some(t) = a.store().registry().get(&ty).cloned() else {
         return a.not_found(&s);
     };
-    if !t.translatable || !s.access.can(&t.name, Action::View) {
+    if !t.translatable {
         return a.not_found(&s);
     }
     let s = match crate::content::narrowed_pub(&a, s, &t, id).await {
@@ -242,19 +266,29 @@ pub(crate) async fn compare(
         Err(e) => return a.error(&s, e),
     };
     let default = t.default_locale.clone();
-    // Each translation in full (one query each; a handful of languages).
-    let mut items: Vec<(String, String, Option<Item>)> = Vec::new();
-    for e in entries(&a, &item) {
-        let full = match e.id {
-            Some(i) if i == item.id => Some(item.clone()),
-            Some(i) => match a.store().get(&t.name, &Key::Id(i), None).await {
-                Ok(x) => x,
-                Err(err) => return a.error(&s, err),
-            },
-            None => None,
-        };
-        items.push((e.tag, e.name, full));
-    }
+    // Each translation in full, those the account may see.
+    let entries = entries(&a, &item);
+    let ids: Vec<i64> = entries.iter().filter_map(|e| e.id).collect();
+    let q = ListQuery {
+        status: None,
+        ids: Some(ids.clone()),
+        ..Default::default()
+    };
+    let (rights, mut full) = match tokio::try_join!(
+        crate::contrib::rights_on(&a, &s.access, &t.name, &ids),
+        a.store().list(&t.name, &q)
+    ) {
+        Ok(x) => x,
+        Err(e) => return a.error(&s, e),
+    };
+    let items: Vec<(String, String, Option<Item>)> = entries
+        .into_iter()
+        .filter(|e| e.current || e.id.is_none_or(|i| rights.can(i, Action::View)))
+        .map(|e| {
+            let at = full.iter().position(|i| Some(i.id) == e.id);
+            (e.tag, e.name, at.map(|at| full.swap_remove(at)))
+        })
+        .collect();
     let source = source_version(&item, &default);
     let columns: Vec<Value> = items
         .iter()
@@ -340,7 +374,7 @@ pub(crate) async fn status(
     let locales = reg.locales();
     let types: Vec<TypeDef> = reg
         .types()
-        .filter(|t| t.translatable && s.access.can(&t.name, Action::View))
+        .filter(|t| t.translatable && s.access.role_can(&t.name, Action::View))
         .cloned()
         .collect();
     if !locales.is_multilingual() || types.is_empty() {
@@ -358,7 +392,11 @@ pub(crate) async fn status(
     // The counts: one statement per type, every language at once.
     let mut counts: Vec<(String, Counts)> = Vec::new();
     for t in &types {
-        match a.store().translation_counts(&t.name, &tags).await {
+        match a
+            .store()
+            .translation_counts(&t.name, &tags, s.access.limit(&t.name))
+            .await
+        {
             Ok(c) => counts.push((t.name.clone(), c)),
             Err(e) => return a.error(&s, e),
         }
@@ -426,6 +464,7 @@ pub(crate) async fn status(
             &ty.name,
             &wanted,
             state,
+            s.access.limit(&ty.name),
             PER_PAGE + 1,
             (page - 1) * PER_PAGE,
         )

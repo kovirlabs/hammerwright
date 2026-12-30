@@ -29,7 +29,7 @@ pub(crate) fn item_url(ty: &str, id: i64) -> String {
     format!("{HERE}{ty}/{id}/")
 }
 
-/// The admins of the site, and whoever may see some whole type.
+/// The admins of the site, and whoever's role sees some type.
 pub(crate) fn may_use(a: &Admin, acc: &Access) -> bool {
     a.sharing().is_some() && (acc.can_operate() || !visible(a, acc).is_empty())
 }
@@ -37,7 +37,7 @@ pub(crate) fn may_use(a: &Admin, acc: &Access) -> bool {
 fn visible(a: &Admin, acc: &Access) -> Vec<String> {
     let reg = a.store().registry();
     reg.types()
-        .filter(|t| acc.can(&t.name, Action::View))
+        .filter(|t| acc.role_can(&t.name, Action::View))
         .map(|t| t.name.clone())
         .collect()
 }
@@ -126,11 +126,39 @@ async fn show(a: &Admin, s: &Session, page: i64) -> anyhow::Result<Value> {
             .collect();
     }
     let types = visible(a, &s.access);
-    let total: i64 =
-        engine_db::query("SELECT count(*) FROM engine_share_items WHERE item_type = ANY ($1)")
-            .bind(types.clone())
-            .scalar(db)
-            .await?;
+    // Of the types the role is limited in, the copies its limits cover.
+    let limited: Vec<String> = types
+        .iter()
+        .filter(|t| s.access.limit(t).is_some())
+        .cloned()
+        .collect();
+    let mut covered: (Vec<String>, Vec<i64>) = Default::default();
+    if !limited.is_empty() {
+        let copies: Vec<(String, i64)> = engine_db::query(
+            "SELECT item_type, item_id FROM engine_share_items WHERE item_type = ANY ($1)",
+        )
+        .bind(limited.clone())
+        .fetch_all(db)
+        .await?;
+        let of = copies.iter().map(|(t, i)| (t.as_str(), *i)).collect();
+        let rights = crate::contrib::rights_by_type(a, &s.access, of).await?;
+        covered = copies
+            .into_iter()
+            .filter(|(t, i)| rights.can(t, *i, Action::View))
+            .unzip();
+    }
+    let total: i64 = engine_db::query(
+        "SELECT count(*) FROM engine_share_items i WHERE i.item_type = ANY ($1)
+             AND (i.item_type <> ALL ($2) OR EXISTS (SELECT 1
+                 FROM unnest($3::text[], $4::bigint[]) c(t, id)
+                 WHERE c.t = i.item_type AND c.id = i.item_id))",
+    )
+    .bind(types.clone())
+    .bind(limited.clone())
+    .bind(covered.0.clone())
+    .bind(covered.1.clone())
+    .scalar(db)
+    .await?;
     let pager = Pager::new(page, total, |p| format!("{HERE}?page={p}"));
     type Row = (String, String, String, i64, String, i32, i32, bool);
     let rows: Vec<Row> = engine_db::query(
@@ -138,12 +166,18 @@ async fn show(a: &Admin, s: &Session, page: i64) -> anyhow::Result<Value> {
                 cardinality(i.overrides), cardinality(i.conflicts), i.withdrawn
          FROM engine_share_items i JOIN engine_share_libraries l ON l.cell = i.library
          WHERE i.item_type = ANY ($1)
+             AND (i.item_type <> ALL ($4) OR EXISTS (SELECT 1
+                 FROM unnest($5::text[], $6::bigint[]) c(t, id)
+                 WHERE c.t = i.item_type AND c.id = i.item_id))
          ORDER BY cardinality(i.conflicts) DESC, i.item_type, i.slug, i.locale
          LIMIT $2 OFFSET $3",
     )
     .bind(types)
     .bind(PER_PAGE)
     .bind(pager.offset())
+    .bind(limited)
+    .bind(covered.0)
+    .bind(covered.1)
     .fetch_all(db)
     .await?;
     let items: Vec<Value> = rows
@@ -280,11 +314,6 @@ async fn gate_item(
     else {
         return Err(Box::new(a.not_found(&s)));
     };
-    // Taking a library's value is not held to a role's limits yet, so a
-    // limited role is refused, item in reach or not.
-    if s.access.limit(ty).is_some() {
-        return Err(Box::new(a.not_found(&s)));
-    }
     let s = narrowed_pub(a, s, &def, id).await?;
     Ok((s, def))
 }
@@ -405,8 +434,9 @@ pub(crate) async fn item_act(
             .map_err(SaveError::from),
         "library" => {
             let version = form.get("version").and_then(|v| v.parse().ok());
+            let within = s.access.limit(&ty).cloned();
             sharing
-                .use_library(&ty, id, version.unwrap_or(0), &field, &actor)
+                .use_library(&ty, id, version.unwrap_or(0), &field, within, &actor)
                 .await
                 .map(|()| true)
         }

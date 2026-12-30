@@ -10521,3 +10521,41 @@ item pages and lists, and the content API.
   item on item pages and API changes, and a condition in the list query.
 - **Role changes are audited.** Making and editing a role wrote no audit row
   before; now both do, with the rights before and after.
+
+### Roles limited to sections and languages, part 2: every content path and workflow steps
+
+Spec v1.3 "Fine-grained permissions", chunk 2 of 2.
+
+- **One batch check.** `contrib::rights_on` (and `rights_by_type`) gives the
+  rights on many items in a fixed number of queries: one for object grants,
+  one for the limits (`Store::covered`), and the staged drafts only of items
+  that have one. None for a role without limits or grants. Bulk actions,
+  imports, translations, releases, the Review page, sharing and "used by" lists
+  all use it.
+- **Whole or by item, as each path already was.** Bulk actions and CSV decide
+  per row. XLIFF and bundles refuse the whole file for one item outside, which
+  is named only to an account that may see it. The saves carry
+  `Changes::within` too, so the import's transaction holds the limit.
+- **Making a translation needs its source inside the limits.** It copies the
+  source's fields. Rejected: letting a role limited to Polish read the English
+  source, which would be a way to read unpublished drafts outside its limits.
+- **Only admins publish or roll back a release,** as before (D039). It writes
+  every member, and an admin's role has no limits. A content role is refused,
+  whether or not its limits cover all members. A release's failure reason names
+  members, so an account that may not see them all is told to ask an
+  administrator, on the page and by mail.
+- **A step's people are found per item.** `may_act` takes the rights on that
+  item, for the decision, the assignee, the notices and the reminders. An
+  assignee who can't act any more is passed over for the others who can.
+- **"Nobody can complete this step" is judged by role,** from the roles, their
+  numbers of active accounts and the named users: three small queries, not a
+  walk over all accounts. Two `path:` sections are compared; a term may meet
+  anything, so it gives no warning. It is a hint, not a check.
+- **Routes declare their check.** `engine-cli/tests/scoped_routes.txt` lists
+  each admin and API route as `item`, `items` or `site`. The test fails on a
+  route that is missing, and probes each `item` route from outside the limits.
+- **Checked, nothing to change:** search indexes and returns published items
+  only, and live regions render the site's public pages, so neither can show a
+  draft.
+- **`\content seed --as`** still needs a role without limits: it writes items of
+  every type.

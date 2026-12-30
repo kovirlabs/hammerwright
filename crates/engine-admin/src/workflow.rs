@@ -31,6 +31,8 @@
 //! history. All of it is cell-local state, not federated site data (D040).
 
 use crate::Refusal;
+use std::collections::HashMap;
+
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -38,8 +40,8 @@ use axum::response::{IntoResponse, Response};
 use engine_auth::notify::Message;
 use engine_auth::web::{FormData, see_other};
 use engine_auth::{Access, Action, Auth, People, Session};
-use engine_content::scope::in_section;
-use engine_content::store::{Changes, Item, Key, SaveError, Status, Working};
+use engine_content::scope::{covers_working, in_section};
+use engine_content::store::{Changes, Item, Key, SaveError, Status, Store, Working};
 use engine_content::types::TypeDef;
 use minijinja::{Value, context};
 
@@ -192,7 +194,7 @@ pub async fn fit_definitions(auth: &Auth) -> anyhow::Result<Vec<Def>> {
         let named: Vec<i64> = named_users(&defs).collect();
         let fit = auth.content_users(&named).await?;
         for st in defs.iter_mut().flat_map(|d| &mut d.steps) {
-            st.unfit = st.user_id.is_some_and(|u| !fit.contains(&u));
+            st.unfit = st.user_id.is_some_and(|u| !fit.contains_key(&u));
         }
     }
     Ok(defs)
@@ -339,9 +341,8 @@ async fn settled(
             last: def.steps.len() == 1,
         };
         let due = now.plus_seconds(i64::from(first.due_hours) * 3600);
-        let id = item.live.id;
         let (to, by) = (first.user_id, w.submitted_by);
-        announce(a.auth(), ty, &t.label, id, &title, &at, to, by, &due).await;
+        announce(a.auth(), t, item, &title, &at, to, by, &due).await;
     }
     waiting(a, ty, item).await
 }
@@ -405,8 +406,23 @@ fn when(ts: &engine_db::Timestamp) -> String {
     ts.0.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
-/// Whether `acc` may act on step `st` of a `ty` item: one of its people,
-/// with view rights, and publish rights at the last step.
+/// `acc`'s rights on the item `w` of type `t`: its role's, if the role's
+/// limits cover the item (as it is live and as its draft would make it), and
+/// its object grants on it.
+async fn on_item(auth: &Auth, acc: Access, t: &TypeDef, w: &Working) -> anyhow::Result<Access> {
+    #[cfg(feature = "roles")]
+    let g = engine_auth::objects::actions_on_one(auth.site(), &acc, &t.name, w.live.id).await?;
+    #[cfg(not(feature = "roles"))]
+    let g = {
+        let _ = auth;
+        engine_auth::access::ObjectActions::default()
+    };
+    Ok(acc.for_item(&t.name, g, |scope| covers_working(scope, t, w)))
+}
+
+/// Whether `acc`, the rights on one item ([`on_item`]), may act on step `st`
+/// of that `ty` item: one of its people, with view rights, and publish
+/// rights at the last step.
 /// A step left with no people (its named user was deleted, or holds no
 /// content role, D052) falls to those who may publish the type.
 fn may_act(acc: &Access, user: i64, ty: &str, st: &Step, last: bool) -> bool {
@@ -416,31 +432,38 @@ fn may_act(acc: &Access, user: i64, ty: &str, st: &Step, last: bool) -> bool {
         && (!last || acc.can(ty, Action::Publish))
 }
 
-/// The people to notify for a step: its assignee if it has one, else
-/// everyone who may act on it, except `except`.
+/// The people to notify for a step of the item `w`: its assignee, if it has
+/// one who may act on it, else everyone who may, except `except`.
 async fn step_people(
     auth: &Auth,
-    ty: &str,
+    t: &TypeDef,
+    w: &Working,
     st: &Step,
     last: bool,
     assignee: Option<i64>,
     except: Option<i64>,
 ) -> anyhow::Result<Vec<engine_auth::User>> {
-    if let Some(id) = assignee {
-        return Ok(auth
-            .user(id)
-            .await?
-            .filter(|u| u.active)
-            .into_iter()
-            .collect());
+    if let Some(id) = assignee
+        && let Some(u) = auth.user(id).await?.filter(|u| u.active)
+    {
+        let acc = on_item(auth, auth.access(&u).await?, t, w).await?;
+        if may_act(&acc, id, &t.name, st, last) {
+            return Ok(vec![u]);
+        }
     }
-    people_who(auth, except, |acc, id| may_act(acc, id, ty, st, last)).await
+    people_who(auth, t, w, except, |acc, id| {
+        may_act(acc, id, &t.name, st, last)
+    })
+    .await
 }
 
-/// The active accounts whose rights `fits`, except `except`; read a page at
-/// a time, so a site's many members are never in memory at once.
+/// The active accounts whose rights on the item `w` `fits`, except
+/// `except`; read a page at a time, so a site's many members are never in
+/// memory at once.
 async fn people_who(
     auth: &Auth,
+    t: &TypeDef,
+    w: &Working,
     except: Option<i64>,
     fits: impl Fn(&engine_auth::Access, i64) -> bool,
 ) -> anyhow::Result<Vec<engine_auth::User>> {
@@ -456,7 +479,8 @@ async fn people_who(
             if !u.active || Some(u.id) == except {
                 continue;
             }
-            if fits(&auth.access(&u).await?, u.id) {
+            let acc = on_item(auth, auth.access(&u).await?, t, w).await?;
+            if fits(&acc, u.id) {
                 out.push(u);
             }
         }
@@ -479,17 +503,17 @@ async fn notify(auth: &Auth, to: &engine_auth::User, template: &str, data: serde
 #[allow(clippy::too_many_arguments)]
 async fn announce(
     auth: &Auth,
-    ty: &str,
-    type_label: &str,
-    id: i64,
+    t: &TypeDef,
+    w: &Working,
     title: &str,
     at: &At<'_>,
     assignee: Option<i64>,
     except: Option<i64>,
     due: &engine_db::Timestamp,
 ) {
-    match step_people(auth, ty, at.step, at.last, assignee, except).await {
+    match step_people(auth, t, w, at.step, at.last, assignee, except).await {
         Ok(list) => {
+            let (ty, id) = (&t.name, w.live.id);
             let url = format!("{}/admin/content/{ty}/{id}/", auth.public_url());
             for u in list {
                 notify(
@@ -497,7 +521,7 @@ async fn announce(
                     &u,
                     "workflow_assigned",
                     serde_json::json!({
-                        "item_title": title, "type_label": type_label,
+                        "item_title": title, "type_label": t.label,
                         "step_name": at.step.name, "workflow_name": at.def.name,
                         "due": when(due), "review_url": url,
                     }),
@@ -509,9 +533,17 @@ async fn announce(
     }
 }
 
-/// Everyone (else) who may publish `ty` (the one-step workflow).
-async fn reviewers(auth: &Auth, ty: &str, except: i64) -> anyhow::Result<Vec<engine_auth::User>> {
-    people_who(auth, Some(except), |acc, _| acc.can(ty, Action::Publish)).await
+/// Everyone (else) who may publish the item `w` (the one-step workflow).
+async fn reviewers(
+    auth: &Auth,
+    t: &TypeDef,
+    w: &Working,
+    except: i64,
+) -> anyhow::Result<Vec<engine_auth::User>> {
+    people_who(auth, t, w, Some(except), |acc, _| {
+        acc.can(&t.name, Action::Publish)
+    })
+    .await
 }
 
 /// The comments of an item as a tree (replies under what they answer).
@@ -626,10 +658,13 @@ pub(crate) async fn item_state(
             let acts = may_act(&s.access, me, ty, at.step, at.last) && !submitter;
             let can_reassign = acts || (s.access.is_admin() && s.access.can(ty, Action::View));
             let mut candidates = Vec::new();
-            if can_reassign && (at.step.user_id.is_none() || at.step.unfit) {
+            if let Some(t) = t.as_ref().filter(|_| can_reassign)
+                && (at.step.user_id.is_none() || at.step.unfit)
+            {
                 for u in step_people(
                     a.auth(),
-                    ty,
+                    t,
+                    working,
                     at.step,
                     at.last,
                     None,
@@ -823,12 +858,19 @@ pub(crate) async fn review(
         Ok(s) => s,
         Err(r) => return *r,
     };
+    let Some(t) = a.store().registry().get(&ty).cloned() else {
+        return a.not_found(&s);
+    };
+    // Every action below is on this one item, with the rights on it.
+    let s = match crate::content::narrowed_pub(&a, s, &t, id).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
     let working = match load(&a, &s, &ty, id).await {
         Ok(w) => w,
         Err(r) => return *r,
     };
     let item = working.draft();
-    let t = a.store().registry().get(&ty).cloned().expect("checked");
     let title = crate::content::title_of(&t, item);
     let note: String = clean(form.get("note")).chars().take(2000).collect();
     let base = a.auth().public_url().to_string();
@@ -899,9 +941,8 @@ pub(crate) async fn review(
                     let due = now.plus_seconds(i64::from(at.step.due_hours) * 3600);
                     announce(
                         auth,
-                        &ty,
-                        &t.label,
-                        id,
+                        &t,
+                        &working,
                         &title,
                         &at,
                         at.step.user_id,
@@ -910,7 +951,7 @@ pub(crate) async fn review(
                     )
                     .await;
                 }
-                None => match reviewers(auth, &ty, s.user.id).await {
+                None => match reviewers(auth, &t, &working, s.user.id).await {
                     Ok(list) => {
                         for u in list {
                             notify(
@@ -1082,9 +1123,8 @@ pub(crate) async fn review(
                             let due = now.plus_seconds(i64::from(next.due_hours) * 3600);
                             announce(
                                 auth,
-                                &ty,
-                                &t.label,
-                                id,
+                                &t,
+                                &working,
                                 &title,
                                 &nat,
                                 next.user_id,
@@ -1133,7 +1173,10 @@ pub(crate) async fn review(
                             &ty,
                             id,
                             version,
-                            &Changes::default().status(Status::Published),
+                            &Changes {
+                                within: s.access.limit(&ty).cloned(),
+                                ..Changes::default().status(Status::Published)
+                            },
                             &Admin::actor(&s, &headers),
                         )
                         .await
@@ -1253,7 +1296,8 @@ pub(crate) async fn review(
                     "admin-wf-reload-and-retry",
                 );
             };
-            let ok = match auth.access(&user).await {
+            let acc = async { on_item(auth, auth.access(&user).await?, &t, &working).await };
+            let ok = match acc.await {
                 Ok(acc) => {
                     may_act(&acc, user.id, &ty, at.step, at.last) && w.submitted_by != Some(user.id)
                 }
@@ -1280,18 +1324,7 @@ pub(crate) async fn review(
             }
             let _ = log(&a, &ty, id, "reassign", s.user.id, user.display_name()).await;
             let due = w.due_at.unwrap_or(now);
-            announce(
-                auth,
-                &ty,
-                &t.label,
-                id,
-                &title,
-                &at,
-                Some(user.id),
-                None,
-                &due,
-            )
-            .await;
+            announce(auth, &t, &working, &title, &at, Some(user.id), None, &due).await;
             see_other(&format!("{here}?notice=reassigned"))
         }
         Some("comment") => {
@@ -1448,6 +1481,32 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
         Ok(p) => p,
         Err(e) => return a.error(&s, e),
     };
+    // The items and the rights on them, read together: a fixed number of
+    // queries per type.
+    let mut by: HashMap<&str, Vec<i64>> = HashMap::new();
+    for r in &rows {
+        if a.store().registry().get(&r.item_type).is_some()
+            && s.access.can_some(&r.item_type, Action::View)
+        {
+            by.entry(&r.item_type).or_default().push(r.item_id);
+        }
+    }
+    let of = by
+        .iter()
+        .flat_map(|(ty, ids)| ids.iter().map(|id| (*ty, *id)))
+        .collect();
+    let rights = match crate::contrib::rights_by_type(&a, &s.access, of).await {
+        Ok(r) => r,
+        Err(e) => return a.error(&s, e),
+    };
+    let mut items: HashMap<(String, i64), Working> = HashMap::new();
+    for (ty, mut ids) in by {
+        ids.retain(|id| rights.can(ty, *id, Action::View));
+        match a.store().workings(ty, &ids).await {
+            Ok(ws) => items.extend(ws.into_iter().map(|w| ((ty.to_string(), w.live.id), w))),
+            Err(e) => return a.error(&s, e),
+        }
+    }
     let me = s.user.id;
     let now = engine_db::Timestamp::now().unix();
     let (mut assigned, mut team, mut overdue, mut sent) =
@@ -1457,23 +1516,25 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
             continue;
         };
         let mine = r.w.submitted_by == Some(me);
+        // Not found: gone, or not the account's to see.
+        let Some(working) = items.remove(&(t.name.clone(), r.item_id)) else {
+            continue;
+        };
+        let acc = rights.on(&t.name, r.item_id);
         let whose = |w: &Row| match at(&defs, w) {
             Some(at) => {
-                let acts = !mine && may_act(&s.access, me, &t.name, at.step, at.last);
+                let acts = !mine && may_act(&acc, me, &t.name, at.step, at.last);
                 let to_me = acts
                     && (w.assignee == Some(me)
                         || (w.assignee.is_none() && !at.step.unfit && at.step.user_id == Some(me)));
                 (to_me, acts && !to_me)
             }
-            None => (false, !mine && s.access.can(&t.name, Action::Publish)),
+            None => (false, !mine && acc.can(&t.name, Action::Publish)),
         };
         let (to_me, of_team) = whose(&r.w);
         if !(to_me || of_team || mine) {
             continue;
         }
-        let Ok(Some(working)) = a.store().working(&t.name, &Key::Id(r.item_id)).await else {
-            continue;
-        };
         if !under_review(&r.w, &working) {
             continue;
         }
@@ -1525,7 +1586,9 @@ pub(crate) async fn queue(State(a): State<Admin>, headers: HeaderMap, uri: Uri) 
 /// minutes). Each notice goes out once per step: the flags are set by the
 /// same statement that picks the rows, so two nodes running it at once
 /// never both send one. Returns how many items were due soon and overdue.
-pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
+/// An item that is gone, or that a person's role does not cover, brings them
+/// no notice.
+pub async fn due_notices(store: &Store, auth: &Auth) -> anyhow::Result<(usize, usize)> {
     type Due = (
         String,
         i64,
@@ -1548,6 +1611,17 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
         return Ok((0, 0));
     }
     let defs = fit_definitions(auth).await?;
+    let mut by: HashMap<&str, Vec<i64>> = HashMap::new();
+    for (ty, id, ..) in soon.iter().chain(&late) {
+        if store.registry().get(ty).is_some() {
+            by.entry(ty).or_default().push(*id);
+        }
+    }
+    let mut items: HashMap<(&str, i64), Working> = HashMap::new();
+    for (ty, ids) in by {
+        let ws = store.workings(ty, &ids).await?;
+        items.extend(ws.into_iter().map(|w| ((ty, w.live.id), w)));
+    }
     for (overdue, list) in [(false, &soon), (true, &late)] {
         for (ty, id, def_id, step, assignee, submitter, title, due) in list {
             let w = Row {
@@ -1562,8 +1636,12 @@ pub async fn due_notices(auth: &Auth) -> anyhow::Result<(usize, usize)> {
                 version: None,
             };
             let Some(at) = at(&defs, &w) else { continue };
-            let people = match step_people(auth, ty, at.step, at.last, *assignee, *submitter).await
-            {
+            let (Some(t), Some(item)) = (store.registry().get(ty), items.get(&(ty.as_str(), *id)))
+            else {
+                continue;
+            };
+            let to = step_people(auth, t, item, at.step, at.last, *assignee, *submitter);
+            let people = match to.await {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("workflow: finding a step's people: {e:#}");

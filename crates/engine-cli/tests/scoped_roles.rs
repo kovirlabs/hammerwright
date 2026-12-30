@@ -3,8 +3,10 @@
 //! articles in English and Polish: the matrix of role, section, language
 //! and action for the admin and the API, by direct address and in lists,
 //! counts and search; saves that would cross a limit; staged drafts; object
-//! grants; the role form, its audit row and open sessions; and the paths
-//! that refuse a limited role. Skipped without ENGINE_TEST_DATABASE_URL.
+//! grants; the role form, its audit row and open sessions; the paths
+//! that take many items (bulk, CSV, translations, XLIFF, releases, library
+//! copies); workflow steps and who hears of them; and that every admin and
+//! API route declares its check (`scoped_routes.txt`). Skipped without ENGINE_TEST_DATABASE_URL.
 
 #![cfg(all(feature = "testing", feature = "app"))]
 
@@ -521,37 +523,6 @@ async fn saves_do_not_cross_a_limit() {
     assert_eq!(r.status().as_u16(), 422, "{}", r.text());
     let r = patch(&news, &news_api, &o, v, json!({"slug": "misc-renamed"})).await;
     assert_eq!(r.status().as_u16(), 200, "{}", r.text());
-
-    // ----- paths without the check refuse the role (chunk 2) --------------------
-    let i = article(&store, "news-refused", "en", &[], Status::Draft).await;
-    let id = i.id.to_string();
-    let post = |path: String, form: Vec<(&'static str, String)>| {
-        let (news, token) = (&news, &token);
-        async move {
-            let mut f: Vec<(&str, &str)> = vec![("_csrf", token)];
-            f.extend(form.iter().map(|(k, v)| (*k, v.as_str())));
-            let r = news.post(&path).form(&f).no_redirects().await;
-            r.status().as_u16()
-        }
-    };
-    let bulk = vec![("action", "publish".to_string()), ("ids", id.clone())];
-    let got = post("/admin/content/article/bulk/".into(), bulk).await;
-    assert!((400..500).contains(&got), "bulk: {got}");
-    let got = post(
-        format!("/admin/content/article/{id}/translate/"),
-        vec![("locale", "pl".into())],
-    )
-    .await;
-    assert_eq!(got, 403, "translate");
-    for p in [
-        format!("/admin/content/article/{id}/translations/"),
-        "/admin/content/article/import/".into(),
-    ] {
-        let got = status(&news, &p).await;
-        assert!((400..500).contains(&got), "{p}: {got}");
-    }
-    let now = store.get("article", &Key::Id(i.id), None).await.unwrap();
-    assert_eq!(now.unwrap().version, i.version);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -607,5 +578,458 @@ async fn the_role_form_sets_limits_and_reaches_open_sessions() {
         .await
         .assert_status(200)
         .assert_contains("path:/news-");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `f` posted with the client's CSRF token: the status and the page.
+async fn post(c: &Client, token: &str, path: &str, f: &[(&str, &str)]) -> (u16, String) {
+    let mut form = vec![("_csrf", token)];
+    form.extend_from_slice(f);
+    let r = c.post(path).form(&form).no_redirects().await;
+    (r.status().as_u16(), r.text().to_string())
+}
+
+/// A file uploaded to `path`.
+async fn upload(c: &Client, token: &str, path: &str, file: &str, dry: bool) -> (u16, String) {
+    let mut body =
+        format!("--XX\r\ncontent-disposition: form-data; name=\"_csrf\"\r\n\r\n{token}\r\n");
+    if dry {
+        body.push_str("--XX\r\ncontent-disposition: form-data; name=\"dry_run\"\r\n\r\n1\r\n");
+    }
+    body.push_str(&format!(
+        "--XX\r\ncontent-disposition: form-data; name=\"file\"; filename=\"f\"\r\n\
+         content-type: application/octet-stream\r\n\r\n{file}\r\n--XX--\r\n"
+    ));
+    let r = c
+        .post(path)
+        .body(body, "multipart/form-data; boundary=XX")
+        .no_redirects()
+        .await;
+    (r.status().as_u16(), r.text().to_string())
+}
+
+async fn now(store: &Store, i: &Item) -> Item {
+    let w = store.working("article", &Key::Id(i.id)).await.unwrap();
+    w.unwrap().draft().clone()
+}
+
+async fn by_slug(store: &Store, slug: &str, locale: &str) -> Option<Item> {
+    store.get_in("article", slug, locale, None).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paths_with_many_items_decide_each() {
+    let dir = site("scoped-many");
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let section = json!({ "sections": ["path:/news-"] });
+    role(&app, "news", &grants(&ALL, section)).await;
+    role(&app, "all", &grants(&ALL, Json::Null)).await;
+    let english = json!({ "sections": ["path:/news-"], "locales": ["en"] });
+    role(&app, "english", &grants(&ALL, english)).await;
+    let (news, _, _) = account(&app, "news").await;
+    let (all, _, _) = account(&app, "all").await;
+    let (english, _, _) = account(&app, "english").await;
+    let token = csrf(&news.get("/admin/content/article/").await);
+    let all_token = csrf(&all.get("/admin/content/article/").await);
+    let en_token = csrf(&english.get("/admin/content/article/").await);
+    let ours = article(&store, "news-ours", "en", &[], Status::Draft).await;
+    let other = article(&store, "blog-other", "en", &[], Status::Draft).await;
+    let (id, oid) = (ours.id.to_string(), other.id.to_string());
+    const SECRET: &str = "Title of blog-other";
+
+    // ----- bulk actions ------------------------------------------------------
+    let bulk = "/admin/content/article/bulk/";
+    let both = [("ids", id.as_str()), ("ids", oid.as_str())];
+    let act = |f: &[(&'static str, &'static str)]| [&both[..], f].concat();
+    let (st, page) = post(&news, &token, bulk, &act(&[("action", "delete")])).await;
+    assert_eq!(st, 200);
+    assert!(page.contains("Title of news-ours") && !page.contains(SECRET));
+    let f = act(&[("action", "set"), ("field", "summary"), ("value", "Set.")]);
+    let (st, page) = post(&news, &token, bulk, &f).await;
+    assert_eq!(st, 422, "one of them failed");
+    assert!(page.contains("Not permitted") && !page.contains(SECRET));
+    assert_eq!(now(&store, &ours).await.fields["summary"], "Set.");
+    assert_eq!(now(&store, &other).await.version, other.version);
+    let (_, page) = post(&news, &token, bulk, &act(&[("action", "publish")])).await;
+    assert!(!page.contains(SECRET));
+    assert_eq!(now(&store, &ours).await.status, Status::Published);
+    assert_eq!(now(&store, &other).await.status, Status::Draft);
+    // A draft somebody else staged outside the section is not theirs.
+    let ch = Changes {
+        slug: Some("blog-moved".into()),
+        ..Default::default()
+    };
+    let moved = article(&store, "news-moved", "en", &[], Status::Published).await;
+    store
+        .save("article", moved.id, moved.version, &ch, &Actor::console())
+        .await
+        .unwrap();
+    let staged = draft_version(&store, &moved).await;
+    let mid = moved.id.to_string();
+    let f = [("action", "delete"), ("confirm", "yes"), ("ids", &mid)];
+    assert_eq!(post(&news, &token, bulk, &f).await.0, 422);
+    assert_eq!(draft_version(&store, &moved).await, staged);
+
+    // ----- CSV -----------------------------------------------------------------
+    let csv = news.get("/admin/content/article/export.csv").await;
+    csv.assert_contains("news-ours").assert_not_contains(SECRET);
+    let rows = format!(
+        "id,slug,title,body\n{id},,Ours again,Text\n{oid},,Taken,Text\n\
+         ,news-row,A row,Text\n,blog-row,Astray,Text\n"
+    );
+    let import = "/admin/content/article/import/";
+    news.get(import).await.assert_status(200);
+    let (st, page) = upload(&news, &token, import, &rows, false).await;
+    assert_eq!(st, 422);
+    assert!(!page.contains(SECRET));
+    assert_eq!(now(&store, &ours).await.fields["title"], "Ours again");
+    assert_eq!(now(&store, &other).await.version, other.version);
+    assert!(by_slug(&store, "news-row", "en").await.is_some());
+    assert!(by_slug(&store, "blog-row", "en").await.is_none());
+
+    // ----- translations ----------------------------------------------------------
+    let make = |i: &str| format!("/admin/content/article/{i}/translate/");
+    let pl = [("locale", "pl")];
+    let (st, _) = post(&news, &token, &make(&oid), &pl).await;
+    assert_eq!(st, 404, "a source outside the limits");
+    let (st, _) = post(&english, &en_token, &make(&id), &pl).await;
+    assert_eq!(st, 422, "a language outside the limits");
+    assert!(by_slug(&store, "news-ours", "pl").await.is_none());
+    assert_eq!(post(&news, &token, &make(&id), &pl).await.0, 303);
+    let polish = by_slug(&store, "news-ours", "pl").await.expect("made");
+    post(&all, &all_token, &make(&oid), &pl).await;
+    let other_pl = by_slug(&store, "blog-other", "pl").await.expect("made");
+    let link = format!("/admin/content/article/{}/", polish.id);
+    for page in ["", "translations/"] {
+        let path = format!("/admin/content/article/{id}/{page}");
+        news.get(&path).await.assert_contains(&link);
+        english.get(&path).await.assert_not_contains(&link);
+    }
+    let list = news.get("/admin/translations/").await;
+    list.assert_status(200)
+        .assert_contains("Title of news-ours");
+    list.assert_not_contains(SECRET);
+
+    // ----- XLIFF -------------------------------------------------------------------
+    let export = "/admin/translations/export/?lang=pl&select=all";
+    let theirs = news.get(export).await;
+    theirs
+        .assert_status(200)
+        .assert_contains("Title of news-ours");
+    theirs.assert_not_contains(SECRET);
+    let whole = all.get(export).await;
+    whole.assert_contains(SECRET);
+    // One item outside the limits refuses the whole file, unnamed.
+    let import = "/admin/translations/import/";
+    let file = whole
+        .text()
+        .replace("Title of news-ours</target>", "Nasze</target>")
+        .replace("Title of blog-other</target>", "Cudze</target>");
+    let (st, page) = upload(&news, &token, import, &file, false).await;
+    assert_eq!(st, 422, "{page}");
+    assert!(!page.contains(SECRET) && !page.contains("Nasze"));
+    let file = theirs
+        .text()
+        .replace("Title of news-ours</target>", "Nasze</target>");
+    let (st, page) = upload(&news, &token, import, &file, false).await;
+    assert_eq!(st, 200, "{page}");
+    let at = page.find("name=\"token\" value=\"").expect("a token") + 20;
+    let t = page[at..].split('"').next().unwrap();
+    let apply = "/admin/translations/import/apply/";
+    let (st, page) = post(&news, &token, apply, &[("token", t)]).await;
+    assert_eq!(st, 303, "{page}");
+    assert_eq!(now(&store, &polish).await.fields["title"], "Nasze");
+    assert_eq!(now(&store, &other_pl).await.version, other_pl.version);
+
+    // ----- a library's copies ------------------------------------------------------
+    let cell = "00000000-0000-4000-8000-000000000001";
+    engine_db::query(format!(
+        "INSERT INTO engine_share_libraries (cell, name, offered_key) VALUES ('{cell}', 'Lib', 'k')"
+    ))
+    .execute(app.db())
+    .await
+    .unwrap();
+    for i in [&ours, &other] {
+        engine_db::query(format!(
+            "INSERT INTO engine_share_items (library, item_type, slug, item_id, fields)
+             VALUES ('{cell}', 'article', '{}', {}, '{{\"title\": \"Theirs\"}}')",
+            i.slug, i.id
+        ))
+        .execute(app.db())
+        .await
+        .unwrap();
+    }
+    let page = news.get("/admin/sharing/").await;
+    page.assert_status(200)
+        .assert_contains("news-ours")
+        .assert_not_contains("blog-other");
+    let copy = format!("/admin/sharing/article/{id}/");
+    assert_eq!(status(&news, &copy).await, 200);
+    engine_db::query("DELETE FROM engine_share_libraries")
+        .execute(app.db())
+        .await
+        .unwrap();
+
+    // ----- where a file is used ------------------------------------------------------
+    let media: i64 = engine_db::query(
+        "INSERT INTO engine_media (name, ext, mime, bytes, sha256)
+         VALUES ('plan', 'pdf', 'application/pdf', 1, 'x') RETURNING id",
+    )
+    .scalar(app.db())
+    .await
+    .unwrap();
+    engine_db::query(
+        "INSERT INTO engine_media_usage (content_type, item_id, media_id, field)
+         SELECT 'article', unnest($1::bigint[]), $2, 'cover'",
+    )
+    .bind(vec![ours.id, other.id])
+    .bind(media)
+    .execute(app.db())
+    .await
+    .unwrap();
+    let page = news.get(&format!("/admin/media/{media}/")).await;
+    page.assert_status(200)
+        .assert_contains(&format!("/admin/content/article/{id}/"))
+        .assert_not_contains(&format!("/admin/content/article/{oid}/"))
+        .assert_not_contains(SECRET);
+
+    // ----- releases --------------------------------------------------------------------
+    let (st, _) = post(&all, &all_token, "/admin/releases/", &[("name", "June")]).await;
+    assert_eq!(st, 303);
+    let rel = "/admin/releases/1/";
+    let add = |i: &'static str| [("action", "add"), ("type", "article"), ("item", i)];
+    let fresh = article(&store, "news-fresh", "en", &[], Status::Draft).await;
+    assert_eq!(post(&all, &all_token, rel, &add("blog-other")).await.0, 303);
+    let (st, page) = post(&news, &token, rel, &add("blog-other")).await;
+    assert_eq!(st, 404, "as one that does not exist");
+    assert!(!page.contains(SECRET));
+    assert_eq!(post(&news, &token, rel, &add("news-fresh")).await.0, 303);
+    let page = news.get(rel).await;
+    page.assert_status(200)
+        .assert_contains("Title of news-fresh")
+        .assert_contains(&format!("article #{oid}"))
+        .assert_not_contains(SECRET);
+    let member = |i: i64| {
+        let db = app.db().clone();
+        async move {
+            let sql = "SELECT id FROM engine_release_items WHERE item_id = $1";
+            let m: Option<i64> = engine_db::query(sql).bind(i).scalar_opt(&db).await.unwrap();
+            m.map(|m| m.to_string())
+        }
+    };
+    let remove = |m: &str| [("action", "remove".to_string()), ("member", m.to_string())];
+    let theirs = member(other.id).await.unwrap();
+    let f = remove(&theirs);
+    let f: Vec<(&str, &str)> = f.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(post(&news, &token, rel, &f).await.0, 403);
+    assert!(member(other.id).await.is_some());
+    for a in ["publish", "schedule", "rollback", "unpublish_at", "embargo"] {
+        assert_eq!(
+            post(&news, &token, rel, &[("action", a)]).await.0,
+            403,
+            "{a}"
+        );
+    }
+    // The whole-site preview shows every member, so it is all or nothing.
+    assert_eq!(status(&news, &format!("{rel}preview/")).await, 403);
+    let mine = member(fresh.id).await.unwrap();
+    let f = remove(&mine);
+    let f: Vec<(&str, &str)> = f.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(post(&news, &token, rel, &f).await.0, 303);
+    assert!(member(fresh.id).await.is_none());
+
+    // ----- every route about one item ------------------------------------------------
+    let (c, bearer, _) = account(&app, "news").await;
+    for (kind, route) in declared().into_iter().filter(|(k, _)| *k == "item") {
+        let path = route
+            .replace("{ty}", "article")
+            .replace("{type}", "article")
+            .replace("{field}", "summary")
+            .replace("{version}", "1")
+            .replace("{grant}", "1")
+            .replace("{key}", &oid)
+            .replace("{id}", &oid);
+        let get = c.get(&path).header("authorization", &bearer).no_redirects();
+        let got = get.await;
+        let form = [("_csrf", token.as_str()), ("_version", "1")];
+        let sent = news.post(&path).form(&form).no_redirects().await;
+        for r in [got, sent] {
+            let st = r.status().as_u16();
+            assert!([403, 404, 405, 415].contains(&st), "{kind} {route}: {st}");
+            r.assert_not_contains(SECRET);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `scoped_routes.txt`: each route and how it holds a role to its limits.
+fn declared() -> Vec<(&'static str, &'static str)> {
+    include_str!("scoped_routes.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| l.split_once(' ').expect("`kind route`"))
+        .map(|(k, r)| (k, r.trim()))
+        .collect()
+}
+
+/// The routes in the admin's source: every `.route("…"`.
+fn admin_routes(dir: &Path, out: &mut Vec<String>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            admin_routes(&p, out);
+            continue;
+        }
+        let s = std::fs::read_to_string(&p).unwrap();
+        for part in s.split(".route(").skip(1) {
+            let route = part.trim_start().strip_prefix('"');
+            let route = route.and_then(|r| r.split('"').next());
+            let route = route.unwrap_or_else(|| {
+                panic!("{}: write a route's path in its `.route(`", p.display())
+            });
+            out.push(route.to_string());
+        }
+    }
+}
+
+/// A new admin or API route has to say how it holds a role to its sections
+/// and languages before this passes; `paths_with_many_items_decide_each`
+/// then probes the ones about one item.
+#[test]
+fn every_route_declares_its_permission_check() {
+    let mut routes = Vec::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine-admin/src");
+    admin_routes(&src, &mut routes);
+    routes.extend(engine_api::openapi::ENDPOINTS.iter().map(|e| e.path.into()));
+    routes.sort();
+    routes.dedup();
+    let mut known: Vec<String> = declared().iter().map(|(_, r)| r.to_string()).collect();
+    known.sort();
+    let undeclared: Vec<_> = routes.iter().filter(|r| !known.contains(r)).collect();
+    assert!(
+        undeclared.is_empty(),
+        "add to scoped_routes.txt: {undeclared:?}"
+    );
+    let gone: Vec<_> = known.iter().filter(|r| !routes.contains(r)).collect();
+    assert!(gone.is_empty(), "no longer routes: {gone:?}");
+    for (kind, route) in declared() {
+        assert!(["item", "items", "site"].contains(&kind), "{route}: {kind}");
+        // A path that names an item of a type is about that item.
+        let one = ["{ty}/{", "{type}/{"].iter().any(|p| route.contains(p));
+        assert_eq!(one, kind == "item", "{route}: {kind}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workflow_steps_are_for_people_whose_limits_cover_the_item() {
+    let dir = site("scoped-steps");
+    let Some(app) = TestApp::new(&dir).start().await else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let store = app.store().expect("a content site").clone();
+    let only = |s: &str| json!({ "sections": [s] });
+    role(
+        &app,
+        "writer",
+        &grants(&["view", "create", "edit"], Json::Null),
+    )
+    .await;
+    role(&app, "desk", &grants(&ALL, only("path:/news-"))).await;
+    role(&app, "blogs", &grants(&ALL, only("path:/blog-"))).await;
+    let (writer, _, _) = account(&app, "writer").await;
+    let (desk, _, desk_user) = account(&app, "desk").await;
+    let (_, _, blogger) = account(&app, "blogs").await;
+    let token = csrf(&writer.get("/admin/content/article/").await);
+    let desk_token = csrf(&desk.get("/admin/content/article/").await);
+
+    // Without a definition: whoever may publish the item is told.
+    let news = article(&store, "news-one", "en", &[], Status::Draft).await;
+    let blog = article(&store, "blog-one", "en", &[], Status::Draft).await;
+    let review = |i: &Item| format!("/admin/content/article/{}/review/", i.id);
+    let told = || {
+        let mut to: Vec<String> = app.mail().iter().map(|m| m.to.to_string()).collect();
+        to.sort();
+        to
+    };
+    // The sign-ins' own mail first.
+    app.run_jobs().await;
+    app.clear_mail();
+    let submit = [("action", "submit")];
+    assert_eq!(post(&writer, &token, &review(&blog), &submit).await.0, 303);
+    app.run_jobs().await;
+    let to = told();
+    assert!(to.iter().any(|m| m.contains(&blogger.email)), "{to:?}");
+    assert!(!to.iter().any(|m| m.contains(&desk_user.email)), "{to:?}");
+
+    // A step for the desk, on every article.
+    engine_db::query(
+        "WITH d AS (INSERT INTO engine_workflow_def (item_type, section, name, quality)
+             VALUES ('article', '', 'Desk', '') RETURNING id)
+         INSERT INTO engine_workflow_step (def_id, position, name, role, quorum, due_hours)
+         SELECT id, 1, 'Sign-off', 'desk', 1, 24 FROM d",
+    )
+    .execute(app.db())
+    .await
+    .unwrap();
+    app.clear_mail();
+    let blog2 = article(&store, "blog-two", "en", &[], Status::Draft).await;
+    assert_eq!(post(&writer, &token, &review(&blog2), &submit).await.0, 303);
+    app.run_jobs().await;
+    assert_eq!(told(), Vec::<String>::new(), "nobody may act on it");
+    assert_eq!(post(&writer, &token, &review(&news), &submit).await.0, 303);
+    app.run_jobs().await;
+    let to = told();
+    assert_eq!(to.len(), 1, "{to:?}");
+    assert!(to[0].contains(&desk_user.email), "{to:?}");
+
+    // The queue, in as many queries however many wait, and the decision.
+    let queue = desk.get("/admin/review/").await;
+    queue
+        .assert_contains("Title of news-one")
+        .assert_not_contains("Title of blog-")
+        .assert_no_n_plus_one();
+    let approve = [("action", "approve"), ("_version", "1")];
+    let (st, _) = post(&desk, &desk_token, &review(&blog2), &approve).await;
+    assert_eq!(st, 404, "the step names the role; the item is not theirs");
+    assert_eq!(now(&store, &blog2).await.status, Status::Draft);
+
+    // Overdue: only who can act hears of it.
+    app.clear_mail();
+    engine_db::query("UPDATE engine_workflow SET due_at = now() - interval '1 hour'")
+        .execute(app.db())
+        .await
+        .unwrap();
+    let auth = app.context().auth();
+    let (_, late) = engine_admin::workflow::due_notices(&store, auth)
+        .await
+        .unwrap();
+    assert_eq!(late, 3);
+    app.run_jobs().await;
+    let to = told();
+    assert_eq!(to.len(), 1, "{to:?}");
+    assert!(to[0].contains(&desk_user.email), "{to:?}");
+
+    let (st, page) = post(&desk, &desk_token, &review(&news), &approve).await;
+    // A site without the page's quality checks set up answers 503 here; what
+    // matters is that the step was theirs to decide.
+    assert!(![403, 404].contains(&st), "{st}: {page}");
+
+    // The definitions page warns of a step nobody can complete.
+    let admin = app.client();
+    admin.login_as(&["admin"]).await;
+    let page = admin.get("/admin/workflows/").await;
+    page.assert_status(200)
+        .assert_not_contains("Nobody can complete this step");
+    engine_db::query("UPDATE engine_workflow_def SET section = 'path:/blog-'")
+        .execute(app.db())
+        .await
+        .unwrap();
+    let page = admin.get("/admin/workflows/").await;
+    page.assert_contains("Nobody can complete this step");
     let _ = std::fs::remove_dir_all(&dir);
 }

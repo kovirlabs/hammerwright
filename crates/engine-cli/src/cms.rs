@@ -496,12 +496,18 @@ pub(crate) fn parse_content_args(args: &[String]) -> Result<ContentCmd> {
 pub fn content_cmd(cmd: ContentCmd) -> Result<()> {
     let conn = connect(cmd.site())?;
     let app = conn.app()?;
-    content_with(&app, cmd, ActorKind::Cli)
+    content_with(&app, cmd, ActorKind::Cli, Default::default())
 }
 
 /// Run a content command on an open site (the command line, `kind` cli,
 /// and the console): the store the admin uses.
-pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -> Result<()> {
+pub(crate) fn content_with(
+    app: &ContentApp,
+    cmd: ContentCmd,
+    kind: ActorKind,
+    reach: crate::contrib::Reach,
+) -> Result<()> {
+    let within = reach.within.clone();
     let actor = |author: Option<String>| match kind {
         ActorKind::Console if author.is_none() => Actor::console(),
         ActorKind::Cli if author.is_none() => Actor::cli(None),
@@ -576,6 +582,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 } else {
                     Status::Draft
                 }),
+                within,
                 ..Default::default()
             };
             let item = rt
@@ -605,6 +612,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 } else {
                     None
                 },
+                within,
                 ..Default::default()
             };
             let existing = if key.is_none() && t.singleton {
@@ -653,6 +661,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                 } else {
                     Status::Draft
                 }),
+                within,
                 ..Default::default()
             };
             let done = rt
@@ -728,7 +737,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                     to_version,
                     version,
                     |_| true,
-                    None,
+                    within,
                     &actor(author),
                 ))
                 .map_err(save_error)?;
@@ -744,7 +753,13 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             published,
             out,
             ..
-        } => crate::contrib::export_content(app, &type_name, published, out.as_deref())?,
+        } => crate::contrib::export_content(
+            app,
+            &type_name,
+            published,
+            out.as_deref(),
+            reach.granted,
+        )?,
         ContentCmd::Import {
             type_name,
             file,
@@ -758,6 +773,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             &file,
             dry_run,
             publish,
+            within,
             &actor(author),
         )?,
         ContentCmd::Seed { author, .. } => {

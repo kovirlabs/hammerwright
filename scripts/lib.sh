@@ -293,6 +293,10 @@ editorial_seed() {
     INSERT INTO engine_workflow_def (id, item_type, name) VALUES (1000, 'article', 'Article review');
     INSERT INTO engine_workflow_step (def_id, position, name, role, quorum, due_hours) VALUES
       (1000, 1, 'Copy edit', 'editor', 1, 24), (1000, 2, 'Publish', 'editor', 1, 72);
+    -- A step nobody can complete (contributors do not publish): the warning.
+    INSERT INTO engine_workflow_def (id, item_type, section, name) VALUES (1001, 'article', 'path:zz-', 'Stuck review');
+    INSERT INTO engine_workflow_step (def_id, position, name, role, quorum, due_hours) VALUES
+      (1001, 1, 'Publish', 'contributor', 1, 24);
     INSERT INTO engine_workflow (item_type, item_id, def_id, step, due_at, title)
       VALUES ('article', $REVIEW_ID, 1000, 2, now() - interval '1 hour', 'A draft with quality warnings');
     INSERT INTO engine_workflow_comment (item_type, item_id, body)
