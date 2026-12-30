@@ -98,6 +98,7 @@
 {% if nav.users and nav.roles %} · <a href="/admin/content/{{ ty.name }}/{{ item.id }}/permissions/">{{ t("admin-who-may-work-on-it") }}</a>{% endif %}
 {% if not on_staged %}· <small>{{ t("admin-version-status", version=item.version, status=t("status-" ~ item.status)) }} {{ item.updated_at | time }}</small>{% endif %}
 </p>
+{% include "admin/_holds.html" %}
 {% endif %}
 {% if shared %}
 {#- A local copy of a library's item (DECISIONS.md, "Content shared between

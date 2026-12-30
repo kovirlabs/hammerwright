@@ -9898,3 +9898,75 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
   read; one approved at another version meanwhile fails the release, which
   can be published again. Its drafts' titles, findings and preview are
   shown to admins and to accounts that may view the types in it.
+
+## v0.1.3 retention and legal holds, part 1 (2026-12-30)
+
+### A legal hold is one table, asked by triggers
+
+- **Decision:** forms, submissions and items share `engine_legal_holds`
+  (`lifecycle/0005_legal_holds`; both stores already depend on that crate).
+  `BEFORE DELETE` (and `TRUNCATE`) triggers on each store refuse with
+  SQLSTATE `HW001`, which the stores turn into `Held`. No Rust code asks
+  first, so a new delete path cannot forget to.
+- **Decision:** setting a hold takes an advisory lock on its target, and a
+  delete shares it, so the two cannot cross.
+- **Decision:** content tables come from site migrations and `engine_media`
+  from another feature, so `engine migrate` attaches their triggers after
+  every run. No trigger sees `DROP TABLE`: each migration's transaction ends
+  with a check that every held item is still there.
+- **Decision:** a hold is lifted, never deleted. The audit rows leave out
+  the reason, which only admins may read.
+- **The delete paths, each tested** (`engine-forms/tests/retention.rs`,
+  `engine-content/tests/holds.rs`, `engine-cli/tests/retention.rs`): a
+  submission by the admin's button, the cleanup, SQL and `TRUNCATE`; a form
+  by the admin's button, by a bundle import (its statement) and by a
+  rename; an item by the admin's page, a bulk action, the API, `engine
+  content delete`, SQL, the `deleted` marker, `TRUNCATE` and a dropped
+  type; versions and kept drafts by SQL; a submission's file by the media
+  store.
+- **Limits:** the login that owns the schema can drop the triggers, and a
+  restore replaces the database. A media file shown by a held item can
+  still be deleted.
+
+### No version of a held item is lost
+
+- **Context:** revisions are never deleted today, but a staged draft (D053)
+  is replaced in place by the next save.
+- **Decision:** while an item is held, a trigger copies a staged draft to
+  `engine_held_drafts` before it is replaced or removed. Copies go with the
+  item, not with the hold: lifting one deletes nothing.
+- **Rejected:** keeping every staged draft of every item (writes and space
+  on each save, for something only holds need).
+
+### A retention rule is confirmed with the number it deletes
+
+- **Decision:** the rule in force is a row (`engine_form_retention`), not
+  part of the form's definition: older nodes refuse a definition with a key
+  they do not know, and a rolling deploy runs both.
+- **Decision:** `retention_days` in a form file waits for a confirmation;
+  what keeps more is followed at once. The confirmation carries the number
+  shown, and is asked again if more would go by then.
+- **Decision:** the rule outlives its form, as the submissions do.
+- **Decision:** the count of each batch is kept in the rule's row and
+  becomes the audit row with the last batch, so a run that dies loses no
+  count. The rule's row, claimed with `SKIP LOCKED`, is also what keeps two
+  nodes off one form.
+
+### A submission's files go with it
+
+- **Decision:** `engine_form_files` links submissions to their uploads (a
+  trigger fills it, so older nodes' posts count). The cleanup deletes the
+  files left without a submission that no content item uses and no foreign
+  key refers to; it does so after deletes by hand too. Files made public
+  stay.
+- **Default, reversible:** files of submissions deleted before this version
+  are left alone: nothing says any more that they came with one.
+
+### Stores that still need a rule
+
+For later jobs: mail in the job queue (the only log of mail; its text is
+cleared once sent),
+suppressed addresses, inbound mail (whole messages), donors, orders and
+subscriptions, accounts and sign-in events, content items and their
+versions (part 2 archives them), media files. The audit log and webhook
+deliveries have theirs.

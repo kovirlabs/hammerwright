@@ -1604,6 +1604,45 @@ impl Store {
         Ok(())
     }
 
+    /// Set a legal hold on an item (`engine_lifecycle::holds`). The caller
+    /// has checked who may.
+    pub async fn hold(
+        &self,
+        type_name: &str,
+        id: i64,
+        name: &str,
+        reason: &str,
+        actor: &Actor,
+    ) -> Result<engine_lifecycle::holds::Hold, engine_lifecycle::holds::HoldError> {
+        use engine_lifecycle::holds::{self, HoldError, Target};
+        let t = self.reg.get(type_name).ok_or(HoldError::NoTarget)?;
+        let mut tx = self.db.begin().await?;
+        let target = Target::Item(t.name.clone(), id);
+        let h = holds::set(&mut tx, &target, name, reason, actor).await?;
+        let there: bool = engine_db::query(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1)",
+            t.table()
+        ))
+        .bind(id)
+        .scalar(&mut tx)
+        .await?;
+        if !there {
+            return Err(HoldError::NoTarget);
+        }
+        tx.commit().await?;
+        Ok(h)
+    }
+
+    /// How many replaced drafts of an item its legal hold kept
+    /// (`engine_held_drafts`).
+    pub async fn held_drafts(&self, type_name: &str, id: i64) -> anyhow::Result<i64> {
+        Ok(crate::sql::HELD_DRAFTS
+            .bind(type_name)
+            .bind(id)
+            .scalar(&self.db)
+            .await?)
+    }
+
     /// Who created items of a type (their first revisions' authors), by
     /// name, at most 200: the choices of a list's author filter.
     pub async fn creators(&self, type_name: &str) -> anyhow::Result<Vec<String>> {

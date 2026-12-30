@@ -31,6 +31,7 @@ engine_db::statements! {
             source_version = EXCLUDED.source_version, author = EXCLUDED.author,
             updated_at = now()";
     STAGED_DELETE = "DELETE FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    HELD_DRAFTS = "SELECT count(*) FROM engine_held_drafts WHERE item_type = $1 AND item_id = $2";
     STAGED_TERMS = "SELECT slug, id, name FROM engine_terms
         WHERE vocabulary = $1 AND slug = ANY($2)";
     REVISION_DATA = "SELECT op, data FROM engine_revisions

@@ -432,7 +432,19 @@ async fn form_page(
             can_preview,
         })
     });
+    let holds = match item {
+        Some(i) => {
+            let target = engine_content::lifecycle::holds::Target::Item(t.name.clone(), i.id);
+            let beside = crate::holds::beside(a, s, target).await;
+            match (beside, a.store().held_drafts(&t.name, i.id).await) {
+                (Ok(h), Ok(drafts)) => Some(crate::merge(h, context! { drafts })),
+                (Err(e), _) | (_, Err(e)) => return a.error(s, e),
+            }
+        }
+        None => None,
+    };
     let ctx = context! {
+        holds,
         ty => context! { name => t.name, label => t.label, singleton => t.singleton },
         item => item.map(|i| context! {
             id => i.id, slug => i.slug, status => i.status.as_str(), version => i.version,

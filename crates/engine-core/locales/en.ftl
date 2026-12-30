@@ -1819,3 +1819,67 @@ admin-maintenance-did-deleted = Pages removed: { $n }
 admin-maintenance-did-indexed = Documents indexed for search: { $n }
 admin-maintenance-did-retried = Jobs queued again: { $n }
 admin-maintenance-did-purged = Tags purged: { $n }
+
+## Retention and legal holds
+
+admin-holds-title = Legal holds
+admin-holds-intro = While a hold stands, nobody and nothing can delete what it names: not the admin, the API, the command line or the cleanup. Holding something does not open it to you.
+admin-holds-standing = Holds that stand
+admin-holds-lifted = Holds that were lifted (the last 50)
+admin-holds-none = No hold stands.
+admin-holds-none-here = No hold stands on this.
+admin-holds-on = Holds
+admin-holds-reason = Reason
+admin-holds-reason-help = Only admins see the reason. It stays on record after the hold is lifted.
+admin-holds-lift = Lift
+admin-holds-lift-help = Lifting a hold needs a fresh check of your passkey. What it kept can then be deleted, also by the cleanup.
+admin-holds-set = Set a legal hold
+admin-holds-all = All legal holds
+admin-holds-kind-item = A content item
+admin-holds-kind-form = A form and all its submissions
+admin-holds-kind-submission = One form submission
+admin-holds-type = Name of the form, or the content type
+admin-holds-number = Number of the submission or item
+admin-holds-number-help = The number in its address in the admin. Leave it empty for a whole form.
+admin-holds-name = Name of the hold, such as a case number
+admin-holds-set-done = The hold stands.
+admin-holds-lift-done = The hold is lifted.
+admin-holds-exists = A hold with this name already stands there.
+admin-holds-no-target = There is no such form, submission or item, so nothing is held.
+admin-holds-invalid = Give the hold a name (at most 100 characters) and a reason (at most 2000).
+admin-holds-stands = Under a legal hold: this cannot be deleted until the hold is lifted.
+admin-holds-whole-form = the whole form
+admin-holds-drafts = { $n ->
+    [one] { $n } replaced draft is kept as well.
+   *[other] { $n } replaced drafts are kept as well.
+}
+admin-holds-not-deleted = Not deleted
+admin-holds-item-kept = This item is under a legal hold. It can be edited, but not deleted until an administrator lifts the hold.
+admin-holds-form-kept = This form or submission is under a legal hold. It cannot be deleted until an administrator lifts the hold.
+admin-keep-title = How long submissions are kept
+admin-keep-forever = Submissions are kept until somebody deletes them.
+admin-keep-rule = { $days ->
+    [one] Submissions are deleted after { $days } day.
+   *[other] Submissions are deleted after { $days } days.
+}
+admin-keep-next = { $n ->
+    [one] The next hourly cleanup deletes { $n }.
+   *[other] The next hourly cleanup deletes { $n }.
+}
+admin-keep-held = { $n ->
+    [one] { $n } older submission is kept by a legal hold.
+   *[other] { $n } older submissions are kept by a legal hold.
+}
+admin-keep-waiting = { $file } asks to delete submissions after { $days } days. Nothing is deleted until you confirm it.
+admin-keep-review = See what would be deleted
+admin-keep-in-file = The rule is set in { $file }: change it there.
+admin-keep-days = Delete submissions after this many days
+admin-keep-days-help = A whole number from 1 to 36500. Leave it empty to keep them.
+admin-keep-save = Save the rule
+admin-keep-saved = The rule is saved.
+admin-keep-would-go = { $n ->
+    [one] { $n } submission is older than { $days } days and would be deleted.
+   *[other] { $n } submissions are older than { $days } days and would be deleted.
+}
+admin-keep-no-undo = The next hourly cleanup deletes them, with the files that came with them. This cannot be undone. Later submissions follow when they reach that age.
+admin-keep-confirm = Delete after { $days } days

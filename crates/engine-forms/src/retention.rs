@@ -84,6 +84,26 @@ pub struct Status {
     pub then: Due,
 }
 
+impl Status {
+    /// The days the next cleanup goes by: the rule in force, or what the
+    /// form file (`file`) makes of it first where that keeps more
+    /// ([`FormStore::expire`]).
+    pub fn next_days(&self, file: Option<&FormDef>) -> Option<i32> {
+        let r = self.rule.as_ref()?;
+        follow(file, r).unwrap_or(Some(r.days))
+    }
+}
+
+/// What a form file changes about the rule in force without being
+/// confirmed: longer days, or (`Some(None)`) no rule any more.
+fn follow(file: Option<&FormDef>, rule: &Rule) -> Option<Option<i32>> {
+    match file?.retention_days.map(|d| d as i32) {
+        Some(d) if d > rule.days => Some(Some(d)),
+        None if rule.source == "file" => Some(None),
+        _ => None,
+    }
+}
+
 /// Setting a rule failed.
 #[derive(Debug, thiserror::Error)]
 pub enum RuleError {
@@ -278,13 +298,8 @@ impl FormStore {
     /// for longer than the rule in force, or no longer asks at all.
     async fn follow_files(&self, files: &BTreeMap<String, FormDef>, actor: &Actor) -> Result<()> {
         for r in self.rules().await? {
-            let Some(def) = files.get(&r.form) else {
+            let Some(to) = follow(files.get(&r.form), &r) else {
                 continue;
-            };
-            let to = match def.retention_days.map(|d| d as i32) {
-                Some(d) if d > r.days => Some(d),
-                None if r.source == "file" => None,
-                _ => continue,
             };
             match self.set_rule(&r.form, to, "file", None, actor).await {
                 // Shortened by somebody meanwhile: the next run looks again.

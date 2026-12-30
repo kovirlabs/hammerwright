@@ -500,6 +500,9 @@ pub mod sql {
         PUBLISHED_OF_USER = "SELECT count(*) FROM (SELECT 1 FROM engine_form_submissions
             WHERE user_id = $1 AND status = 'published' LIMIT $2) AS p";
         DELETE_SUBMISSION = "DELETE FROM engine_form_submissions WHERE id = $1";
+        HOLDABLE = "SELECT EXISTS (SELECT 1 FROM engine_form_submissions
+                WHERE form = $1 AND ($2::bigint IS NULL OR id = $2))
+            OR ($2::bigint IS NULL AND EXISTS (SELECT 1 FROM engine_forms WHERE name = $1))";
         COUNTS = "SELECT form, count(*) FROM engine_form_submissions GROUP BY form";
         INSERT_EVENT = "INSERT INTO engine_form_events (form, kind, key, reason, at)
             VALUES ($1, $2, $3, $4, $5)";

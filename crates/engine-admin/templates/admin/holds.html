@@ -1,0 +1,67 @@
+{% extends "admin/base.html" %}
+{% macro target(r) %}
+{% set h = r.hold %}
+{% set what %}{% if h.kind == "form" %}{{ t("admin-form") }} {{ h.target_type }}{% elif h.kind == "submission" %}{{ t("admin-holds-kind-submission") }} {{ h.target_type }} #{{ h.target_id }}{% else %}{{ h.target_type }} #{{ h.target_id }}{% endif %}{% endset %}
+{% if r.href %}<a href="{{ r.href }}">{{ what }}</a>{% else %}{{ what }}{% endif %}
+{% endmacro %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>{{ t("admin-holds-intro") }}</p>
+<table tabindex="0">
+<caption>{{ t("admin-holds-standing") }}</caption>
+<thead><tr><th scope="col">{{ t("name") }}</th><th scope="col">{{ t("admin-holds-on") }}</th><th scope="col">{{ t("admin-holds-reason") }}</th><th scope="col">{{ t("admin-by") }}</th><th scope="col">{{ t("admin-when") }}</th><th scope="col">{{ t("admin-holds-lift") }}</th></tr></thead>
+<tbody>
+{% for r in standing %}
+<tr>
+<th scope="row">{{ r.hold.name }}</th>
+<td data-label="{{ t('admin-holds-on') }}">{{ target(r) }}</td>
+<td data-label="{{ t('admin-holds-reason') }}">{{ r.hold.reason }}</td>
+<td data-label="{{ t('admin-by') }}">{{ r.hold.set_by }}</td>
+<td data-label="{{ t('admin-when') }}">{{ r.hold.set_at | time }}</td>
+<td data-label="{{ t('admin-holds-lift') }}"><form method="post" action="/admin/holds/{{ r.hold.id }}/lift/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<button type="submit" class="outline" aria-label="{{ t('admin-holds-lift') }}: {{ r.hold.name }}, {{ r.hold.target_type }}{% if r.hold.target_id %} #{{ r.hold.target_id }}{% endif %}">{{ t("admin-holds-lift") }}</button>
+</form></td>
+</tr>
+{% else %}
+<tr><td colspan="6">{{ t("admin-holds-none") }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+<p><small>{{ t("admin-holds-lift-help") }}</small></p>
+<h2 id="set">{{ t("admin-holds-set") }}</h2>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<form method="post" action="/admin/holds/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="kind">{{ t("admin-holds-on") }}</label>
+<select id="kind" name="kind">
+<option value="item"{% if draft.kind == "item" %} selected{% endif %}>{{ t("admin-holds-kind-item") }}</option>
+{% if has_forms %}<option value="form"{% if draft.kind == "form" %} selected{% endif %}>{{ t("admin-holds-kind-form") }}</option>
+<option value="submission"{% if draft.kind == "submission" %} selected{% endif %}>{{ t("admin-holds-kind-submission") }}</option>{% endif %}
+</select></p>
+<p><label for="type">{{ t("admin-holds-type") }}</label><input id="type" name="type" value="{{ draft.type }}" required maxlength="64"></p>
+<p><label for="id">{{ t("admin-holds-number") }}</label><input id="id" name="id" value="{{ draft.id }}" inputmode="numeric" maxlength="20" aria-describedby="id-help">
+<small id="id-help">{{ t("admin-holds-number-help") }}</small></p>
+<p><label for="name">{{ t("admin-holds-name") }}</label><input id="name" name="name" value="{{ draft.name }}" required maxlength="100"></p>
+<p><label for="reason">{{ t("admin-holds-reason") }}</label><textarea id="reason" name="reason" rows="3" required maxlength="2000" aria-describedby="reason-help">{{ draft.reason }}</textarea>
+<small id="reason-help">{{ t("admin-holds-reason-help") }}</small></p>
+<p><button type="submit">{{ t("admin-holds-set") }}</button></p>
+</form>
+{% if lifted %}
+<table tabindex="0">
+<caption>{{ t("admin-holds-lifted") }}</caption>
+<thead><tr><th scope="col">{{ t("name") }}</th><th scope="col">{{ t("admin-holds-on") }}</th><th scope="col">{{ t("admin-holds-reason") }}</th><th scope="col">{{ t("admin-by") }}</th><th scope="col">{{ t("admin-when") }}</th></tr></thead>
+<tbody>
+{% for r in lifted %}
+<tr>
+<th scope="row">{{ r.hold.name }}</th>
+<td data-label="{{ t('admin-holds-on') }}">{{ target(r) }}</td>
+<td data-label="{{ t('admin-holds-reason') }}">{{ r.hold.reason }}</td>
+<td data-label="{{ t('admin-by') }}">{{ r.hold.set_by }} → {{ r.hold.lifted_by }}</td>
+<td data-label="{{ t('admin-when') }}">{{ r.hold.set_at | time }} → {{ r.hold.lifted_at | time }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endblock %}

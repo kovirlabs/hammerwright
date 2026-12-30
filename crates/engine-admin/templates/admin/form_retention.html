@@ -1,0 +1,14 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p role="alert"><strong>{{ t("admin-keep-would-go", n=would_go, days=days) }}</strong></p>
+{% if held %}<p>{{ t("admin-keep-held", n=held) }}</p>{% endif %}
+<p>{{ t("admin-keep-no-undo") }}</p>
+<form method="post" action="/admin/forms/{{ name }}/retention/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="days" value="{{ days }}">
+<input type="hidden" name="confirmed" value="{{ would_go }}">
+<p><button type="submit">{{ t("admin-keep-confirm", days=days) }}</button>
+<a href="/admin/forms/{{ name }}/">{{ t("admin-cancel") }}</a></p>
+</form>
+{% endblock %}

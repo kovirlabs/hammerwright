@@ -19,6 +19,7 @@ submit = "Send request"
 success = "Thank you. Your request is in."
 # redirect = "/thanks/"          # go there instead of showing `success`
 # store = true                   # keep submissions (the default)
+# retention_days = 365           # delete them after a year (default: keep)
 # unique = "email"               # keep each value of this field once
 
 [receipt]                        # email the sender (needs `mail`)
@@ -234,3 +235,7 @@ that a spreadsheet would run as formulas are defused). **New form** builds a
 form in the browser (fields added, moved and removed with buttons, no
 JavaScript needed); such forms are stored in the database and
 version-checked like content. Forms from files are read-only there.
+
+The page of a form also sets how long its submissions are kept, and shows
+the legal holds on it: see
+[retention and legal holds](/docs/retention/).

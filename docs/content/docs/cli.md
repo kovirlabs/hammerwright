@@ -266,6 +266,9 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine audit prune` | remove entries older than `[audit] retention_days` |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
+| `engine retention status [--json]` | each form's [retention rule](/docs/retention/), what is due, and the legal holds that stand |
+| `engine retention run [--dry-run]` | delete the submissions whose time is up, as the hourly job does |
+| `engine retention confirm <form> [--delete <number>]` | put a form file's `retention_days` into force; without `--delete`, say how many submissions would go |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
 | `engine content publish <type> [<id or slug>]` / `unpublish` | publish an item with the draft staged over it, or make it a draft again (a staged draft becomes the item's) |

@@ -6,6 +6,32 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.3
+
+### Added
+- **Retention rules for form submissions** (docs: "Retention and legal
+  holds"). A form can delete its submissions after a number of days, set on
+  its admin page or as `retention_days` in its file; the default is still
+  to keep them. A rule that deletes sooner is confirmed first, with the
+  number of submissions that would go. The hourly cleanup deletes in
+  batches, on one node per form, and writes one audit row per form and run
+  with the count. `engine retention status`, `run [--dry-run]` and
+  `confirm`. Migration `forms/0005_retention`.
+- **Legal holds** on a form, a submission or a content item, enforced by
+  the database: no delete path gets past one, and no version of a held
+  item is lost. Set and lifted at `/admin/holds/` by admins and
+  super-admins, audited; lifting needs a fresh passkey check. The API
+  answers `423` (`legal_hold`). Migrations `lifecycle/0005_legal_holds`
+  and `content/0011_legal_holds`.
+
+### Changed
+- Deleting a form submission also deletes the files uploaded with it, at
+  the next hourly cleanup, unless something else uses them. An app that
+  keeps the number of such a file needs a foreign key to
+  `engine_media (id)` to keep the file.
+- `FormStore::delete_submission` returns `SaveError`; `SaveError` of forms
+  and content and `MediaError` have a `Held` variant.
+
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Security

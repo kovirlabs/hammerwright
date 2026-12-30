@@ -30,6 +30,7 @@ mod environments_web;
 pub mod forms;
 #[cfg(feature = "forms")]
 mod formsadmin;
+mod holds;
 #[cfg(feature = "jobs")]
 pub mod jobs;
 #[cfg(feature = "jobs")]
@@ -980,6 +981,10 @@ pub fn router(admin: Admin) -> Router {
             "/admin/forms/{name}/edit/",
             get(formsadmin::edit_form).post(formsadmin::save),
         )
+        .route(
+            "/admin/forms/{name}/retention/",
+            post(formsadmin::set_retention),
+        )
         .route("/admin/forms/{name}/delete/", post(formsadmin::delete))
         .route(
             "/admin/forms/{name}/submissions/{id}/",
@@ -998,6 +1003,8 @@ pub fn router(admin: Admin) -> Router {
     };
     let r = r
         .route("/admin/audit/", get(audit::list))
+        .route("/admin/holds/", get(holds::list).post(holds::set))
+        .route("/admin/holds/{id}/lift/", post(holds::lift))
         .route("/admin/readings/", get(readings::page));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {

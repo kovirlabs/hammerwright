@@ -1,0 +1,18 @@
+{#- The legal holds on this form, submission or item (`holds`, from
+    crate::holds::beside), beside it. -#}
+{% if holds.rows or holds.set_url %}
+<section aria-labelledby="holds-heading" class="card">
+<h2 id="holds-heading">{{ t("admin-holds-title") }}</h2>
+{% if holds.rows %}
+<p>{{ t("admin-holds-stands") }}{% if holds.drafts %} {{ t("admin-holds-drafts", n=holds.drafts) }}{% endif %}</p>
+<ul>
+{% for h in holds.rows %}
+<li><strong>{{ h.name }}</strong>{% if h.kind == "form" %} ({{ t("admin-holds-whole-form") }}){% endif %}, {{ h.set_at | time }}{% if h.reason %}: {{ h.reason }} <small>{{ h.set_by }}</small>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("admin-holds-none-here") }}</p>
+{% endif %}
+{% if holds.set_url %}<p><a href="{{ holds.set_url }}">{{ t("admin-holds-set") }}</a> · <a href="/admin/holds/">{{ t("admin-holds-all") }}</a></p>{% endif %}
+</section>
+{% endif %}

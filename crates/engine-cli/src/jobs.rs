@@ -100,11 +100,13 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     let forms = engine_forms::FormStore::new(db.clone());
     let audit = crate::life::audit_config(cfg)?;
     let cleanup_db = db.clone();
+    #[cfg(feature = "forms")]
+    let cleanup_site = site.to_path_buf();
     handlers.register("engine.cleanup", move |_ctx| {
         let j = j.clone();
         let (audit, db) = (audit.clone(), cleanup_db.clone());
         #[cfg(feature = "forms")]
-        let forms = forms.clone();
+        let (forms, site) = (forms.clone(), cleanup_site.clone());
         async move {
             // Finished jobs a week, dead ones a month.
             let n = j
@@ -128,6 +130,24 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
                 );
             }
             engine_webhooks::prune(&db, 30).await?;
+            // Form submissions whose time is up, last: the jobs above do
+            // not wait for it. Well inside a job's 600 seconds; the next
+            // run goes on.
+            #[cfg(feature = "forms")]
+            {
+                let who = engine_lifecycle::Actor::job("engine.cleanup");
+                let within = Duration::from_secs(120);
+                let (done, files) = crate::retention::run(&db, &site, &who, within).await?;
+                for e in done {
+                    eprintln!(
+                        "forms: deleted {} submission(s) of `{}` older than {} days",
+                        e.removed, e.form, e.days
+                    );
+                }
+                if files > 0 {
+                    eprintln!("forms: deleted {files} file(s) of deleted submissions");
+                }
+            }
             Ok(())
         }
     });

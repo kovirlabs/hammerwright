@@ -356,6 +356,37 @@ impl Forms {
         Ok(true)
     }
 
+    /// Set a legal hold on a form (`submission`: none) or one submission of
+    /// it (`engine_lifecycle::holds`). A form that is gone can be held as
+    /// long as it left submissions. The caller has checked who may.
+    pub async fn hold(
+        &self,
+        form: &str,
+        submission: Option<i64>,
+        name: &str,
+        reason: &str,
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<engine_lifecycle::holds::Hold, engine_lifecycle::holds::HoldError> {
+        use engine_lifecycle::holds::{self, HoldError, Target};
+        let store = self.store().ok_or(HoldError::NoTarget)?;
+        let target = match submission {
+            Some(id) => Target::Submission(form.to_string(), id),
+            None => Target::Form(form.to_string()),
+        };
+        let mut tx = store.db().begin().await?;
+        let h = holds::set(&mut tx, &target, name, reason, actor).await?;
+        let there: bool = store::sql::HOLDABLE
+            .bind(form)
+            .bind(submission)
+            .scalar(&mut tx)
+            .await?;
+        if !there && (submission.is_some() || !self.is_file_form(form)) {
+            return Err(HoldError::NoTarget);
+        }
+        tx.commit().await?;
+        Ok(h)
+    }
+
     fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
         self.inner.rt.block_on(f)
     }
