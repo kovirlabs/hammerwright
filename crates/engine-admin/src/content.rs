@@ -1279,6 +1279,12 @@ pub(crate) async fn delete(
                 engine_core::flash::Flash::success("Deleted."),
             )
         }
+        Err(SaveError::Held(_)) => a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &engine_core::i18n::t("admin-holds-not-deleted", &[]),
+            &engine_core::i18n::t("admin-holds-item-kept", &[]),
+        ),
         Err(SaveError::Conflict { current, .. }) => a.page(
             StatusCode::CONFLICT,
             "admin/message.html",

@@ -36,12 +36,18 @@ pub enum SaveError {
     Conflict { expected: i32, current: i32 },
     #[error("no such form")]
     NotFound,
+    /// The form or one of its submissions is under a legal hold.
+    #[error("{0}")]
+    Held(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 
 impl From<sqlx::Error> for SaveError {
     fn from(e: sqlx::Error) -> Self {
+        if let Some(why) = engine_lifecycle::holds::refusal(&e) {
+            return SaveError::Held(why);
+        }
         SaveError::Other(e.into())
     }
 }
@@ -283,7 +289,9 @@ impl FormStore {
         Ok(row.map(Into::into))
     }
 
-    pub async fn delete_submission(&self, id: i64) -> Result<bool> {
+    /// Delete one submission; its files follow with the next cleanup
+    /// ([`crate::retention`]). `false` if it was gone.
+    pub async fn delete_submission(&self, id: i64) -> Result<bool, SaveError> {
         Ok(sql::DELETE_SUBMISSION.bind(id).execute(&self.db).await? == 1)
     }
 

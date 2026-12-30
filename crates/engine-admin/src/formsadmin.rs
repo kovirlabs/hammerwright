@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use engine_auth::Session;
 use engine_auth::web::{FormData, see_other};
+use engine_core::i18n;
 use engine_forms::def::{Field, FormDef, Kind, Notify, Receipt, Spam};
 use engine_forms::{Forms, SaveError, Source};
 use minijinja::context;
@@ -305,6 +306,7 @@ pub(crate) async fn delete_submission(
     }
     match store.delete_submission(id).await {
         Ok(_) => see_other(&format!("/admin/forms/{name}/?notice=submission-deleted")),
+        Err(SaveError::Held(_)) => kept(&a, &s),
         Err(e) => a.error(&s, e),
     }
 }
@@ -555,6 +557,8 @@ impl Draft {
             success: opt(&self.success).unwrap_or_else(|| "Thank you.".into()),
             redirect: opt(&self.redirect),
             store: self.store,
+            // Set on the form's page.
+            retention_days: None,
             unique: opt(&self.unique),
             receipt: opt(&self.receipt_to).map(|to_field| Receipt {
                 to_field,
@@ -850,8 +854,19 @@ pub(crate) async fn delete(
             "Someone changed this form after you opened it, so it was not deleted. Reload and try again.",
         ),
         Err(SaveError::NotFound) => a.not_found(&s),
+        Err(SaveError::Held(_)) => kept(&a, &s),
         Err(e) => a.error(&s, e),
     }
+}
+
+/// A legal hold refused a delete.
+fn kept(a: &Admin, s: &Session) -> Response {
+    a.message(
+        s,
+        StatusCode::CONFLICT,
+        &i18n::t("admin-holds-not-deleted", &[]),
+        &i18n::t("admin-holds-form-kept", &[]),
+    )
 }
 
 #[cfg(test)]

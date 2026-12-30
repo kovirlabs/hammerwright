@@ -130,6 +130,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
                 "Changed since that version: the current one.",
                 Some("Error"),
             ),
+            (423, "Under a legal hold: not deleted.", Some("Error")),
             (428, "No version named.", Some("Error")),
         ],
     },

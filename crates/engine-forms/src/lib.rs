@@ -31,6 +31,7 @@
 
 pub mod def;
 pub mod outage;
+pub mod retention;
 pub mod spool;
 pub mod store;
 pub mod validate;
@@ -55,7 +56,9 @@ pub use store::{FormStore, SaveError, Submission, hold_reason};
 
 /// The `forms` feature's schema.
 pub fn migrations() -> Vec<Migration> {
-    let mut all = engine_db::records::migrations();
+    // The audit log and the legal holds, then the records functions.
+    let mut all = engine_lifecycle::migrations();
+    all.extend(engine_db::records::migrations());
     all.extend([
         Migration::new(
             "forms/0001_forms",
@@ -72,6 +75,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "forms/0004_records",
             include_str!("../migrations/postgres/0004_records.sql"),
+        ),
+        Migration::new(
+            "forms/0005_retention",
+            include_str!("../migrations/postgres/0005_retention.sql"),
         ),
     ]);
     all
@@ -431,6 +438,11 @@ impl Forms {
             l.spam_today = spam.get(&l.name).copied().unwrap_or(0);
         }
         Ok(out.into_values().collect())
+    }
+
+    /// The file (and built-in) forms, by name.
+    pub fn files(&self) -> &BTreeMap<String, FormDef> {
+        &self.inner.files
     }
 
     /// Whether a file (or built-in) form has this name.

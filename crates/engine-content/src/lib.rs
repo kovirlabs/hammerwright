@@ -90,6 +90,10 @@ pub fn migrations() -> Vec<Migration> {
             "content/0010_sharing",
             include_str!("../migrations/postgres/0010_sharing.sql"),
         ),
+        Migration::new(
+            "content/0011_legal_holds",
+            include_str!("../migrations/postgres/0011_legal_holds.sql"),
+        ),
     ]);
     all
 }

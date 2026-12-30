@@ -495,3 +495,10 @@ pub(crate) mod pin {
         f()
     }
 }
+
+/// The message of a trigger's refusal to delete something under a legal
+/// hold (SQLSTATE `HW001`, `lifecycle/0005_legal_holds`), if `e` is one.
+pub fn hold_refusal(e: &sqlx::Error) -> Option<String> {
+    let d = e.as_database_error()?;
+    (d.code().as_deref() == Some("HW001")).then(|| d.message().to_string())
+}

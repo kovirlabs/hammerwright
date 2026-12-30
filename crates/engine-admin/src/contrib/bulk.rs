@@ -332,6 +332,7 @@ pub(crate) fn why(e: SaveError) -> String {
             "Someone changed it meanwhile; it was left as they saved it.".into()
         }
         SaveError::NotFound { .. } => "It was deleted meanwhile.".into(),
+        SaveError::Held(_) => engine_core::i18n::t("admin-holds-item-kept", &[]),
         SaveError::Other(e) => {
             eprintln!("admin: bulk action: {e:#}");
             if engine_db::health::is_unavailable_any(&e) {

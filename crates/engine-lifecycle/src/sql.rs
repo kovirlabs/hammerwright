@@ -1,6 +1,28 @@
 //! This crate's statements on its own tables (see `engine_db::sql`).
 
 engine_db::statements! {
+    // Legal holds (crate::holds).
+    SET_HOLD = "INSERT INTO engine_legal_holds (name, reason, kind, target_type, target_id, set_by)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING
+        RETURNING id, name, reason, kind, target_type, target_id, set_by, set_at,
+            lifted_by, lifted_at";
+    LIFT_HOLD = "UPDATE engine_legal_holds SET lifted_by = $2, lifted_at = now()
+        WHERE id = $1 AND lifted_at IS NULL
+        RETURNING id, name, reason, kind, target_type, target_id, set_by, set_at,
+            lifted_by, lifted_at";
+    STANDING_HOLDS = "SELECT id, name, reason, kind, target_type, target_id, set_by, set_at,
+            lifted_by, lifted_at
+        FROM engine_legal_holds WHERE lifted_at IS NULL ORDER BY id";
+    LIFTED_HOLDS = "SELECT id, name, reason, kind, target_type, target_id, set_by, set_at,
+            lifted_by, lifted_at
+        FROM engine_legal_holds WHERE lifted_at IS NOT NULL ORDER BY lifted_at DESC, id DESC LIMIT $1";
+    HOLDS_ON = "SELECT id, name, reason, kind, target_type, target_id, set_by, set_at,
+            lifted_by, lifted_at
+        FROM engine_legal_holds
+        WHERE lifted_at IS NULL AND target_type = $2
+          AND ((kind = $1 AND target_id IS NOT DISTINCT FROM $3::bigint)
+               OR ($1 = 'submission' AND kind = 'form'))
+        ORDER BY id";
     INSERT_AUDIT = "INSERT INTO engine_audit
             (actor_kind, actor, request_id, action, source, object_type, object_id, changes, note,
              batch, locale, translation_group)

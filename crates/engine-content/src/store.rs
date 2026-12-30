@@ -444,6 +444,10 @@ pub enum SaveError {
     },
     #[error("no {content_type} {key}")]
     NotFound { content_type: String, key: String },
+    /// A legal hold stands on the item (`engine_lifecycle::holds`): the
+    /// database refused the delete.
+    #[error("{0}")]
+    Held(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -459,6 +463,9 @@ fn admit_data() -> Result<(), SaveError> {
 
 impl From<sqlx::Error> for SaveError {
     fn from(e: sqlx::Error) -> Self {
+        if let Some(why) = engine_lifecycle::holds::refusal(&e) {
+            return SaveError::Held(why);
+        }
         SaveError::Other(e.into())
     }
 }

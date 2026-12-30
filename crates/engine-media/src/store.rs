@@ -200,12 +200,18 @@ pub enum MediaError {
     ListChanged { shown: i64, now: i64 },
     #[error("no such file")]
     NotFound,
+    /// It belongs to a form submission under a legal hold.
+    #[error("{0}")]
+    Held(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 
 impl From<sqlx::Error> for MediaError {
     fn from(e: sqlx::Error) -> Self {
+        if let Some(why) = engine_db::hold_refusal(&e) {
+            return MediaError::Held(why);
+        }
         MediaError::Other(e.into())
     }
 }
