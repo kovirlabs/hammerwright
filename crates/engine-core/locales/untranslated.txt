@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1635
+[ar] 1639
 account-profile
 add-passkey
 add-to-cart
@@ -545,6 +545,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -928,6 +929,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -1639,7 +1643,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1459
+[bn] 1463
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2167,6 +2171,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -2564,6 +2569,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -3100,7 +3108,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1375
+[es] 1379
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -3580,6 +3588,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -3941,6 +3950,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -4477,7 +4489,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1375
+[fr] 1379
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4957,6 +4969,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -5318,6 +5331,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -5854,7 +5870,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1459
+[hi] 1463
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -6382,6 +6398,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -6779,6 +6796,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -7315,7 +7335,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1375
+[pt] 1379
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7795,6 +7815,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -8156,6 +8177,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -8692,7 +8716,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1459
+[sw] 1463
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -9220,6 +9244,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -9617,6 +9642,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
@@ -10153,7 +10181,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1375
+[zh-Hans] 1379
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -10633,6 +10661,7 @@ admin-rel-err-changed
 admin-rel-err-empty
 admin-rel-err-unapproved
 admin-rel-error
+admin-rel-error-hidden
 admin-rel-forbidden
 admin-rel-forbidden-build
 admin-rel-forbidden-publish
@@ -10994,6 +11023,9 @@ admin-wf-new
 admin-wf-new-comment
 admin-wf-no-steps
 admin-wf-no-steps-text
+admin-wf-nobody
+admin-wf-nobody-intro
+admin-wf-nobody-text
 admin-wf-not-eligible
 admin-wf-not-eligible-text
 admin-wf-not-in-review
