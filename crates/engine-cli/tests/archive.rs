@@ -275,7 +275,9 @@ fn scenario(db: &str) {
         read(&site.join("public/sitemap.xml")).contains("/articles/quillwork-one/")
     });
     // Search follows the batch's report, after the files are written.
-    wait_for("the page everywhere again", || public("quillwork-one") == all);
+    wait_for("the page everywhere again", || {
+        public("quillwork-one") == all
+    });
 
     // --- What stands in the way ---------------------------------------------
     // An open release and a review refuse; a time to unpublish is dropped,
