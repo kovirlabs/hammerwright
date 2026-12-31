@@ -526,6 +526,12 @@ and last error, and buttons to *retry* a dead job (with a fresh set of
 attempts) or *delete* one that is not running. Payloads are not shown: a
 queued email holds a whole message, reset links included.
 
+## Personal data
+
+Administrators can give a person a copy of everything the site holds about
+them, or erase it, under *Personal data* or from the person's account page.
+Both need a fresh passkey check. See [privacy](/docs/privacy/).
+
 ## Audit log and webhooks
 
 Administrators get the **Audit log**: every change to content and to the

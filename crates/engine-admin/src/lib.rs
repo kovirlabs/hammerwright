@@ -15,6 +15,7 @@
 //! see `engine_content::store`). Rights are checked on the server for every
 //! request (see [`forms::parse`]).
 
+#[cfg(feature = "api")]
 mod apitokens;
 #[cfg(feature = "oauth")]
 mod apps;
@@ -48,7 +49,6 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
-#[cfg(feature = "api")]
 #[cfg(feature = "jobs")]
 pub mod privacy;
 #[cfg(feature = "workflow")]

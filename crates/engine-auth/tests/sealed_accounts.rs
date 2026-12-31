@@ -506,6 +506,10 @@ async fn going_back_before_and_after_the_plain_values_are_cleared() {
             // The plain values are still written beside the sealed ones.
             assert_eq!(query_text(db, plain).await.unwrap(), want);
         }
+        // Newest first, as a rollback goes.
+        let newer = include_str!("../migrations/postgres/orgs_0006_person_rows.sql");
+        let (_, newer) = newer.split_once("-- migrate:down").unwrap();
+        exec_sql(owner, newer).await.unwrap();
         exec_sql(owner, orgs_down).await.unwrap();
         exec_sql(owner, down).await.unwrap();
         assert_eq!(query_text(db, plain).await.unwrap(), want);
