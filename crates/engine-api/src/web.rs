@@ -33,6 +33,8 @@ pub struct ApiError {
     pub retry_after: Option<u64>,
     /// A token was sent and is no good (RFC 6750's `invalid_token`).
     pub invalid_token: bool,
+    /// Where a `401` says how to get a token (RFC 9728), with `oauth` on.
+    pub resource_metadata: Option<String>,
 }
 
 impl ApiError {
@@ -44,6 +46,7 @@ impl ApiError {
             extra: Map::new(),
             retry_after: None,
             invalid_token: false,
+            resource_metadata: None,
         }
     }
 
@@ -122,13 +125,16 @@ impl IntoResponse for ApiError {
         body.extend(self.extra);
         let mut r = json_response(self.status, &json!({ "error": body }));
         if self.status == StatusCode::UNAUTHORIZED {
-            r.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static(match self.invalid_token {
-                    true => "Bearer realm=\"api\", error=\"invalid_token\"",
-                    false => "Bearer realm=\"api\"",
-                }),
-            );
+            let mut v = String::from("Bearer realm=\"api\"");
+            if self.invalid_token {
+                v.push_str(", error=\"invalid_token\"");
+            }
+            if let Some(at) = self.resource_metadata {
+                v.push_str(&format!(", resource_metadata=\"{at}\""));
+            }
+            if let Ok(v) = HeaderValue::from_str(&v) {
+                r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+            }
         }
         if let Some(s) = self.retry_after
             && let Ok(v) = HeaderValue::from_str(&s.to_string())
@@ -356,6 +362,11 @@ async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Calle
             Ok(()) => {
                 let mut e = ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", msg);
                 e.invalid_token = secret.is_some();
+                #[cfg(feature = "oauth")]
+                if let Some(o) = &i.oauth {
+                    let path = crate::oauth::web::API_RESOURCE;
+                    e.resource_metadata = Some(format!("{}{path}", o.issuer()));
+                }
                 e
             }
         }

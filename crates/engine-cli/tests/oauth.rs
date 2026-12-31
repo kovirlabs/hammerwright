@@ -1,6 +1,7 @@
 //! The site as an OAuth 2.1 authorisation server (`oauth` feature), over
 //! HTTP on the cms example: registering an app in the admin, the whole flow,
 //! the consent page, renewing and revoking; and the attacks it has to stand:
+//! apps that register themselves, from registering to being blocked;
 //! a wrong verifier, codes and refresh tokens used twice (also at the same
 //! moment), redirect tricks, raised scopes, blocked accounts, ended sessions
 //! and tokens for another site. Skipped without ENGINE_TEST_DATABASE_URL.
@@ -20,10 +21,13 @@ const ISS: &str = "https://cms.example.org";
 const AUTHORIZE: &str = "/_engine/oauth/authorize";
 const TOKEN: &str = "/_engine/oauth/token";
 const REVOKE: &str = "/_engine/oauth/revoke";
+const REGISTER: &str = "/_engine/oauth/register";
+const CONNECTED: &str = "/account/apps/";
 const BACK: &str = "https://app.example/cb";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const BOSS: &str = "boss@example.org";
 const ADA: &str = "ada@example.org";
+const ROOT: &str = "root@example.org";
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -53,7 +57,7 @@ fn site(name: &str, more: &str) -> PathBuf {
     dir
 }
 
-const ON: &str = "[api.oauth]\nenabled = true\nrequests_per_minute = 5000\nbad_requests_per_minute = 5000\n\n[auth.scim]\nenabled = true";
+const ON: &str = "[api.oauth]\nenabled = true\nrequests_per_minute = 5000\nbad_requests_per_minute = 5000\nregistrations_per_hour = 5000\n\n[auth.scim]\nenabled = true";
 
 fn csrf(page: &TestResponse) -> String {
     let form = page.form_with("_csrf");
@@ -132,8 +136,36 @@ impl Fixture {
         )
     }
 
+    /// A super-admin with a passkey used just now.
+    async fn root(&self) -> Client {
+        self.app.create_user(ROOT, &["super_admin"]).await;
+        let root = self.app.client();
+        root.sign_in(ROOT).await;
+        recheck(&root, ROOT).await;
+        root
+    }
+
+    /// An app registers itself.
+    async fn own(&self, what: &Json) -> TestResponse {
+        self.app.client().post(REGISTER).json(what).await
+    }
+
+    /// The number of the app with this client id.
+    async fn id_of(&self, app: &str) -> i64 {
+        let q = format!("SELECT id FROM engine_oauth_apps WHERE client_id = '{app}'");
+        query(q).scalar(self.app.users_db()).await.unwrap()
+    }
+
+    async fn count(&self, what: &str) -> i64 {
+        let q = format!("SELECT count(*) FROM {what}");
+        query(q).scalar(self.app.users_db()).await.unwrap()
+    }
+
+    /// Statements, one after the other.
     async fn sql(&self, text: &str) {
-        query(text).execute(self.app.users_db()).await.unwrap();
+        for one in text.split(';') {
+            query(one).execute(self.app.users_db()).await.unwrap();
+        }
     }
 
     /// The code Ada's consent gives.
@@ -147,6 +179,12 @@ impl Fixture {
         let code = self.code(app, extra).await;
         let r = self.exchange(app, &code, &[]).await;
         pair(&r)
+    }
+
+    /// The tokens another account's consent gives.
+    async fn tokens_of(&self, c: &Client, app: &str) -> (String, String) {
+        let to = header(&allow(c, app, &[]).await, "location");
+        pair(&self.exchange(app, &param(&to, "code").unwrap(), &[]).await)
     }
 
     async fn exchange(&self, app: &str, code: &str, extra: &[(&str, &str)]) -> TestResponse {
@@ -189,6 +227,19 @@ impl Fixture {
     fn done(self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Post one of the admin's one-button forms.
+async fn press(c: &Client, page: &str, action: &str, extra: &[(&str, &str)]) -> TestResponse {
+    let token = csrf(&c.get(page).await);
+    let form = with(&[("_csrf", &token)], extra);
+    c.post(action).form(&form).no_redirects().await
+}
+
+const SWITCH: &str = "/admin/security/apps/";
+
+async fn switch(c: &Client, to: &str) -> TestResponse {
+    press(c, "/admin/", SWITCH, &[("registration", to)]).await
 }
 
 /// `base` with `extra` in place of what it names again; an empty value
@@ -302,7 +353,8 @@ async fn the_whole_flow() {
     // The page: the name as text, where the answer goes, what it may do.
     let page = ask(&f.ada, &app, &[]).await;
     page.assert_contains("Notes &lt;b&gt;app&lt;/b&gt;");
-    page.assert_contains("Nobody has checked it");
+    page.assert_contains("registered or approved this app");
+    page.assert_not_contains("Nobody has checked it");
     page.assert_contains("app.example");
     page.assert_contains("Read, change, publish and delete all content");
     page.assert_header("x-frame-options", "DENY");
@@ -597,7 +649,8 @@ async fn stolen_codes_and_tokens() {
     r.assert_status(401);
     r.assert_header(
         "www-authenticate",
-        "Bearer realm=\"api\", error=\"invalid_token\"",
+        "Bearer realm=\"api\", error=\"invalid_token\", \
+             resource_metadata=\"https://cms.example.org/.well-known/oauth-protected-resource/api/v1/\"",
     );
     assert_eq!(error(&f.refresh(&app, &renew, &[]).await), bad_grant());
     f.done();
@@ -836,7 +889,7 @@ async fn off_by_default_and_rate_limited() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    let on = "[api.oauth]\nenabled = true\nrequests_per_minute = 6\nbad_requests_per_minute = 2";
+    let on = "[api.oauth]\nenabled = true\nrequests_per_minute = 6\nbad_requests_per_minute = 2\nregistrations_per_hour = 2";
     let dir = site("oauth-limits", on);
     if let Some(app) = TestApp::new(&dir).start().await {
         let form = [("grant_type", "refresh_token"), ("client_id", "app_x")];
@@ -849,6 +902,286 @@ async fn off_by_default_and_rate_limited() {
         assert_eq!(seen, [401, 401, 429, 429, 429, 429, 429, 429]);
         let ask = app.client().get(AUTHORIZE).await;
         ask.assert_status(400);
+        // Registering has its own limit, per hour.
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let r = app.client().post(REGISTER).json(&json!({})).await;
+            seen.push(r.status().as_u16());
+        }
+        assert_eq!(seen, [403, 403, 429]);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A scripted client that knows only the API's address: from the `401` to the
+/// metadata, registering, consent, the API, renewing and revoking.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_registers_itself() {
+    let Some(f) = Fixture::new("oauth-self").await else {
+        return;
+    };
+    let app_name = "<img src=x> [Bank](https://bank.example)";
+    let what = json!({ "client_name": app_name, "redirect_uris": [BACK],
+        "scope": "read write", "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        "logo_uri": "https://evil.example/logo.png", "client_uri": "https://evil.example/" });
+
+    // Off until a super-admin with a fresh passkey turns it on.
+    let meta = "/.well-known/oauth-authorization-server";
+    let j: Json = f.app.client().get(meta).await.json();
+    assert!(j.get("registration_endpoint").is_none());
+    assert_eq!(error(&f.own(&what).await), (403, "access_denied".into()));
+    switch(&f.boss, "on").await.assert_status(403);
+    f.boss
+        .get("/admin/security/")
+        .await
+        .assert_not_contains(SWITCH);
+    let root = f.root().await;
+    root.get("/admin/security/").await.assert_contains(SWITCH);
+    f.sql("UPDATE engine_sessions SET checked_at = now() - interval '6 minutes'")
+        .await;
+    let r = switch(&root, "on").await;
+    assert!(header(&r, "location").starts_with("/account/recheck/"));
+    assert_eq!(error(&f.own(&what).await), (403, "access_denied".into()));
+    recheck(&root, ROOT).await;
+    recheck(&f.boss, BOSS).await;
+    let r = switch(&root, "on").await;
+    assert_eq!(
+        header(&r, "location"),
+        "/admin/security/?notice=registration-on"
+    );
+    let audit = root.get("/admin/audit/").await;
+    audit.assert_contains("self_registration");
+
+    // The 401 leads to the metadata, and that to where to register.
+    let r = f.app.client().get("/api/v1/content/article/").await;
+    r.assert_status(401);
+    let www = header(&r, "www-authenticate");
+    let at = www.split("resource_metadata=\"").nth(1).unwrap();
+    let at = at.trim_end_matches('"').strip_prefix(ISS).unwrap();
+    let res: Json = f.app.client().get(at).await.json();
+    assert_eq!(res["resource"], format!("{ISS}/api/v1/"));
+    assert_eq!(res["authorization_servers"], json!([ISS]));
+    let r = f.with_token("/api/v1/", "wr_x").await;
+    let www = header(&r, "www-authenticate");
+    assert!(www.contains("invalid_token") && www.contains("resource_metadata="));
+    let root_meta = "/.well-known/oauth-protected-resource";
+    let whole: Json = f.app.client().get(root_meta).await.json();
+    assert_eq!(whole["resource"], ISS);
+    let j: Json = f.app.client().get(meta).await.json();
+    assert_eq!(j["registration_endpoint"], format!("{ISS}{REGISTER}"));
+
+    let r = f.own(&what).await;
+    r.assert_status(201);
+    r.assert_header("cache-control", "no-store");
+    let j: Json = r.json();
+    assert_eq!(j["token_endpoint_auth_method"], "none");
+    assert_eq!(j["scope"], "read write");
+    assert!(j.get("client_secret").is_none() && j.get("logo_uri").is_none());
+    let app = j["client_id"].as_str().unwrap().to_string();
+
+    // The consent page: not checked, the name as text, where the answer goes.
+    let resource = format!("{ISS}/api/v1/");
+    let to_api = [("resource", resource.as_str())];
+    let page = ask(&f.ada, &app, &to_api).await;
+    page.assert_status(200);
+    page.assert_contains("Nobody has checked it");
+    page.assert_contains("&lt;img src=x&gt;");
+    page.assert_contains("<code dir=\"ltr\">app.example</code>");
+    page.assert_not_contains("<img");
+    page.assert_not_contains("href=\"https://bank.example");
+    page.assert_not_contains("evil.example");
+
+    // A mistake never sends a browser to an address nobody checked.
+    let no_pkce = [("code_challenge", ""), ("code_challenge_method", "")];
+    let r = ask(&f.ada, &app, &no_pkce).await;
+    r.assert_status(400);
+    r.assert_contains("error=invalid_request");
+    let elsewhere = [("resource", "https://other.example/api/v1/")];
+    let r = ask(&f.ada, &app, &elsewhere).await;
+    r.assert_status(400);
+    r.assert_contains("error=invalid_target");
+    let changed = [("redirect_uri", "https://app.example/cb2")];
+    let r = ask(&f.ada, &app, &changed).await;
+    r.assert_status(400);
+    r.assert_not_contains("cb2");
+
+    // Allowed, exchanged, used, renewed; everything used twice is refused.
+    let code = f.code(&app, &to_api).await;
+    let r = f.exchange(&app, &code, &elsewhere).await;
+    assert_eq!(error(&r), (400, "invalid_target".into()));
+    let r = f.exchange(&app, &code, &changed).await;
+    assert_eq!(error(&r), bad_grant());
+    let r = f.exchange(&app, &code, &[("code_verifier", "")]).await;
+    assert_eq!(error(&r), (400, "invalid_request".into()));
+    let (access, renew) = pair(&f.exchange(&app, &code, &to_api).await);
+    let all = f.with_token("/api/v1/content/article/", &access).await;
+    all.assert_status(200);
+    let r = f.refresh(&app, &renew, &elsewhere).await;
+    assert_eq!(error(&r), (400, "invalid_target".into()));
+    let (second, _) = pair(&f.refresh(&app, &renew, &to_api).await);
+    assert_eq!(f.api(&second).await, 200);
+    assert_eq!(error(&f.refresh(&app, &renew, &[]).await), bad_grant());
+    assert_eq!(f.api(&second).await, 401, "a refresh token used twice");
+    let code = f.code(&app, &[]).await;
+    let (access, _) = pair(&f.exchange(&app, &code, &[]).await);
+    assert_eq!(error(&f.exchange(&app, &code, &[]).await), bad_grant());
+    assert_eq!(f.api(&access).await, 401, "a code used twice");
+    let (access, renew) = f.tokens(&app, &[]).await;
+    let revoke = [("client_id", app.as_str()), ("token", renew.as_str())];
+    f.post(REVOKE, &revoke).await.assert_status(200);
+    assert_eq!(f.api(&access).await, 401);
+    // A token of this very database made for another address.
+    let (access, _) = f.tokens(&app, &[]).await;
+    f.sql("UPDATE engine_oauth_grants SET resource = 'https://other.example'")
+        .await;
+    assert_eq!(f.api(&access).await, 401, "made for another site");
+
+    // Off again: no new ones, and those here stay.
+    f.sql("UPDATE engine_sessions SET checked_at = now() - interval '6 minutes'")
+        .await;
+    let r = switch(&root, "off").await;
+    assert_eq!(
+        header(&r, "location"),
+        "/admin/security/?notice=registration-off"
+    );
+    assert_eq!(error(&f.own(&what).await), (403, "access_denied".into()));
+    let (access, _) = f.tokens(&app, &[]).await;
+    assert_eq!(f.api(&access).await, 200);
+    f.done();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approving_blocking_and_cleaning_up() {
+    let Some(f) = Fixture::new("oauth-decide").await else {
+        return;
+    };
+    f.sql("UPDATE engine_oauth_policy SET registration = true")
+        .await;
+    let what = json!({ "client_name": "Field notes", "redirect_uris": [BACK], "scope": "write" });
+    let j: Json = f.own(&what).await.json();
+    let app = j["client_id"].as_str().unwrap().to_string();
+    let here = format!("/admin/apps/{}/", f.id_of(&app).await);
+    let (approve, block) = (format!("{here}approve/"), format!("{here}block/"));
+    let list = f.boss.get("/admin/apps/").await;
+    list.assert_contains("Field notes");
+    list.assert_contains("Not checked");
+
+    // Approving takes a fresh passkey; the consent page then says so.
+    f.sql("UPDATE engine_sessions SET checked_at = now() - interval '6 minutes'")
+        .await;
+    let r = press(&f.boss, "/admin/", &approve, &[]).await;
+    assert!(header(&r, "location").starts_with("/account/recheck/"));
+    let page = ask(&f.ada, &app, &[]).await;
+    page.assert_contains("Nobody has checked it");
+    recheck(&f.boss, BOSS).await;
+    press(&f.boss, "/admin/", &approve, &[]).await;
+    let page = ask(&f.ada, &app, &[]).await;
+    page.assert_not_contains("Nobody has checked it");
+    let r = press(&f.ada, "/admin/", &block, &[]).await;
+    r.assert_status(403);
+
+    // Blocking, without a fresh check: tokens, codes and new requests.
+    let (access, renew) = f.tokens(&app, &[]).await;
+    let code = f.code(&app, &[]).await;
+    f.sql("UPDATE engine_sessions SET checked_at = now() - interval '6 minutes'")
+        .await;
+    press(&f.boss, "/admin/", &block, &[]).await;
+    assert_eq!(f.api(&access).await, 401);
+    let no_app = (401, "invalid_client".to_string());
+    assert_eq!(error(&f.refresh(&app, &renew, &[]).await), no_app);
+    assert_eq!(error(&f.exchange(&app, &code, &[]).await), no_app);
+    let r = ask(&f.ada, &app, &[]).await;
+    r.assert_status(400);
+    r.assert_contains("blocked this app");
+    decide(&page, "allow").await.assert_status(400);
+    // Let back in, it starts from nothing.
+    recheck(&f.boss, BOSS).await;
+    press(&f.boss, "/admin/", &approve, &[]).await;
+    assert_eq!(f.api(&access).await, 401);
+    assert_eq!(error(&f.refresh(&app, &renew, &[]).await), bad_grant());
+    let (access, _) = f.tokens(&app, &[]).await;
+    assert_eq!(f.api(&access).await, 200);
+    let log = f.boss.get("/admin/audit/").await;
+    log.assert_contains("approve");
+    log.assert_contains("block");
+    press(&f.boss, "/admin/", &format!("{here}delete/"), &[]).await;
+    assert_eq!(f.api(&access).await, 401);
+
+    // At most 100 wait for their first use, also when many ask at once.
+    let left = "engine_oauth_apps WHERE self_registered";
+    f.sql(
+        "INSERT INTO engine_oauth_apps (client_id, name, redirect_uris, scopes, self_registered)
+         SELECT 'old_' || n, 'Old', '[]', '[]', true FROM generate_series(1, 98) n",
+    )
+    .await;
+    let one = || async { f.own(&what).await.status().as_u16() };
+    let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
+    let mut seen = [a, b, c, d];
+    seen.sort_unstable();
+    assert_eq!(seen, [201, 201, 503, 503]);
+
+    // The cleanup: unused for a day, or with no access left for 180 days.
+    // Approved, blocked and connected ones stay.
+    f.sql(
+        "UPDATE engine_oauth_apps SET created_at = now() - interval '25 hours';
+         UPDATE engine_oauth_apps SET approved_at = now() WHERE client_id = 'old_1';
+         UPDATE engine_oauth_apps SET blocked_at = now() WHERE client_id = 'old_2';
+         UPDATE engine_oauth_apps SET consented_at = now() - interval '179 days'
+            WHERE client_id = 'old_3';
+         UPDATE engine_oauth_apps SET consented_at = now() - interval '181 days'
+            WHERE client_id IN ('old_4', 'old_5');
+         INSERT INTO engine_oauth_grants (app_id, user_id, scopes, resource, code_hash,
+                code_expires_at, redirect_uri, challenge, created_at, expires_at)
+            SELECT id, (SELECT min(id) FROM engine_users), '[]', '', 'x', now() + interval '1 hour',
+                '', '', now(), now() + interval '1 hour'
+            FROM engine_oauth_apps WHERE client_id = 'old_5'",
+    )
+    .await;
+    f.own(&what).await.assert_status(201);
+    engine_api::oauth::prune(f.app.users_db()).await.unwrap();
+    let kept = format!("{left} AND client_id IN ('old_1', 'old_2', 'old_3', 'old_5')");
+    assert_eq!((f.count(&kept).await, f.count(left).await), (4, 5));
+    f.done();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connected_apps() {
+    let Some(f) = Fixture::new("oauth-connected").await else {
+        return;
+    };
+    let r = f.app.client().get(CONNECTED).no_redirects().await;
+    assert_eq!(
+        header(&r, "location"),
+        "/account/login/?next=/account/apps/"
+    );
+    f.ada.get(CONNECTED).await.assert_contains("any apps");
+    f.ada
+        .get("/account/profile/")
+        .await
+        .assert_contains(CONNECTED);
+    let (app, _) = f.register("public", BACK, &["write"]).await;
+    let (other, _) = f.register("public", BACK, &["read"]).await;
+
+    // Allowed twice is one entry; both ends together.
+    let (first, _) = f.tokens(&app, &[("scope", "read:article")]).await;
+    let (second, _) = f.tokens(&app, &[]).await;
+    let (stays, _) = f.tokens(&other, &[("scope", "read")]).await;
+    let (hers, _) = f.tokens_of(&f.boss, &app).await;
+    let page = f.ada.get(CONNECTED).await;
+    page.assert_count("input[name=app]", 2);
+    page.assert_contains("Never");
+    page.assert_contains("app.example");
+    page.assert_contains("Read, change, publish and delete all content");
+    assert_eq!(f.api(&second).await, 200);
+    let id = f.id_of(&app).await.to_string();
+    let r = f.ada.post(CONNECTED).form(&[("app", &id)]).await;
+    r.assert_status(403);
+    let r = press(&f.ada, CONNECTED, CONNECTED, &[("app", &id)]).await;
+    r.assert_status(303);
+    assert_eq!((f.api(&first).await, f.api(&second).await), (401, 401));
+    assert_eq!((f.api(&stays).await, f.api(&hers).await), (200, 200));
+    let page = f.ada.get(CONNECTED).await;
+    page.assert_count("input[name=app]", 1);
+    f.done();
 }

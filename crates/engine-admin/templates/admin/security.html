@@ -55,6 +55,18 @@
 </form>
 </section>
 {% endif %}
+{% if super_admin and registration is not none %}
+<section aria-labelledby="registration-heading">
+<h2 id="registration-heading">{{ t("admin-app-registration") }}</h2>
+<p>{{ t("admin-app-registration-on") if registration else t("admin-app-registration-off") }}</p>
+<p>{{ t("admin-app-registration-hint") }}</p>
+<form method="post" action="/admin/security/apps/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="registration" value="{{ 'off' if registration else 'on' }}">
+<p><button type="submit">{{ t("admin-app-registration-stop") if registration else t("admin-app-registration-start") }}</button></p>
+</form>
+</section>
+{% endif %}
 {% if role_policies %}
 <section aria-labelledby="role-policy-heading">
 <h2 id="role-policy-heading">{{ t("admin-role-policy") }}</h2>

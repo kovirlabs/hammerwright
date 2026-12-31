@@ -10628,3 +10628,41 @@ Read for it: draft-ietf-oauth-v2-1-18 (11 December 2026), RFCs 7636, 7009,
   sessions doesn't: the connected-apps page (chunk 2) is for that.
 - **Revoking is in one place,** `engine_auth::tokens`, in the transaction that
   blocks the account or ends its sessions. SCIM's own copy is gone.
+
+### OAuth 2.1 authorisation server, part 2: apps that register themselves, resource metadata, connected apps
+
+Chunk 2 of 2. Read for it: RFCs 7591 and 9728.
+
+- **In `engine-api` with the rest,** though the plan named `engine-auth`: the
+  apps table and the scopes are there.
+- **The switch is a database row, not `site.toml`.** A super-admin turns it on
+  with a passkey and an audit row, and it holds on every node at once.
+  Registering locks that row, so the cap of 100 unused apps is exact and none
+  slips in after it is off.
+- **A full cap answers `503`.** Many addresses together can fill it for up to a
+  day and so stop new registrations, never apps in use. Rejected: evicting the
+  oldest, which would let the same flood remove an app during its first consent.
+- **"Unused" is "never allowed".** An app that was allowed keeps its client id
+  for 180 days after the last consent, since clients store it and can't tell
+  that it is gone.
+- **A secret or an unknown grant asked for by name is refused,** not replaced
+  (RFC 7591 allows both): the app learns it at registration, not at its first
+  token. A missing `token_endpoint_auth_method` becomes `none`.
+- **No own schemes for self-registered apps.** Any app on the device can claim
+  one, and nobody looked at this one.
+- **Errors never redirect to an unchecked address** (draft 7.13.2), signed in or
+  not: a link instead. A person's Allow or Deny does redirect.
+- **Without `scope`, `read` only.** An unknown type in a scope isn't reported at
+  registration, but asking for consent still shows whether a type exists.
+- **Consent updates the app's row first,** and only if it isn't blocked. So
+  blocking an app and allowing it at the same moment can't miss each other.
+- **Still one audience.** The site and its API are the only resources, so a
+  token for any other is refused when asked for and when used. v1.8's MCP
+  address needs its own value in `engine_oauth_grants.resource` if its tokens
+  must not work on the API.
+- **Metadata per path.** RFC 9728 wants `resource` to repeat the identifier the
+  client used, so the API has its own address with and without the last slash.
+- **The connected-apps page has one entry per app,** not per consent: ending
+  "an app" has to end all of it.
+- **"Nobody has checked it" is now only for unapproved self-registered apps.**
+  Said about every app, it would warn of nothing.

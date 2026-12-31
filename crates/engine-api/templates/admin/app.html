@@ -11,8 +11,17 @@
 <dl>
 <dt>{{ t("oauth-client-id") }}</dt><dd><code dir="ltr">{{ app.client_id }}</code></dd>
 <dt>{{ t("oauth-kind") }}</dt><dd>{{ t("oauth-confidential") if app.confidential else t("oauth-public") }}</dd>
-<dt>{{ t("oauth-registered") }}</dt><dd>{{ app.created_at | time }}</dd>
+<dt>{{ t("oauth-registered") }}</dt><dd>{{ app.created_at | time }}{% if app.self_registered %} ({{ t("oauth-by-itself") }}){% endif %}</dd>
+{% if app.self_registered or app.blocked %}<dt>{{ t("oauth-state") }}</dt><dd>{{ t("oauth-state-blocked") if app.blocked else t("oauth-state-unverified") if app.unverified else t("oauth-state-approved") }}</dd>{% endif %}
 </dl>
+{% if app.unverified or app.blocked %}
+<h2>{{ t("oauth-approve") }}</h2>
+<p>{{ t("oauth-approve-help") }}</p>
+<form method="post" action="/admin/apps/{{ app.id }}/approve/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit">{{ t("oauth-approve") }}</button></p>
+</form>
+{% endif %}
 {% set action = "/admin/apps/" ~ app.id ~ "/" %}
 {% include "admin/app_form.html" %}
 {% if app.confidential %}
@@ -21,6 +30,14 @@
 <form method="post" action="/admin/apps/{{ app.id }}/secret/" hx-boost="false">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p><button type="submit" class="outline">{{ t("oauth-new-secret") }}</button></p>
+</form>
+{% endif %}
+{% if not app.blocked %}
+<h2>{{ t("oauth-block") }}</h2>
+<p>{{ t("oauth-block-help") }}</p>
+<form method="post" action="/admin/apps/{{ app.id }}/block/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit" class="outline">{{ t("oauth-block") }}</button></p>
 </form>
 {% endif %}
 <h2>{{ t("oauth-remove") }}</h2>

@@ -74,6 +74,17 @@ async fn view(
     };
     #[cfg(not(feature = "roles"))]
     let role_policies = Vec::<minijinja::Value>::new();
+    // Whether apps may register themselves; none without `[api.oauth]`.
+    #[cfg(feature = "oauth")]
+    let registration = match a.oauth() {
+        Some(o) => match o.registration().await {
+            Ok(on) => Some(on),
+            Err(e) => return a.error(s, e),
+        },
+        None => None,
+    };
+    #[cfg(not(feature = "oauth"))]
+    let registration = None::<bool>;
     a.page(
         status,
         "admin/security.html",
@@ -87,6 +98,7 @@ async fn view(
             changed_at => policy.changed_at.map(|t| t.to_string()),
             breached => a.auth().config().breached.as_ref().map(|l| l.entries()),
             recheck_minutes, notice, errors, secret, provisioning, role_policies,
+            registration,
         },
     )
 }

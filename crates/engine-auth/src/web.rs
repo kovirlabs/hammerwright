@@ -485,6 +485,8 @@ pub struct Web {
     pub ui: Arc<Ui>,
     /// Where to go after signing in when no `next` is given.
     pub home: String,
+    /// The page that lists the apps an account let in, when the site has it.
+    pub apps_page: Option<&'static str>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1399,6 +1401,7 @@ async fn profile_view(
             csrf => s.csrf, account => s.user, next, notice, errors,
             totp_secret => secret, totp_uri => uri, totp_qr => qr,
             totp_available => web.auth.totp_available(), sso, has_password, passwords,
+            apps_page => web.apps_page,
         },
     );
     allow_sso_form_action(&web.auth, r)

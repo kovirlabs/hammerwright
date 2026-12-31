@@ -251,6 +251,19 @@ enrol_session() {
   half_session "$1"
 }
 
+# For the same two checks, once their accounts exist: every account has let
+# that app in, so /account/apps/ has something to list.
+connect_app() {
+  check_sql "INSERT INTO engine_oauth_grants (id, app_id, user_id, scopes, resource, code_hash,
+        code_expires_at, redirect_uri, challenge, created_at, expires_at)
+      SELECT 1000 + id, 1001, id, '[\"read\"]', '', sha256(id::text::bytea), now(),
+        'https://another-long-host-name.notes.example.org/signed-in', '', now(),
+        now() + interval '30 days' FROM engine_users;
+    INSERT INTO engine_oauth_tokens (grant_id, kind, token_hash, scopes, created_at, expires_at)
+      SELECT id, 'refresh', code_hash, scopes, now(), expires_at FROM engine_oauth_grants
+        WHERE app_id = 1001" >/dev/null
+}
+
 # For the same two checks: what the editorial pages (v0.1.2) need to have
 # something to show. `editorial_config SITE`, before `migrate`: articles in
 # a second language, written right to left.
@@ -317,7 +330,12 @@ editorial_seed() {
     -- An app that asks for access: its page, and the editor's consent page.
     INSERT INTO engine_oauth_apps (id, client_id, name, secret_hash, redirect_uris, scopes)
       VALUES (1000, 'app_check', 'Field notes for the workshop', 'x',
-        '[\"https://a-long-host-name.notes.example.org/signed-in\"]', '[\"write\"]')" >/dev/null
+        '[\"https://a-long-host-name.notes.example.org/signed-in\"]', '[\"write\"]');
+    -- One that registered itself (see connect_app).
+    INSERT INTO engine_oauth_apps (id, client_id, name, redirect_uris, scopes, self_registered,
+        consented_at)
+      VALUES (1001, 'app_self', 'An app with a long name that registered itself',
+        '[\"https://another-long-host-name.notes.example.org/signed-in\"]', '[\"read\"]', true, now())" >/dev/null
   cat > "$2/article-ar.xlf" <<'XLF'
 <?xml version="1.0" encoding="UTF-8"?>
 <xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ar">
@@ -333,7 +351,7 @@ XLF
   printf '%s\n' /admin/workflows/ /admin/releases/ /admin/releases/1/ '/admin/releases/1/?checks=1' \
     /admin/releases/2/ '/admin/releases/2/ >> button[value="rollback"]' /admin/environments/ \
     "/admin/environments/ >> upload:$2/config.zip >> main form[enctype] button" \
-    /admin/apps/ /admin/apps/1000/ > "$2/admin-paths.txt"
+    /admin/apps/ /admin/apps/1000/ /admin/apps/1001/ > "$2/admin-paths.txt"
   printf '%s\n' /admin/review/ /admin/releases/ /admin/releases/1/ '/admin/releases/1/?checks=1' \
     /admin/schedule/article/1/ "/admin/content/article/$REVIEW_ID/" /admin/content/article/3/ \
     /admin/content/article/3/staged/ /admin/content/article/1/translations/ \
@@ -344,5 +362,7 @@ XLF
     /admin/media/ '/admin/media/?q=a&rights=open&select=1' /admin/media/1/ /admin/media/folders/ \
     /admin/sharing/author/1/ /admin/content/author/1/ \
     '/_engine/oauth/authorize?response_type=code&client_id=app_check&scope=read+write:article&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' \
+    '/_engine/oauth/authorize?response_type=code&client_id=app_self&scope=read&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' \
+    /account/apps/ /account/profile/ \
     > "$2/editor-paths.txt"
 }

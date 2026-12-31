@@ -1281,11 +1281,6 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         };
         #[cfg(not(feature = "admin"))]
         let home = "/";
-        let web = engine_auth::web::Web {
-            auth: auth.clone(),
-            ui,
-            home: home.into(),
-        };
         // Apps that act for an account (`[api.oauth]`). What it can't use
         // stops the start: it was turned on to be relied on.
         #[cfg(feature = "oauth")]
@@ -1294,6 +1289,16 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 Some(engine_api::oauth::OAuth::new(auth.clone(), c.oauth)?)
             }
             _ => None,
+        };
+        #[cfg(feature = "oauth")]
+        let apps_page = oauth.as_ref().map(|_| engine_api::oauth::web::CONNECTED);
+        #[cfg(not(feature = "oauth"))]
+        let apps_page = None;
+        let web = engine_auth::web::Web {
+            auth: auth.clone(),
+            ui,
+            home: home.into(),
+            apps_page,
         };
         #[cfg(feature = "oauth")]
         let consent_ui = web.ui.clone();

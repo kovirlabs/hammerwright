@@ -82,7 +82,11 @@ them yourself.
   with `oauth` and off by default ([OAuth 2.1](/docs/oauth/)): PKCE is
   required, return addresses match exactly, access tokens last 15 minutes and
   work on the JSON API only, and a refresh token used twice ends the access.
-  Administrators and developers confirm with their passkey first.
+  Administrators and developers confirm with their passkey first. People see
+  and end their apps' access at `/account/apps/`.
+- Apps can register themselves only after a super-admin turns that on with a
+  passkey. The consent page marks them as not checked, and an administrator can
+  block one, which ends its tokens at once.
 - The admin can have [its own address](/docs/deployment/#a-separate-admin-origin)
   that answers only enrolled devices.
 - The host's [control room](/docs/control-room/) is reachable only over

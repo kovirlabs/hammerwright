@@ -1,0 +1,34 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("connected-title") }}</h1>
+{% if done %}<p role="status">{{ t("connected-ended") }}</p>{% endif %}
+<p>{{ t("connected-intro") }}</p>
+{% if apps %}
+<ul>
+{% for a in apps %}
+<li>
+<p><strong><bdi>{{ a.name }}</bdi></strong>{% if a.unverified %}<br>{{ t("oauth-unverified") }}{% endif %}</p>
+<dl>
+<dt>{{ t("oauth-goes-to") }}</dt><dd>{% for h in a.hosts %}<code dir="ltr">{{ h }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+<dt>{{ t("oauth-will-be-able") }}</dt>
+{% for s in a.scopes %}
+<dd>{% if s.label %}{{ t(s.key, type=s.label) }}{% else %}{{ t(s.key) }}{% endif %}</dd>
+{% else %}
+<dd>{{ t("connected-nothing") }}</dd>
+{% endfor %}
+<dt>{{ t("connected-since") }}</dt><dd>{{ a.since | time }}</dd>
+<dt>{{ t("connected-last-used") }}</dt><dd>{% if a.last_used %}{{ a.last_used | time }}{% else %}{{ t("oauth-never") }}{% endif %}</dd>
+</dl>
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="app" value="{{ a.id }}">
+<p><button type="submit" aria-label="{{ t("connected-end") }}: {{ a.name }}">{{ t("connected-end") }}</button></p>
+</form>
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("connected-none") }}</p>
+{% endif %}
+<p><a href="/account/profile/">{{ t("your-profile") }}</a></p>
+{% endblock %}

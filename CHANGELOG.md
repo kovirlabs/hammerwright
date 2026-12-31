@@ -67,6 +67,12 @@ change are in [DECISIONS.md](DECISIONS.md).
   redirect URIs, rotating refresh tokens, revocation and server metadata. Off by
   default (`[api.oauth] enabled = true`) and in no preset. Needs
   `engine migrate`.
+- **Apps can register themselves** (RFC 7591) once a super-admin turns that on
+  at `/admin/security/`. They are marked as not checked on the consent page, and
+  administrators approve, block or remove them at `/admin/apps/`.
+- **`/account/apps/`** lists the apps an account allowed, what they may do and
+  their last use, and ends their access.
+- The JSON API's `401` names its OAuth metadata (RFC 9728) when OAuth is on.
 - **`/account/sessions/`** lists an account's own sessions and ends them.
   Account managers can end those of others on the account's admin page.
 - Templates have `accounts.providers`, the sign-in providers of both

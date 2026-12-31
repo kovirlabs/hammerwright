@@ -59,6 +59,11 @@ pub fn migrations() -> Vec<Migration> {
             "oauth/0001_apps",
             include_str!("../migrations/postgres/oauth_0001_apps.sql"),
         ),
+        #[cfg(feature = "oauth")]
+        Migration::new(
+            "oauth/0002_registration",
+            include_str!("../migrations/postgres/oauth_0002_registration.sql"),
+        ),
     ]
 }
 

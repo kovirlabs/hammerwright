@@ -575,6 +575,30 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
         "/.well-known/oauth-authorization-server",
         "with [api.oauth] enabled",
     ),
+    (
+        "oauth",
+        &["GET"],
+        "/.well-known/oauth-protected-resource",
+        "with [api.oauth] enabled",
+    ),
+    (
+        "oauth",
+        &["GET"],
+        "/.well-known/oauth-protected-resource/api/v1/",
+        "with [api.oauth] enabled",
+    ),
+    (
+        "oauth",
+        &["GET", "POST"],
+        "/account/apps/",
+        "with [api.oauth] enabled",
+    ),
+    (
+        "oauth",
+        &["POST"],
+        "/_engine/oauth/register",
+        "with [api.oauth] enabled and registration on",
+    ),
     ("api", &["GET"], "/api/v1/", ""),
     ("api", &["GET", "POST"], "/api/v1/content/{ty}/", ""),
     (

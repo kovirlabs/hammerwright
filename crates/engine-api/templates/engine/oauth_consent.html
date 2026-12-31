@@ -2,7 +2,8 @@
 {% block main %}
 <h1>{{ t("oauth-title") }}</h1>
 <p>{{ t("oauth-asks") }}</p>
-<p><strong><bdi>{{ app }}</bdi></strong><br><small>{{ t("oauth-unverified") }}</small></p>
+<p><strong><bdi>{{ app }}</bdi></strong></p>
+{% if unverified %}<p role="note"><strong>{{ t("oauth-unverified") }}</strong> {{ t("oauth-unverified-help") }}</p>{% else %}<p><small>{{ t("oauth-verified") }}</small></p>{% endif %}
 <dl>
 <dt>{{ t("oauth-goes-to") }}</dt><dd><code dir="ltr">{{ host }}</code></dd>
 <dt>{{ t("oauth-account") }}</dt><dd><bdi>{{ account }}</bdi></dd>

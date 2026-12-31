@@ -74,6 +74,7 @@ SETUP=$("$E" user create --site "$site" --email phone@example.org --name "Phone 
 # Administrators have no content rights (R14): an editor opens those pages.
 ESETUP=$("$E" user create --site "$site" --email phone-editor@example.org --name "Phone Editor" --role editor | setup_path)
 [ -n "$ESETUP" ] || { echo "check-phone: no setup link for the editor" >&2; exit 1; }
+connect_app
 USETUP=$("$E" user create --site "$site" --email phone-upload@example.org --name "Phone Upload" --role editor | setup_path)
 [ -n "$USETUP" ] || { echo "check-phone: no setup link for the uploading editor" >&2; exit 1; }
 # Dead jobs, so the jobs screen has rows for select mode and the

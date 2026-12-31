@@ -69,6 +69,7 @@ pub(crate) const RESERVED: &[&str] = &[
     "/api/v1/",
     "/media/",
     "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource",
 ];
 
 /// The engine prefix `path` falls under, if any: whole segments, so

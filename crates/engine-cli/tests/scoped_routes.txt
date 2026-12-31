@@ -8,6 +8,8 @@ site  /admin
 items /admin/
 site  /admin/apps/
 site  /admin/apps/{id}/
+site  /admin/apps/{id}/approve/
+site  /admin/apps/{id}/block/
 site  /admin/apps/{id}/delete/
 site  /admin/apps/{id}/secret/
 site  /admin/api-tokens/
@@ -106,6 +108,7 @@ site  /admin/roles/{name}/
 site  /admin/roles/{name}/delete/
 item  /admin/schedule/{ty}/{id}/
 site  /admin/security/
+site  /admin/security/apps/
 site  /admin/security/groups/
 site  /admin/security/groups/{id}/delete/
 site  /admin/security/roles/{name}/

@@ -1,13 +1,17 @@
 //! The `oauth` feature's addresses: `/_engine/oauth/authorize` (people),
 //! `/_engine/oauth/token` and `/_engine/oauth/revoke` (apps), and the
-//! metadata at `/.well-known/oauth-authorization-server` (RFC 8414).
+//! metadata at `/.well-known/oauth-authorization-server` (RFC 8414) and
+//! `/.well-known/oauth-protected-resource` (RFC 9728). Registration
+//! (`/_engine/oauth/register`) and an account's own list of apps
+//! (`/account/apps/`) are here too.
 //!
 //! No CORS headers, as in the rest of the API: apps that run in another
 //! site's page can't use these.
 
 use std::sync::Arc;
 
-use axum::extract::rejection::FormRejection;
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, FormRejection};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -25,13 +29,20 @@ use engine_lifecycle::Actor;
 use minijinja::{Value, context};
 use serde_json::json;
 
+use super::register::{Asked, Connected};
 use super::{App, BAD_TARGET, Issued, OAuth, Refused, Request, uri};
 use crate::tokens::Scope;
 
 pub const AUTHORIZE: &str = "/_engine/oauth/authorize";
 pub const TOKEN: &str = "/_engine/oauth/token";
 pub const REVOKE: &str = "/_engine/oauth/revoke";
+pub const REGISTER: &str = "/_engine/oauth/register";
 pub const METADATA: &str = "/.well-known/oauth-authorization-server";
+/// The site as a protected resource; [`API_RESOURCE`] is the JSON API's.
+pub const RESOURCE: &str = "/.well-known/oauth-protected-resource";
+pub const API_RESOURCE: &str = "/.well-known/oauth-protected-resource/api/v1/";
+/// The apps an account let in.
+pub const CONNECTED: &str = "/account/apps/";
 
 /// What an authorisation request may say. Others are ignored, as the draft
 /// asks (3.1).
@@ -54,6 +65,7 @@ struct Inner {
     store: Store,
     requests: Limiter,
     bad: Limiter,
+    registrations: Limiter,
 }
 
 #[derive(Clone)]
@@ -67,6 +79,7 @@ impl Web {
         let cfg = oauth.config();
         let requests = Limiter::per_minute(cfg.requests_per_minute);
         let bad = Limiter::per_minute(cfg.bad_requests_per_minute);
+        let registrations = Limiter::per_hour(cfg.registrations_per_hour);
         Web {
             inner: Arc::new(Inner {
                 oauth,
@@ -74,15 +87,17 @@ impl Web {
                 store,
                 requests,
                 bad,
+                registrations,
             }),
         }
     }
 }
 
-/// Where people consent.
+/// Where people consent, and see what they allowed.
 pub fn people(web: Web) -> Router {
     Router::new()
         .route(AUTHORIZE, get(ask).post(answer))
+        .route(CONNECTED, get(connected).post(disconnect))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(web)
 }
@@ -92,7 +107,14 @@ pub fn apps(web: Web) -> Router {
     Router::new()
         .route(TOKEN, post(token))
         .route(REVOKE, post(revoke))
+        .route(REGISTER, post(register))
         .route(METADATA, get(metadata))
+        .route(RESOURCE, get(|web| resource(web, "")))
+        .route(API_RESOURCE, get(|web| resource(web, "/api/v1/")))
+        .route(
+            API_RESOURCE.trim_end_matches('/'),
+            get(|web| resource(web, "/api/v1")),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(web)
 }
@@ -144,8 +166,10 @@ fn scopes_of(list: &str, store: &Store) -> Option<Vec<Scope>> {
 enum Unfit {
     /// The app or the address is not known: say so here, and never go there.
     Here(&'static str),
-    /// The app's own mistake: the answer that tells it so.
-    Back(String),
+    /// The app's own mistake: the answer that tells it so, and whether the
+    /// browser may go there by itself. Never to an address nobody checked,
+    /// or a link to this site would lead anywhere (draft 7.13.2).
+    Back(String, bool),
     Failed(anyhow::Error),
 }
 
@@ -189,6 +213,9 @@ async fn check(web: &Web, q: &FormData) -> Result<Request, Unfit> {
         Ok(None) => return Err(Unfit::Here("oauth-unknown-app")),
         Err(e) => return Err(Unfit::Failed(e)),
     };
+    if app.blocked() {
+        return Err(Unfit::Here("oauth-app-blocked"));
+    }
     let to = match (one(q, "redirect_uri"), app.redirect_uris()) {
         (Ok(Some(u)), known) if known.iter().any(|k| uri::matches(k, u)) => u.to_string(),
         (Ok(None), [only]) => only.clone(),
@@ -198,7 +225,8 @@ async fn check(web: &Web, q: &FormData) -> Result<Request, Unfit> {
     let state = one(q, "state");
     let back = |error: &str, why: &str| {
         let params = [("error", error), ("error_description", why)];
-        Unfit::Back(reply(web, &to, state.unwrap_or(None), &params))
+        let to = reply(web, &to, state.unwrap_or(None), &params);
+        Unfit::Back(to, !app.unverified())
     };
     // `resource` alone may be repeated (RFC 8707).
     if ASKED.iter().any(|k| *k != "resource" && one(q, k).is_err()) {
@@ -296,6 +324,15 @@ fn go(web: &Web, to: &str) -> Response {
     r
 }
 
+/// The app's mistake goes back to it: at once (`auto`), or by a link.
+fn turned_down(web: &Web, to: &str, auto: bool) -> Response {
+    if auto {
+        return go(web, to);
+    }
+    let link = Some((to, "oauth-back"));
+    message(web, StatusCode::BAD_REQUEST, "oauth-bad-request", link)
+}
+
 fn limited(web: &Web, client: &Client) -> Option<Response> {
     let wait = web
         .inner
@@ -329,14 +366,9 @@ async fn ask(
         Err(Unfit::Failed(e)) => return failed(&web, e),
         // Nobody is sent on before signing in (draft 7.13.2), and signing in
         // for a request that can't work helps nobody: a link, by choice.
-        Err(Unfit::Back(to)) => {
-            return match session {
-                Some(s) if s.is_full() => go(&web, &to),
-                _ => {
-                    let link = Some((to.as_str(), "oauth-back"));
-                    message(&web, StatusCode::BAD_REQUEST, "oauth-bad-request", link)
-                }
-            };
+        Err(Unfit::Back(to, checked)) => {
+            let known = session.is_some_and(|s| s.is_full());
+            return turned_down(&web, &to, checked && known);
         }
     };
     let here = address_of(&q);
@@ -365,7 +397,7 @@ fn consent_page(web: &Web, s: &Session, r: &Request, q: &FormData) -> Response {
         "engine/oauth_consent.html",
         context! {
             title => "oauth-title", csrf => s.csrf, action => AUTHORIZE, fields, scopes,
-            app => r.app.name, host => uri::shown(&r.redirect_uri), account => s.user.email,
+            app => r.app.name, unverified => r.app.unverified(), host => uri::shown(&r.redirect_uri), account => s.user.email,
         },
     );
     // The CSRF token stands next to what the request said: never compressed,
@@ -412,7 +444,7 @@ async fn answer(
         Ok(r) => r,
         Err(Unfit::Here(key)) => return message(&web, StatusCode::BAD_REQUEST, key, None),
         Err(Unfit::Failed(e)) => return failed(&web, e),
-        Err(Unfit::Back(to)) => return go(&web, &to),
+        Err(Unfit::Back(to, checked)) => return turned_down(&web, &to, checked),
     };
     let state = r.state.as_deref();
     if form.get("decision") != Some("allow") {
@@ -441,6 +473,86 @@ async fn answer(
     }
 }
 
+/// An account's apps, one entry each however often it was allowed.
+async fn connected_page(web: &Web, s: &Session, done: bool) -> Response {
+    let list = match web.inner.oauth.connected(s.user.id).await {
+        Ok(l) => l,
+        Err(e) => return failed(web, e),
+    };
+    let apps: Vec<_> = list
+        .iter()
+        .map(|a: &Connected| {
+            let scopes: Vec<_> = a
+                .scopes
+                .iter()
+                .map(|x| in_words(x, &web.inner.store))
+                .collect();
+            context! {
+                id => a.app_id, name => a.name, unverified => a.unverified, scopes,
+                hosts => a.redirect_uris.iter().map(|u| uri::shown(u)).collect::<Vec<_>>(),
+                since => a.since, last_used => a.last_used,
+            }
+        })
+        .collect();
+    web.inner.ui.page(
+        StatusCode::OK,
+        "engine/connected_apps.html",
+        context! { title => "connected-title", csrf => s.csrf, action => CONNECTED, apps, done },
+    )
+}
+
+/// The account's full session, or the way to one.
+async fn own_session(web: &Web, headers: &HeaderMap) -> Result<Session, Box<Response>> {
+    match web.inner.oauth.auth().try_session_from(headers).await {
+        Ok(Some(s)) if s.is_full() => Ok(s),
+        Ok(Some(s)) => Err(Box::new(see_other(&stage_url(s.stage, CONNECTED)))),
+        Ok(None) => Err(Box::new(see_other(&format!(
+            "/account/login/?next={CONNECTED}"
+        )))),
+        Err(e) => Err(Box::new(failed(web, e))),
+    }
+}
+
+/// `GET /account/apps/`.
+async fn connected(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<FormData>,
+) -> Response {
+    match own_session(&web, &headers).await {
+        Ok(s) => connected_page(&web, &s, q.get("done").is_some()).await,
+        Err(r) => *r,
+    }
+}
+
+/// `POST /account/apps/`: end all access of `app`. The safer side: no fresh
+/// check.
+async fn disconnect(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Form(form): Form<FormData>,
+) -> Response {
+    if !same_origin(&headers) {
+        return forbidden_csrf(&web.inner.ui);
+    }
+    let s = match own_session(&web, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.inner.ui);
+    }
+    let id = engine_content::lifecycle::request_id(
+        headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+    );
+    let app = form.get("app").and_then(|a| a.parse().ok()).unwrap_or(0);
+    let actor = Actor::admin(&s.user.email, id);
+    match web.inner.oauth.disconnect(s.user.id, app, &actor).await {
+        Ok(()) => see_other(&format!("{CONNECTED}?done=1")),
+        Err(e) => failed(&web, e),
+    }
+}
+
 // ----- apps -------------------------------------------------------------------------
 
 fn json_answer(status: StatusCode, body: &serde_json::Value) -> Response {
@@ -450,24 +562,26 @@ fn json_answer(status: StatusCode, body: &serde_json::Value) -> Response {
     r
 }
 
+fn failed_json(e: anyhow::Error) -> Response {
+    eprintln!("oauth: {e:#}");
+    let down = engine_db::health::is_unavailable_any(&e);
+    let (status, error) = match down {
+        true => (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+        false => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
+    };
+    let mut r = json_answer(status, &json!({ "error": error }));
+    if down {
+        r.headers_mut().insert(header::RETRY_AFTER, 30.into());
+    }
+    r
+}
+
 /// An error answer (draft 3.2.4). `basic`: the app used the `Authorization`
 /// header, which is then answered in kind.
 fn refuse(web: &Web, client: &Client, why: Refused, basic: bool) -> Response {
     let (error, text) = match why {
         Refused::Error(e, t) => (e, t),
-        Refused::Failed(e) => {
-            eprintln!("oauth: {e:#}");
-            let down = engine_db::health::is_unavailable_any(&e);
-            let (status, error) = match down {
-                true => (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
-                false => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-            };
-            let mut r = json_answer(status, &json!({ "error": error }));
-            if down {
-                r.headers_mut().insert(header::RETRY_AFTER, 30.into());
-            }
-            return r;
-        }
+        Refused::Failed(e) => return failed_json(e),
     };
     if matches!(error, "invalid_client" | "invalid_grant")
         && let Err(wait) = web.inner.bad.hit(&net(client))
@@ -545,7 +659,7 @@ async fn which_app(web: &Web, headers: &HeaderMap, form: &FormData) -> Result<Ap
         .oauth
         .app_by_client_id(&id)
         .await?
-        .filter(|a| a.proves(secret.as_deref()))
+        .filter(|a| !a.blocked() && a.proves(secret.as_deref()))
         .ok_or(BAD_CLIENT)
 }
 
@@ -654,13 +768,67 @@ async fn revoke(
     }
 }
 
+/// `POST /_engine/oauth/register` (RFC 7591), while a super-admin has it on.
+async fn register(
+    State(web): State<Web>,
+    client: Client,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(wait) = web.inner.registrations.hit(&net(&client)) {
+        return too_many(wait);
+    }
+    let done = async {
+        let bad = Refused::Error(
+            "invalid_client_metadata",
+            "Send a JSON object, at most 16 KB",
+        );
+        let Some(asked) = body.ok().and_then(|b| serde_json::from_slice(&b).ok()) else {
+            return Err(bad);
+        };
+        let asked: Asked = asked;
+        web.inner.oauth.register(&asked).await
+    };
+    match done.await {
+        Ok(app) => {
+            let scope: Vec<String> = app.scopes().iter().map(ToString::to_string).collect();
+            let body = json!({
+                "client_id": app.client_id,
+                "client_id_issued_at": app.created_at.unix(),
+                "client_name": app.name,
+                "redirect_uris": app.redirect_uris(),
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "scope": scope.join(" "),
+            });
+            json_answer(StatusCode::CREATED, &body)
+        }
+        Err(Refused::Error(e @ "access_denied", text)) => {
+            let body = json!({ "error": e, "error_description": text });
+            json_answer(StatusCode::FORBIDDEN, &body)
+        }
+        Err(Refused::Error(e @ "temporarily_unavailable", text)) => {
+            let body = json!({ "error": e, "error_description": text });
+            let mut r = json_answer(StatusCode::SERVICE_UNAVAILABLE, &body);
+            // The cleanup that makes room runs every hour.
+            r.headers_mut().insert(header::RETRY_AFTER, 3600.into());
+            r
+        }
+        Err(e) => refuse(&web, &client, e, false),
+    }
+}
+
 /// `GET /.well-known/oauth-authorization-server`. The same for everyone, so
 /// it names no content types.
 async fn metadata(State(web): State<Web>) -> Response {
+    let registration = match web.inner.oauth.registration().await {
+        Ok(on) => on,
+        Err(e) => return failed_json(e),
+    };
     let iss = web.inner.oauth.issuer();
     let at = |path: &str| format!("{iss}{path}");
     let methods = ["none", "client_secret_basic", "client_secret_post"];
-    let body = json!({
+    let mut body = json!({
         "issuer": iss,
         "authorization_endpoint": at(AUTHORIZE),
         "token_endpoint": at(TOKEN),
@@ -674,7 +842,28 @@ async fn metadata(State(web): State<Web>) -> Response {
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
     });
-    let mut r = crate::web::json_response(StatusCode::OK, &body);
+    if registration {
+        body["registration_endpoint"] = json!(at(REGISTER));
+    }
+    public(&body)
+}
+
+/// `GET /.well-known/oauth-protected-resource` and, for the JSON API, the
+/// same followed by its path (RFC 9728): which server gives tokens for it.
+/// `path` is what the asker put after the site, as the answer has to repeat
+/// it.
+async fn resource(State(web): State<Web>, path: &'static str) -> Response {
+    let iss = web.inner.oauth.issuer();
+    public(&json!({
+        "resource": format!("{iss}{path}"),
+        "authorization_servers": [iss],
+        "scopes_supported": ["read", "write"],
+        "bearer_methods_supported": ["header"],
+    }))
+}
+
+fn public(body: &serde_json::Value) -> Response {
+    let mut r = crate::web::json_response(StatusCode::OK, body);
     r.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=300"),

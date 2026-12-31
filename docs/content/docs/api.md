@@ -27,7 +27,8 @@ or with `engine api token revoke <number>`, and stop working when their
 account is blocked. Administrators see and revoke everyone's tokens.
 
 Apps that act for other people use [OAuth](/docs/oauth/) instead: each person
-allows the app, and its tokens last minutes.
+allows the app, and its tokens last minutes. With OAuth on, a `401` names the
+metadata such an app needs (`resource_metadata` in `WWW-Authenticate`).
 
 Send it with every request:
 

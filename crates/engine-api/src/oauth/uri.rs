@@ -65,6 +65,13 @@ pub fn check(uri: &str) -> Result<(), &'static str> {
     if ok { Ok(()) } else { Err("oauth-uri-scheme") }
 }
 
+/// Whether an app may register `uri` by itself: `https`, or this machine.
+/// An app's own scheme takes an administrator, since any other app on the
+/// device can claim the same one.
+pub fn check_self(uri: &str) -> bool {
+    check(uri).is_ok() && split(uri).is_some()
+}
+
 /// Whether a request for `asked` may be answered there.
 pub fn matches(registered: &str, asked: &str) -> bool {
     if registered == asked {

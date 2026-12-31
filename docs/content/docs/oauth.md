@@ -9,8 +9,8 @@ allows an app on a page of the site; the app then gets a short-lived token for
 the [JSON API](/docs/api/) and never sees how the person signs in.
 
 It follows the OAuth 2.1 draft (`draft-ietf-oauth-v2-1-18`) and RFCs 7636
-(PKCE), 7009 (revocation), 8414 (metadata), 8707 (resource), 9207 (issuer) and
-9700 (security practice).
+(PKCE), 7009 (revocation), 7591 (registration), 8414 and 9728 (metadata), 8707
+(resource), 9207 (issuer) and 9700 (security practice).
 
 ## Turning it on
 
@@ -23,6 +23,7 @@ access_minutes = 15            # an access token, 1 to 60
 refresh_days = 30              # an unused refresh token, 1 to 90
 requests_per_minute = 120      # per client address, for each endpoint
 bad_requests_per_minute = 30   # per client address: wrong codes, tokens, secrets
+registrations_per_hour = 10    # per client address: apps that register themselves
 ```
 
 The site's public address must be `https://` without a path (`http://` works on
@@ -46,11 +47,57 @@ minutes. Every change is in the audit log.
   [API tokens](/docs/api/#tokens): `read`, `write`, `read:article`,
   `write:article`. Taking one away also takes it from tokens in use.
 
-Removing an app ends all access through it.
+**Blocking** an app ends all access through it at once and lets it ask for no
+more; approving it again lets it ask, but revives nothing. Removing an app also
+ends all access through it.
+
+## Apps that register themselves
+
+Some tools, such as remote MCP clients, register on their own (RFC 7591). This
+is off until a super-admin turns it on at `/admin/security/`, with a passkey
+used in the last five minutes. Turning it off stops new registrations; apps
+already here stay. Both are in the audit log.
+
+While it is on, anyone can register an app. It gets nothing until a person
+allows it, and:
+
+- The consent page says that nobody has checked it and shows where the answer
+  goes. Its name is plain text; logos and links it sends are ignored.
+- It is a public app, without a secret. Its addresses are `https://`, or
+  `http://` on `127.0.0.1`, `[::1]` or `localhost`. An app's own scheme takes an
+  administrator, since other apps can claim the same one.
+- When it makes a mistake, the browser never goes to its address by itself.
+- At most 100 apps wait for their first use; then registration answers `503`.
+  One that nobody allows is removed after a day, and one last allowed more than
+  180 days ago once it has no access left.
+
+They are listed apart at `/admin/apps/`, where an administrator approves (with a
+passkey), blocks or removes them. The consent page of an approved app no longer
+says that nobody has checked it.
+
+An app sends JSON of at most 16 KB:
+
+```sh
+curl https://example.org/_engine/oauth/register \
+    -H "Content-Type: application/json" \
+    -d '{"client_name": "Notes", "redirect_uris": ["http://127.0.0.1/done"],
+         "token_endpoint_auth_method": "none", "scope": "read"}'
+```
+
+The answer (`201`) has its `client_id`. `scope` is the most it may ask for,
+`read` if left out. It can't change its registration later; it registers again.
 
 ## The flow, for app developers
 
-Everything is listed at `/.well-known/oauth-authorization-server`.
+Everything is listed at `/.well-known/oauth-authorization-server`, with
+`registration_endpoint` while apps may register themselves. An app that knows
+only the API finds the way there: a `401` names the API's own metadata
+(`resource_metadata` in `WWW-Authenticate`, RFC 9728), at
+`/.well-known/oauth-protected-resource/api/v1/`, which names this server.
+
+Tokens are for this site only. `resource` may be the site's address or that of
+its API (`https://example.org/api/v1/`); any other is refused, here and by the
+API.
 
 1. Send the person's browser to `/_engine/oauth/authorize` with
    `response_type=code`, `client_id`, `redirect_uri`, `code_challenge`,
@@ -92,7 +139,9 @@ before they allow an app. A recovery code is not enough.
 
 ## When access ends
 
-- The app revokes it, or an administrator removes the app.
+- The person ends it at `/account/apps/`, which lists the apps they allowed, what
+  each may do and when it was last used.
+- The app revokes it, or an administrator blocks or removes the app.
 - **Blocking an account** ends its apps' access and its API tokens. Unblocking
   brings neither back.
 - **An administrator ending a session of an account**, one or all, ends its
@@ -102,4 +151,4 @@ before they allow an app. A recovery code is not enough.
   someone else may have a copy. This is in the audit log.
 - The control room's "revoke all" ends it for everyone.
 
-Signing out, or ending your own sessions, doesn't end apps' access.
+Signing out, or ending your own sessions, doesn't end apps' access; `/account/apps/` does.

@@ -20,6 +20,23 @@
 {% else %}
 <p>{{ t("oauth-no-apps") }}</p>
 {% endif %}
+{% if own %}
+<h2 id="own">{{ t("oauth-own-apps") }}</h2>
+<p>{{ t("oauth-own-apps-intro") }}</p>
+<table tabindex="0" aria-labelledby="own">
+<thead><tr><th scope="col">{{ t("name") }}</th><th scope="col">{{ t("oauth-state") }}</th><th scope="col">{{ t("admin-scopes") }}</th><th scope="col">{{ t("oauth-last-allowed") }}</th></tr></thead>
+<tbody>
+{% for a in own %}
+<tr>
+<th scope="row"><a href="/admin/apps/{{ a.id }}/"><bdi>{{ a.name }}</bdi></a></th>
+<td data-label="{{ t('oauth-state') }}">{{ t("oauth-state-blocked") if a.blocked else t("oauth-state-unverified") if a.unverified else t("oauth-state-approved") }}</td>
+<td data-label="{{ t('admin-scopes') }}">{{ a.scopes }}</td>
+<td data-label="{{ t('oauth-last-allowed') }}">{% if a.consented_at %}{{ a.consented_at | time }}{% else %}{{ t("oauth-never") }}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
 <h2>{{ t("oauth-new-app") }}</h2>
 {% set action = "/admin/apps/" %}
 {% include "admin/app_form.html" %}

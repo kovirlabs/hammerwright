@@ -12,9 +12,17 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn per_minute(n: u32) -> Self {
+        Self::per(Duration::from_secs(60), n)
+    }
+
+    pub fn per_hour(n: u32) -> Self {
+        Self::per(Duration::from_secs(3600), n)
+    }
+
+    fn per(window: Duration, n: u32) -> Self {
         Limiter {
             per_window: n,
-            window: Duration::from_secs(60),
+            window,
             seen: Mutex::new(HashMap::new()),
         }
     }

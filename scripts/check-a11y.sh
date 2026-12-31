@@ -252,6 +252,7 @@ check_site() {
       setup_link)
     [ -n "$ESETUP" ] || fail "$name: no setup link for the editor"
     ESETUP="http://localhost:$PORT$ESETUP"
+    if [ "$name" = cms-site ]; then connect_app; fi
     # A developer (D039): builds only; the crawl follows its own nav, which
     # never shows jobs, webhooks, redirects, submissions or accounts.
     DSETUP=$("$E" user create --site "$site" --email a11y-dev@example.org --name "A11y Developer" --role developer |

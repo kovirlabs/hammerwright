@@ -3,7 +3,8 @@
 //! Administrators only, with a passkey used in the last few minutes to
 //! register or change one. A secret is shown once, on the page that answers
 //! the form (never stored, never in a redirect URL). The rules and the audit
-//! rows are in `engine_api::oauth`.
+//! rows are in `engine_api::oauth`. Apps that registered themselves are listed
+//! apart, to approve or block; the switch for it is on `/admin/security/`.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -34,7 +35,9 @@ fn values(i: &AppInput) -> Value {
 fn shown(a: &App) -> Value {
     context! {
         id => a.id, name => a.name, client_id => a.client_id, confidential => a.confidential(),
-        created_at => a.created_at(), scopes => words(a.scopes()).join(", "),
+        created_at => a.created_at(), self_registered => a.self_registered(),
+        blocked => a.blocked(), unverified => a.unverified(), consented_at => a.consented_at(),
+        scopes => words(a.scopes()).join(", "),
     }
 }
 
@@ -81,12 +84,16 @@ async fn list_page(
         Ok(l) => l.iter().map(shown).collect(),
         Err(e) => return a.error(s, e),
     };
+    let own: Vec<_> = match o.self_registered().await {
+        Ok(l) => l.iter().map(shown).collect(),
+        Err(e) => return a.error(s, e),
+    };
     let metadata = format!("{}{}", o.issuer(), web::METADATA);
     a.page(
         status,
         "admin/apps.html",
         a.base(s, "oauth-apps"),
-        context! { apps, metadata, errors, values => values(given), scopes => choices(a) },
+        context! { apps, own, metadata, errors, values => values(given), scopes => choices(a) },
     )
 }
 
@@ -259,6 +266,89 @@ async fn secret(
     }
 }
 
+/// What an administrator decides about an app: `approve` takes a passkey
+/// used just now, `block` (the safer side) doesn't.
+async fn decide(
+    a: Admin,
+    headers: HeaderMap,
+    uri: Uri,
+    id: i64,
+    form: FormData,
+    approve: bool,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let (o, app) = match (allowed(&a, &s), found(&a, &s, id).await) {
+        (Ok(o), Ok(app)) => (o, app),
+        (Err(r), _) | (_, Err(r)) => return *r,
+    };
+    let here = format!("{HERE}{id}/");
+    if approve && !s.passkey_checked() {
+        return Admin::recheck_redirect(&here);
+    }
+    let actor = Admin::actor(&s, &headers);
+    let done = match approve {
+        true => o.approve_app(&s, &app, &actor).await,
+        false => o.block_app(&s, &app, &actor).await,
+    };
+    match done {
+        Ok(()) => see_other(&here),
+        Err(e) => a.error(&s, e.into_anyhow()),
+    }
+}
+
+async fn approve(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<i64>,
+    Form(form): Form<FormData>,
+) -> Response {
+    decide(a, headers, uri, id, form, true).await
+}
+
+async fn block(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<i64>,
+    Form(form): Form<FormData>,
+) -> Response {
+    decide(a, headers, uri, id, form, false).await
+}
+
+/// `POST /admin/security/apps/`: `registration` = `on` (after a fresh
+/// passkey check) or anything else for off. Super-admins only.
+async fn registration(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Form(form): Form<FormData>,
+) -> Response {
+    let s = match a.require_post(&headers, &uri, &form).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if !s.access.is_super_admin() {
+        return a.forbidden(&s, "let apps register themselves");
+    }
+    let Some(o) = a.oauth() else {
+        return a.not_found(&s);
+    };
+    let on = form.get("registration") == Some("on");
+    if on && !s.passkey_checked() {
+        return Admin::recheck_redirect("/admin/security/");
+    }
+    let actor = Admin::actor(&s, &headers);
+    match o.set_registration(&s, on, &actor).await {
+        Ok(()) if on => see_other("/admin/security/?notice=registration-on"),
+        Ok(()) => see_other("/admin/security/?notice=registration-off"),
+        Err(e) => a.error(&s, e.into_anyhow()),
+    }
+}
+
 async fn delete(
     State(a): State<Admin>,
     headers: HeaderMap,
@@ -285,5 +375,8 @@ pub(crate) fn routes(r: Router<Admin>) -> Router<Admin> {
     r.route("/admin/apps/", get(list).post(create))
         .route("/admin/apps/{id}/", get(show).post(update))
         .route("/admin/apps/{id}/secret/", post(secret))
+        .route("/admin/apps/{id}/approve/", post(approve))
+        .route("/admin/apps/{id}/block/", post(block))
         .route("/admin/apps/{id}/delete/", post(delete))
+        .route("/admin/security/apps/", post(registration))
 }

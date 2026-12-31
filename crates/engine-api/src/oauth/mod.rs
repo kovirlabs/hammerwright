@@ -7,6 +7,9 @@
 //! * **Apps** are registered by an administrator (`/admin/apps/`): public or
 //!   confidential, with exact redirect URIs ([`uri`]) and the most they may
 //!   ask for.
+//! * **Apps may register themselves** (RFC 7591, [`register`]) once a
+//!   super-admin turns that on. They are public apps, and marked as not
+//!   checked until an administrator approves them.
 //! * **One flow:** the authorisation code with PKCE S256. A consent is one
 //!   row, a *grant*; its code and tokens hang on it, so revoking the row ends
 //!   them all. Every step locks a row in the users database, so it holds
@@ -18,6 +21,7 @@
 //!   token's scopes and by what the app may still ask for. Only the JSON API
 //!   reads these tokens.
 
+pub mod register;
 pub mod sql;
 pub mod uri;
 pub mod web;
@@ -61,6 +65,9 @@ fn d_access() -> u32 {
 fn d_refresh() -> u32 {
     30
 }
+fn d_registrations() -> u32 {
+    10
+}
 fn d_requests() -> u32 {
     120
 }
@@ -87,6 +94,10 @@ pub struct OAuthConfig {
     /// per minute.
     #[serde(default = "d_bad")]
     pub bad_requests_per_minute: u32,
+    /// Apps that register themselves, per client address per hour (while
+    /// that is on, at `/admin/security/`).
+    #[serde(default = "d_registrations")]
+    pub registrations_per_hour: u32,
 }
 
 impl Default for OAuthConfig {
@@ -103,7 +114,10 @@ impl OAuthConfig {
         if !(1..=90).contains(&self.refresh_days) {
             anyhow::bail!("[api.oauth] refresh_days must be 1 to 90");
         }
-        if self.requests_per_minute == 0 || self.bad_requests_per_minute == 0 {
+        if self.requests_per_minute == 0
+            || self.bad_requests_per_minute == 0
+            || self.registrations_per_hour == 0
+        {
             anyhow::bail!("[api.oauth] limits must be at least 1");
         }
         Ok(())
@@ -120,9 +134,27 @@ pub struct App {
     redirect_uris: Column<Vec<String>>,
     scopes: Column<Vec<Scope>>,
     created_at: Timestamp,
+    self_registered: bool,
+    approved_at: Option<Timestamp>,
+    blocked_at: Option<Timestamp>,
+    consented_at: Option<Timestamp>,
 }
 
 impl App {
+    pub fn self_registered(&self) -> bool {
+        self.self_registered
+    }
+    pub fn blocked(&self) -> bool {
+        self.blocked_at.is_some()
+    }
+    /// It registered itself and no administrator has approved it.
+    pub fn unverified(&self) -> bool {
+        self.self_registered && self.approved_at.is_none()
+    }
+    /// When an account last allowed it.
+    pub fn consented_at(&self) -> Option<String> {
+        self.consented_at.map(|t| t.iso())
+    }
     pub fn confidential(&self) -> bool {
         self.secret_hash.is_some()
     }
@@ -259,6 +291,11 @@ fn hash(secret: &str) -> Vec<u8> {
 fn random(prefix: &str) -> String {
     let raw = engine_core::web::secret::random_bytes(32);
     format!("{prefix}{}", URL_SAFE_NO_PAD.encode(raw))
+}
+
+fn new_client_id() -> String {
+    let raw = engine_core::web::secret::random_bytes(16);
+    format!("app_{}", URL_SAFE_NO_PAD.encode(raw))
 }
 
 fn shaped(prefix: &str, s: &str) -> bool {
@@ -457,10 +494,7 @@ impl OAuth {
         if self.apps().await?.len() as i64 >= MAX_APPS {
             return Err(AuthError::invalid("name", "oauth-too-many-apps"));
         }
-        let client_id = format!(
-            "app_{}",
-            URL_SAFE_NO_PAD.encode(engine_core::web::secret::random_bytes(16))
-        );
+        let client_id = new_client_id();
         let secret = i.confidential.then(|| random(SECRET));
         let mut tx = self.db().begin().await?;
         let id: i64 = sql::INSERT_APP
@@ -564,7 +598,7 @@ impl OAuth {
     }
 
     /// The account said yes: a code for the app. `None` when the session has
-    /// ended meanwhile.
+    /// ended, or the app was blocked or removed, meanwhile.
     pub async fn consent(
         &self,
         s: &Session,
@@ -577,6 +611,14 @@ impl OAuth {
         let code = random(CODE);
         let now = Timestamp::now();
         let mut tx = self.db().begin().await?;
+        let app = sql::CONSENTED
+            .bind(r.app.id)
+            .bind(now)
+            .execute(&mut tx)
+            .await?;
+        if app == 0 {
+            return Ok(None);
+        }
         let grant: Option<i64> = sql::INSERT_GRANT
             .bind(s.row_key())
             .bind(r.app.id)
@@ -839,7 +881,8 @@ pub async fn revoke_all(users: &Db) -> anyhow::Result<u64> {
 pub async fn prune(users: &Db) -> anyhow::Result<u64> {
     let now = Timestamp::now();
     let n = sql::PRUNE_TOKENS.bind(now).execute(users).await?;
-    Ok(n + sql::PRUNE_GRANTS.bind(now).execute(users).await?)
+    let n = n + sql::PRUNE_GRANTS.bind(now).execute(users).await?;
+    Ok(n + register::prune(users, now).await?)
 }
 
 #[cfg(test)]
