@@ -37,7 +37,7 @@ not compiled at all.
 | `engine-edge` | — | the edge binary `hammerwright-edge`, its own process in front of the engine nodes: ordered checks (limits, method and path sanity, IP rules, in-memory rate limits, shared between the doors of a cell over signed UDP), then a round-robin proxy with health checks. No database code ([Edge](/docs/edge/)) |
 | `engine-cli` | — | the `engine` binary and the App crate API (`engine_cli::App`, a library): commands, feature wiring, the server |
 
-Single sign-on (`oidc`, `saml`) and organisations and teams (`organisations`) are
+Single sign-on (`oidc`, `saml`), access for other apps (`oauth`) and organisations and teams (`organisations`) are
 modules of `engine-auth` behind features of those names. Templates are minijinja only; an `askama` compiled-template path
 is deferred until there is a library API for site crates (see
 DECISIONS.md).

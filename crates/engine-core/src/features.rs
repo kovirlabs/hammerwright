@@ -46,6 +46,7 @@ pub const KNOWN_FEATURES: &[&str] = &[
     "payments",
     "oidc",
     "saml",
+    "oauth",
     "visual-editor",
     "realtime",
     "organisations",
@@ -91,6 +92,8 @@ pub fn compiled() -> Vec<&'static str> {
     v.push("oidc");
     #[cfg(feature = "saml")]
     v.push("saml");
+    #[cfg(feature = "oauth")]
+    v.push("oauth");
     #[cfg(feature = "s3")]
     v.push("s3");
     #[cfg(feature = "payments")]

@@ -17,6 +17,8 @@
 
 #[cfg(feature = "api")]
 mod apitokens;
+#[cfg(feature = "oauth")]
+mod apps;
 mod audit;
 mod blocksapi;
 mod bundle_zip;
@@ -151,6 +153,8 @@ pub fn ui(site_name: &str) -> Arc<Ui> {
         assets.extend_from_slice(&editor::ASSETS);
         dirs.push(&editor::TEMPLATES);
     }
+    #[cfg(feature = "oauth")]
+    dirs.push(&engine_api::oauth::TEMPLATES);
     Arc::new(Ui::new(site_name, &dirs, &assets))
 }
 
@@ -196,6 +200,8 @@ struct Inner {
     jobs: Option<engine_jobs::Jobs>,
     #[cfg(feature = "api")]
     api_tokens: Option<engine_api::TokenStore>,
+    #[cfg(feature = "oauth")]
+    oauth: Option<engine_api::oauth::OAuth>,
     #[cfg(feature = "payments")]
     orders: Option<engine_payments::OrderStore>,
     #[cfg(feature = "payments")]
@@ -282,6 +288,8 @@ impl Admin {
                 jobs: None,
                 #[cfg(feature = "api")]
                 api_tokens: None,
+                #[cfg(feature = "oauth")]
+                oauth: None,
                 #[cfg(feature = "payments")]
                 orders: None,
                 #[cfg(feature = "payments")]
@@ -454,6 +462,18 @@ impl Admin {
         self.inner.api_tokens.as_ref()
     }
 
+    /// Add the pages about apps.
+    #[cfg(feature = "oauth")]
+    pub fn with_oauth(mut self, o: engine_api::oauth::OAuth) -> Self {
+        self.inner_mut().oauth = Some(o);
+        self
+    }
+
+    #[cfg(feature = "oauth")]
+    pub(crate) fn oauth(&self) -> Option<&engine_api::oauth::OAuth> {
+        self.inner.oauth.as_ref()
+    }
+
     #[cfg(feature = "forms")]
     pub(crate) fn forms(&self) -> Option<&engine_forms::Forms> {
         self.inner.forms.as_ref()
@@ -612,6 +632,7 @@ impl Admin {
                 models => a.can_develop() && !engine_content::lifecycle::of(self.store().db()).models().is_empty(),
                 orders => self.has_orders() && a.is_admin(),
                 api => self.has_api(),
+                apps => self.has_oauth() && a.is_admin(),
             },
         }
     }
@@ -633,6 +654,17 @@ impl Admin {
             self.inner.api_tokens.is_some()
         }
         #[cfg(not(feature = "api"))]
+        {
+            false
+        }
+    }
+
+    fn has_oauth(&self) -> bool {
+        #[cfg(feature = "oauth")]
+        {
+            self.inner.oauth.is_some()
+        }
+        #[cfg(not(feature = "oauth"))]
         {
             false
         }
@@ -1044,6 +1076,12 @@ pub fn router(admin: Admin) -> Router {
     #[cfg(feature = "api")]
     let r = if admin.api_tokens().is_some() {
         apitokens::routes(r)
+    } else {
+        r
+    };
+    #[cfg(feature = "oauth")]
+    let r = if admin.oauth().is_some() {
+        apps::routes(r)
     } else {
         r
     };

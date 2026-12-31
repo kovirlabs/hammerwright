@@ -14,7 +14,8 @@
     feature = "search",
     feature = "api",
     feature = "oidc",
-    feature = "saml"
+    feature = "saml",
+    feature = "oauth"
 ))]
 
 use engine_db::migrate;
@@ -43,6 +44,7 @@ fn catalogue() -> Vec<&'static Sql> {
         engine_media::sql::ALL,
         engine_search::sql::ALL,
         engine_api::sql::ALL,
+        engine_api::oauth::sql::ALL,
         engine_realtime::sql::ALL,
         engine_lifecycle::sql::ALL,
         engine_webhooks::sql::ALL,

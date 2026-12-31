@@ -152,6 +152,8 @@ pub fn parts(
             engine_webhooks::prune(&db, 30).await?;
             #[cfg(feature = "auth")]
             outbox.relay_outbox().await?;
+            #[cfg(feature = "oauth")]
+            engine_api::oauth::prune(outbox.db()).await?;
             Ok(())
         }
     });

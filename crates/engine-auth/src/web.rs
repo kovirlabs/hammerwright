@@ -744,7 +744,8 @@ async fn login_post(
 }
 
 /// Where a session at `stage` goes on to reach `next`.
-pub(crate) fn stage_url(stage: Stage, next: &str) -> String {
+/// Where a session at `stage` goes on to `next`: its missing step first.
+pub fn stage_url(stage: Stage, next: &str) -> String {
     match stage {
         Stage::Full => next.to_string(),
         Stage::Totp => format!("/account/totp/?next={}", url_encode(next)),
@@ -1476,7 +1477,7 @@ fn allow_sso_form_action(auth: &Auth, r: Response) -> Response {
 }
 
 /// Let the page's forms lead to `origins` too.
-pub(crate) fn allow_form_action(mut r: Response, origins: &[String]) -> Response {
+pub fn allow_form_action(mut r: Response, origins: &[String]) -> Response {
     if origins.is_empty() {
         return r;
     }

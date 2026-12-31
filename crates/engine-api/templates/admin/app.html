@@ -1,0 +1,32 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1><bdi>{{ app.name }}</bdi></h1>
+{% if secret %}
+<section aria-labelledby="new-secret" role="status">
+<h2 id="new-secret">{{ t("oauth-secret") }}</h2>
+<p><strong>{{ t("admin-copy-it-now-it-is-shown-only-this") }}</strong></p>
+<p><label for="secret">{{ t("oauth-secret") }}</label> <input id="secret" readonly value="{{ secret }}" size="50" dir="ltr"></p>
+</section>
+{% endif %}
+<dl>
+<dt>{{ t("oauth-client-id") }}</dt><dd><code dir="ltr">{{ app.client_id }}</code></dd>
+<dt>{{ t("oauth-kind") }}</dt><dd>{{ t("oauth-confidential") if app.confidential else t("oauth-public") }}</dd>
+<dt>{{ t("oauth-registered") }}</dt><dd>{{ app.created_at | time }}</dd>
+</dl>
+{% set action = "/admin/apps/" ~ app.id ~ "/" %}
+{% include "admin/app_form.html" %}
+{% if app.confidential %}
+<h2>{{ t("oauth-new-secret") }}</h2>
+<p>{{ t("oauth-new-secret-help") }}</p>
+<form method="post" action="/admin/apps/{{ app.id }}/secret/" hx-boost="false">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit" class="outline">{{ t("oauth-new-secret") }}</button></p>
+</form>
+{% endif %}
+<h2>{{ t("oauth-remove") }}</h2>
+<p>{{ t("oauth-remove-help") }}</p>
+<form method="post" action="/admin/apps/{{ app.id }}/delete/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit" class="outline">{{ t("oauth-remove") }}</button></p>
+</form>
+{% endblock %}

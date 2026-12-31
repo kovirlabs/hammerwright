@@ -6,6 +6,10 @@
 #   site   reads and changes no content item
 site  /admin
 items /admin/
+site  /admin/apps/
+site  /admin/apps/{id}/
+site  /admin/apps/{id}/delete/
+site  /admin/apps/{id}/secret/
 site  /admin/api-tokens/
 site  /admin/api-tokens/{id}/revoke/
 site  /admin/api/components

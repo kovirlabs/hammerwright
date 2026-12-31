@@ -24,7 +24,7 @@ use crate::{Auth, sql};
 const BATCH: i64 = 100;
 
 /// Queue `entry` for the audit log, in the change's transaction.
-pub(crate) async fn audit(tx: &mut Tx, entry: &Queued) -> anyhow::Result<()> {
+pub async fn audit(tx: &mut Tx, entry: &Queued) -> anyhow::Result<()> {
     sql::INSERT_OUTBOX_AUDIT
         .bind(serde_json::to_value(entry)?)
         .execute(&mut *tx)
@@ -78,7 +78,7 @@ impl Auth {
 
     /// [`Auth::relay_outbox`] right after a change. The change stands
     /// whatever comes of it, so an error is only logged: the row waits.
-    pub(crate) async fn relay_now(&self) {
+    pub async fn relay_now(&self) {
         if let Err(e) = self.relay_outbox().await {
             eprintln!("auth: the site's database will get this later: {e:#}");
         }

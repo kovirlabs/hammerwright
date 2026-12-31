@@ -257,6 +257,7 @@ enrol_session() {
 editorial_config() {
   sed -i 's/^\[database\]$/[i18n]\nlocales = ["en", "ar"]\n\n[database]/' "$1/site.toml"
   sed -i 's/^label = "Article"$/label = "Article"\ntranslatable = true/' "$1/types/article.toml"
+  printf '\n[api.oauth]\nenabled = true\n' >> "$1/site.toml"
   "$E" types sync --site "$1" >/dev/null
 }
 
@@ -312,7 +313,11 @@ editorial_seed() {
         WHERE item_type = 'article' AND item_id = 3
       UNION ALL SELECT 1, 'article', id, version, NULL, false FROM content_article WHERE id = 4;
     INSERT INTO engine_release_items (release_id, item_type, item_id, draft_version, published_version, open)
-      SELECT 2, 'article', id, version - 1, version - 1, false FROM content_article WHERE id = 1" >/dev/null
+      SELECT 2, 'article', id, version - 1, version - 1, false FROM content_article WHERE id = 1;
+    -- An app that asks for access: its page, and the editor's consent page.
+    INSERT INTO engine_oauth_apps (id, client_id, name, secret_hash, redirect_uris, scopes)
+      VALUES (1000, 'app_check', 'Field notes for the workshop', 'x',
+        '[\"https://a-long-host-name.notes.example.org/signed-in\"]', '[\"write\"]')" >/dev/null
   cat > "$2/article-ar.xlf" <<'XLF'
 <?xml version="1.0" encoding="UTF-8"?>
 <xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ar">
@@ -327,7 +332,8 @@ editorial_seed() {
 XLF
   printf '%s\n' /admin/workflows/ /admin/releases/ /admin/releases/1/ '/admin/releases/1/?checks=1' \
     /admin/releases/2/ '/admin/releases/2/ >> button[value="rollback"]' /admin/environments/ \
-    "/admin/environments/ >> upload:$2/config.zip >> main form[enctype] button" > "$2/admin-paths.txt"
+    "/admin/environments/ >> upload:$2/config.zip >> main form[enctype] button" \
+    /admin/apps/ /admin/apps/1000/ > "$2/admin-paths.txt"
   printf '%s\n' /admin/review/ /admin/releases/ /admin/releases/1/ '/admin/releases/1/?checks=1' \
     /admin/schedule/article/1/ "/admin/content/article/$REVIEW_ID/" /admin/content/article/3/ \
     /admin/content/article/3/staged/ /admin/content/article/1/translations/ \
@@ -336,5 +342,7 @@ XLF
     /admin/environments/ \
     "/admin/environments/ >> upload:$2/content.zip >> main form[enctype] button" \
     /admin/media/ '/admin/media/?q=a&rights=open&select=1' /admin/media/1/ /admin/media/folders/ \
-    /admin/sharing/author/1/ /admin/content/author/1/ > "$2/editor-paths.txt"
+    /admin/sharing/author/1/ /admin/content/author/1/ \
+    '/_engine/oauth/authorize?response_type=code&client_id=app_check&scope=read+write:article&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' \
+    > "$2/editor-paths.txt"
 }

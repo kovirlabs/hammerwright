@@ -31,6 +31,8 @@ pub struct ApiError {
     pub message: String,
     pub extra: Map<String, Json>,
     pub retry_after: Option<u64>,
+    /// A token was sent and is no good (RFC 6750's `invalid_token`).
+    pub invalid_token: bool,
 }
 
 impl ApiError {
@@ -41,6 +43,7 @@ impl ApiError {
             message: message.into(),
             extra: Map::new(),
             retry_after: None,
+            invalid_token: false,
         }
     }
 
@@ -121,7 +124,10 @@ impl IntoResponse for ApiError {
         if self.status == StatusCode::UNAUTHORIZED {
             r.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer realm=\"api\""),
+                HeaderValue::from_static(match self.invalid_token {
+                    true => "Bearer realm=\"api\", error=\"invalid_token\"",
+                    false => "Bearer realm=\"api\"",
+                }),
             );
         }
         if let Some(s) = self.retry_after
@@ -133,7 +139,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn json_response(status: StatusCode, v: &Json) -> Response {
+pub(crate) fn json_response(status: StatusCode, v: &Json) -> Response {
     let mut r = (
         status,
         serde_json::to_string(v).unwrap_or_else(|_| "{}".into()),
@@ -162,6 +168,8 @@ struct Inner {
     cfg: ApiConfig,
     per_token: Limiter,
     bad: Limiter,
+    #[cfg(feature = "oauth")]
+    oauth: Option<crate::oauth::OAuth>,
 }
 
 #[derive(Clone)]
@@ -181,8 +189,19 @@ impl Api {
                 per_token: Limiter::per_minute(cfg.requests_per_minute),
                 bad: Limiter::per_minute(cfg.bad_tokens_per_minute),
                 cfg,
+                #[cfg(feature = "oauth")]
+                oauth: None,
             }),
         }
+    }
+
+    /// Take apps' access tokens too (before the router is made).
+    #[cfg(feature = "oauth")]
+    pub fn with_oauth(mut self, o: crate::oauth::OAuth) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("not shared before the router")
+            .oauth = Some(o);
+        self
     }
 
     pub fn tokens(&self) -> &TokenStore {
@@ -193,6 +212,8 @@ impl Api {
 /// Who is calling.
 struct Caller {
     token: Token,
+    /// What the token is, for the audit log.
+    kind: &'static str,
     user: User,
     access: Access,
 }
@@ -277,16 +298,40 @@ impl Caller {
         Ok(())
     }
 
+    /// The token in the audit log: an app by its name.
+    fn label(&self) -> String {
+        match self.kind {
+            APP => self.token.name.clone(),
+            _ => format!("{}…", self.token.prefix),
+        }
+    }
+
     /// Who a change is made by (the audit log's actor, the revision's
     /// author), with the request's id.
     fn actor(&self, headers: &HeaderMap) -> engine_content::store::Actor {
         engine_content::store::Actor::api(
-            format!("{} (API token {}…)", self.user.email, self.token.prefix),
+            format!("{} ({} {})", self.user.email, self.kind, self.label()),
             engine_content::lifecycle::request_id(
                 headers.get("x-request-id").and_then(|v| v.to_str().ok()),
             ),
         )
     }
+}
+
+const API_TOKEN: &str = "API token";
+/// An app's access token (`oauth` feature).
+const APP: &str = "app";
+
+/// The live token with this secret, and its kind.
+async fn verified(i: &Inner, secret: &str) -> anyhow::Result<Option<(Token, &'static str)>> {
+    #[cfg(feature = "oauth")]
+    if crate::oauth::looks_like_access_token(secret) {
+        return Ok(match &i.oauth {
+            Some(o) => o.verify(secret).await?.map(|t| (t, APP)),
+            None => None,
+        });
+    }
+    Ok(i.tokens.verify(secret).await?.map(|t| (t, API_TOKEN)))
 }
 
 async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Caller, ApiError> {
@@ -308,7 +353,11 @@ async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Calle
                 e.retry_after = Some(wait);
                 e
             }
-            Ok(()) => ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", msg),
+            Ok(()) => {
+                let mut e = ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", msg);
+                e.invalid_token = secret.is_some();
+                e
+            }
         }
     };
     let Some(secret) = secret else {
@@ -316,12 +365,12 @@ async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Calle
             "Send an API token: `Authorization: Bearer wr_...` (made in the admin).",
         ));
     };
-    let token = match i.tokens.verify(secret).await {
+    let (token, kind) = match verified(i, secret).await {
         Ok(Some(t)) => t,
         Ok(None) => return Err(bad("The token is not valid: unknown, revoked or expired.")),
         Err(e) => return Err(ApiError::internal(e)),
     };
-    if let Err(wait) = i.per_token.hit(&format!("token:{}", token.id)) {
+    if let Err(wait) = i.per_token.hit(&format!("{kind}:{}", token.id)) {
         let mut e = ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
@@ -341,6 +390,7 @@ async fn caller(api: &Api, headers: &HeaderMap, client: &Client) -> Result<Calle
     let access = i.auth.access(&user).await.map_err(ApiError::internal)?;
     Ok(Caller {
         token,
+        kind,
         user,
         access,
     })

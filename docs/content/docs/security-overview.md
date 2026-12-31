@@ -77,7 +77,12 @@ them yourself.
 - A sign-in from a new browser is emailed to the account's owner, with a
   "not me" link that ends every session.
 - API tokens have scopes, can expire, and are stored as SHA-256
-  ([tokens](/docs/api/#tokens)).
+  ([tokens](/docs/api/#tokens)). Blocking an account revokes them for good.
+- Other apps get access only from the person, on a consent page, in a build
+  with `oauth` and off by default ([OAuth 2.1](/docs/oauth/)): PKCE is
+  required, return addresses match exactly, access tokens last 15 minutes and
+  work on the JSON API only, and a refresh token used twice ends the access.
+  Administrators and developers confirm with their passkey first.
 - The admin can have [its own address](/docs/deployment/#a-separate-admin-origin)
   that answers only enrolled devices.
 - The host's [control room](/docs/control-room/) is reachable only over
@@ -241,7 +246,7 @@ systemd settings are checked as text in
 | Site [credentials](/docs/operations/#credentials) (API keys, the DKIM key) | **Encrypted**, ChaCha20-Poly1305, with a site key that is not in the database |
 | Two-factor (TOTP) secrets | **Encrypted**, the same way |
 | Passwords | Argon2id hash |
-| Session tokens, API tokens, sign-in and reset links | SHA-256 of a random value |
+| Session tokens, API tokens, apps' codes, tokens and secrets, sign-in and reset links | SHA-256 of a random value |
 | Accounts: names, email addresses, session network addresses and browsers | **Not encrypted** |
 | Content, revisions and the audit log | **Not encrypted** |
 | Form submissions, orders and received mail | **Not encrypted** |

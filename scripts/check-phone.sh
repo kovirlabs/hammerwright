@@ -35,7 +35,7 @@ export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 }
 require_free_port "$PORT"
 require_free_port "$CPORT"
-cargo build -q -p engine-cli --features app,fault-injection
+cargo build -q -p engine-cli --features app,oauth,fault-injection
 E=$ROOT/target/debug/engine
 cp scripts/a11y/phone-check.mjs scripts/a11y/upload-e2e.mjs scripts/a11y/passkey.mjs "$TOOLS/"
 rm -rf "$WORK"

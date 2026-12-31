@@ -1260,10 +1260,18 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         let ui = if admin_parts.is_some() {
             engine_admin::ui(&cfg.site.name)
         } else {
-            Arc::new(engine_auth::web::Ui::new(&cfg.site.name, &[], &[]))
+            Arc::new(engine_auth::web::Ui::new(
+                &cfg.site.name,
+                EXTRA_TEMPLATES,
+                &[],
+            ))
         };
         #[cfg(not(feature = "admin"))]
-        let ui = Arc::new(engine_auth::web::Ui::new(&cfg.site.name, &[], &[]));
+        let ui = Arc::new(engine_auth::web::Ui::new(
+            &cfg.site.name,
+            EXTRA_TEMPLATES,
+            &[],
+        ));
         #[cfg(feature = "admin")]
         let home = if admin_parts.is_some() {
             "/admin/"
@@ -1277,6 +1285,17 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             ui,
             home: home.into(),
         };
+        // Apps that act for an account (`[api.oauth]`). What it can't use
+        // stops the start: it was turned on to be relied on.
+        #[cfg(feature = "oauth")]
+        let oauth = match engine_api::ApiConfig::from_site(cfg.api.as_ref()) {
+            Ok(c) if c.oauth.enabled && api_parts.is_some() => {
+                Some(engine_api::oauth::OAuth::new(auth.clone(), c.oauth)?)
+            }
+            _ => None,
+        };
+        #[cfg(feature = "oauth")]
+        let consent_ui = web.ui.clone();
         // Visitors' sign-in (its UI files are served whatever its state).
         #[allow(unused_mut)]
         let mut app = cm::guard_except(
@@ -1398,6 +1417,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             {
                 admin = admin.with_api_tokens(engine_api::TokenStore::new(pools.users().clone()));
             }
+            #[cfg(feature = "oauth")]
+            if let Some(o) = &oauth {
+                admin = admin.with_oauth(o.clone());
+            }
             #[cfg(any(feature = "workflow", feature = "visual-editor"))]
             {
                 let preview: Arc<dyn engine_admin::preview::Preview> =
@@ -1429,7 +1452,24 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             // starts): `[api]` is read again at the next start.
             match engine_api::ApiConfig::from_site(cfg.api.as_ref()) {
                 Ok(api_cfg) => {
+                    #[cfg(feature = "oauth")]
+                    let types = store.clone();
                     let api = engine_api::web::Api::new(auth.clone(), store, content, api_cfg);
+                    #[cfg(feature = "oauth")]
+                    let api = match oauth {
+                        Some(o) => {
+                            use engine_api::oauth::web as ow;
+                            let w = ow::Web::new(o.clone(), consent_ui, types);
+                            // Consent is part of signing in; what apps call
+                            // is among the API's requests.
+                            app = app
+                                .merge(cm::guard(ow::people(w.clone()), &reg, Compartment::SignIn))
+                                .merge(cm::guard(ow::apps(w), &reg, Compartment::Api));
+                            say!("Apps may ask for access: {}{}", o.issuer(), ow::METADATA);
+                            api.with_oauth(o)
+                        }
+                        None => api,
+                    };
                     app = app.merge(cm::guard(
                         engine_api::web::router(api),
                         &reg,
@@ -2125,6 +2165,13 @@ pub(crate) fn spawn_reports(
         }
     })
 }
+
+/// Templates of the engine's pages besides `engine-auth`'s, in a server
+/// without the admin (which brings its own).
+#[cfg(all(feature = "auth", feature = "oauth"))]
+const EXTRA_TEMPLATES: &[&include_dir::Dir<'static>] = &[&engine_api::oauth::TEMPLATES];
+#[cfg(all(feature = "auth", not(feature = "oauth")))]
+const EXTRA_TEMPLATES: &[&include_dir::Dir<'static>] = &[];
 
 /// The bearer token that unlocks the health endpoint's detail for callers
 /// elsewhere (at least 16 characters; unset: only local callers see it).

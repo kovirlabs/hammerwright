@@ -623,16 +623,6 @@ impl Auth {
             // Deleted, or made again, by another request.
             return Ok(false);
         }
-        if active == Some(false) {
-            let there: bool = sql::HAS_API_TOKENS.q().scalar(&mut tx).await?;
-            if there {
-                sql::REVOKE_API_TOKENS
-                    .bind(id)
-                    .bind(Timestamp::now())
-                    .execute(&mut tx)
-                    .await?;
-            }
-        }
         change.insert("source".into(), json!(SCIM));
         let (action, note) = match fate {
             Fate::Stay => ("update", "SCIM"),

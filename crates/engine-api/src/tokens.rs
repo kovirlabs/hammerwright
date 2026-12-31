@@ -64,6 +64,12 @@ impl Scope {
         })
     }
 
+    /// Whether everything `o` allows is allowed by this one.
+    #[cfg(feature = "oauth")]
+    pub fn includes(&self, o: &Scope) -> bool {
+        (self.write || !o.write) && (self.type_name.is_none() || self.type_name == o.type_name)
+    }
+
     fn covers(&self, type_name: &str, write: bool) -> bool {
         (self.write || !write) && self.type_name.as_deref().is_none_or(|t| t == type_name)
     }

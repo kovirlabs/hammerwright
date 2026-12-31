@@ -74,6 +74,14 @@ engine_db::statements! {
     USER_VERSION = "SELECT version FROM engine_users WHERE id = $1";
     DELETE_SESSIONS_OF = "DELETE FROM engine_sessions WHERE user_id = $1";
     DELETE_ALL_SESSIONS = "DELETE FROM engine_sessions";
+    // What programs hold for an account: another crate's tables, and not in
+    // every build (`crate::tokens`).
+    TOKEN_TABLES = "SELECT to_regclass('engine_api_tokens') IS NOT NULL,
+        to_regclass('engine_oauth_grants') IS NOT NULL";
+    REVOKE_API_TOKENS = "UPDATE engine_api_tokens SET revoked_at = $2
+        WHERE user_id = $1 AND revoked_at IS NULL";
+    REVOKE_APP_GRANTS = "UPDATE engine_oauth_grants SET revoked_at = $2
+        WHERE user_id = $1 AND revoked_at IS NULL";
     SET_PASSWORD = "UPDATE engine_users SET password_hash = $2, updated_at = $3 WHERE id = $1";
     DELETE_OTHER_SESSIONS = "DELETE FROM engine_sessions WHERE user_id = $1 AND token_hash <> $2";
     VOID_RESETS = "UPDATE engine_password_resets SET used_at = $2

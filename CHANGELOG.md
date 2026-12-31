@@ -60,6 +60,13 @@ change are in [DECISIONS.md](DECISIONS.md).
   page, the people to assign, notifications and due-date reminders leave out
   who can't act. The Workflows page warns of a step nobody can complete.
 - Making a role and changing its rights are in the audit log.
+- **`oauth` feature: the site as an OAuth 2.1 authorisation server** (docs:
+  "Apps that act for an account"). Administrators register apps at
+  `/admin/apps/`; people allow them on a consent page; the app gets short-lived
+  tokens for the JSON API. Authorisation code with PKCE S256 only, exact
+  redirect URIs, rotating refresh tokens, revocation and server metadata. Off by
+  default (`[api.oauth] enabled = true`) and in no preset. Needs
+  `engine migrate`.
 - **`/account/sessions/`** lists an account's own sessions and ends them.
   Account managers can end those of others on the account's admin page.
 - Templates have `accounts.providers`, the sign-in providers of both
@@ -107,6 +114,10 @@ change are in [DECISIONS.md](DECISIONS.md).
   `Auth::people` to look up many accounts in one query (docs: "Databases").
 
 ### Changed
+- **Blocking an account revokes its API tokens**, whoever blocks it. Before,
+  only a SCIM client's block did, and unblocking revived the tokens.
+- **A refused bearer token is answered with `error="invalid_token"`** in
+  `WWW-Authenticate`; the body is unchanged.
 - **Signing in with a provider also needs the passkey on super-admin,
   administrator and developer accounts** (docs: "The admin", "Signing in").
   A recovery code works too. An account without a passkey is refused and needs

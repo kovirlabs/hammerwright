@@ -194,6 +194,12 @@ pub struct Session {
 }
 
 impl Session {
+    /// The key of its row (`engine_sessions.token_hash`, never the cookie's
+    /// token), for a statement that must hold the session while it runs.
+    pub fn row_key(&self) -> &[u8] {
+        &self.token_hash
+    }
+
     /// Whether a passkey (not a recovery code) was checked within
     /// [`crate::recheck::CHANGE_MINUTES`].
     pub fn passkey_checked(&self) -> bool {
@@ -923,6 +929,7 @@ impl Auth {
         }
         if ch.active == Some(false) {
             sql::DELETE_SESSIONS_OF.bind(id).execute(&mut tx).await?;
+            crate::tokens::revoke(&mut tx, id, crate::tokens::Held::Everything).await?;
         }
         Ok(tx)
     }
@@ -1483,12 +1490,15 @@ impl Auth {
         Ok(())
     }
 
-    /// Sign an account out everywhere.
+    /// Sign an account out everywhere, and the apps it let in with it.
     pub async fn end_all_sessions(&self, user_id: i64) -> anyhow::Result<()> {
+        let mut tx = self.db().begin().await?;
         sql::DELETE_SESSIONS_OF
             .bind(user_id)
-            .execute(self.db())
+            .execute(&mut tx)
             .await?;
+        crate::tokens::revoke(&mut tx, user_id, crate::tokens::Held::Apps).await?;
+        tx.commit().await?;
         Ok(())
     }
 

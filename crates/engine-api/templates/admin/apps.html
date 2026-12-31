@@ -1,0 +1,26 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ t("oauth-apps") }}</h1>
+<p>{{ t("oauth-apps-intro") }}</p>
+<p>{{ t("oauth-apps-metadata") }} <code dir="ltr">{{ metadata }}</code></p>
+{% if apps %}
+<table tabindex="0">
+<caption>{{ t("oauth-apps") }}</caption>
+<thead><tr><th scope="col">{{ t("name") }}</th><th scope="col">{{ t("oauth-client-id") }}</th><th scope="col">{{ t("admin-scopes") }}</th></tr></thead>
+<tbody>
+{% for a in apps %}
+<tr>
+<th scope="row"><a href="/admin/apps/{{ a.id }}/"><bdi>{{ a.name }}</bdi></a></th>
+<td data-label="{{ t('oauth-client-id') }}"><code dir="ltr">{{ a.client_id }}</code></td>
+<td data-label="{{ t('admin-scopes') }}">{{ a.scopes }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ t("oauth-no-apps") }}</p>
+{% endif %}
+<h2>{{ t("oauth-new-app") }}</h2>
+{% set action = "/admin/apps/" %}
+{% include "admin/app_form.html" %}
+{% endblock %}

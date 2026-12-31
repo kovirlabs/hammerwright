@@ -32,10 +32,6 @@ engine_db::statements! {
             blocked = coalesce($5, blocked), deleted_at = $6
         WHERE user_id = $1 AND (deleted_at IS NOT NULL) = $7";
     FORGET_BLOCK = "UPDATE engine_scim_users SET blocked = false WHERE user_id = $1 AND blocked";
-    // API tokens are another crate's table, and not in every build.
-    HAS_API_TOKENS = "SELECT to_regclass('engine_api_tokens') IS NOT NULL";
-    REVOKE_API_TOKENS = "UPDATE engine_api_tokens SET revoked_at = $2
-        WHERE user_id = $1 AND revoked_at IS NULL";
     // ----- groups --------------------------------------------------------------
     GROUPS_OF = "SELECT m.user_id, g.id, g.name FROM engine_group_members m
         JOIN engine_groups g ON g.id = m.group_id

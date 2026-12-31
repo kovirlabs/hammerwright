@@ -63,6 +63,9 @@ oidc = ["auth", "engine-auth/oidc", "engine-core/oidc"]
 # Single sign-on through SAML 2.0 identity providers (needs accounts). Not in
 # a preset either.
 saml = ["auth", "engine-auth/saml", "engine-core/saml"]
+# The site as an OAuth 2.1 authorisation server: other apps use the JSON API
+# for an account that allowed it.
+oauth = ["api", "engine-api/oauth", "engine-core/oauth", "engine-admin?/oauth"]
 # Organisations and teams (`[auth.organisations]`): accounts belong to
 # organisations, invitations by email, roles per organisation, the owner
 # hand-over. Invitations are mailed with `mail`.

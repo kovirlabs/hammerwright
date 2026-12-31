@@ -930,6 +930,13 @@ impl ControlRoom {
                     .map_err(|e| format!("{msg}; revoking API tokens failed: {e:#}"))?;
                 msg.push_str(&format!(", {t} API token(s) revoked"));
             }
+            #[cfg(feature = "oauth")]
+            {
+                let t = engine_api::oauth::revoke_all(self.reserved_pools().users())
+                    .await
+                    .map_err(|e| format!("{msg}; ending apps' access failed: {e:#}"))?;
+                msg.push_str(&format!(", {t} app grant(s) revoked"));
+            }
             Ok(format!("{msg}."))
         }
         #[cfg(not(feature = "auth"))]

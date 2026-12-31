@@ -25,9 +25,14 @@
 //! * **OpenAPI:** `GET /api/v1/openapi.json` (no token), made from the
 //!   same table as the routes ([`openapi`]).
 //!
+//! * **Apps** acting for an account (`oauth` feature, `oauth` module): their
+//!   short-lived access tokens count as tokens here.
+//!
 //! Cookies are not accepted (no CSRF exposure) and no CORS headers are sent.
 
 pub use engine_core::limit;
+#[cfg(feature = "oauth")]
+pub mod oauth;
 pub mod openapi;
 pub mod sql;
 pub mod tokens;
@@ -49,6 +54,11 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("../migrations/postgres/0001_tokens.sql"),
         )
         .for_target(Target::Users),
+        #[cfg(feature = "oauth")]
+        Migration::new(
+            "oauth/0001_apps",
+            include_str!("../migrations/postgres/oauth_0001_apps.sql"),
+        ),
     ]
 }
 
@@ -74,6 +84,10 @@ pub struct ApiConfig {
     /// room), see `engine_core::control::ClientAddr`.
     #[serde(default)]
     pub behind_proxy: bool,
+    /// Access for other apps (`[api.oauth]`, `oauth` feature).
+    #[cfg(feature = "oauth")]
+    #[serde(default)]
+    pub oauth: oauth::OAuthConfig,
 }
 
 impl Default for ApiConfig {
@@ -94,6 +108,8 @@ impl ApiConfig {
         if cfg.requests_per_minute == 0 || cfg.bad_tokens_per_minute == 0 {
             anyhow::bail!("[api] limits must be at least 1");
         }
+        #[cfg(feature = "oauth")]
+        cfg.oauth.check()?;
         Ok(cfg)
     }
 }

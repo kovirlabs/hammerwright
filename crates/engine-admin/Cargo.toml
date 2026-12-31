@@ -16,6 +16,7 @@ workflow = ["engine-core/workflow"]
 forms = ["dep:engine-forms"]
 media = ["dep:engine-media"]
 api = ["dep:engine-api"]
+oauth = ["api", "engine-api/oauth"]
 jobs = ["dep:engine-jobs", "dep:engine-webhooks"]
 # The visual editor: a block editor (Svelte + Tiptap, built into
 # editor-dist/ and embedded) with a live preview rendered by the engine.

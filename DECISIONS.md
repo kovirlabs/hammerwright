@@ -10559,3 +10559,43 @@ Spec v1.3 "Fine-grained permissions", chunk 2 of 2.
   draft.
 - **`\content seed --as`** still needs a role without limits: it writes items of
   every type.
+
+### OAuth 2.1 authorisation server, part 1: registered apps, consent, tokens, revocation
+
+Spec v1.3 "Hammerwright as an OAuth 2.1 authorisation server", chunk 1 of 2.
+Read for it: draft-ietf-oauth-v2-1-18 (11 December 2026), RFCs 7636, 7009,
+8414, 8707, 9207 and 9700.
+
+- **In `engine-api`, not `engine-auth`.** Its tokens open the JSON API and
+  reuse `Scope`; `[api.oauth]` sits with the rest of `[api]`. Its templates are
+  in that crate too, so a build without `oauth` has none of it.
+- **One row per consent.** The code's binding (app, redirect URI, challenge,
+  resource) and the revocation are columns of `engine_oauth_grants`, and tokens
+  point at it. One update ends a code and its whole family, and no list of
+  related tokens has to be walked.
+- **Row locks, not memory.** Two uses of a code wait on the grant's row, two of
+  a refresh token on the token's row (locking only the grant would let the
+  second read a stale token). Consent holds its session's row, so ending the
+  session and allowing an app at the same moment can't miss each other.
+- **A replayed code revokes only when the rest of the request is right**
+  (draft 7.5.3). Otherwise whoever saw a code could end the real app's access.
+- **No grace for a refresh token used twice.** A lost answer costs a new
+  consent. Rejected: a few seconds of tolerance, which hides a theft.
+- **One audience: the site.** `resource` may name the site or its API; both are
+  stored as the issuer and compared on every request, so a copy of a database
+  on another address accepts none of its tokens.
+- **Signed out, the app's own mistakes get a page with a link,** not a
+  redirect (draft 7.13.2). It also keeps such a redirect out of the sign-in
+  form's chain, where `form-action` would block it.
+- **`form-action` names the one origin** the answer goes to. A policy can't
+  name `[::1]`, so there the answer is a page with `Refresh`. Rejected: `http:`
+  as a source, which opens every host.
+- **`localhost` counts as loopback,** though the draft advises against it:
+  common desktop apps register it.
+- **No CORS,** as for the rest of the API, so no apps that live in another
+  site's page. Chunk 2 or v1.8 may need to revisit it.
+- **Any session an administrator ends takes the apps along.** A grant doesn't
+  record its session, and one worth ending is not one to trust. Ending your own
+  sessions doesn't: the connected-apps page (chunk 2) is for that.
+- **Revoking is in one place,** `engine_auth::tokens`, in the transaction that
+  blocks the account or ends its sessions. SCIM's own copy is gone.

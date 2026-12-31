@@ -74,6 +74,7 @@ pub use engine_lifecycle::sitekey;
 pub mod sql;
 #[cfg(any(feature = "oidc", feature = "saml"))]
 pub mod sso;
+pub mod tokens;
 pub mod totp;
 pub mod web;
 pub mod webauthn;

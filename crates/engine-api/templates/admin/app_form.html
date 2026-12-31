@@ -1,0 +1,22 @@
+{% for e in errors %}
+<p role="alert"><strong>{{ t(e) }}</strong></p>
+{% endfor %}
+<form method="post" action="{{ action }}" hx-boost="false">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="name">{{ t("name") }}</label> <input id="name" name="name" required maxlength="100" value="{{ values.name }}" aria-describedby="name-help"> <small id="name-help">{{ t("oauth-name-help") }}</small></p>
+<p><label for="redirect_uris">{{ t("oauth-redirect-uris") }}</label> <textarea id="redirect_uris" name="redirect_uris" rows="3" required dir="ltr" spellcheck="false" autocapitalize="none" aria-describedby="uris-help">{{ values.redirect_uris }}</textarea> <small id="uris-help">{{ t("oauth-redirect-uris-help") }}</small></p>
+{% if not app %}
+<fieldset>
+<legend>{{ t("oauth-kind") }}</legend>
+<p><input id="k-public" type="radio" name="kind" value="public"{% if not values.confidential %} checked{% endif %}> <label for="k-public">{{ t("oauth-public") }}</label></p>
+<p><input id="k-confidential" type="radio" name="kind" value="confidential"{% if values.confidential %} checked{% endif %}> <label for="k-confidential">{{ t("oauth-confidential") }}</label></p>
+</fieldset>
+{% endif %}
+<fieldset>
+<legend>{{ t("oauth-may-ask") }}</legend>
+{% for s in scopes %}
+<p><input id="sc-{{ loop.index }}" type="checkbox" name="scope" value="{{ s.value }}"{% if s.value in values.scopes %} checked{% endif %}> <label for="sc-{{ loop.index }}">{% if s.label %}{{ t(s.key, type=s.label) }}{% else %}{{ t(s.key) }}{% endif %}</label></p>
+{% endfor %}
+</fieldset>
+<p><button type="submit">{{ t("oauth-save") if app else t("oauth-register") }}</button></p>
+</form>

@@ -264,7 +264,8 @@ Uploads ([media](/docs/media/): `dir`, `max_mb`, `max_megapixels`,
 `widths`, `jpeg_quality`, `withdraw_expired`, and `[media.renditions]` for named sizes and crops), full-text search ([search](/docs/search/):
 `language`, `path`, `exclude`, and `pagefind = true` for static sites) and
 the JSON API ([api](/docs/api/): `requests_per_minute`,
-`bad_tokens_per_minute`, `behind_proxy`).
+`bad_tokens_per_minute`, `behind_proxy`; and with the `oauth` feature
+`[api.oauth]`, [access for other apps](/docs/oauth/#turning-it-on)).
 
 ## [payments]
 

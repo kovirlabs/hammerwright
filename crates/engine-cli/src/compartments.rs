@@ -109,7 +109,7 @@ pub(crate) fn migration_owner(id: &str) -> Option<Compartment> {
         "forms" => Compartment::Forms,
         "payments" => Compartment::Payments,
         "search" => Compartment::Search,
-        "api" => Compartment::Api,
+        "api" | "oauth" => Compartment::Api,
         "webhooks" => Compartment::Webhooks,
         "mail" => Compartment::Mail,
         _ => return None,

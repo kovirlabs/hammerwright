@@ -1,0 +1,27 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("oauth-title") }}</h1>
+<p>{{ t("oauth-asks") }}</p>
+<p><strong><bdi>{{ app }}</bdi></strong><br><small>{{ t("oauth-unverified") }}</small></p>
+<dl>
+<dt>{{ t("oauth-goes-to") }}</dt><dd><code dir="ltr">{{ host }}</code></dd>
+<dt>{{ t("oauth-account") }}</dt><dd><bdi>{{ account }}</bdi></dd>
+</dl>
+<h2>{{ t("oauth-will-be-able") }}</h2>
+<ul>
+{% for s in scopes %}
+<li>{% if s.label %}{{ t(s.key, type=s.label) }}{% else %}{{ t(s.key) }}{% endif %}</li>
+{% endfor %}
+</ul>
+<p>{{ t("oauth-never-more") }}</p>
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% for f in fields %}
+<input type="hidden" name="{{ f.name }}" value="{{ f.value }}">
+{% endfor %}
+<p class="kit-actions">
+<button type="submit" name="decision" value="deny" style="flex: 1 1 8rem">{{ t("oauth-deny") }}</button>
+<button type="submit" name="decision" value="allow" style="flex: 1 1 8rem">{{ t("oauth-allow") }}</button>
+</p>
+</form>
+{% endblock %}

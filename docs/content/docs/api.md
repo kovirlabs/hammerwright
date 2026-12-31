@@ -26,6 +26,9 @@ stored. Scopes are `read`, `write` (write includes read), or per type:
 or with `engine api token revoke <number>`, and stop working when their
 account is blocked. Administrators see and revoke everyone's tokens.
 
+Apps that act for other people use [OAuth](/docs/oauth/) instead: each person
+allows the app, and its tokens last minutes.
+
 Send it with every request:
 
 ```sh

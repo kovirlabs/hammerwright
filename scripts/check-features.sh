@@ -45,6 +45,8 @@ for f in \
   "saml,roles" \
   "app,saml" \
   "app,oidc,saml" \
+  "oauth" \
+  "app,oauth" \
   "admin,forms,media,jobs" \
   "s3" \
   "publish,s3" \

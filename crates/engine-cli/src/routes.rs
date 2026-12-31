@@ -551,6 +551,30 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
         "/admin/",
         "everything under /admin/, for staff",
     ),
+    (
+        "oauth",
+        &["GET", "POST"],
+        "/_engine/oauth/authorize",
+        "with [api.oauth] enabled",
+    ),
+    (
+        "oauth",
+        &["POST"],
+        "/_engine/oauth/token",
+        "with [api.oauth] enabled",
+    ),
+    (
+        "oauth",
+        &["POST"],
+        "/_engine/oauth/revoke",
+        "with [api.oauth] enabled",
+    ),
+    (
+        "oauth",
+        &["GET"],
+        "/.well-known/oauth-authorization-server",
+        "with [api.oauth] enabled",
+    ),
     ("api", &["GET"], "/api/v1/", ""),
     ("api", &["GET", "POST"], "/api/v1/content/{ty}/", ""),
     (

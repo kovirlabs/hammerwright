@@ -63,7 +63,7 @@ export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 # fault-injection: the control room's loopback door for its pages (D026)
 # exists only in debug builds with it; the sites' pages are the same.
 echo "== building the engine (app preset, fault-injection, debug)"
-cargo build -q -p engine-cli --features app,fault-injection
+cargo build -q -p engine-cli --features app,oauth,fault-injection
 E=$ROOT/target/debug/engine
 
 if [ ! -f "$TOOLS/node_modules/@axe-core/playwright/package.json" ] ||

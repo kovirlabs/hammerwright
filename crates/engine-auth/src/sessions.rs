@@ -309,7 +309,9 @@ impl Auth {
     }
 
     /// End a session of another account, or all of them (`id` `None`),
-    /// where [`Self::may_end_sessions_of`] allows it. Audited.
+    /// where [`Self::may_end_sessions_of`] allows it. Either way the apps the
+    /// account let in lose their access: an app doesn't say which session
+    /// let it in, and a session worth ending is not one to trust. Audited.
     pub async fn end_sessions_of(
         &self,
         s: &Session,
@@ -336,9 +338,13 @@ impl Auth {
                     .await?
             }
         };
-        if n > 0 {
+        let apps = crate::tokens::revoke(&mut tx, target.id, crate::tokens::Held::Apps).await?;
+        if n > 0 || apps > 0 {
             let mut change = serde_json::Map::new();
             change.insert("sessions".into(), serde_json::json!({ "ended": n }));
+            if apps > 0 {
+                change.insert("apps".into(), serde_json::json!({ "revoked": apps }));
+            }
             let entry = engine_lifecycle::audit::Queued::operator(
                 actor,
                 "end_sessions",
