@@ -175,6 +175,9 @@ async function open({ page, cdp }, path, measure) {
   const click = steps.at(-1);
   const upload = steps.length > 1 ? steps[0].replace(/^upload:/, "") : undefined;
   if (click) await page.goto(new URL(from, base).href, { waitUntil: "load" });
+  // From an empty page: what the one before still loads (the visual editor's
+  // scripts) is dropped, not counted as this one's.
+  else if (measure) await page.goto("about:blank");
   if (upload) await page.setInputFiles('main input[type="file"]', upload);
   const requests = [];
   const onFinished = (r) => requests.push(r);
