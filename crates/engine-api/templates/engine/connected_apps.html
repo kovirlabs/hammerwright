@@ -9,8 +9,8 @@
 <li>
 <p><strong><bdi>{{ a.name }}</bdi></strong>{% if a.unverified %}<br>{{ t("oauth-unverified") }}{% endif %}</p>
 <dl>
-<dt>{{ t("oauth-goes-to") }}</dt><dd>{% for h in a.hosts %}<code dir="ltr">{{ h }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
-<dt>{{ t("oauth-will-be-able") }}</dt>
+<dt>{{ t("connected-address") }}</dt><dd>{% for h in a.hosts %}<code dir="ltr">{{ h }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+<dt>{{ t("connected-may") }}</dt>
 {% for s in a.scopes %}
 <dd>{% if s.label %}{{ t(s.key, type=s.label) }}{% else %}{{ t(s.key) }}{% endif %}</dd>
 {% else %}
