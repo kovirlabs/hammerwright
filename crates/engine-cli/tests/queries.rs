@@ -30,6 +30,7 @@ fn catalogue() -> Vec<&'static Sql> {
         engine_content::sql::ALL,
         engine_publish::sql::ALL,
         engine_auth::sql::ALL,
+        engine_auth::privacy::sql::ALL,
         engine_lifecycle::userkeys::ALL,
         engine_lifecycle::addressindex::ALL,
         engine_auth::oidc::sql::ALL,

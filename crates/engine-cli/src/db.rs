@@ -19,7 +19,7 @@ pub fn migrations_for(site: &Path) -> Result<Vec<Migration>> {
 }
 
 /// The migrations in this binary: the engine's, then the site crate's.
-fn embedded_migrations() -> Vec<Migration> {
+pub(crate) fn embedded_migrations() -> Vec<Migration> {
     #[allow(unused_mut)]
     let mut all: Vec<Migration> = Vec::new();
     #[cfg(feature = "content")]

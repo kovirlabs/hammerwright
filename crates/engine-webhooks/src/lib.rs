@@ -26,6 +26,7 @@
 //! never show the URL's query string, and a secret pasted into site.toml is
 //! refused by name.
 
+pub mod privacy_part;
 pub mod signature;
 pub mod sql;
 

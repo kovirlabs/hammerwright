@@ -33,6 +33,7 @@ pub mod holds;
 #[cfg(feature = "user-keys")]
 pub mod keysource;
 pub mod model;
+pub mod privacy_part;
 pub mod rules;
 pub mod sitekey;
 pub mod sql;

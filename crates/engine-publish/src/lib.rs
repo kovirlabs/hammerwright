@@ -18,6 +18,7 @@
 
 pub mod index;
 pub mod listener;
+pub mod privacy_part;
 pub mod publisher;
 pub mod site;
 pub mod sql;

@@ -49,6 +49,7 @@
 //! ```
 
 mod config;
+pub mod privacy_part;
 mod queue;
 pub mod sql;
 mod worker;

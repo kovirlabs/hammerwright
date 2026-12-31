@@ -68,6 +68,9 @@ output: never the site folder, the capsule store or a key file. The cell's
 signing key (in the capsule store) and the site key are never in a
 backup; restore them from where you keep them.
 
+A person's data stays in the backups made before it was
+[erased](/docs/privacy/) until those are pruned.
+
 ### Keys to keep apart
 
 A backup holds the accounts' [sealed fields](/docs/databases/#sealed-account-fields),
@@ -130,7 +133,10 @@ names the binary `restore_command` runs, if it is not this one.
 Start PostgreSQL of the backup's major version on `db/`: it replays the
 archived WAL up to the time, stops before the first transaction committed
 after it, and opens for writes. Point the site's media folder and output
-at the restored ones (or move them into place), then start the engine.
+at the restored ones (or move them into place). Before you start the engine,
+run [`engine privacy reapply`](/docs/privacy/#after-restoring-a-backup): it
+erases again the people who were erased after the backup was made. Their list
+is in `erasures/` in the backup target, which `prune` never touches.
 
 ## The restore check
 

@@ -1136,6 +1136,15 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             &public_url,
             notifier,
         );
+        // People may ask for a copy of their own data where jobs run.
+        #[cfg(all(feature = "admin", feature = "jobs"))]
+        if jobs_parts.is_some() {
+            let jobs = engine_jobs::Jobs::new(pools.site.clone());
+            auth.set_export_queue(Arc::new(move |id| {
+                let jobs = jobs.clone();
+                Box::pin(async move { engine_admin::privacy::enqueue(&jobs, id).await })
+            }));
+        }
         let n = rt.block_on(auth.check_totp_storage())?;
         if n > 0 {
             say!("Encrypted {n} two-factor secret(s) stored by an earlier version.");

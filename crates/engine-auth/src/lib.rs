@@ -59,6 +59,8 @@ pub mod outbox;
 mod passkeys;
 pub mod password;
 pub mod policy;
+pub mod privacy;
+pub mod privacy_part;
 pub mod recheck;
 #[cfg(feature = "roles")]
 pub mod roles;
@@ -178,10 +180,17 @@ pub fn migrations() -> Vec<Migration> {
         "organisations/0005_sealed_invitations",
         "orgs_0005_sealed_invitations.sql"
     ));
+    // What was asked for and erased is the site's, like its audit log.
+    v.extend(engine_db::refs::migrations());
+    v.push(m!("auth/0018_privacy", "0018_privacy.sql").for_target(Target::Site));
+    #[cfg(feature = "organisations")]
+    v.push(m!(
+        "organisations/0006_person_rows",
+        "orgs_0006_person_rows.sql"
+    ));
     #[cfg(feature = "roles")]
     {
         v.push(m!("roles/0006_outbox", "roles_0006_outbox.sql"));
-        v.extend(engine_db::refs::migrations());
         v.push(site!("roles/0007_grant_refs", "roles_0007_grant_refs.sql"));
         v.push(m!("roles/0008_provisioning", "roles_0008_provisioning.sql"));
         v.push(m!(
@@ -557,6 +566,7 @@ struct Inner {
     door: Option<Arc<engine_core::door::Door>>,
     later: Arc<Semaphore>,
     later_lanes: Arc<Semaphore>,
+    exports: std::sync::OnceLock<privacy::Queue>,
 }
 
 /// Follow-up work ([`Auth::later`]) waiting or running at once. A full
@@ -611,6 +621,7 @@ impl Auth {
                 policy: policy::Cache::default(),
                 later: Arc::new(Semaphore::new(LATER_MAX as usize)),
                 later_lanes: Arc::new(Semaphore::new(LATER_LANES)),
+                exports: std::sync::OnceLock::new(),
             }),
         }
     }

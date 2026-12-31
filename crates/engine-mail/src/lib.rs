@@ -45,6 +45,7 @@ pub mod dns;
 pub mod inbound;
 #[cfg(feature = "auth")]
 mod notifier;
+pub mod privacy_part;
 pub mod sql;
 pub mod suppress;
 mod templates;

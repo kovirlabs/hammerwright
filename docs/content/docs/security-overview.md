@@ -29,7 +29,7 @@ them yourself.
 | Encrypted at rest? | **Only** stored credentials and two-factor secrets. Content, personal data, uploads and backups are [not encrypted by the product](#encryption-at-rest) |
 | Audit log? | Yes, for content, privileged roles and operations. Sign-ins and several account changes are [not in it](#logging-and-audit) |
 | Tested backups? | Yes, with point-in-time restore. Copies elsewhere are the operator's |
-| Personal data erased on request? | Partly: [accounts cannot be deleted](#privacy) |
+| Personal data erased on request? | Yes, with a [report](/docs/privacy/) of what is kept and why. Copies in backups and the audit log [stay until they expire](#privacy) |
 | Telemetry sent to the project? | None |
 
 ## Access control and sign-in
@@ -493,6 +493,11 @@ and
 - Its own cookies are for sign-in, forms, language and messages. None is
   for tracking.
 - Location and camera data are removed from JPEG, PNG and WebP uploads.
+- Everything held about one person can be [exported or erased](/docs/privacy/)
+  by an administrator after a fresh passkey check. A dry run lists what would
+  be deleted, unlinked and kept. People can export their own data.
+- An erasure deletes the account and its data key. Payment records are kept
+  without the account; what a legal hold names is not touched.
 - Submissions can be exported as CSV and deleted one at a time.
 - Submissions and content can be deleted by [retention rules](/docs/retention/)
   after a number of days, and a legal hold keeps what it names from being
@@ -508,14 +513,16 @@ and
   deletes them, with the sender's address and browser if recorded.
 - Put a [legal hold](/docs/retention/#legal-holds) on what must not be deleted,
   and lift it when the reason is gone.
-- Remember copies in backups and the audit log when someone asks to be
-  forgotten.
+- Check who is asking before you hand over an export or erase anything.
+- Remember the copies an erasure doesn't reach: earlier backups, the audit log
+  (until its retention removes the rows), and services you sent data on to.
+- After restoring a backup, run
+  [`engine privacy reapply`](/docs/privacy/#after-restoring-a-backup).
 
 **What is not provided**
 
-- **Accounts can be blocked but not deleted**, in the admin or on the
-  command line.
-- No export of everything held about one person and no consent banner.
+- No record of consent and no consent banner.
+- Files sent with a form are named in an export but not included.
 - The project offers no data processing agreement: it never receives your
   data.
 

@@ -163,6 +163,7 @@ pub fn parts(
             #[cfg(feature = "auth")]
             let accounts = async {
                 outbox.relay_outbox().await?;
+                outbox.privacy_prune().await?;
                 #[cfg(feature = "oauth")]
                 engine_api::oauth::prune(outbox.db()).await?;
                 anyhow::Ok(())
@@ -221,6 +222,19 @@ pub fn parts(
     if let Some(p) = &cdn {
         engine_cdn::register(&mut handlers, p.clone());
     }
+    // Exports and erasures of a person's data.
+    #[cfg(feature = "admin")]
+    crate::privacy::register(
+        &mut handlers,
+        site,
+        alerts_auth(
+            cfg,
+            pools,
+            public_url,
+            #[cfg(feature = "mail")]
+            None,
+        )?,
+    );
     // Applies payment provider events to orders (`payments` feature).
     #[cfg(feature = "payments")]
     engine_payments::register_jobs(&mut handlers, db.clone());

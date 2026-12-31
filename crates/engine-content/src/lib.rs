@@ -16,6 +16,7 @@
 
 pub mod csv;
 pub mod exchange;
+pub mod privacy_part;
 pub mod quality;
 pub mod redirects;
 pub mod render;

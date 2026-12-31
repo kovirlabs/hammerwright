@@ -9,6 +9,15 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.3 identity
 
 ### Added
+- **Export and erase what is held about a person** (docs: "Privacy"), under
+  *Personal data* in the admin and with `engine privacy`. A background job
+  makes a zip of JSON files, kept for 24 hours. An erasure starts from a check
+  that lists what is deleted, unlinked and kept, with reasons; legal holds
+  win, and payment records stay without the account. People can export their
+  own data from their account page.
+- `engine privacy reapply` erases people again after a backup is restored. The
+  list is also kept in `erasures/` in the backup target.
+- `App::personal_data` describes an app's own tables for both.
 - Deleting a role writes an audit entry with the label and rights it had.
 - An account can no longer change the rights or limits of a role it holds,
   unless it is a super-admin.

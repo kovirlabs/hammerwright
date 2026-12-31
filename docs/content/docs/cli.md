@@ -306,6 +306,10 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine user totp-off --email e` | turn off two-factor sign-in (lost authenticator) |
 | `engine user passwords [on\|off] [--accept-risk]` | show or change password sign-in (off by default, never for administrators; audited) |
 | `engine user breached-import <list> <out> [--min-count n]` | make the breached-password file `[auth] breached_passwords` reads |
+| `engine privacy export --email e\|--account n --out <file>` | write everything held about a person to a zip ([privacy](/docs/privacy/)) |
+| `engine privacy erase --email e\|--account n [--yes]` | list what an erasure would delete, unlink and keep; with `--yes`, erase |
+| `engine privacy reapply [--list <file>]` | after restoring a backup: erase again who was erased since |
+| `engine privacy erased` | print the list of erased people (account numbers and keyed hashes) |
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |
 | `engine jobs work` | run job workers only, without the web server |

@@ -34,6 +34,7 @@ pub use engine_core::limit;
 #[cfg(feature = "oauth")]
 pub mod oauth;
 pub mod openapi;
+pub mod privacy_part;
 pub mod sql;
 pub mod tokens;
 pub mod web;

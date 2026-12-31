@@ -2023,6 +2023,61 @@ admin-security-registration-on = Apps may now register themselves. The change is
 admin-security-registration-off = Apps can no longer register themselves. Those already here stay. The change is in the audit log.
 oauth-too-many-apps = There are 200 apps already. Remove one first.
 
+## Privacy: export and erasure
+
+privacy-title = Your data
+privacy-intro = You can get a copy of what this site holds about you: your account, what you sent in, your orders and more, as a zip of JSON files with an index page. It takes a few minutes to make and can be downloaded for 24 hours.
+privacy-ask = Make a copy of my data
+privacy-exports = Your copies
+privacy-download = Download the zip
+privacy-until = Deleted after { $at }.
+privacy-waiting = Being made.
+privacy-look-again = Look again
+privacy-failed = It could not be made. Try again, or ask the site.
+privacy-asked = Your copy is being made. Look at this page again in a few minutes.
+privacy-limit = You asked for three copies in the last day. Wait until one is deleted.
+privacy-erasure = To have your data erased, write to the people who run this site.
+admin-privacy-title = Personal data
+admin-privacy-intro = Give somebody a copy of everything held about them, or erase it. Each step is written to the audit log.
+admin-privacy-address = Their email address
+admin-privacy-address-help = With or without an account. Only this address is looked for: do it again for each other one they used.
+admin-privacy-make-export = Make an export
+admin-privacy-make-check = Check what an erasure does
+admin-privacy-check-help = The check changes nothing. You can erase from its result.
+admin-privacy-recent = Recent requests
+admin-privacy-what = Request
+admin-privacy-state = State
+admin-privacy-none = Nothing was asked for lately.
+admin-privacy-export = Export
+admin-privacy-check = Erasure check
+admin-privacy-erase = Erasure
+admin-privacy-no-account = No account
+admin-privacy-is-queued = Waiting to start
+admin-privacy-is-running = Being done
+admin-privacy-is-done = Done
+admin-privacy-is-refused = Refused
+admin-privacy-is-failed = Failed
+admin-privacy-failed-help = It is tried again by itself, and goes on where it stopped. The job list says what went wrong.
+admin-privacy-kept-until = This page is kept until { $at }.
+admin-privacy-look-again = Look again
+admin-privacy-download = Download the zip
+admin-privacy-download-help = Hand it only to the person it is about, once you are sure who they are.
+admin-privacy-stops = In the way
+admin-privacy-will-delete = Deleted
+admin-privacy-will-unlink = Kept without the name
+admin-privacy-will-keep = Kept
+admin-privacy-nothing = Nothing.
+admin-privacy-held = Not touched, under a legal hold: { $n }
+admin-privacy-unknown = Tables nobody described
+admin-privacy-unknown-help = This site's own code added these. The engine can't tell whether they name the person: look yourself.
+admin-privacy-sure = I have checked who asked, and that nothing here must be kept. This can't be undone.
+admin-privacy-erase-now = Erase now
+admin-privacy-not-yourself = You can't erase your own account: ask another administrator.
+admin-privacy-refused = Not erased
+admin-privacy-check-first = Erase from a check that is done and has nothing in the way.
+admin-privacy-bad-address = That is not an email address.
+admin-privacy-of-account = Export or erase this person's data
+
 ## Retention and legal holds
 
 admin-holds-title = Legal holds

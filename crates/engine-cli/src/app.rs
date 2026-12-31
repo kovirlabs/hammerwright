@@ -520,6 +520,8 @@ mod server_side {
         pub(crate) routes: Vec<AppRoute>,
         pub(crate) queries: Arc<BTreeMap<String, NamedQuery>>,
         pub(crate) migrations: Vec<Migration>,
+        /// What the app's own tables hold about people.
+        pub(crate) personal: Vec<engine_db::privacy::Part>,
         /// `engine db seed`'s functions, in registration order.
         pub(crate) seeds: Vec<(String, SeedFn)>,
         /// Factories for tests (`App::factory`), by name.
@@ -709,6 +711,14 @@ mod server_side {
                 name.to_string(),
                 Arc::new(move |cx| -> FactoryFuture { Box::pin(f(cx)) }),
             ));
+            self
+        }
+
+        /// Say what the app's own tables hold about a person, for exports
+        /// and erasures (docs: "Privacy"). A table nobody describes is named
+        /// in the report instead.
+        pub fn personal_data(mut self, part: engine_db::privacy::Part) -> Self {
+            self.reg.server.personal.push(part);
             self
         }
 

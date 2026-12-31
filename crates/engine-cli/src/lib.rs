@@ -158,6 +158,8 @@ mod pagefind;
 mod payments;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 mod preview;
+#[cfg(all(feature = "admin", feature = "jobs"))]
+mod privacy;
 #[cfg(any(feature = "auth", feature = "forms"))]
 mod request;
 #[cfg(any(feature = "content", feature = "forms"))]
@@ -322,6 +324,14 @@ const FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("search", "search"),
     ("api", "api"),
 ];
+
+/// Every migration in this build and what each crate says its tables hold
+/// about people, for the test that no table is missed.
+#[doc(hidden)]
+#[cfg(all(feature = "admin", feature = "jobs"))]
+pub fn personal_data_register() -> (Vec<engine_db::Migration>, Vec<engine_db::privacy::Part>) {
+    (db::embedded_migrations(), privacy::parts())
+}
 
 #[derive(Parser)]
 #[command(
@@ -624,6 +634,13 @@ enum Cmd {
         /// e.g. `--tag c:article`, `--tag i:article:3`, `--tag s:site`.
         #[arg(long = "tag", value_name = "TAG")]
         tags: Vec<String>,
+    },
+    /// Export or erase everything held about one person, and do erasures
+    /// again after a restore.
+    #[cfg(all(feature = "admin", feature = "jobs"))]
+    Privacy {
+        #[command(subcommand)]
+        cmd: privacy::PrivacyCmd,
     },
     /// Accounts: create the first administrator, reset links, roles.
     #[cfg(feature = "auth")]
@@ -1072,6 +1089,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Redirects { cmd } => contrib::redirects_cmd(cmd)?,
         #[cfg(feature = "publish")]
         Cmd::Rebuild { site, tags } => cms::rebuild(&site.site, &tags)?,
+        #[cfg(all(feature = "admin", feature = "jobs"))]
+        Cmd::Privacy { cmd } => privacy::privacy_cmd(cmd)?,
         #[cfg(feature = "auth")]
         Cmd::User { cmd } => user::user_cmd(cmd)?,
         #[cfg(feature = "auth")]

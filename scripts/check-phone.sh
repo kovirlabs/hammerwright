@@ -119,9 +119,9 @@ ENROL=$(enrol_session phone-enrol@example.org)
 # The confirmation page "Delete all but running" shows first (it changes nothing).
 # The Site maintenance page (D039) lists the dead mail jobs by kind; its
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".
-printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /admin/users/1/ /admin/security/ /admin/security/roles/editor/ /admin/roles/phone_desk/ /account/passkeys/ /account/sessions/ /account/backup/ \
+printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /admin/users/1/ /admin/security/ /admin/security/roles/editor/ /admin/roles/phone_desk/ /account/passkeys/ /account/sessions/ /account/privacy/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
-  /admin/holds/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
+  /admin/holds/ /admin/privacy/ /admin/privacy/1000001/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
   '/admin/forms/visit/ >> form[action$="/retention/"] button' \
   /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"

@@ -15,7 +15,6 @@
 //! see `engine_content::store`). Rights are checked on the server for every
 //! request (see [`forms::parse`]).
 
-#[cfg(feature = "api")]
 mod apitokens;
 #[cfg(feature = "oauth")]
 mod apps;
@@ -49,6 +48,11 @@ mod orders;
 mod people;
 #[cfg(any(feature = "workflow", feature = "visual-editor"))]
 pub mod preview;
+#[cfg(feature = "api")]
+#[cfg(feature = "jobs")]
+pub mod privacy;
+#[cfg(feature = "workflow")]
+pub mod privacy_part;
 #[cfg(feature = "workflow")]
 pub mod quality;
 mod readings;
@@ -625,6 +629,7 @@ impl Admin {
                 jobs => self.has_jobs() && a.can_operate(),
                 webhooks => self.has_jobs() && a.can_operate(),
                 audit => a.is_admin(),
+                privacy => a.is_admin() && self.has_jobs(),
                 readings => self.readings().is_some() && readings::may_see(a),
                 maintenance => self.has_jobs() && a.is_admin(),
                 environments => environments_web::may_use(self, a),
@@ -1075,6 +1080,12 @@ pub fn router(admin: Admin) -> Router {
         .route("/admin/holds/", get(holds::list).post(holds::set))
         .route("/admin/holds/{id}/lift/", post(holds::lift))
         .route("/admin/readings/", get(readings::page));
+    #[cfg(feature = "jobs")]
+    let r = r
+        .route("/admin/privacy/", get(privacy::list).post(privacy::start))
+        .route("/admin/privacy/{id}/", get(privacy::show))
+        .route("/admin/privacy/{id}/erase/", post(privacy::erase))
+        .route("/admin/privacy/{id}/download/", get(privacy::download));
     #[cfg(feature = "jobs")]
     let r = if admin.jobs().is_some() {
         maintenance::routes(jobs::routes(r)).route("/admin/webhooks/", get(webhooks::list))

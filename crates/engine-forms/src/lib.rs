@@ -31,6 +31,7 @@
 
 pub mod def;
 pub mod outage;
+pub mod privacy_part;
 pub mod retention;
 pub mod spool;
 pub mod store;

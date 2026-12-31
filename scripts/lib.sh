@@ -234,7 +234,14 @@ RETENTION_SQL="INSERT INTO engine_form_submissions (form, data, created_at)
     ('Case 2026/0118-FORGE', 'A dispute about the text', 'item', 'article', 1, 'checks@example.org');
   INSERT INTO engine_held_drafts (item_type, item_id, version, base_version, slug, fields, author, created_at, updated_at)
     SELECT 'article', id, 1000000001, version, slug, '{\"title\": \"A title that was replaced\"}', 'checks@example.org', now(), now()
-    FROM content_article WHERE id = 1"
+    FROM content_article WHERE id = 1;
+  INSERT INTO engine_privacy_requests (id, kind, status, account_id, report, finished_at, expires_at) VALUES
+    (1000001, 'check', 'done', 1000001, '{\"lines\": [
+      {\"table\": \"engine_users\", \"what\": \"The account\", \"action\": \"delete\", \"rows\": 1, \"held\": 0, \"why\": \"\"},
+      {\"table\": \"engine_form_submissions\", \"what\": \"Form submissions\", \"action\": \"delete\", \"rows\": 12, \"held\": 2, \"why\": \"\"},
+      {\"table\": \"engine_orders\", \"what\": \"Orders\", \"action\": \"unlink\", \"rows\": 3, \"held\": 0, \"why\": \"Kept: payment records are needed for accounting, tax and refunds. They no longer name the account.\"},
+      {\"table\": \"engine_audit\", \"what\": \"Audit log: what this person did\", \"action\": \"keep\", \"rows\": 48, \"held\": 0, \"why\": \"Kept: the audit log cannot be changed.\"}],
+      \"stops\": [], \"unregistered\": [\"app_a_table_with_quite_a_long_name\"]}', now(), now() + interval '1 day')"
 # The tables of /admin/security/'s SCIM and group sections: a client's token
 # in use and a revoked one, and groups that give a role.
 # shellcheck disable=SC2034

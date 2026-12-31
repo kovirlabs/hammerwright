@@ -91,6 +91,10 @@ site  /admin/profile/
 site  /admin/profile/password/
 site  /admin/profile/totp/
 site  /admin/profile/totp/disable/
+site  /admin/privacy/
+site  /admin/privacy/{id}/
+site  /admin/privacy/{id}/download/
+site  /admin/privacy/{id}/erase/
 site  /admin/readings/
 site  /admin/redirects/
 site  /admin/redirects/export.csv

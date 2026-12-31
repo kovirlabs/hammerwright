@@ -39,6 +39,7 @@ pub mod fake;
 pub mod money;
 pub mod orders;
 pub mod paypal;
+pub mod privacy_part;
 pub mod provider;
 /// Webhook signatures (Stripe's scheme), shared with the outbound
 /// webhooks that sign the same way.

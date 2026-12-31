@@ -93,6 +93,21 @@ impl IndexKey {
         Ok(format!("{PREFIX}{}", STANDARD_NO_PAD.encode(sealed)))
     }
 
+    /// [`IndexKey::seal`] for a file.
+    pub fn seal_file(&self, what: &str, plain: &[u8]) -> Result<Vec<u8>> {
+        seal_raw(&self.seal, what.as_bytes(), plain)
+    }
+
+    pub fn open_file(&self, what: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+        open_raw(&self.seal, what.as_bytes(), sealed).context("a sealed file doesn't open")
+    }
+
+    /// Names the key itself, whatever number a database gives it.
+    pub fn fingerprint(&self) -> String {
+        let h = hmac(&self.hash, b"hammerwright index key fingerprint");
+        h[..8].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     pub fn open(&self, what: &str, stored: &str) -> Result<String> {
         stored
             .strip_prefix(PREFIX)

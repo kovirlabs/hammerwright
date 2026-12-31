@@ -18,6 +18,7 @@ pub mod leader;
 pub mod migrate;
 pub mod pooler;
 pub mod pools;
+pub mod privacy;
 pub mod records;
 pub mod refs;
 pub mod roles;

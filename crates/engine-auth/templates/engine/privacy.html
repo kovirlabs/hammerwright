@@ -1,0 +1,24 @@
+{% extends "engine/base.html" %}
+{% block main %}
+<h1>{{ t("privacy-title") }}</h1>
+{% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
+<p>{{ t("privacy-intro") }}</p>
+<form method="post" action="/account/privacy/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><button type="submit">{{ t("privacy-ask") }}</button></p>
+</form>
+{% if exports %}
+<h2>{{ t("privacy-exports") }}</h2>
+<ul>
+{% for e in exports %}
+<li><p>{{ e.created_at | time }}:
+{% if e.has_file %}<a href="/account/privacy/{{ e.id }}/download/" download>{{ t("privacy-download") }}</a><br>
+<small>{{ t("privacy-until", at=e.expires_at | time) }}</small>
+{% elif e.status == "failed" %}{{ t("privacy-failed") }}
+{% else %}{{ t("privacy-waiting") }} <a href="/account/privacy/">{{ t("privacy-look-again") }}</a>{% endif %}</p></li>
+{% endfor %}
+</ul>
+{% endif %}
+<p>{{ t("privacy-erasure") }}</p>
+<p><a href="/account/profile/">{{ t("your-profile") }}</a></p>
+{% endblock %}

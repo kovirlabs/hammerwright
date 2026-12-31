@@ -57,7 +57,11 @@ async fn role_choices(a: &Admin) -> Vec<Value> {
 /// privileged role counts as holding it ([`Access::protected_as`]).
 ///
 /// [`Access::protected_as`]: engine_auth::Access::protected_as
-async fn guard_target(a: &Admin, s: &Session, target: &engine_auth::User) -> Result<(), Refusal> {
+pub(crate) async fn guard_target(
+    a: &Admin,
+    s: &Session,
+    target: &engine_auth::User,
+) -> Result<(), Refusal> {
     if s.access.is_super_admin() {
         return Ok(());
     }

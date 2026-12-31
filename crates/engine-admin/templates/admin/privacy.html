@@ -1,0 +1,31 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>{{ t("admin-privacy-intro") }}</p>
+{% if error %}<p role="alert"><strong>{{ error }}</strong></p>{% endif %}
+<form method="post" action="/admin/privacy/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label for="email">{{ t("admin-privacy-address") }}</label>
+<input id="email" name="email" type="email" value="{{ address }}" required maxlength="254" autocomplete="off" aria-describedby="email-help">
+<small id="email-help">{{ t("admin-privacy-address-help") }}</small></p>
+<p><button type="submit" name="kind" value="export">{{ t("admin-privacy-make-export") }}</button></p>
+<p><button type="submit" name="kind" value="check" class="outline">{{ t("admin-privacy-make-check") }}</button></p>
+<p><small>{{ t("admin-privacy-check-help") }}</small></p>
+</form>
+<table tabindex="0">
+<caption>{{ t("admin-privacy-recent") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-privacy-what") }}</th><th scope="col">{{ t("admin-account") }}</th><th scope="col">{{ t("admin-privacy-state") }}</th><th scope="col">{{ t("admin-when") }}</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+<th scope="row"><a href="/admin/privacy/{{ r.id }}/">{{ t("admin-privacy-" ~ r.kind) }} {{ r.id }}</a></th>
+<td data-label="{{ t('admin-account') }}">{% if r.account %}#{{ r.account }}{% else %}{{ t("admin-privacy-no-account") }}{% endif %}</td>
+<td data-label="{{ t('admin-privacy-state') }}">{{ t("admin-privacy-is-" ~ r.status) }}</td>
+<td data-label="{{ t('admin-when') }}">{{ r.created_at | time }}</td>
+</tr>
+{% else %}
+<tr><td colspan="4">{{ t("admin-privacy-none") }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

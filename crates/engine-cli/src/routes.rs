@@ -413,6 +413,8 @@ const ENGINE: &[(&str, &[&str], &str, &str)] = &[
     ("auth", &["GET", "POST"], "/account/reset/confirm/", ""),
     ("auth", &["GET", "POST"], "/account/profile/", ""),
     ("auth", &["GET", "POST"], "/account/sessions/", ""),
+    ("auth", &["GET", "POST"], "/account/privacy/", ""),
+    ("auth", &["GET"], "/account/privacy/{id}/download/", ""),
     (
         "auth",
         &["GET"],

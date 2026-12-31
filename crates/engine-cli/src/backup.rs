@@ -50,6 +50,9 @@ pub const KIND: &str = "maintenance.backup";
 const MANIFESTS: &str = "backups/";
 const OBJECTS: &str = "objects/";
 const WAL: &str = "wal/";
+/// The list of erased people (`engine_auth::privacy`), one file each:
+/// never pruned, and not part of a backup, so a restore doesn't undo it.
+const ERASURES: &str = "erasures/";
 
 #[derive(Subcommand)]
 pub enum BackupCmd {
@@ -792,6 +795,32 @@ impl Backup {
             users_url,
             media,
         })
+    }
+
+    /// Whether the site has a `[backup]` section.
+    pub fn configured(site: &Path) -> Result<bool> {
+        let (cfg, _) = builder::load_config(site)?;
+        Ok(Config::from_site(site, &cfg)?.is_some())
+    }
+
+    /// Keep an entry of the list of erased people beside the backups.
+    #[cfg(all(feature = "admin", feature = "jobs"))]
+    pub async fn keep_erasure(&self, e: &engine_auth::privacy::Erased) -> Result<()> {
+        let rel = format!("{ERASURES}{}.json", e.key);
+        self.cfg.to.put_bytes(&rel, &serde_json::to_vec(e)?).await
+    }
+
+    /// The entries kept beside the backups.
+    #[cfg(all(feature = "admin", feature = "jobs"))]
+    pub async fn erasures(&self) -> Result<Vec<engine_auth::privacy::Erased>> {
+        let mut all = Vec::new();
+        for name in self.cfg.to.list(ERASURES).await? {
+            let rel = format!("{ERASURES}{name}");
+            if let Some(b) = self.cfg.to.get_bytes(&rel).await? {
+                all.push(serde_json::from_slice(&b).with_context(|| rel)?);
+            }
+        }
+        Ok(all)
     }
 
     /// Why a scheduled backup should not run now: the disk past the

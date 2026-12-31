@@ -1,0 +1,48 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p role="status"><strong>{{ t("admin-privacy-is-" ~ r.status) }}</strong>.
+{% if r.account %}{{ t("admin-account") }} #{{ r.account }}.{% else %}{{ t("admin-privacy-no-account") }}.{% endif %}
+{{ t("admin-privacy-kept-until", at=r.expires_at | time) }}</p>
+{% if r.waiting %}<p><a href="/admin/privacy/{{ r.id }}/">{{ t("admin-privacy-look-again") }}</a></p>{% endif %}
+{% if r.status == "failed" %}<p>{{ t("admin-privacy-failed-help") }}</p>{% endif %}
+{% if r.has_file %}
+<p><a href="/admin/privacy/{{ r.id }}/download/" download hx-boost="false">{{ t("admin-privacy-download") }}</a></p>
+<p><small>{{ t("admin-privacy-download-help") }}</small></p>
+{% endif %}
+{% if report %}
+{% if report.stops %}
+<h2>{{ t("admin-privacy-stops") }}</h2>
+<ul>{% for s in report.stops %}<li>{{ s }}</li>{% endfor %}</ul>
+{% endif %}
+{% for action in ["delete", "unlink", "keep"] %}
+<h2>{{ t("admin-privacy-will-" ~ action) }}</h2>
+{% set lines = report.lines | selectattr("action", "equalto", action) | list %}
+{% if lines %}
+<ul>
+{% for l in lines %}
+<li><strong>{{ l.what }}</strong>: {{ l.rows }}{% if l.held %}<br>{{ t("admin-privacy-held", n=l.held) }}{% endif %}{% if l.why %}<br><small>{{ l.why }}</small>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ t("admin-privacy-nothing") }}</p>
+{% endif %}
+{% endfor %}
+{% if report.unregistered %}
+<h2>{{ t("admin-privacy-unknown") }}</h2>
+<p>{{ t("admin-privacy-unknown-help") }}</p>
+<ul>{% for n in report.unregistered %}<li><code>{{ n }}</code></li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
+{% if may_erase %}
+<h2>{{ t("admin-privacy-erase") }}</h2>
+<form method="post" action="/admin/privacy/{{ r.id }}/erase/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><label><input type="checkbox" name="sure" value="yes" required> {{ t("admin-privacy-sure") }}</label></p>
+<p><button type="submit">{{ t("admin-privacy-erase-now") }}</button></p>
+</form>
+{% elif own and r.kind == "check" %}
+<p>{{ t("admin-privacy-not-yourself") }}</p>
+{% endif %}
+<p><a href="/admin/privacy/">{{ t("admin-privacy-title") }}</a></p>
+{% endblock %}

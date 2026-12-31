@@ -568,6 +568,8 @@ pub fn router(web: Web) -> Router {
         .route("/account/verify/", get(verify_page))
         .route("/account/profile/", get(profile_page).post(profile_post))
         .route("/account/sessions/", get(sessions_page).post(sessions_post))
+        .route("/account/privacy/", get(privacy_page).post(privacy_post))
+        .route("/account/privacy/{id}/download/", get(privacy_download))
         .route("/account/not-me/", get(not_me_page).post(not_me_post))
         .route("/account/notices/", get(notices_page).post(notices_post))
         .route(
@@ -1401,7 +1403,7 @@ async fn profile_view(
             csrf => s.csrf, account => s.user, next, notice, errors,
             totp_secret => secret, totp_uri => uri, totp_qr => qr,
             totp_available => web.auth.totp_available(), sso, has_password, passwords,
-            apps_page => web.apps_page,
+            apps_page => web.apps_page, exports_page => web.auth.export_queue().is_some(),
         },
     );
     allow_sso_form_action(&web.auth, r)
@@ -1565,6 +1567,146 @@ async fn sessions_post(
     };
     match done {
         Ok(done) => see_other(&format!("/account/sessions/?done={done}")),
+        Err(e) => server_error(&web, e),
+    }
+}
+
+const PRIVACY: &str = "/account/privacy/";
+
+/// Signed in, on a site that makes exports; `fresh`: and the credential
+/// checked a few minutes ago at most.
+async fn for_export(
+    web: &Web,
+    headers: &HeaderMap,
+    fresh: bool,
+) -> Result<crate::Session, Box<Response>> {
+    let Some(s) = web.auth.signed_in(headers).await else {
+        return Err(Box::new(see_other(&format!(
+            "/account/login/?next={PRIVACY}"
+        ))));
+    };
+    if web.auth.export_queue().is_none() {
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
+    }
+    if fresh && !s.checked_within(crate::recheck::CHANGE_MINUTES) {
+        return Err(Box::new(see_other(&format!(
+            "/account/recheck/?next={PRIVACY}"
+        ))));
+    }
+    Ok(s)
+}
+
+/// `GET /account/privacy/`: ask for a copy of your data, and fetch it.
+async fn privacy_page(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Response {
+    let s = match for_export(&web, &headers, false).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let exports = match web.auth.own_exports(s.user.id).await {
+        Ok(v) => v,
+        Err(e) => return server_error(&web, e),
+    };
+    let exports: Vec<_> = exports
+        .iter()
+        .map(|e| {
+            context! {
+                id => e.id, status => e.status, has_file => e.has_file,
+                created_at => e.created_at.iso(), expires_at => e.expires_at.iso(),
+            }
+        })
+        .collect();
+    let notice = match q.done.as_deref() {
+        Some("asked") => Some("privacy-asked"),
+        Some("limit") => Some("privacy-limit"),
+        _ => None,
+    };
+    web.ui.page(
+        StatusCode::OK,
+        "engine/privacy.html",
+        context! { title => "privacy-title", csrf => s.csrf, exports, notice },
+    )
+}
+
+/// `POST /account/privacy/`: make an export of the account's own data.
+async fn privacy_post(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let s = match for_export(&web, &headers, false).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    if let Err(r) = for_export(&web, &headers, true).await {
+        return *r;
+    }
+    let asked = async {
+        use anyhow::Context;
+        let who = web.auth.person(s.user.id).await?.context("no account")?;
+        let actor = own_actor(&s);
+        let id = web
+            .auth
+            .privacy_ask("export", &who, Some(s.user.id), true, &actor)
+            .await?;
+        if let (Some(id), Some(queue)) = (id, web.auth.export_queue()) {
+            queue(id).await?;
+        }
+        anyhow::Ok(id)
+    }
+    .await;
+    match asked {
+        Ok(Some(_)) => see_other(&format!("{PRIVACY}?done=asked")),
+        Ok(None) => see_other(&format!("{PRIVACY}?done=limit")),
+        Err(e) => server_error(&web, e),
+    }
+}
+
+fn own_actor(s: &crate::Session) -> engine_lifecycle::Actor {
+    engine_lifecycle::Actor::new(engine_lifecycle::ActorKind::App, Some(s.user.email.clone()))
+}
+
+/// `GET /account/privacy/<id>/download/`: an export the account asked for.
+async fn privacy_download(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Response {
+    let s = match for_export(&web, &headers, true).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let file = async {
+        let own = web.auth.own_exports(s.user.id).await?;
+        let Some(r) = own.iter().find(|r| r.id == id) else {
+            return Ok(None);
+        };
+        let file = web.auth.privacy_file(id).await?;
+        if file.is_some() {
+            web.auth.privacy_downloaded(r, &own_actor(&s)).await?;
+        }
+        anyhow::Ok(file)
+    };
+    match file.await {
+        Ok(Some(f)) => (
+            [
+                (header::CONTENT_TYPE, "application/zip"),
+                (header::CACHE_CONTROL, "no-store"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"your-data.zip\"",
+                ),
+            ],
+            f,
+        )
+            .into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => server_error(&web, e),
     }
 }

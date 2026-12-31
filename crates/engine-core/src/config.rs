@@ -370,6 +370,7 @@ pub fn reserved_paths() -> Vec<&'static str> {
             "/account/register/",
             "/account/profile/",
             "/account/sessions/",
+            "/account/privacy/",
         ]);
     }
     if features::has_feature("oidc") {

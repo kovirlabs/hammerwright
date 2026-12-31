@@ -10872,3 +10872,40 @@ top of the identity work.
   admin's handler alone; the next caller would forget it.
 - **Deleting a role is audited** with the label and rights it had, through the
   outbox like the other role changes.
+
+## Privacy tooling: export and erasure (2026-12-31)
+
+- **One register, in each crate's `privacy_part.rs`** (`engine_db::privacy`).
+  An entry is constant SQL: how rows are found, the export's columns, what an
+  erasure does and why. The columns are an allow list, so a new column is left
+  out until somebody adds it. `tests/privacy.rs` fails for a table in no
+  register, and checks what an entry says goes with the account against the
+  database's keys and `engine_user_ref`. **Rejected:** a trait with code per
+  table; it can't be checked against the schema.
+- **The job does everything, the check too.** Submissions and the log are read
+  whole, which no request should wait for.
+- **The export is in the database, not on disk.** Any node can serve it, and it
+  is sealed like the addresses. It is in the WAL for a day's worth of backups,
+  as its sources are.
+- **An address counts only as a whole value** in a submission or a job.
+  Otherwise an erasure would delete somebody else's message about the person.
+- **Order: list, block, rows, account.** The account goes last because the
+  rest is found by it. Every step can be repeated. The request keeps the
+  sealed address until it is done, so a run can finish after the account went.
+- **The list of erased people is kept beside the backups**, since a restored
+  database is as old as its backup. It is written first, and an erasure stops
+  if it can't be. Its hashes use the address index key, with a fingerprint to
+  tell when a database has another one. **Rejected:** a key of its own in the
+  database, which would lie next to the hashes.
+- **Applied again by age.** After a restore, account numbers are given out a
+  second time, so only accounts and rows older than the erasure go.
+- **An erasure is refused** for the last super-administrator, while a
+  subscription runs, or if an organisation would lose its last owner.
+- **Kept by default:** payment records, unlinked; stops on mail after a
+  complaint or by hand; operator alerts until they age out.
+- **Administrators see an export's content**, though D039 gives them no content
+  rights. Somebody has to answer the request. Asking and downloading are
+  audited, and an administrator's data is a super-administrator's to handle.
+- **The fresh check takes a recovery code too**, as role changes do.
+- **Invitations are found under row security** with a third setting,
+  `hammerwright.person`, beside the organisation and the account.

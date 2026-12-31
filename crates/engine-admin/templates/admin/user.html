@@ -68,6 +68,7 @@
 <p><button type="submit">{{ t("totp-turn-off") }}</button> <small>{{ t("admin-for-a-lost-authenticator") }}</small></p>
 </form>
 {% endif %}
+{% if nav.privacy %}<p><a href="/admin/privacy/?account={{ account.id }}">{{ t("admin-privacy-of-account") }}</a></p>{% endif %}
 {% if sessions is not none %}
 <h2>{{ t("sessions-title") }}</h2>
 {% if sessions %}

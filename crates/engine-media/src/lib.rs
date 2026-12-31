@@ -53,6 +53,7 @@ pub mod ext;
 pub mod folders;
 pub mod library;
 pub mod partial;
+pub mod privacy_part;
 pub mod process;
 pub mod scan;
 pub mod search;

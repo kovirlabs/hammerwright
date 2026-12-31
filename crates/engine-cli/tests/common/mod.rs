@@ -337,7 +337,7 @@ impl Browser {
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
-            .expect("http response");
+            .unwrap_or_else(|| panic!("{method} {path}: no answer; {} bytes", raw.len()));
         let head = String::from_utf8_lossy(&raw[..split]).to_string();
         let mut body = raw[split + 4..].to_vec();
         let mut lines = head.lines();
@@ -829,7 +829,12 @@ pub fn serve_on(
     // The engine listens before it has connected to the database (listen
     // first); a request that needs the full server (the health endpoint)
     // waits for the start, so it is done when this returns.
-    let _ = Browser::new(port).get("/_engine/health");
+    let ready = std::panic::catch_unwind(|| Browser::new(port).get("/_engine/health"));
+    if ready.is_err() {
+        // Its last words may come just after it hung up.
+        std::thread::sleep(Duration::from_secs(1));
+        panic!("engine serve stopped:\n{}", server.log());
+    }
     (server, port)
 }
 

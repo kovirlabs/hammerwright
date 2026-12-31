@@ -20,6 +20,7 @@
 //! the docs).
 
 pub mod ext;
+pub mod privacy_part;
 pub mod snippet;
 pub mod sql;
 

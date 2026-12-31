@@ -133,6 +133,7 @@
 </section>
 {% endif %}
 <p><a href="/account/sessions/">{{ t("sessions-title") }}</a></p>
+{% if exports_page %}<p><a href="/account/privacy/">{{ t("privacy-title") }}</a></p>{% endif %}
 {% if apps_page %}<p><a href="{{ apps_page }}">{{ t("connected-title") }}</a></p>{% endif %}
 <form method="post" action="/account/logout/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
