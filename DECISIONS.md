@@ -2600,6 +2600,35 @@ below is one of them.
   mail and notifications landed since. The host.yml runner last read RSS
   28,412 KiB (run 47849277275, D037); RSS warnings against the 28,672 KiB
   advisory figure are expected there and here, and are not failures.
+- **Over the budget again, by growth (2026-12-31, medic).** host.yml read
+  6,244 and 6,184 KiB for the static musl binary at b75b9f5. The limit,
+  the check and the allocator's settings are unchanged; the engine holds
+  less, with the same behaviour:
+  - A loaded catalogue is an exactly sized slice sorted by id
+    (`fluent::Table`), found by binary search. English, at 1,869 messages,
+    had passed the 1,792 that fit 2,048 buckets. Ids and one-line text of
+    the engine's catalogues are borrowed from the binary, and plain text
+    sits in the entry, not in a list of one piece. A template gets short
+    text in place and a longer one from a copy made at its first use, so
+    no lookup allocates after that.
+  - A server with a publisher no longer loads a second renderer: it was
+    never read. One without a publisher loads its own as before.
+  - The component catalogue is kept as what it is read from (the binary's
+    folders, and the text of the site's manifests as they were at load)
+    and parsed again when a gallery page asks for `component_catalogue()`.
+    Rendering keeps each component's asset tags and files.
+  - `/admin/api/components` and `/admin/api/tokens` keep their JSON as
+    text, not as a tree; the block editor reads the catalogue from it once
+    per item it opens.
+  - Readiness keeps the migrations' ids and checksums, not their SQL.
+
+  `scripts/check-memory.sh PATH` on the factory host (24 CPUs), anonymous
+  KiB. Another job was using the machine's disk for part of the last column:
+
+  | | b75b9f5 | catalogue only | all of it |
+  |---|---|---|---|
+  | musl | 6,972 6,292 6,736 6,628 6,732 6,728 | 6,232 6,080 6,056 6,624 6,168 | 4,632 5,608 5,852 5,680 5,612 5,796 5,436 5,548 5,932 5,952 5,728 |
+  | glibc | 6,252 6,008 6,224 6,244 6,212 | not measured | 5,552 5,544 5,564 5,520 5,588 5,596 5,528 5,592 5,604 5,580 |
 
 ### Roadmap after v1.0: enterprise gaps as v1.1 to v1.6 (owner, 2026-11-27)
 - **Decided by the owner:** v1.0 ships first with no new features beyond
@@ -5690,7 +5719,7 @@ store, the content extension, search and the publisher learnt languages.
   engine needs (messages, terms, attributes, variables, references,
   select expressions on plural categories, numbers and keys, `NUMBER()`)
   into patterns once; a message without placeables is handed out as the
-  shared string it was parsed into (one hash lookup, a reference count);
+  text it was parsed into (one binary search, no allocation after its first use);
   the rest format into one `String`. An entry that does not parse is
   reported with its line and left out, never the file; a `}` or variant
   in column 0 continues an open placeable, as Fluent allows. Isolation
