@@ -94,6 +94,8 @@ This prints one line per change and a summary, and changes nothing:
 - **Conflicting** is left as it is:
   - an item edited here after the bundle's copy (this site's newer edit
     wins, unless `--overwrite`);
+  - an item in this site's [archive](/docs/admin/#the-archive), also with
+    `--overwrite` (restore it first);
   - a workflow definition only this copy has (items may be in review
     under it; remove it in the admin);
   - content of a type this copy does not have yet.

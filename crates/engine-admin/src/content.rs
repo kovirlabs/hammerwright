@@ -312,7 +312,10 @@ pub(crate) async fn list(
             ty => context! { name => t.name, label => t.label },
             rows, pager, columns,
             q => f.search.clone().unwrap_or_default(),
-            status => f.status.map(|x| x.as_str()),
+            status => match f.archived {
+                true => Some("archived"),
+                false => f.status.map(|x| x.as_str()),
+            },
             author => f.author.clone().unwrap_or_default(),
             authors, filter_fields, set_fields,
             filtered => f.is_filtered(),
@@ -387,7 +390,14 @@ async fn form_page(
         Ok(r) => r,
         Err(e) => return a.error(s, e),
     };
-    let fields = forms::views(
+    let archived = match item {
+        Some(i) => match a.store().archived(&t.name, &[i.id]).await {
+            Ok(mut m) => m.remove(&i.id),
+            Err(e) => return a.error(s, e),
+        },
+        None => None,
+    };
+    let mut fields = forms::views(
         a.store().registry(),
         t,
         &s.access,
@@ -396,7 +406,27 @@ async fn form_page(
         errors,
         &rel,
     );
-    let editable = s.access.can(&t.name, action);
+    // An archived item is shown, and changed only once it is restored.
+    let editable = s.access.can(&t.name, action) && archived.is_none();
+    if archived.is_some() {
+        for f in &mut fields {
+            f.access = "read";
+        }
+    }
+    let may_publish = s.access.can(&t.name, Action::Publish);
+    let archive = working
+        .filter(|_| archived.is_some() || (may_publish && !t.singleton))
+        .map(|w| {
+            context! {
+                at => archived.as_ref().map(|x| x.at.clone()),
+                by => archived.as_ref().and_then(|x| x.by.clone()),
+                allowed => may_publish,
+                version => w.draft().version,
+                published => w.live.status == Status::Published,
+                staged => w.is_staged(),
+                url => format!("{}archive/", edit_url(&t.name, w.live.id)),
+            }
+        });
     let form_status = values
         .get("_status")
         .and_then(Json::as_str)
@@ -451,7 +481,24 @@ async fn form_page(
             can_preview,
         })
     });
+    let holds = match item {
+        Some(i) => {
+            let target = engine_content::lifecycle::holds::Target::Item(t.name.clone(), i.id);
+            let beside = crate::holds::beside(a, s, target).await;
+            match (beside, a.store().held_drafts(&t.name, i.id).await) {
+                (Ok(h), Ok(drafts)) => {
+                    let url = format!("{}kept-drafts/", edit_url(&t.name, i.id));
+                    Some(crate::merge(h, context! { drafts, drafts_url => url }))
+                }
+                (Err(e), _) | (_, Err(e)) => return a.error(s, e),
+            }
+        }
+        None => None,
+    };
     let ctx = context! {
+        holds,
+        archive,
+        archived => archived.is_some(),
         ty => context! { name => t.name, label => t.label, singleton => t.singleton },
         item => item.map(|i| context! {
             id => i.id, slug => i.slug, status => i.status.as_str(), version => i.version,
@@ -473,7 +520,7 @@ async fn form_page(
             .or(item.map(|i| i.slug.clone())),
         form_status,
         editable,
-        can_publish => s.access.can(&t.name, Action::Publish),
+        can_publish => may_publish && archived.is_none(),
         can_delete => item.is_some() && s.access.can(&t.name, Action::Delete),
         workflow,
         visual_editor => cfg!(feature = "visual-editor")
@@ -1304,6 +1351,12 @@ pub(crate) async fn delete(
                 engine_core::flash::Flash::success("Deleted."),
             )
         }
+        Err(SaveError::Held(_)) => a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &engine_core::i18n::t("admin-holds-not-deleted", &[]),
+            &engine_core::i18n::t("admin-holds-item-kept", &[]),
+        ),
         Err(SaveError::Conflict { current, .. }) => a.page(
             StatusCode::CONFLICT,
             "admin/message.html",
@@ -1318,7 +1371,7 @@ pub(crate) async fn delete(
 }
 
 /// Fields of a stored item the user may see, for read-only display.
-fn readable_fields(t: &TypeDef, access: &Access, item: &Item) -> Vec<Value> {
+pub(crate) fn readable_fields(t: &TypeDef, access: &Access, item: &Item) -> Vec<Value> {
     let values = forms::item_values(t, item);
     t.fields
         .iter()

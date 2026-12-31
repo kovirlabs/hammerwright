@@ -160,6 +160,8 @@ mod payments;
 mod preview;
 #[cfg(any(feature = "auth", feature = "forms"))]
 mod request;
+#[cfg(any(feature = "content", feature = "forms"))]
+mod retention;
 mod routes;
 #[cfg(feature = "s3")]
 mod s3;
@@ -307,6 +309,7 @@ use extras;
 const FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("migrate", "db"),
     ("audit", "db"),
+    ("retention", "db"),
     ("console", "db"),
     ("db", "db"),
     ("user", "auth"),
@@ -495,6 +498,13 @@ enum Cmd {
         status: bool,
         #[command(subcommand)]
         cmd: Option<db::MigrateCmd>,
+    },
+    /// How long form submissions and content are kept, the cleanup, and
+    /// the legal holds that stand.
+    #[cfg(any(feature = "content", feature = "forms"))]
+    Retention {
+        #[command(subcommand)]
+        cmd: retention::RetentionCmd,
     },
     /// The audit log: who changed what (`list`), and its retention
     /// (`prune`, also run by the hourly cleanup job with `jobs`).
@@ -1011,6 +1021,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             feature = "realtime"
         ))]
         Cmd::Flags { cmd } => ops::flags_cmd(cmd)?,
+        #[cfg(any(feature = "content", feature = "forms"))]
+        Cmd::Retention { cmd } => retention::retention_cmd(cmd)?,
         #[cfg(any(
             feature = "content",
             feature = "auth",

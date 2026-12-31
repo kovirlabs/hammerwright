@@ -30,8 +30,11 @@ items /admin/content/{ty}/export.csv
 items /admin/content/{ty}/import/
 items /admin/content/{ty}/new/
 item  /admin/content/{ty}/{id}/
+item  /admin/content/{ty}/{id}/archive/
 item  /admin/content/{ty}/{id}/delete/
 item  /admin/content/{ty}/{id}/field/{field}/
+item  /admin/content/{ty}/{id}/kept-drafts/
+item  /admin/content/{ty}/{id}/kept-drafts/{version}/
 item  /admin/content/{ty}/{id}/permissions/
 item  /admin/content/{ty}/{id}/permissions/{grant}/delete/
 item  /admin/content/{ty}/{id}/preview/
@@ -55,8 +58,11 @@ site  /admin/forms/{name}/
 site  /admin/forms/{name}/delete/
 site  /admin/forms/{name}/edit/
 site  /admin/forms/{name}/export.csv
+site  /admin/forms/{name}/retention/
 site  /admin/forms/{name}/submissions/{id}/
 site  /admin/forms/{name}/submissions/{id}/delete/
+site  /admin/holds/
+site  /admin/holds/{id}/lift/
 site  /admin/jobs/
 site  /admin/jobs/bulk/
 site  /admin/jobs/{id}/

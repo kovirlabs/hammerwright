@@ -97,6 +97,9 @@ JOBS_SQL="$JOBS_SQL;
 JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_roles (name, label, grants) VALUES ('phone_desk', 'Phone desk',
     '{\"types\": {\"article\": {\"view\": true, \"only\": {\"sections\": [\"path:/news-\"], \"locales\": [\"en\"]}}}}')"
+JOBS_SQL="$JOBS_SQL;
+  $RETENTION_SQL;
+  $PROVISIONING_SQL"
 check_sql "$JOBS_SQL" >/dev/null
 "$E" serve --site "$site" --port "$PORT" --no-workers >"$site/serve.log" 2>&1 &
 SERVER=$!
@@ -118,11 +121,15 @@ ENROL=$(enrol_session phone-enrol@example.org)
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".
 printf '%s\n' /admin/ /admin/role-requests/2/confirm/ '/admin/jobs/?status=all&select=1' /admin/users/new/ /admin/users/1/ /admin/security/ /admin/security/roles/editor/ /admin/roles/phone_desk/ /account/passkeys/ /account/sessions/ /account/backup/ \
   '/admin/jobs/?status=all&select=1 >> button[value="delete-all"]' \
+  /admin/holds/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
+  '/admin/forms/visit/ >> form[action$="/retention/"] button' \
   /admin/sharing/ /admin/maintenance/ /admin/maintenance/repair/ '/admin/maintenance/retry-dead/?kind=mail.send' > "$WORK/admin-paths.txt"
 cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ \
   /admin/content/article/2/ /admin/content/article/2/staged/ \
+  '/admin/content/article/?status=archived' '/admin/content/article/?status=archived >> tbody th a' \
+  /admin/content/article/1/kept-drafts/ /admin/content/article/1/kept-drafts/1000000001/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 cat "$WORK/editorial/editor-paths.txt" >> "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}

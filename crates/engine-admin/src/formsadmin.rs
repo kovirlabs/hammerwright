@@ -15,7 +15,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use engine_auth::Session;
 use engine_auth::web::{FormData, see_other};
+use engine_content::lifecycle::holds::Target;
+use engine_core::flash::Flash;
+use engine_core::i18n;
 use engine_forms::def::{Field, FormDef, Kind, Notify, Receipt, Spam};
+use engine_forms::retention::RuleError;
 use engine_forms::{Forms, SaveError, Source};
 use minijinja::context;
 use serde::Deserialize;
@@ -185,6 +189,15 @@ pub(crate) async fn submissions(
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
+    let file = (found.source == Source::File).then_some(&found.def);
+    let keep = match store.retention(&name, file).await {
+        Ok(k) => k,
+        Err(e) => return a.error(&s, e),
+    };
+    let holds = match crate::holds::beside(&a, &s, Target::Form(name.clone())).await {
+        Ok(h) => h,
+        Err(e) => return a.error(&s, e),
+    };
     let def = &found.def;
     let shown: Vec<&Field> = def.fields.iter().take(3).collect();
     let rows: Vec<minijinja::Value> = subs
@@ -218,7 +231,8 @@ pub(crate) async fn submissions(
                 notify => def.notify.as_ref().map(|n| n.to.join(", ")),
             },
             columns => shown.iter().map(|f| f.label()).collect::<Vec<_>>(),
-            rows, pager, notice => q.notice,
+            rows, pager, notice => q.notice, keep, holds,
+            file_rule => file.is_some_and(|d| d.retention_days.is_some()),
         },
     )
 }
@@ -268,11 +282,15 @@ pub(crate) async fn submission(
         Some(uid) => a.auth().user(uid).await.ok().flatten().map(|u| u.email),
         None => None,
     };
+    let holds = match crate::holds::beside(&a, &s, Target::Submission(name.clone(), id)).await {
+        Ok(h) => h,
+        Err(e) => return a.error(&s, e),
+    };
     a.page(
         StatusCode::OK,
         "admin/form_submission.html",
         a.base(&s, &format!("Submission #{id}")),
-        context! { form => name, sub => context! { id => sub.id, at => sub.created_at, ip => sub.ip, user }, rows },
+        context! { form => name, sub => context! { id => sub.id, at => sub.created_at, ip => sub.ip, user }, rows, holds },
     )
 }
 
@@ -305,7 +323,86 @@ pub(crate) async fn delete_submission(
     }
     match store.delete_submission(id).await {
         Ok(_) => see_other(&format!("/admin/forms/{name}/?notice=submission-deleted")),
+        Err(SaveError::Held(_)) => kept(&a, &s),
         Err(e) => a.error(&s, e),
+    }
+}
+
+/// `POST /admin/forms/<name>/retention/`: how long submissions are kept
+/// (`days`; empty: forever). A rule that deletes sooner than the one before
+/// is asked about first, with the number of submissions that would go.
+pub(crate) async fn set_retention(
+    State(a): State<Admin>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(name): Path<String>,
+    Form(form): Form<FormData>,
+) -> Response {
+    let (s, forms) = match guard_post(&a, &headers, &uri, &form, Need::Submissions).await {
+        Ok(x) => x,
+        Err(r) => return *r,
+    };
+    let found = match forms.get(&name).await {
+        Ok(Some(f)) => f,
+        Ok(None) => return a.not_found(&s),
+        Err(e) => return a.error(&s, e),
+    };
+    let Some(store) = forms.store() else {
+        return a.not_found(&s);
+    };
+    let bad = || {
+        a.message(
+            &s,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &i18n::t("admin-keep-title", &[]),
+            &i18n::t("admin-keep-days-help", &[]),
+        )
+    };
+    let days = match form.get("days").unwrap_or("").trim() {
+        "" => None,
+        d => match d.parse::<i32>() {
+            Ok(d) => Some(d),
+            Err(_) => return bad(),
+        },
+    };
+    // A form file that has a rule is the only place to change it; here it
+    // is confirmed.
+    let in_file = (found.source == Source::File)
+        .then_some(found.def.retention_days)
+        .flatten();
+    if in_file.is_some() && in_file.map(|d| d as i32) != days {
+        return a.message(
+            &s,
+            StatusCode::CONFLICT,
+            &i18n::t("admin-keep-title", &[]),
+            &i18n::t(
+                "admin-keep-in-file",
+                &[("file", i18n::fluent::Arg::Str(format!("forms/{name}.toml")))],
+            ),
+        );
+    }
+    let source = if in_file.is_some() { "file" } else { "admin" };
+    let confirmed = form.get("confirmed").and_then(|v| v.parse::<i64>().ok());
+    let actor = Admin::actor(&s, &headers);
+    match store.set_rule(&name, days, source, confirmed, &actor).await {
+        Ok(()) => a.flash_to(
+            &format!("/admin/forms/{name}/"),
+            Flash::success(i18n::t("admin-keep-saved", &[])),
+        ),
+        Err(RuleError::Confirm { would_go }) => {
+            let days = days.unwrap_or_default();
+            match store.due(&name, days).await {
+                Ok(d) => a.page(
+                    StatusCode::OK,
+                    "admin/form_retention.html",
+                    a.base(&s, &i18n::t("admin-keep-title", &[])),
+                    context! { name, days, would_go, held => d.held },
+                ),
+                Err(e) => a.error(&s, e),
+            }
+        }
+        Err(RuleError::Days) => bad(),
+        Err(RuleError::Other(e)) => a.error(&s, e),
     }
 }
 
@@ -555,6 +652,8 @@ impl Draft {
             success: opt(&self.success).unwrap_or_else(|| "Thank you.".into()),
             redirect: opt(&self.redirect),
             store: self.store,
+            // Set on the form's page.
+            retention_days: None,
             unique: opt(&self.unique),
             receipt: opt(&self.receipt_to).map(|to_field| Receipt {
                 to_field,
@@ -850,8 +949,19 @@ pub(crate) async fn delete(
             "Someone changed this form after you opened it, so it was not deleted. Reload and try again.",
         ),
         Err(SaveError::NotFound) => a.not_found(&s),
+        Err(SaveError::Held(_)) => kept(&a, &s),
         Err(e) => a.error(&s, e),
     }
+}
+
+/// A legal hold refused a delete.
+fn kept(a: &Admin, s: &Session) -> Response {
+    a.message(
+        s,
+        StatusCode::CONFLICT,
+        &i18n::t("admin-holds-not-deleted", &[]),
+        &i18n::t("admin-holds-form-kept", &[]),
+    )
 }
 
 #[cfg(test)]

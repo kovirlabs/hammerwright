@@ -222,6 +222,29 @@ SHARE_SQL="UPDATE engine_share_site SET organisation = 'Acme', offering = true, 
   SELECT '01900000-0000-7000-8000-000000000001', 'author', slug, id, '{\"name\": \"The name in the library\", \"bio\": null}', '{name}', '{name}'
   FROM content_author WHERE id = 1"
 
+# For the same two checks, on a site `editorial_config` set up: submissions
+# older than the rule that waits (its confirmation page has a count), holds
+# with long names on a submission and on article 1, and a draft of article 1
+# that its hold kept.
+# shellcheck disable=SC2034
+RETENTION_SQL="INSERT INTO engine_form_submissions (form, data, created_at)
+    SELECT 'visit', '{\"email\": \"someone.with.a.long.name@example.org\"}', now() - interval '60 days' FROM generate_series(1, 2);
+  INSERT INTO engine_legal_holds (name, reason, kind, target_type, target_id, set_by) VALUES
+    ('Case 2026/0117-HARBOUR', 'A claim about the visit in May', 'submission', 'visit', 1, 'checks@example.org'),
+    ('Case 2026/0118-FORGE', 'A dispute about the text', 'item', 'article', 1, 'checks@example.org');
+  INSERT INTO engine_held_drafts (item_type, item_id, version, base_version, slug, fields, author, created_at, updated_at)
+    SELECT 'article', id, 1000000001, version, slug, '{\"title\": \"A title that was replaced\"}', 'checks@example.org', now(), now()
+    FROM content_article WHERE id = 1"
+# The tables of /admin/security/'s SCIM and group sections: a client's token
+# in use and a revoked one, and groups that give a role.
+# shellcheck disable=SC2034
+PROVISIONING_SQL="INSERT INTO engine_scim_tokens (name, token_hash, prefix, last_used_at, revoked_at) VALUES
+    ('The directory of the head office', sha256('check-1'), 'scim_check1', now(), NULL),
+    ('An old directory', sha256('check-2'), 'scim_check2', NULL, now());
+  INSERT INTO engine_group_roles (source, group_name, role, priority) VALUES
+    ('scim', 'Newsroom editors of the northern harbour', 'editor', 10),
+    ('scim', 'Volunteers', 'contributor', 20)"
+
 # One or more SQL statements on the throwaway database of `check_db`; prints
 # the rows, unaligned.
 check_sql() {
@@ -271,6 +294,11 @@ editorial_config() {
   sed -i 's/^\[database\]$/[i18n]\nlocales = ["en", "ar"]\n\n[database]/' "$1/site.toml"
   sed -i 's/^label = "Article"$/label = "Article"\ntranslatable = true/' "$1/types/article.toml"
   printf '\n[api.oauth]\nenabled = true\n' >> "$1/site.toml"
+  # /admin/security/ shows its SCIM and group sections only with a source.
+  printf '\n[auth.scim]\nenabled = true\n' >> "$1/site.toml"
+  # A form file whose retention rule waits to be confirmed.
+  mkdir -p "$1/forms"
+  printf 'title = "Visit"\nretention_days = 30\n[[fields]]\nname = "email"\n' > "$1/forms/visit.toml"
   "$E" types sync --site "$1" >/dev/null
 }
 
@@ -336,6 +364,10 @@ editorial_seed() {
         consented_at)
       VALUES (1001, 'app_self', 'An app with a long name that registered itself',
         '[\"https://another-long-host-name.notes.example.org/signed-in\"]', '[\"read\"]', true, now())" >/dev/null
+  # One item in the archive.
+  "$E" content create --site "$1" article --slug old-harbour-news \
+    --set 'title=Old news from the harbour, kept in the archive' --set body=Text >/dev/null
+  "$E" content archive --site "$1" article old-harbour-news >/dev/null
   cat > "$2/article-ar.xlf" <<'XLF'
 <?xml version="1.0" encoding="UTF-8"?>
 <xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0" srcLang="en" trgLang="ar">

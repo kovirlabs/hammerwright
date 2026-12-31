@@ -550,6 +550,13 @@ impl Sharing {
                 share.gone.push(key);
                 continue;
             };
+            // Archived here: left alone, and not taken for withdrawn. Once
+            // it is restored, the library's next update brings this one too.
+            if !store.archived(&rec.ty, &[c.item_id]).await?.is_empty() {
+                share.note(format!("{label}: in the archive here, left as it is"));
+                share.gone.push(key);
+                continue;
+            }
             if !translation {
                 share
                     .known

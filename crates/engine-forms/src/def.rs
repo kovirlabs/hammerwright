@@ -7,6 +7,7 @@
 //! success = "Thank you, we will answer within two working days."
 //! # redirect = "/thanks/"          # instead of showing `success`
 //! # store = true                   # keep submissions (default)
+//! # retention_days = 365           # delete submissions after a year (default: keep)
 //! # unique = "email"               # store each value of this field once (newsletters)
 //!
 //! [receipt]                        # email the sender a copy (`mail` feature)
@@ -270,6 +271,12 @@ pub struct FormDef {
     pub redirect: Option<String>,
     #[serde(default = "yes")]
     pub store: bool,
+    /// Form files only: delete submissions after this many days
+    /// ([`crate::retention`]; none: keep them). It starts once somebody
+    /// confirmed it. A form made in the admin has its rule beside it, not
+    /// in its definition, which older nodes must be able to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unique: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +374,11 @@ impl FormDef {
         let mut d: FormDef =
             serde_json::from_value(v.clone()).map_err(|e| anyhow::anyhow!("form `{name}`: {e}"))?;
         d.name = name.to_string();
+        if d.retention_days.is_some() {
+            bail!(
+                "form `{name}`: `retention_days` belongs in a form file; a form made in the admin has its rule on its page"
+            );
+        }
         d.check()
             .map_err(|e| anyhow::anyhow!("form `{name}`: {e}"))?;
         Ok(d)
@@ -401,6 +413,12 @@ impl FormDef {
         }
         if self.fields.is_empty() {
             bail!("a form needs at least one field");
+        }
+        if self
+            .retention_days
+            .is_some_and(|d| !(1..=36_500).contains(&d))
+        {
+            bail!("`retention_days` is 1 to 36500 (leave it out to keep submissions)");
         }
         if self.fields.len() > 100 {
             bail!("at most 100 fields");

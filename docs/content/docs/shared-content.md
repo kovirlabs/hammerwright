@@ -58,7 +58,9 @@ is not woken for it; it gets its bundles after it wakes.
   is not valid here (a shorter `max_length`, say), the page shows why and
   the last import stays as it was.
 - When the library stops sharing an item, the copy here stays, marked as
-  no longer shared. A copy deleted here stays deleted.
+  no longer shared. A copy deleted here stays deleted, and one in
+  [the archive](/docs/admin/#the-archive) is left as it is; after it is
+  restored, the library's next update brings what it missed.
 
 ## Overrides
 

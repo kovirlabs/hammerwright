@@ -31,6 +31,43 @@ engine_db::statements! {
             source_version = EXCLUDED.source_version, author = EXCLUDED.author,
             updated_at = now()";
     STAGED_DELETE = "DELETE FROM engine_staged_drafts WHERE item_type = $1 AND item_id = $2";
+    HELD_DRAFTS = "SELECT count(*) FROM engine_held_drafts WHERE item_type = $1 AND item_id = $2";
+    HELD_DRAFT_LIST = "SELECT item_id, version, base_version, slug, fields, source_version, author,
+            created_at, updated_at, kept_at
+        FROM engine_held_drafts WHERE item_type = $1 AND item_id = $2
+        ORDER BY version DESC LIMIT 500";
+    HELD_DRAFT = "SELECT item_id, version, base_version, slug, fields, source_version, author,
+            created_at, updated_at, kept_at
+        FROM engine_held_drafts WHERE item_type = $1 AND item_id = $2 AND version = $3";
+    // The archive (content/0012_archive). An item's row is locked before
+    // its mark is made or taken away; the triggers refuse every save of a
+    // marked one.
+    ARCHIVED = "SELECT item_id, archived_at, archived_by FROM engine_archived_items
+        WHERE item_type = $1 AND item_id = ANY($2)";
+    ARCHIVE_BLOCKED = "SELECT engine_archive_blocked($1, $2)";
+    ARCHIVE_UNSCHEDULE = "SELECT engine_archive_unschedule($1, $2)";
+    ARCHIVE_MARK = "INSERT INTO engine_archived_items (item_type, item_id, archived_by)
+        VALUES ($1, $2, $3)";
+    ARCHIVE_UNMARK = "DELETE FROM engine_archived_items WHERE item_type = $1 AND item_id = $2";
+    // ----- retention (crate::retention) -----
+    RETENTION_RULES = "SELECT item_type, archive_days, delete_days, set_by, set_at
+        FROM engine_content_retention ORDER BY item_type";
+    RETENTION_RULE = "SELECT item_type, archive_days, delete_days, set_by, set_at
+        FROM engine_content_retention WHERE item_type = $1";
+    RETENTION_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('engine_content_retention:' || $1, 0))";
+    RETENTION_SET = "INSERT INTO engine_content_retention (item_type, archive_days, delete_days, set_by)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (item_type) DO UPDATE SET archive_days = EXCLUDED.archive_days,
+            delete_days = EXCLUDED.delete_days, set_by = EXCLUDED.set_by, set_at = now()";
+    RETENTION_CLEAR = "DELETE FROM engine_content_retention WHERE item_type = $1";
+    RETENTION_ARCHIVED = "SELECT count(*) FROM engine_archived_items WHERE item_type = $1";
+    // Old enough in the archive, and kept there by a legal hold or not.
+    RETENTION_DELETE_DUE = "SELECT count(*) FILTER (WHERE NOT held), count(*) FILTER (WHERE held)
+        FROM (SELECT EXISTS (SELECT 1 FROM engine_legal_holds h WHERE h.lifted_at IS NULL
+                AND h.kind = 'item' AND h.target_type = a.item_type
+                AND h.target_id = a.item_id) AS held
+            FROM engine_archived_items a
+            WHERE a.item_type = $1 AND a.archived_at < now() - make_interval(days => $2::int)) d";
     STAGED_TERMS = "SELECT slug, id, name FROM engine_terms
         WHERE vocabulary = $1 AND slug = ANY($2)";
     REVISION_DATA = "SELECT op, data FROM engine_revisions

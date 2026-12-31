@@ -1678,6 +1678,19 @@ async fn add(a: &Admin, s: &Session, r: &Rel, form: &FormData, here: &str) -> Re
     if !acc.can(&ty, Action::Edit) {
         return a.forbidden(s, &tr("admin-rel-forbidden-build"));
     }
+    match a.store().archived(&ty, &[item.id]).await {
+        Ok(m) if m.is_empty() => {}
+        Ok(_) => {
+            return say(
+                a,
+                s,
+                StatusCode::CONFLICT,
+                "admin-archive-is-title",
+                "admin-archive-is-help",
+            );
+        }
+        Err(e) => return a.error(s, e),
+    }
     if item.status == Status::Published {
         return say(
             a,
@@ -1872,6 +1885,14 @@ async fn copy(a: &Admin, s: &Session, headers: &HeaderMap, r: &Rel) -> Response 
                 Err(SaveError::NotFound { .. }) => continue,
                 Err(e) => return Err(e.into()),
             };
+            let mark = engine_content::sql::ARCHIVED
+                .bind(m.item_type.as_str())
+                .bind(vec![m.item_id]);
+            let mark: Option<(i64, engine_db::Timestamp, Option<String>)> =
+                mark.fetch_optional(batch.tx()?).await?;
+            if mark.is_some() {
+                continue;
+            }
             if w.draft().status == Status::Published {
                 let (Some(v), Some(_), "rolled_back") =
                     (m.published_version, m.live_version, r.state.as_str())

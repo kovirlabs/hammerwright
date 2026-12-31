@@ -17,6 +17,7 @@
 <option value=""{% if not status %} selected{% endif %}>{{ t("admin-any") }}</option>
 <option value="draft"{% if status == "draft" %} selected{% endif %}>{{ t("admin-draft") }}</option>
 <option value="published"{% if status == "published" %} selected{% endif %}>{{ t("mail-decision-published") }}</option>
+<option value="archived"{% if status == "archived" %} selected{% endif %}>{{ t("admin-archived") }}</option>
 </select>
 </p>
 {% if locales %}
@@ -70,7 +71,7 @@
 <tr>
 {% if can_bulk %}<td data-label=""><label class="kit-check"><input type="checkbox" name="ids" value="{{ r.id }}" id="sel-{{ r.id }}" aria-label="Select {{ r.title }}"></label></td>{% endif %}
 <th scope="row"><a href="{{ r.edit }}"{% if r.locale %} lang="{{ r.locale }}"{% endif %}>{{ r.title }}</a>{% if r.locale %} <small>({{ locale_name(r.locale) }})</small>{% endif %}</th>
-<td data-label="{{ t('status') }}">{{ r.status }}{% if r.staged %}, <a href="{{ r.edit }}">{{ t("admin-staged-changes") }}</a>{% endif %}</td>
+<td data-label="{{ t('status') }}">{% if status == "archived" %}{{ t("admin-archived") }}{% else %}{{ r.status }}{% endif %}{% if r.staged %}, <a href="{{ r.edit }}">{{ t("admin-staged-changes") }}</a>{% endif %}</td>
 {% for c in r.cols %}
 <td data-label="{{ c.label }}">{{ c.value }}{% if c.editable %} <a href="{{ c.href }}" hx-get="{{ c.href }}" hx-target="closest td" hx-swap="innerHTML" hx-push-url="false">{{ t("admin-edit") }}<span class="visually-hidden"> {{ c.label }} of {{ r.title }}</span></a>{% endif %}</td>
 {% endfor %}
@@ -88,13 +89,18 @@
 <label for="bulk-action">{{ t("admin-action") }}</label>
 <select id="bulk-action" name="action">
 <option value="">{{ t("form-choose") }}</option>
+{% if status == "archived" %}
+<option value="restore">{{ t("admin-archive-restore") }}</option>
+{% else %}
 <option value="publish">{{ t("admin-publish") }}</option>
 <option value="unpublish">{{ t("admin-unpublish") }}</option>
-{% if set_fields %}<option value="set">{{ t("admin-set-a-field") }}</option>{% endif %}
+<option value="archive">{{ t("admin-archive-do") }}</option>
+{% endif %}
+{% if set_fields and status != "archived" %}<option value="set">{{ t("admin-set-a-field") }}</option>{% endif %}
 <option value="delete">{{ t("admin-delete") }}</option>
 </select>
 </p>
-{% if set_fields %}
+{% if set_fields and status != "archived" %}
 <p>
 <label for="bulk-field">{{ t("admin-field-to-set") }}</label>
 <select id="bulk-field" name="field">

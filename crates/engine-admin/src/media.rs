@@ -155,7 +155,9 @@ pub(crate) fn media_status(e: &MediaError) -> StatusCode {
         MediaError::Refused(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         MediaError::Later(_) => StatusCode::SERVICE_UNAVAILABLE,
         MediaError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        MediaError::Conflict { .. } | MediaError::ListChanged { .. } => StatusCode::CONFLICT,
+        MediaError::Conflict { .. } | MediaError::ListChanged { .. } | MediaError::Held(_) => {
+            StatusCode::CONFLICT
+        }
         MediaError::NotFound => StatusCode::NOT_FOUND,
         MediaError::Other(e) if engine_db::health::is_unavailable_any(e) => {
             StatusCode::SERVICE_UNAVAILABLE
@@ -200,6 +202,7 @@ async fn used(a: &Admin, s: &Session, m: &Media) -> anyhow::Result<Option<miniji
             ids: Some(group.iter().map(|u| u.item_id).collect()),
             status: None,
             limit: Some(USED_SHOWN as i64),
+            archived: engine_content::store::Archived::Any,
             ..Default::default()
         };
         for i in a.store().list(ty, &q).await? {

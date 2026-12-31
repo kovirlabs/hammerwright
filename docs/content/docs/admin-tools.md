@@ -37,6 +37,9 @@ Tick items in a list, then choose:
 - **Set a field** to one value (a simple field: text, number, yes/no,
   choice, date, link). On a published item the change is staged
   ([a draft over a live page](/docs/admin/#a-draft-over-a-live-page));
+- **Archive**, or **Restore from the archive** in a list filtered to
+  *Archived* (needs the right to publish; [the archive](/docs/admin/#the-archive)).
+  An item in an open release or in review is not archived, with the reason;
 - **Delete** (asks once more, listing the items).
 
 What happens:

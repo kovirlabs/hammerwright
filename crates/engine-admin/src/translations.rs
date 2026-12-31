@@ -272,6 +272,7 @@ pub(crate) async fn compare(
     let q = ListQuery {
         status: None,
         ids: Some(ids.clone()),
+        archived: engine_content::store::Archived::Any,
         ..Default::default()
     };
     let (rights, mut full) = match tokio::try_join!(

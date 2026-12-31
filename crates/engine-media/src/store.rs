@@ -200,12 +200,18 @@ pub enum MediaError {
     ListChanged { shown: i64, now: i64 },
     #[error("no such file")]
     NotFound,
+    /// It belongs to a form submission under a legal hold.
+    #[error("{0}")]
+    Held(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 
 impl From<sqlx::Error> for MediaError {
     fn from(e: sqlx::Error) -> Self {
+        if let Some(why) = engine_db::hold_refusal(&e) {
+            return MediaError::Held(why);
+        }
         MediaError::Other(e.into())
     }
 }
@@ -895,8 +901,12 @@ impl MediaStore {
         self.set_details(id, expected, &d).await
     }
 
-    /// Delete a file read at `expected` version, with its copies.
+    /// Delete a file read at `expected` version, with its copies. The
+    /// database refuses ([`MediaError::Held`]) one that belongs to a
+    /// submission, or is shown by an item, under a legal hold.
     pub async fn delete(&self, id: i64, expected: i32) -> Result<(), MediaError> {
+        // That refusal asks the index of uses, so it must be built.
+        self.ensure_usage().await?;
         let m = self.get(id).await?.ok_or(MediaError::NotFound)?;
         let files = Self::files_with_crops(&self.db, &m).await?;
         let n = sql::DELETE

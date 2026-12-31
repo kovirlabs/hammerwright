@@ -48,7 +48,9 @@ payload = { to = "office@example.org" }
 
 A schedule enqueues its job once per interval, however many processes run.
 The engine schedules `engine.cleanup` hourly: it deletes finished jobs after
-a week, dead ones after a month, and old form events.
+a week, dead ones after a month, old form events, and what the [retention
+rules](/docs/retention/) say: it archives and deletes content, and deletes form
+submissions.
 
 ## Mail
 

@@ -120,6 +120,8 @@ pub fn parts(
         #[cfg(feature = "mail")]
         None,
     )?;
+    #[cfg(any(feature = "forms", feature = "content"))]
+    let cleanup_site = site.to_path_buf();
     handlers.register("engine.cleanup", move |_ctx| {
         let j = j.clone();
         let (audit, db) = (audit.clone(), cleanup_db.clone());
@@ -127,6 +129,8 @@ pub fn parts(
         let forms = forms.clone();
         #[cfg(feature = "auth")]
         let outbox = outbox.clone();
+        #[cfg(any(feature = "forms", feature = "content"))]
+        let site = cleanup_site.clone();
         async move {
             // Finished jobs a week, dead ones a month.
             let n = j
@@ -153,10 +157,55 @@ pub fn parts(
                 engine_core::log::error(&w);
             }
             engine_webhooks::prune(&db, 30).await?;
+            // The users database may be the only one that is down: its error
+            // is this run's, after the retention rules, which need the
+            // site's alone.
             #[cfg(feature = "auth")]
-            outbox.relay_outbox().await?;
-            #[cfg(feature = "oauth")]
-            engine_api::oauth::prune(outbox.db()).await?;
+            let accounts = async {
+                outbox.relay_outbox().await?;
+                #[cfg(feature = "oauth")]
+                engine_api::oauth::prune(outbox.db()).await?;
+                anyhow::Ok(())
+            }
+            .await;
+            // What the retention rules say, last: the jobs above do not
+            // wait for it. Well inside a job's 600 seconds; the next run
+            // goes on. Content's failure does not keep the submissions.
+            #[cfg(feature = "content")]
+            let content = {
+                let who = engine_lifecycle::Actor::job("engine.cleanup");
+                let within = Duration::from_secs(120);
+                let r = crate::retention::run_content(&db, &site, &who, within).await;
+                for e in r.iter().flatten() {
+                    eprintln!(
+                        "content: archived {} and deleted {} item(s) of `{}`, {} refused",
+                        e.archived,
+                        e.deleted.len(),
+                        e.item_type,
+                        e.refused
+                    );
+                }
+                r
+            };
+            #[cfg(feature = "forms")]
+            {
+                let who = engine_lifecycle::Actor::job("engine.cleanup");
+                let within = Duration::from_secs(120);
+                let (done, files) = crate::retention::run(&db, &site, &who, within).await?;
+                for e in done {
+                    eprintln!(
+                        "forms: deleted {} submission(s) of `{}` older than {} days",
+                        e.removed, e.form, e.days
+                    );
+                }
+                if files > 0 {
+                    eprintln!("forms: deleted {files} file(s) of deleted submissions");
+                }
+            }
+            #[cfg(feature = "content")]
+            content?;
+            #[cfg(feature = "auth")]
+            accounts?;
             Ok(())
         }
     });

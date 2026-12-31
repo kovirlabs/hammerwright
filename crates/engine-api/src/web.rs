@@ -872,6 +872,12 @@ fn save_error(e: SaveError) -> ApiError {
         )
         .with("current_version", json!(current)),
         SaveError::NotFound { .. } => ApiError::not_found(),
+        // Not which hold, nor why: that is the admins' to know.
+        SaveError::Held(_) => ApiError::new(
+            StatusCode::LOCKED,
+            "legal_hold",
+            "The item is under a legal hold: it can be changed, but not deleted.",
+        ),
         SaveError::Other(e) => ApiError::internal(e),
     }
 }

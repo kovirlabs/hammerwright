@@ -10718,3 +10718,157 @@ Chunk 2 of 2. Read for it: RFCs 7591 and 9728.
 - **Decision:** a collector drops duplicates by `<id>-<microseconds>`
   with the site. The number alone is used again after a restore from a
   backup, and a collector would then drop new entries as old ones.
+
+## v0.1.3 retention and legal holds, part 1 (2026-12-30)
+
+### A legal hold is one table, asked by triggers
+
+- **Decision:** forms, submissions and items share `engine_legal_holds`
+  (`lifecycle/0007_legal_holds`; both stores already depend on that crate).
+  `BEFORE DELETE` (and `TRUNCATE`) triggers on each store refuse with
+  SQLSTATE `HW001`, which the stores turn into `Held`. No Rust code asks
+  first, so a new delete path cannot forget to.
+- **Decision:** setting a hold takes an advisory lock on its target, and a
+  delete shares it, so the two cannot cross.
+- **Decision:** content tables come from site migrations and `engine_media`
+  from another feature, so `engine migrate` attaches their triggers after
+  every run. No trigger sees `DROP TABLE`: each migration's transaction ends
+  with a check that every held item is still there.
+- **Decision:** a hold is lifted, never deleted. The audit rows leave out
+  the reason, which only admins may read.
+- **The delete paths, each tested** (`engine-forms/tests/retention.rs`,
+  `engine-content/tests/holds.rs`, `engine-cli/tests/retention.rs`): a
+  submission by the admin's button, the cleanup, SQL and `TRUNCATE`; a form
+  by the admin's button, by a bundle import (its statement) and by a
+  rename; an item by the admin's page, a bulk action, the API, `engine
+  content delete`, SQL, the `deleted` marker, `TRUNCATE` and a dropped
+  type; versions and kept drafts by SQL; a submission's file by the media
+  store.
+- **Limits:** the login that owns the schema can drop the triggers, and a
+  restore replaces the database. (A media file shown by a held item could
+  still be deleted; part 2 closes that.)
+
+### No version of a held item is lost
+
+- **Context:** revisions are never deleted today, but a staged draft (D053)
+  is replaced in place by the next save.
+- **Decision:** while an item is held, a trigger copies a staged draft to
+  `engine_held_drafts` before it is replaced or removed. Copies go with the
+  item, not with the hold: lifting one deletes nothing.
+- **Rejected:** keeping every staged draft of every item (writes and space
+  on each save, for something only holds need).
+
+### A retention rule is confirmed with the number it deletes
+
+- **Decision:** the rule in force is a row (`engine_form_retention`), not
+  part of the form's definition: older nodes refuse a definition with a key
+  they do not know, and a rolling deploy runs both.
+- **Decision:** `retention_days` in a form file waits for a confirmation;
+  what keeps more is followed at once. The confirmation carries the number
+  shown, and is asked again if more would go by then.
+- **Decision:** the rule outlives its form, as the submissions do.
+- **Decision:** the count of each batch is kept in the rule's row and
+  becomes the audit row with the last batch, so a run that dies loses no
+  count. The rule's row, claimed with `SKIP LOCKED`, is also what keeps two
+  nodes off one form.
+
+### A submission's files go with it
+
+- **Decision:** `engine_form_files` links submissions to their uploads (a
+  trigger fills it, so older nodes' posts count). The cleanup deletes the
+  files left without a submission that no content item uses and no foreign
+  key refers to; it does so after deletes by hand too. Files made public
+  stay.
+- **Default, reversible:** files of submissions deleted before this version
+  are left alone: nothing says any more that they came with one.
+
+### Stores that still need a rule
+
+For later jobs: mail in the job queue (the only log of mail; its text is
+cleared once sent),
+suppressed addresses, inbound mail (whole messages), donors, orders and
+subscriptions, accounts and sign-in events, content items and their
+versions (part 2 archives them), media files. The audit log and webhook
+deliveries have theirs.
+
+## v0.1.3 retention and legal holds, part 2: the archive (2026-12-31)
+
+### An archived item is a draft with a mark beside it
+
+- **Context:** archived items must leave everything public and every list,
+  keep their history, and old and new binaries must both run on the schema.
+- **Decision:** archiving is the normal save to draft plus a row in
+  `engine_archived_items` (`content/0012_archive`), in one transaction. The
+  public queries ask for `published` and did not change; only lists of
+  drafts or of any status gain an anti-join on a primary key. An older
+  binary sees a draft.
+- **Decision:** triggers refuse to change a marked item (SQLSTATE `HW002`),
+  on `UPDATE OF version, status` of the content tables and on staged drafts.
+  Every save sets `version`, so all paths are covered without a query more
+  per save, older binaries included; a migration that fills a column is not
+  stopped. The mark is written after the save that archives and removed
+  before the one that restores.
+- **Rejected:** a third status (`status` is checked in every content table,
+  and older binaries fail on a value they do not know); a column on the
+  content tables (a change to every site's tables, for few rows).
+- **Consequence:** an archived item keeps its address, so a restore cannot
+  fail on a slug taken since. The mark stays in its cell, like staged drafts.
+
+### What stands on an item when it is archived
+
+- **Staged draft:** becomes the item's draft, as when a person unpublishes.
+- **Open release, review:** refused. Someone else counts on the item, and
+  leaving the release or closing the review silently would surprise them.
+  The rules skip such items.
+- **Time to unpublish:** dropped, or it would take the page down again after
+  a later restore. **Embargo:** kept, as it is about the content.
+- **Singleton:** refused; templates expect it, and unpublishing is there.
+- **Default, reversible:** archiving and restoring need the publish right,
+  also for a draft, and no fresh credential check, like unpublishing.
+- A legal hold allows archiving: nothing is lost by it.
+
+### Content rules live in the database and are set by command
+
+- **Decision:** `engine_content_retention`, one row per type, set with
+  `engine retention content`, which asks with the numbers like the forms'
+  rules. Not a key in the type's file: older nodes refuse a key they do not
+  know, and two places to set one rule need the waiting state forms have.
+- **Decision:** the cleanup saves item by item (hooks, audit, publish queue,
+  webhooks), each naming the version it read. That makes a claim on the
+  type unnecessary: a second node or an editor at the same moment is a
+  version conflict, and the item is left. Read in id order, 200 at a time, so
+  an item that is refused each time does not hold up the rest.
+- **Decision:** the last change is the later one of the item's and its staged
+  draft's.
+
+### A held item's files, from the index of uses
+
+- **Decision:** a trigger on `engine_media` asks `engine_media_usage`;
+  `MediaStore::delete` builds that index first if it is missing.
+- **Limit:** the index knows the live version and the staged draft, so a file
+  only older versions showed can still be deleted.
+
+## v0.1.3 on one branch (2026-12-31)
+
+The audit export and the retention work, begun before the users database, on
+top of the identity work.
+
+- **Migrations renumbered, not reordered.** Both branches had a
+  `lifecycle/0005`. `0005_outbox_key` stays; theirs, never shipped, are
+  `0006_audit_export` (which got a down step) and `0007_legal_holds`. All of
+  them are for the site's database and none refers to an account: `set_by` and
+  `archived_by` are names as text, as in the audit log.
+- **The cleanup goes on without the users database.** Relaying the outbox can
+  fail while the site's database is fine. That error is the job's, but only
+  after the retention rules ran.
+- **The export reads the site's log only.** An entry still in the outbox gets
+  its id when it is relayed, so the export's cursor never passes it.
+- **Archived items count where somebody asks about given items** (a media
+  file's uses, an item's translations, a role's limits); lists leave them out.
+- **Nobody but a super-admin changes the rights or limits of a role they
+  hold.** A role with *manage users* could otherwise widen itself. Its label
+  they may change, and deleting it only takes rights away. The check is in
+  `Auth::update_role`, which takes who asks. **Rejected:** a check in the
+  admin's handler alone; the next caller would forget it.
+- **Deleting a role is audited** with the label and rights it had, through the
+  outbox like the other role changes.

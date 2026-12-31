@@ -308,7 +308,17 @@ check_site() {
     if [ "$name" = cms-site ]; then
       JOBS_SQL="INSERT INTO engine_jobs (kind, payload, status, attempts, max_attempts, last_error, finished_at)
         SELECT 'mail.send', '{}', 'dead', 5, 5, 'smtp: connection refused', now() FROM generate_series(1, 2);
-        $SHARE_SQL"
+        $SHARE_SQL;
+        $RETENTION_SQL;
+        $PROVISIONING_SQL"
+      # Retention, legal holds and the archive, and the SCIM and group
+      # sections of /admin/security/.
+      printf '%s\n' /admin/security/ /admin/holds/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
+        '/admin/forms/visit/ >> form[action$="/retention/"] button' >> "$site/admin-paths.txt"
+      printf '%s\n' '/admin/content/article/?status=archived' \
+        '/admin/content/article/?status=archived >> tbody th a' \
+        /admin/content/article/1/kept-drafts/ /admin/content/article/1/kept-drafts/1000000001/ \
+        >> "$site/editor-paths.txt"
       echo /admin/sharing/ >> "$site/admin-paths.txt"
       cat "$WORK/editorial/admin-paths.txt" >> "$site/admin-paths.txt"
       cat "$WORK/editorial/editor-paths.txt" >> "$site/editor-paths.txt"

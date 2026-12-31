@@ -386,6 +386,36 @@ pub struct ListQuery {
     /// Only items in this language (translatable types; ignored by
     /// others).
     pub locale: Option<String>,
+    /// Whether archived items are listed ([`Store::archive`]); they are
+    /// drafts, so a list of published items never has any.
+    pub archived: Archived,
+}
+
+/// Archived items in a list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Archived {
+    /// Left out.
+    #[default]
+    No,
+    /// Only those.
+    Only,
+    /// Listed with the others.
+    Any,
+}
+
+/// When and by whom an item was archived.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArchivedAt {
+    pub at: String,
+    pub by: Option<String>,
+}
+
+/// A staged draft that was replaced, published or discarded while its item
+/// was under a legal hold ([`Store::held_draft_list`]).
+#[derive(Debug, Clone)]
+pub struct HeldDraft {
+    pub draft: Staged,
+    pub kept_at: String,
 }
 
 /// One field condition of a list: text fields contain the value (ignoring
@@ -422,6 +452,7 @@ impl Default for ListQuery {
             ids: None,
             granted: None,
             locale: None,
+            archived: Archived::No,
         }
     }
 }
@@ -469,6 +500,10 @@ pub enum SaveError {
     },
     #[error("no {content_type} {key}")]
     NotFound { content_type: String, key: String },
+    /// A legal hold stands on the item (`engine_lifecycle::holds`): the
+    /// database refused the delete.
+    #[error("{0}")]
+    Held(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -484,8 +519,22 @@ fn admit_data() -> Result<(), SaveError> {
 
 impl From<sqlx::Error> for SaveError {
     fn from(e: sqlx::Error) -> Self {
+        if let Some(why) = engine_lifecycle::holds::refusal(&e) {
+            return SaveError::Held(why);
+        }
+        // The triggers of content/0012_archive.
+        let code = e.as_database_error().and_then(|d| d.code());
+        if code.as_deref() == Some("HW002") {
+            return status_error("the item is in the archive: restore it first");
+        }
         SaveError::Other(e.into())
     }
+}
+
+fn status_error(why: impl Into<String>) -> SaveError {
+    let mut e = ValidationErrors::default();
+    e.push("status", why);
+    e.into()
 }
 
 impl From<engine_lifecycle::FieldErrors> for ValidationErrors {
@@ -693,6 +742,104 @@ impl Batch<'_> {
             imp::drop_staged(self.tx()?, life, t, s).await?;
         }
         Ok(item)
+    }
+
+    /// [`Store::archive`], in the batch. After an error the batch is spent.
+    pub async fn archive(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        if t.singleton {
+            return Err(status_error(
+                "cannot be archived: it is the only item of its type; unpublish it instead",
+            ));
+        }
+        let w = self.working(type_name, id).await?;
+        let current = w.draft().version;
+        if current != expected {
+            return Err(SaveError::Conflict {
+                content_type: type_name.to_string(),
+                id,
+                expected,
+                current,
+            });
+        }
+        let blocked: Option<String> = crate::sql::ARCHIVE_BLOCKED
+            .bind(type_name)
+            .bind(id)
+            .scalar(self.tx()?)
+            .await?;
+        if let Some(why) = blocked {
+            return Err(status_error(why));
+        }
+        let ch = Changes::default();
+        let item = if w.live.status == Status::Published {
+            let note = match &w.staged {
+                Some(s) => format!(
+                    "archived; the draft staged over version {} is now the item's draft",
+                    s.base
+                ),
+                None => "archived".to_string(),
+            };
+            let ch = ch.status(Status::Draft);
+            self.settle(t, w, &ch, Some(note), actor).await?
+        } else {
+            let target = imp::Target {
+                id,
+                expected,
+                note: Some("archived".into()),
+                staged: false,
+            };
+            self.update_target(t, target, &ch, actor).await?
+        };
+        let tx = self.tx()?;
+        crate::sql::ARCHIVE_UNSCHEDULE
+            .bind(type_name)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        // Last: from here on the triggers refuse every save.
+        crate::sql::ARCHIVE_MARK
+            .bind(type_name)
+            .bind(id)
+            .bind(actor.author())
+            .execute(&mut *tx)
+            .await?;
+        Ok(item)
+    }
+
+    /// [`Store::unarchive`], in the batch. After an error the batch is
+    /// spent.
+    pub async fn unarchive(
+        &mut self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let t = self.store.reg.require(type_name)?;
+        // The row's lock first, as every writer takes it.
+        self.working(type_name, id).await?;
+        let n = crate::sql::ARCHIVE_UNMARK
+            .bind(type_name)
+            .bind(id)
+            .execute(self.tx()?)
+            .await?;
+        if n == 0 {
+            return Err(status_error("the item is not in the archive"));
+        }
+        let target = imp::Target {
+            id,
+            expected,
+            note: Some("restored from the archive".into()),
+            staged: false,
+        };
+        self.update_target(t, target, &Changes::default(), actor)
+            .await
     }
 
     /// The versioned save of an item's own row. An error spends the batch.
@@ -1229,8 +1376,9 @@ impl Store {
              FROM {table} s CROSS JOIN unnest($2::text[]) AS l(tag) \
              LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
                AND tr.locale = l.tag \
-             WHERE s.locale = $1{pairs} GROUP BY 1, 2",
-            table = t.table()
+             WHERE s.locale = $1 AND {live}{pairs} GROUP BY 1, 2",
+            table = t.table(),
+            live = archived_sql(t, "s", false)
         );
         let mut q = engine_db::query(sql)
             .bind(self.reg.default_locale())
@@ -1284,10 +1432,11 @@ impl Store {
              FROM {table} s CROSS JOIN unnest($2::text[]) WITH ORDINALITY AS l(tag, n) \
              LEFT JOIN {table} tr ON tr.translation_group = s.translation_group \
                AND tr.locale = l.tag \
-             WHERE s.locale = $1{pairs}) x \
+             WHERE s.locale = $1 AND {live}{pairs}) x \
              WHERE $3::text IS NULL OR x.state = $3 \
              ORDER BY x.changed DESC, x.id DESC, x.ln LIMIT $4 OFFSET $5",
-            table = t.table()
+            table = t.table(),
+            live = archived_sql(t, "s", false)
         );
         let mut q = engine_db::query(sql)
             .bind(self.reg.default_locale())
@@ -1342,11 +1491,13 @@ impl Store {
                AND tr.locale = $2 \
              LEFT JOIN engine_staged_drafts d ON d.item_type = $7 AND d.item_id = tr.id \
                AND tr.status = 'published' \
-             WHERE s.locale = $1 AND (NOT $4 OR s.translation_group IN \
+             WHERE s.locale = $1 AND {live} AND (tr.id IS NULL OR {tr_live}) AND (NOT $4 OR s.translation_group IN \
                (SELECT g.translation_group FROM {table} g WHERE g.id = ANY($5))){pairs}) x \
              WHERE cardinality($3::text[]) = 0 OR x.state = ANY($3) \
              ORDER BY x.id LIMIT $6",
-            table = t.table()
+            table = t.table(),
+            live = archived_sql(t, "s", false),
+            tr_live = archived_sql(t, "tr", false)
         );
         let mut q = engine_db::query(sql)
             .bind(self.reg.default_locale())
@@ -1651,6 +1802,61 @@ impl Store {
         Ok(found.into_iter().collect())
     }
 
+    /// Put an item in the archive: it becomes a draft (a published one is
+    /// unpublished as by any save, a draft staged over it becomes the
+    /// item's own) that no list shows and nothing changes until it is
+    /// restored. Its address stays taken. `expected` is
+    /// [`Working::draft`]'s version. Refused ([`SaveError::Invalid`]) for a
+    /// singleton, and while the item is in an open release or in review; a
+    /// time set to unpublish it is dropped, an embargo stays.
+    pub async fn archive(
+        &self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let mut b = self.batch().await?;
+        let item = b.archive(type_name, id, expected, actor).await?;
+        b.commit().await?;
+        Ok(item)
+    }
+
+    /// Take an item out of the archive: it is a draft, also when it was
+    /// published before.
+    pub async fn unarchive(
+        &self,
+        type_name: &str,
+        id: i64,
+        expected: i32,
+        actor: &Actor,
+    ) -> Result<Item, SaveError> {
+        let mut b = self.batch().await?;
+        let item = b.unarchive(type_name, id, expected, actor).await?;
+        b.commit().await?;
+        Ok(item)
+    }
+
+    /// Which of the items `ids` are archived (one query).
+    pub async fn archived(
+        &self,
+        type_name: &str,
+        ids: &[i64],
+    ) -> anyhow::Result<std::collections::HashMap<i64, ArchivedAt>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let found: Vec<(i64, engine_db::Timestamp, Option<String>)> = crate::sql::ARCHIVED
+            .bind(type_name)
+            .bind(ids.to_vec())
+            .fetch_all(&self.db)
+            .await?;
+        Ok(found
+            .into_iter()
+            .map(|(id, at, by)| (id, ArchivedAt { at: at.iso(), by }))
+            .collect())
+    }
+
     /// Delete an item, and the draft staged over it. With
     /// `expected_version` ([`Working::draft`]'s), only if it is unchanged:
     /// a draft staged since is not lost unseen.
@@ -1664,6 +1870,56 @@ impl Store {
         let t = self.reg.require(type_name)?;
         imp::delete(&self.db, t, id, expected_version, actor).await?;
         Ok(())
+    }
+
+    /// Set a legal hold on an item (`engine_lifecycle::holds`). The caller
+    /// has checked who may.
+    pub async fn hold(
+        &self,
+        type_name: &str,
+        id: i64,
+        name: &str,
+        reason: &str,
+        actor: &Actor,
+    ) -> Result<engine_lifecycle::holds::Hold, engine_lifecycle::holds::HoldError> {
+        use engine_lifecycle::holds::{self, HoldError, Target};
+        let t = self.reg.get(type_name).ok_or(HoldError::NoTarget)?;
+        let mut tx = self.db.begin().await?;
+        let target = Target::Item(t.name.clone(), id);
+        let h = holds::set(&mut tx, &target, name, reason, actor).await?;
+        let there: bool = engine_db::query(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1)",
+            t.table()
+        ))
+        .bind(id)
+        .scalar(&mut tx)
+        .await?;
+        if !there {
+            return Err(HoldError::NoTarget);
+        }
+        tx.commit().await?;
+        Ok(h)
+    }
+
+    /// How many replaced drafts of an item its legal hold kept
+    /// (`engine_held_drafts`).
+    pub async fn held_drafts(&self, type_name: &str, id: i64) -> anyhow::Result<i64> {
+        Ok(crate::sql::HELD_DRAFTS
+            .bind(type_name)
+            .bind(id)
+            .scalar(&self.db)
+            .await?)
+    }
+
+    /// The drafts of [`Self::held_drafts`], newest first (at most 500): of
+    /// `item`, or only the one of that `version`.
+    pub async fn held_draft_list(
+        &self,
+        item: &Item,
+        version: Option<i32>,
+    ) -> anyhow::Result<Vec<HeldDraft>> {
+        let t = self.reg.require(&item.content_type)?;
+        imp::held_drafts(&self.db, t, item, version).await
     }
 
     /// Who created items of a type (their first revisions' authors), by
@@ -1767,6 +2023,17 @@ impl Store {
                 Key::Slug(s) => &t.slug == s,
             }))
     }
+}
+
+/// The condition that the item of row `alias` is, or is not, archived.
+/// The type's name is a checked identifier (`types::valid_name`).
+pub(crate) fn archived_sql(t: &TypeDef, alias: &str, yes: bool) -> String {
+    format!(
+        "{}EXISTS (SELECT 1 FROM engine_archived_items ar \
+         WHERE ar.item_type = '{}' AND ar.item_id = {alias}.id)",
+        if yes { "" } else { "NOT " },
+        t.name
+    )
 }
 
 mod imp {
@@ -1980,6 +2247,15 @@ mod imp {
                 Status::Published => "'published'",
             };
             sql.push_str(&format!(" AND status = {lit}"));
+        }
+        match q.archived {
+            // Archived items are drafts: the public lists ask nothing more.
+            Archived::No if q.status == Some(Status::Published) => {}
+            Archived::Any => {}
+            a => {
+                sql.push_str(" AND ");
+                sql.push_str(&archived_sql(t, &t.table(), a == Archived::Only));
+            }
         }
         if let Some(term) = &q.term {
             let term_fields: Vec<&FieldDef> = t
@@ -3093,11 +3369,64 @@ mod imp {
         for<'a> &'a mut E: Exec,
     {
         let ids: Vec<i64> = lives.iter().map(|i| i.id).collect();
-        let mut rows: Vec<StagedRow> = sql::STAGED
+        let rows: Vec<StagedRow> = sql::STAGED
             .bind(t.name.as_str())
             .bind(ids)
             .fetch_all(&mut *ex)
             .await?;
+        Ok(staged_from(ex, t, lives, rows).await?.into_iter().collect())
+    }
+
+    #[derive(sqlx::FromRow)]
+    struct HeldRow {
+        #[sqlx(flatten)]
+        draft: StagedRow,
+        kept_at: Timestamp,
+    }
+
+    /// See [`super::Store::held_draft_list`].
+    pub async fn held_drafts(
+        db: &engine_db::Db,
+        t: &TypeDef,
+        item: &Item,
+        version: Option<i32>,
+    ) -> Result<Vec<HeldDraft>> {
+        let mut conn = db.acquire().await?;
+        let ty = t.name.as_str();
+        let rows: Vec<HeldRow> = match version {
+            Some(v) => {
+                let q = sql::HELD_DRAFT.bind(ty).bind(item.id).bind(v);
+                q.fetch_all(&mut conn).await?
+            }
+            None => {
+                let q = sql::HELD_DRAFT_LIST.bind(ty).bind(item.id);
+                q.fetch_all(&mut conn).await?
+            }
+        };
+        let (drafts, kept): (Vec<_>, Vec<_>) =
+            rows.into_iter().map(|r| (r.draft, r.kept_at)).unzip();
+        let drafts = staged_from(&mut conn, t, std::slice::from_ref(item), drafts).await?;
+        Ok(drafts
+            .into_iter()
+            .zip(kept)
+            .map(|((_, draft), at)| HeldDraft {
+                draft,
+                kept_at: at.iso(),
+            })
+            .collect())
+    }
+
+    /// The items that stored drafts make of their live ones (`lives`), in
+    /// the order of `rows`.
+    async fn staged_from<E>(
+        ex: &mut E,
+        t: &TypeDef,
+        lives: &[Item],
+        mut rows: Vec<StagedRow>,
+    ) -> Result<Vec<(i64, Staged)>>
+    where
+        for<'a> &'a mut E: Exec,
+    {
         // Terms are stored as names; shown as terms ("id" 0: a new one,
         // made when the draft is published).
         for f in t.fields.iter().filter(|f| f.kind == FieldKind::Terms) {
@@ -3143,7 +3472,7 @@ mod imp {
                 r.fields.0.insert(f.name.clone(), v);
             }
         }
-        let mut out = HashMap::with_capacity(rows.len());
+        let mut out = Vec::with_capacity(rows.len());
         for mut row in rows {
             let Some(live) = lives.iter().find(|i| i.id == row.item_id) else {
                 continue;
@@ -3162,7 +3491,7 @@ mod imp {
                     item.fields.insert(f.name.clone(), v);
                 }
             }
-            out.insert(
+            out.push((
                 live.id,
                 Staged {
                     item,
@@ -3171,7 +3500,7 @@ mod imp {
                     created_at: row.created_at.iso(),
                     updated_at: row.updated_at.iso(),
                 },
-            );
+            ));
         }
         Ok(out)
     }
@@ -3229,6 +3558,7 @@ mod imp {
         let q = ListQuery {
             status: None,
             ids: Some(ids),
+            archived: Archived::Any,
             ..Default::default()
         };
         let lives = list(db, t, &q).await?;

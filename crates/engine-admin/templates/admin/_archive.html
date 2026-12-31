@@ -1,0 +1,27 @@
+{#- The archive (`archive`, from content::form_page): restore an archived
+    item, or archive this one. -#}
+{% if archive %}
+<section aria-labelledby="archive-heading" class="card">
+<h2 id="archive-heading">{{ t("admin-archive") }}</h2>
+{% if archive.at %}
+<p><strong>{{ t("admin-archive-is") }}</strong> {{ archive.at | time }}, {{ archive.by or t("admin-someone") }}.</p>
+<p>{{ t("admin-archive-is-help") }}</p>
+{% if archive.allowed %}
+<form method="post" action="{{ archive.url }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ archive.version }}">
+<p><button type="submit" name="_action" value="restore">{{ t("admin-archive-restore") }}</button></p>
+</form>
+{% endif %}
+{% else %}
+<details><summary>{{ t("admin-archive-ask") }}</summary>
+<form method="post" action="{{ archive.url }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_version" value="{{ archive.version }}">
+<p>{{ t("admin-archive-help") }}{% if archive.published %} {{ t("admin-archive-help-live") }}{% endif %}{% if archive.staged %} {{ t("admin-unpublish-staged") }}{% endif %}</p>
+<p><button type="submit" name="_action" value="archive">{{ t("admin-archive-do") }}</button></p>
+</form>
+</details>
+{% endif %}
+</section>
+{% endif %}

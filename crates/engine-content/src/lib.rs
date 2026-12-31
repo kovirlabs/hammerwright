@@ -19,6 +19,7 @@ pub mod exchange;
 pub mod quality;
 pub mod redirects;
 pub mod render;
+pub mod retention;
 pub mod sanitize;
 pub mod schema;
 pub mod scope;
@@ -90,6 +91,14 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "content/0010_sharing",
             include_str!("../migrations/postgres/0010_sharing.sql"),
+        ),
+        Migration::new(
+            "content/0011_legal_holds",
+            include_str!("../migrations/postgres/0011_legal_holds.sql"),
+        ),
+        Migration::new(
+            "content/0012_archive",
+            include_str!("../migrations/postgres/0012_archive.sql"),
         ),
     ]);
     all

@@ -904,6 +904,19 @@ pub(crate) async fn review(
                     "admin-wf-already-published-text",
                 );
             }
+            match a.store().archived(&ty, &[id]).await {
+                Ok(m) if m.is_empty() => {}
+                Ok(_) => {
+                    return say(
+                        &a,
+                        &s,
+                        StatusCode::CONFLICT,
+                        "admin-archive-is-title",
+                        "admin-archive-is-help",
+                    );
+                }
+                Err(e) => return a.error(&s, e),
+            }
             let def = definition_for(&defs, &t, item);
             let first = def.map(|d| &d.steps[0]);
             let r = sql::SUBMIT

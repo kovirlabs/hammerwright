@@ -1061,20 +1061,31 @@ pub(crate) async fn apply_on(
             .execute(&mut tx)
             .await?;
         sql::CLEAR_PROGRESS.bind(&m.id).execute(&mut tx).await?;
+        check_holds(&mut tx)
+            .await
+            .with_context(|| format!("applying migration {}", m.id))?;
         tx.commit().await?;
         ran.push(m.id.clone());
     }
-    // Content-type tables a site's older generated migrations made without
-    // the records columns (D004) become records tables now.
-    let (ensure,): (bool,) =
-        crate::query("SELECT to_regprocedure('engine_records_ensure()') IS NOT NULL")
+    // Tables that came from a site's own or another feature's migrations:
+    // content tables without the records columns (D004) become records
+    // tables, then content tables and the media table get the triggers of
+    // the legal holds. Each is a catalog read when there is nothing to do.
+    for ensure in [
+        "engine_records_ensure()",
+        "engine_item_holds_ensure()",
+        "engine_form_files_ensure()",
+    ] {
+        let (there,): (bool,) = crate::query("SELECT to_regprocedure($1) IS NOT NULL")
+            .bind(ensure)
             .fetch_one(db)
             .await?;
-    if ensure {
-        crate::query("SELECT engine_records_ensure()")
-            .execute(db)
-            .await
-            .context("making the content tables records tables (engine_records_ensure)")?;
+        if there {
+            crate::query(format!("SELECT {ensure}"))
+                .execute(db)
+                .await
+                .with_context(|| format!("preparing the tables ({ensure})"))?;
+        }
     }
     Ok(ran)
 }
@@ -1244,10 +1255,28 @@ pub(crate) async fn rollback_on(
         }
         sql::UNRECORD.bind(&id).execute(&mut tx).await?;
         sql::CLEAR_PROGRESS.bind(&id).execute(&mut tx).await?;
+        check_holds(&mut tx)
+            .await
+            .with_context(|| format!("rolling back migration {id}"))?;
         tx.commit().await?;
         undone.push(id);
     }
     Ok(undone)
+}
+
+/// Refuse a migration that takes away a content item under a legal hold:
+/// triggers guard its row, but none sees a `DROP TABLE`.
+async fn check_holds(tx: &mut Tx) -> Result<()> {
+    let (there,): (bool,) =
+        crate::query("SELECT to_regprocedure('engine_item_holds_check()') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if there {
+        crate::query("SELECT engine_item_holds_check()")
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Arbitrary constant key for `pg_advisory_xact_lock`.

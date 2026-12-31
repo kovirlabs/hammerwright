@@ -29,6 +29,7 @@ pub mod audit;
 pub mod credentials;
 pub mod export;
 pub mod flags;
+pub mod holds;
 #[cfg(feature = "user-keys")]
 pub mod keysource;
 pub mod model;
@@ -74,6 +75,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "lifecycle/0006_audit_export",
             include_str!("../migrations/0006_audit_export.sql"),
+        ),
+        Migration::new(
+            "lifecycle/0007_legal_holds",
+            include_str!("../migrations/0007_legal_holds.sql"),
         ),
     ]
 }
@@ -289,7 +294,7 @@ pub fn random_hex(n: usize) -> String {
 pub struct Event {
     /// Unique per event (webhook receivers use it to drop duplicates).
     pub id: String,
-    /// `content` or `model`.
+    /// `content` or `model`; `forms` and `legal` in the audit log only.
     pub source: &'static str,
     pub object_type: String,
     pub object_id: String,

@@ -9,6 +9,7 @@
 <dd>{% for line in r.lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if r.href %} <a href="{{ r.href }}" hx-boost="false">{{ t("admin-download") }}</a>{% endif %}</dd>
 {% endfor %}
 </dl>
+{% include "admin/_holds.html" %}
 <form method="post" action="/admin/forms/{{ form }}/submissions/{{ sub.id }}/delete/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p><button type="submit">{{ t("admin-delete-this-submission") }}</button></p>

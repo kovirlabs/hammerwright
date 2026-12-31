@@ -281,6 +281,7 @@ fn scenario(db: &str) {
             "/admin/users/",
             "/admin/security/",
             "/admin/audit/",
+            "/admin/holds/",
             "/admin/maintenance/",
         ] {
             assert!(
@@ -305,13 +306,17 @@ fn scenario(db: &str) {
                     "/admin/roles",
                     "/admin/security",
                     "/admin/audit",
+                    // Legal holds: admin and super-admin.
+                    "/admin/holds",
                     // Site maintenance (D039).
                     "/admin/maintenance",
                 ]
                 .iter()
                 .any(|x| p.starts_with(x))
                 || (p.starts_with("/admin/forms/")
-                    && (p.contains("/submissions/") || p.ends_with("/export.csv")))
+                    && (p.contains("/submissions/")
+                        || p.ends_with("/export.csv")
+                        || p.ends_with("/retention/")))
         };
         // With the CSRF token, so the refusal is the role's, not the form's.
         let token = hidden(&dev.get("/admin/models/").body, "_csrf");

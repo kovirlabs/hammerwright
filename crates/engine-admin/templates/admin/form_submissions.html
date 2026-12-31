@@ -7,6 +7,27 @@
 <a href="/admin/forms/{{ form.name }}/export.csv" hx-boost="false">{{ t("admin-download-all-as-csv") }}</a>
 </p>
 {% if form.receipt or form.notify %}<p><small>{% if form.receipt %}Senders get a receipt at their “{{ form.receipt }}” address. {% endif %}{% if form.notify %}New submissions are emailed to {{ form.notify }}.{% endif %}</small></p>{% endif %}
+<section aria-labelledby="keep-heading" class="card">
+<h2 id="keep-heading">{{ t("admin-keep-title") }}</h2>
+<p>{% if keep.rule %}{{ t("admin-keep-rule", days=keep.rule.days) }} <small>{{ keep.rule.set_by }}, {{ keep.rule.set_at | time }}</small>{% else %}{{ t("admin-keep-forever") }}{% endif %}
+{% if keep.rule and keep.now.due %}{{ t("admin-keep-next", n=keep.now.due) }}{% endif %}
+{% if keep.now.held %}{{ t("admin-keep-held", n=keep.now.held) }}{% endif %}</p>
+<form method="post" action="/admin/forms/{{ form.name }}/retention/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% if keep.waiting %}
+<p><strong>{{ t("admin-keep-waiting", file=form.file, days=keep.waiting) }}</strong></p>
+<input type="hidden" name="days" value="{{ keep.waiting }}">
+<p><button type="submit">{{ t("admin-keep-review") }}</button></p>
+{% elif file_rule %}
+<p><small>{{ t("admin-keep-in-file", file=form.file) }}</small></p>
+{% else %}
+<p><label for="days">{{ t("admin-keep-days") }}</label><input id="days" name="days" type="number" min="1" max="36500" value="{% if keep.rule %}{{ keep.rule.days }}{% endif %}" aria-describedby="days-help">
+<small id="days-help">{{ t("admin-keep-days-help") }}</small></p>
+<p><button type="submit">{{ t("admin-keep-save") }}</button></p>
+{% endif %}
+</form>
+</section>
+{% include "admin/_holds.html" %}
 <table tabindex="0">
 <caption>Submissions, newest first ({{ pager.total }})</caption>
 <thead><tr><th scope="col">#</th><th scope="col">{{ t("admin-received") }}</th>{% for c in columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>

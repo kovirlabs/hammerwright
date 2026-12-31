@@ -1,5 +1,5 @@
-//! Bulk actions on a list's selected items: publish, unpublish, delete,
-//! set a field. Each item goes through the content store on its own
+//! Bulk actions on a list's selected items: publish, unpublish, archive,
+//! restore from the archive, delete, set a field. Each item goes through the content store on its own
 //! (validation, hooks, its audit row and its webhook events), with one
 //! batch id shared by all of them; one item's failure never stops the
 //! others, and the result screen lists what failed and why.
@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use engine_auth::web::FormData;
 use engine_auth::{Action, FieldAccess};
-use engine_content::store::{Changes, ListQuery, SaveError, Status};
+use engine_content::store::{Archived, Changes, ListQuery, SaveError, Status};
 use minijinja::context;
 use serde_json::Value as Json;
 
@@ -24,6 +24,8 @@ pub(crate) const MAX_ITEMS: usize = 500;
 enum Op {
     Publish,
     Unpublish,
+    Archive,
+    Restore,
     Delete,
     Set,
 }
@@ -33,6 +35,8 @@ impl Op {
         Some(match s {
             "publish" => Op::Publish,
             "unpublish" => Op::Unpublish,
+            "archive" => Op::Archive,
+            "restore" => Op::Restore,
             "delete" => Op::Delete,
             "set" => Op::Set,
             _ => return None,
@@ -40,7 +44,7 @@ impl Op {
     }
     fn right(self) -> Action {
         match self {
-            Op::Publish | Op::Unpublish => Action::Publish,
+            Op::Publish | Op::Unpublish | Op::Archive | Op::Restore => Action::Publish,
             Op::Delete => Action::Delete,
             Op::Set => Action::Edit,
         }
@@ -49,6 +53,8 @@ impl Op {
         match self {
             Op::Publish => "published",
             Op::Unpublish => "unpublished",
+            Op::Archive => "archived",
+            Op::Restore => "restored as drafts",
             Op::Delete => "deleted",
             Op::Set => "changed",
         }
@@ -137,6 +143,7 @@ pub(crate) async fn run(
                 status: None,
                 ids: Some(ids.clone()),
                 order: "updated".into(),
+                archived: Archived::Any,
                 ..Default::default()
             },
         )
@@ -156,6 +163,10 @@ pub(crate) async fn run(
     let (permitted, refused) = split_permitted(&rights, &t.name, op.right(), &ids, &items);
     // The drafts staged over them: what the action is done to.
     let staged = match a.store().staged_versions(&t.name, &ids).await {
+        Ok(v) => v,
+        Err(e) => return a.error(&s, e),
+    };
+    let archived = match a.store().archived(&t.name, &ids).await {
         Ok(v) => v,
         Err(e) => return a.error(&s, e),
     };
@@ -228,6 +239,22 @@ pub(crate) async fn run(
                     )
                     .await
                     .map(|_| false)
+            }
+            Op::Archive | Op::Restore => {
+                let there = archived.contains_key(&item.id);
+                if there == (op == Op::Archive) {
+                    let why = match there {
+                        true => "It was already in the archive.",
+                        false => "It is not in the archive.",
+                    };
+                    skipped.push(context! { title, why });
+                    continue;
+                }
+                let r = match op {
+                    Op::Archive => a.store().archive(&t.name, item.id, version, &actor).await,
+                    _ => a.store().unarchive(&t.name, item.id, version, &actor).await,
+                };
+                r.map(|_| false)
             }
             Op::Delete => {
                 let r = a
@@ -339,6 +366,7 @@ pub(crate) fn why(e: SaveError) -> String {
             "Someone changed it meanwhile; it was left as they saved it.".into()
         }
         SaveError::NotFound { .. } => "It was deleted meanwhile.".into(),
+        SaveError::Held(_) => engine_core::i18n::t("admin-holds-item-kept", &[]),
         SaveError::Other(e) => {
             eprintln!("admin: bulk action: {e:#}");
             if engine_db::health::is_unavailable_any(&e) {
