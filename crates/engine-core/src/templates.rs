@@ -436,17 +436,22 @@ pub fn environment(
     crate::i18n::register(&mut env, crate::i18n::Source::Request);
 
     env.add_function("component", component);
-    let cat = catalogue.clone();
+    // Kept for the life of the renderer: each component's tags, not the
+    // whole catalogue.
+    let tags: std::collections::BTreeMap<String, Value> = catalogue
+        .components()
+        .iter()
+        .map(|c| (c.name.clone(), Value::from_safe_string(c.asset_tags())))
+        .collect();
     env.add_function(
         "component_assets",
         move |name: String| -> Result<Value, Error> {
-            let c = cat.get(&name).ok_or_else(|| {
+            tags.get(&name).cloned().ok_or_else(|| {
                 Error::new(
                     ErrorKind::InvalidOperation,
                     format!("component_assets: no component `{name}`"),
                 )
-            })?;
-            Ok(Value::from_safe_string(c.asset_tags()))
+            })
         },
     );
     let tokens_link = catalogue
@@ -461,9 +466,12 @@ pub fn environment(
     env.add_function("token_assets", move || -> Value {
         Value::from_safe_string(tokens_link.clone())
     });
-    let cat = catalogue;
-    env.add_function("component_catalogue", move || -> Value {
-        Value::from(
+    // The component gallery's: read again when a page asks for it.
+    let sources = catalogue.sources();
+    env.add_function("component_catalogue", move || -> Result<Value, Error> {
+        let cat = Catalogue::read(sources.clone())
+            .map_err(|e| Error::new(ErrorKind::InvalidOperation, e))?;
+        Ok(Value::from(
             cat.components()
                 .iter()
                 .map(|c| {
@@ -472,7 +480,7 @@ pub fn environment(
                     Value::from(m)
                 })
                 .collect::<Vec<_>>(),
-        )
+        ))
     });
     env.add_function("video_source", |url: String| -> Value {
         crate::components::video_source(&url)

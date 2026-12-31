@@ -269,7 +269,9 @@ pub fn output_dir(site_dir: &Path, cfg: &SiteConfig, opts: &BuildOptions) -> Pat
 /// uses it once; the publish pipeline keeps one alive and renders single
 /// routes on demand.
 pub struct Renderer {
-    catalogue: Arc<crate::components::Catalogue>,
+    /// The components' assets, and what their catalogue is read from.
+    component_assets: Vec<crate::components::AssetFile>,
+    component_sources: Arc<crate::components::Sources>,
     cfg: SiteConfig,
     warnings: Vec<String>,
     content: Arc<Content>,
@@ -357,7 +359,8 @@ impl Renderer {
         }
         let globals = Globals::new(&cfg, &ui, &static_assets, &i18n.locales);
         Ok(Renderer {
-            catalogue,
+            component_assets: catalogue.assets().to_vec(),
+            component_sources: catalogue.sources(),
             cfg,
             warnings,
             content,
@@ -662,8 +665,7 @@ impl Renderer {
     pub fn ui_assets(&self) -> Vec<(String, Vec<u8>)> {
         let mut v = self.ui.assets();
         v.extend(
-            self.catalogue
-                .assets()
+            self.component_assets
                 .iter()
                 .map(|a| (a.path.clone(), a.body.to_vec())),
         );
@@ -686,9 +688,10 @@ impl Renderer {
         })
     }
 
-    /// The component catalogue of this build and site.
-    pub fn catalogue(&self) -> &crate::components::Catalogue {
-        &self.catalogue
+    /// The component catalogue of this build and site, read again.
+    pub fn catalogue(&self) -> Result<crate::components::Catalogue> {
+        crate::components::Catalogue::read(self.component_sources.clone())
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 }
 

@@ -293,6 +293,17 @@ impl Migration {
         self
     }
 
+    /// The same migration without its SQL, up or down: enough to ask
+    /// whether it is applied ([`pending`], [`ahead`]), not to run it.
+    pub fn without_steps(self) -> Self {
+        Migration {
+            sql: String::new(),
+            rust: None,
+            down: None,
+            ..self
+        }
+    }
+
     /// Whether it carries `-- migrate:contract`: it removes or reshapes
     /// what the previous release's binary uses.
     pub fn is_contract(&self) -> bool {
@@ -1506,6 +1517,9 @@ mod tests {
     #[test]
     fn markers_split_kind_batch_and_down() {
         let plain = Migration::new("site/0001_a", "CREATE TABLE a (x int);\n");
+        let bare = plain.clone().without_steps();
+        assert!(bare.sql.is_empty() && bare.down.is_none());
+        assert_eq!(bare, plain, "same id and checksum");
         assert_eq!(plain.kind, Kind::Schema);
         assert!(plain.down.is_none() && plain.batch.is_none());
         // A down part does not change the checksum of the forward step, so

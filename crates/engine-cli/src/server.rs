@@ -364,7 +364,9 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             }
             return;
         }
-        *reload_own.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
+        if let Some(own) = &reload_own {
+            *own.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(fresh);
+        }
         println!("Templates reloaded.");
         // `engine dev` without a publisher: the build's pages are written
         // again too (`engine serve` leaves them to `engine build`).
@@ -756,7 +758,8 @@ pub(crate) struct Wired {
     /// stop; `serve` lets them run until the process ends.
     #[allow(dead_code)]
     pub background: Vec<tokio::task::JoinHandle<()>>,
-    pub own: Arc<RwLock<Arc<Renderer>>>,
+    /// The server's own renderer, when no publisher brings one.
+    pub own: Option<Arc<RwLock<Arc<Renderer>>>>,
     pub ext: Option<Arc<dyn SiteExtension>>,
     pub current: CurrentRenderer,
     pub app_cx: crate::app::Context,
@@ -941,25 +944,23 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
         }
     }
 
-    let own = Arc::new(RwLock::new(Arc::new(Renderer::load(
-        &site,
-        drafts,
-        ext.clone(),
-    )?)));
+    // The publisher's renderer when there is one; a second one of the
+    // server's own would only hold memory.
+    #[allow(unused_mut)]
+    let mut published: Option<CurrentRenderer> = None;
+    #[cfg(feature = "publish")]
+    if let Some(p) = publisher.clone() {
+        published = Some(Arc::new(move || p.renderer()));
+    }
     #[allow(unused_variables)]
-    let current: CurrentRenderer = {
-        #[cfg(feature = "publish")]
-        if let Some(p) = &publisher {
-            let p = p.clone();
-            Arc::new(move || p.renderer())
-        } else {
-            let own = own.clone();
-            Arc::new(move || own.read().unwrap_or_else(|p| p.into_inner()).clone())
-        }
-        #[cfg(not(feature = "publish"))]
-        {
-            let own = own.clone();
-            Arc::new(move || own.read().unwrap_or_else(|p| p.into_inner()).clone())
+    let (own, current): (_, CurrentRenderer) = match published {
+        Some(current) => (None, current),
+        None => {
+            let own = Renderer::load(&site, drafts, ext.clone())?;
+            let own = Arc::new(RwLock::new(Arc::new(own)));
+            let read = own.clone();
+            let current = move || read.read().unwrap_or_else(|p| p.into_inner()).clone();
+            (Some(own), Arc::new(current))
         }
     };
 
@@ -1382,10 +1383,10 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
                 .with_sharing(sharing)
                 .with_output(output.clone())
                 .with_site_dir(site.clone())
-                .with_design(engine_admin::design::Design {
-                    components: crate::components::catalogue(&site)?.to_json(),
-                    tokens: crate::components::tokens(&site)?,
-                })
+                .with_design(engine_admin::design::Design::new(
+                    &crate::components::catalogue(&site)?.to_json(),
+                    &crate::components::tokens(&site)?,
+                ))
                 // The site's own readings, read-only (D032).
                 .with_readings(c.clone());
             #[cfg(feature = "forms")]
@@ -1816,7 +1817,11 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
     {
         let ready_db = pools.clone();
         let index = output.join("index.html");
-        let migrations = std::sync::Arc::new(crate::db::migrations_for(&site)?);
+        // Kept for the life of the process, so without their SQL.
+        let migrations: std::sync::Arc<[_]> = crate::db::migrations_for(&site)?
+            .into_iter()
+            .map(engine_db::Migration::without_steps)
+            .collect();
         let schema_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             rt.block_on(pools.pending(&migrations))
                 .map(|p| p.is_empty())

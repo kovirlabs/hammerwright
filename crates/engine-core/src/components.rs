@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use include_dir::Dir;
 use minijinja::Value;
@@ -235,6 +236,19 @@ pub struct AssetFile {
 pub struct Catalogue {
     components: Vec<Component>,
     assets: Vec<AssetFile>,
+    sources: Arc<Sources>,
+}
+
+/// What a catalogue is read from: the binary's component folders, and the
+/// site's components as they were on disk. Reading it again gives the same
+/// catalogue, so a server holds this small part and not every manifest
+/// parsed (the idle memory budget, scripts/check-memory.sh).
+#[derive(Debug, Default)]
+pub struct Sources {
+    dirs: Vec<&'static Dir<'static>>,
+    /// The name of each component template of the site, and its manifest's
+    /// text if it has one.
+    site: Vec<(String, Option<String>)>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -293,6 +307,36 @@ fn check_args(what: &str, args: &[Arg]) -> Result<(), String> {
     Ok(())
 }
 
+/// The site's component templates in `dir`, by name, with their manifests.
+fn site_components(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(Vec::new());
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension().is_some_and(|x| x == "html"))
+                .then(|| p.file_stem()?.to_str().map(str::to_string))
+                .flatten()
+        })
+        .filter(|n| !n.starts_with('_'))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| {
+            let manifest = dir.join(format!("{name}.toml"));
+            let text = manifest
+                .is_file()
+                .then(|| std::fs::read_to_string(&manifest))
+                .transpose()
+                .map_err(|e| format!("templates/components/{name}.toml: {e}"))?;
+            Ok((name, text))
+        })
+        .collect()
+}
+
 fn parse_manifest(what: &str, text: &str) -> Result<ManifestFile, String> {
     let m: ManifestFile = toml::from_str(text).map_err(|e| format!("{what}: {e}"))?;
     if !valid_version(&m.version) {
@@ -341,9 +385,21 @@ impl Catalogue {
                 all.push(d);
             }
         }
-        let mut cat = Catalogue::default();
+        let site = match site_templates {
+            Some(dir) => site_components(&dir.join("components"))?,
+            None => Vec::new(),
+        };
+        Self::read(Arc::new(Sources { dirs: all, site }))
+    }
+
+    /// The catalogue of `sources`.
+    pub fn read(sources: Arc<Sources>) -> Result<Self, String> {
+        let mut cat = Catalogue {
+            sources: sources.clone(),
+            ..Default::default()
+        };
         let mut asset_urls: BTreeMap<(String, &'static str), String> = BTreeMap::new();
-        for dir in &all {
+        for dir in &sources.dirs {
             let Some(comp) = dir.get_dir("components") else {
                 continue;
             };
@@ -372,7 +428,7 @@ impl Catalogue {
                 }
             }
         }
-        for dir in &all {
+        for dir in &sources.dirs {
             let Some(comp) = dir.get_dir("components") else {
                 continue;
             };
@@ -406,8 +462,7 @@ impl Catalogue {
                                 .ok_or_else(|| format!("{what}: no asset file `{a}.{ext}`")),
                         }
                     };
-                let overridden = site_templates
-                    .is_some_and(|d| d.join("components").join(format!("{name}.html")).is_file());
+                let overridden = sources.site.iter().any(|(n, _)| n == name);
                 cat.components.push(Component {
                     script: url(&m.script, "js")?,
                     style: url(&m.style, "css")?,
@@ -427,9 +482,7 @@ impl Catalogue {
                 });
             }
         }
-        if let Some(site) = site_templates {
-            cat.add_site_components(&site.join("components"))?;
-        }
+        cat.add_site_components(&sources.site)?;
         cat.components.sort_by(|a, b| {
             let g = |c: &Component| GROUPS.iter().position(|(g, _)| *g == c.group);
             (g(a), &a.name).cmp(&(g(b), &b.name))
@@ -437,32 +490,13 @@ impl Catalogue {
         Ok(cat)
     }
 
-    fn add_site_components(&mut self, dir: &Path) -> Result<(), String> {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return Ok(());
-        };
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                (p.extension().is_some_and(|x| x == "html"))
-                    .then(|| p.file_stem()?.to_str().map(str::to_string))
-                    .flatten()
-            })
-            .filter(|n| !n.starts_with('_'))
-            .collect();
-        names.sort();
-        for name in names {
-            let manifest = dir.join(format!("{name}.toml"));
-            let what = format!("templates/components/{name}.toml");
-            let m = if manifest.is_file() {
-                let text =
-                    std::fs::read_to_string(&manifest).map_err(|e| format!("{what}: {e}"))?;
-                Some(parse_manifest(&what, &text)?)
-            } else {
-                None
-            };
-            if let Some(c) = self.components.iter_mut().find(|c| c.name == name) {
+    fn add_site_components(&mut self, site: &[(String, Option<String>)]) -> Result<(), String> {
+        for (name, manifest) in site {
+            let m = manifest
+                .as_ref()
+                .map(|text| parse_manifest(&format!("templates/components/{name}.toml"), text))
+                .transpose()?;
+            if let Some(c) = self.components.iter_mut().find(|c| c.name == *name) {
                 // A site override with its own manifest describes itself.
                 if let Some(m) = m {
                     c.label = m.label;
@@ -506,6 +540,11 @@ impl Catalogue {
             });
         }
         Ok(())
+    }
+
+    /// What it was read from, to read it again when it is asked for.
+    pub fn sources(&self) -> Arc<Sources> {
+        self.sources.clone()
     }
 
     pub fn components(&self) -> &[Component] {
@@ -882,6 +921,10 @@ mod tests {
         assert_eq!(p.editor.icon.as_deref(), Some("star"));
         assert!(cat.get("_partial").is_none());
         std::fs::write(c.join("promo.toml"), "label='Promo'").unwrap();
+        // Read again, it is what it was, whatever the files say now.
+        let again = Catalogue::read(cat.sources()).unwrap();
+        assert_eq!(again.to_json(), cat.to_json());
+        assert_eq!(again.assets(), cat.assets());
         assert!(Catalogue::load(&[], Some(d.path())).is_err());
     }
 

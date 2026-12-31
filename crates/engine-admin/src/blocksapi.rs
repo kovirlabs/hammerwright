@@ -180,6 +180,8 @@ pub(crate) async fn get_item(
     let mut blocks = Vec::new();
     let reg = a.store().registry();
     let mut block_types = Map::new();
+    // The component catalogue, read when a field holds blocks.
+    let mut catalogue: Option<Vec<Json>> = None;
     for f in &t.fields {
         let access = s.access.field(&t.name, &f.name, Action::Edit);
         if access == FieldAccess::None {
@@ -196,9 +198,12 @@ pub(crate) async fn get_item(
                 .collect();
             for name in &allowed {
                 if let Some(b) = reg.block(name) {
+                    let components = catalogue.get_or_insert_with(|| {
+                        a.design().map(|d| d.components()).unwrap_or_default()
+                    });
                     block_types
                         .entry(name.clone())
-                        .or_insert_with(|| block_type_json(&a, b));
+                        .or_insert_with(|| block_type_json(components, b));
                 }
             }
             blocks.push(json!({
@@ -236,15 +241,11 @@ pub(crate) async fn get_item(
 
 /// A block type for editors: fields, and the editor hints of its type file
 /// merged over those of the component it names (from the catalogue).
-fn block_type_json(a: &Admin, b: &engine_content::types::BlockDef) -> Json {
+fn block_type_json(components: &[Json], b: &engine_content::types::BlockDef) -> Json {
     let component = b.component.as_ref().and_then(|c| {
-        a.design()?
-            .components
-            .get("components")?
-            .as_array()?
+        components
             .iter()
             .find(|x| x.get("name").and_then(Json::as_str) == Some(c.as_str()))
-            .cloned()
     });
     let mut hints = component
         .as_ref()
