@@ -265,7 +265,8 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine migrate lint <files>...` | check migration files against the expand/contract rule of rolling deploys; fails on drops, renames, type changes and new required columns not marked `-- migrate:contract` ([rolling deploys](/docs/scale-out/#rolling-deploys)), and on a statement that names a table of the [other database](/docs/databases/#a-users-database-of-its-own); needs no database |
 | `engine migrate roles --name <site>` | print the SQL that makes `<site>` and `<site>_users`, each with an owner login for migrations and a rows-only request login ([two logins](/docs/databases/#two-logins-owner-and-request-role)) |
 | `engine audit list [--type t] [--id n] [--actor a] [--action a]` | the [audit log](/docs/model-lifecycle/#the-audit-log), newest first |
-| `engine audit prune` | remove entries older than `[audit] retention_days` |
+| `engine audit export [--format json\|cef] [--output file] [--after id \| --cursor-file file] [--wait 10]` | the log for a [log collector](/docs/model-lifecycle/#exporting-to-a-siem), oldest first, as JSON Lines or CEF, with the filters of `list` and `--actor-kind`, `--request-id`, `--batch`, `--since`, `--until` |
+| `engine audit prune` | remove entries older than `[audit] retention_days`; with `[audit.export]`, those not yet sent are held for `hold_days` more |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
 | `engine keys status` | what wraps the accounts' data keys, whether it answers, and how much of each [sealed field](/docs/databases/#sealed-account-fields) is sealed; fails when a key is missing |
 | `engine keys seal` | seal the account fields stored before the site had a key (each start does it too) |

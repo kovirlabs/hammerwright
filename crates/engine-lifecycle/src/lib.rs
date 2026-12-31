@@ -27,6 +27,7 @@
 pub mod addressindex;
 pub mod audit;
 pub mod credentials;
+pub mod export;
 pub mod flags;
 #[cfg(feature = "user-keys")]
 pub mod keysource;
@@ -69,6 +70,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "lifecycle/0005_outbox_key",
             include_str!("../migrations/0005_outbox_key.sql"),
+        ),
+        Migration::new(
+            "lifecycle/0006_audit_export",
+            include_str!("../migrations/0006_audit_export.sql"),
         ),
     ]
 }

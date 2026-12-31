@@ -189,6 +189,25 @@ change are in [DECISIONS.md](DECISIONS.md).
   release, or a dry run, whose SBOM is missing, invalid or does not match
   `cargo tree`.
 
+## [Unreleased] - v0.1.3 audit log export
+
+### Added
+- **The audit log exports to a SIEM** (docs: "Model lifecycle", "Exporting
+  to a SIEM"). `engine audit export` writes JSON Lines (shape
+  `hammerwright.audit.v1`) or CEF to stdout or a file, with filters and a
+  resume cursor. `[audit.export]` pushes the log over HTTPS through the job
+  queue, signed like the webhooks: at least once, in order, with its own
+  backoff. An entry that commits late is never skipped. `engine doctor` and
+  the health detail show the lag and the last error.
+
+### Changed
+- **Retention waits for the push**: with `[audit.export]`, entries past
+  `retention_days` that were not sent are held for `hold_days` (30) more,
+  then removed with an error in the log and an `export_gap` entry.
+
+### Upgrade
+- Run `engine migrate` (`lifecycle/0006_audit_export`, a new table).
+
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Security

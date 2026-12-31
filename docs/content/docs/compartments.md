@@ -38,7 +38,8 @@ Each one, with what it covers and its priority (1 is the highest):
 - **jobs**: background jobs (the site's own, cleanup, CDN purges).
   Priority 6.
 - **mail**: sending email (`mail.send` jobs). Priority 6.
-- **webhooks**: outbound webhooks (`engine.webhook` jobs). Priority 6.
+- **webhooks**: outbound webhooks (`engine.webhook` jobs) and the audit
+  log's push to a collector (`engine.audit-export`). Priority 6.
 - **sharing**: the files a publish writes beside its pages: feeds, the
   sitemap, social cards and the redirect file ([SEO and
   sharing](/docs/seo/)). Not a request: while it is degraded, a publish
