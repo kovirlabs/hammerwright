@@ -1185,3 +1185,50 @@ async fn connected_apps() {
     page.assert_count("input[name=app]", 1);
     f.done();
 }
+
+/// A role's sections bind a token given before the account had that role.
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_of_the_present_role() {
+    use engine_content::store::{Actor, Changes, Status};
+    let Some(f) = Fixture::new("oauth-limits-role").await else {
+        return;
+    };
+    let (app, _) = f.register("public", BACK, &["write"]).await;
+    let mut paths = Vec::new();
+    for slug in ["news-one", "other-one"] {
+        let mut ch = Changes::default()
+            .set("title", slug)
+            .set("body", "Text.")
+            .status(Status::Draft);
+        ch.slug = Some(slug.into());
+        let store = f.app.store().unwrap();
+        let i = store
+            .create("article", &ch, &Actor::console())
+            .await
+            .unwrap();
+        paths.push(format!("/api/v1/content/article/{}", i.id));
+    }
+    let (access, _) = f.tokens(&app, &[]).await;
+    let seen = async || {
+        let mut all = Vec::new();
+        for p in &paths {
+            all.push(f.with_token(p, &access).await.status().as_u16());
+        }
+        all
+    };
+    assert_eq!(seen().await, [200, 200]);
+    let desk: engine_auth::Grants = serde_json::from_value(json!({ "types": { "article":
+        { "view": true, "edit": true, "only": { "sections": ["path:/news-"] } } } }))
+    .unwrap();
+    let auth = f.app.context().auth();
+    auth.create_role("news_desk", "News desk", &desk, &Actor::console())
+        .await
+        .unwrap();
+    f.sql(&format!(
+        "UPDATE engine_user_roles SET role = 'news_desk' WHERE user_id = {}",
+        f.ada_id
+    ))
+    .await;
+    assert_eq!(seen().await, [200, 404]);
+    f.done();
+}
