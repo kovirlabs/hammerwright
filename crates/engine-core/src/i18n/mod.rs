@@ -629,7 +629,7 @@ impl Catalog {
 
     /// The ids this language's own files define.
     pub fn ids(&self) -> impl Iterator<Item = &str> {
-        self.own.res.messages.keys().map(|k| &**k)
+        self.own.res.messages.keys()
     }
 
     /// Format `id` with `args`; the id itself when no catalogue has it.
@@ -638,11 +638,7 @@ impl Catalog {
         let Some((found, e)) = self.find(id) else {
             return id.to_string();
         };
-        let pat = match attr {
-            Some(a) => e.attrs.iter().find(|(n, _)| &**n == a).map(|(_, p)| p),
-            None => e.value.as_ref(),
-        };
-        let Some(pat) = pat else {
+        let Some(pat) = e.pattern(attr) else {
             return id.to_string();
         };
         let data = self.data;
@@ -670,11 +666,11 @@ impl Catalog {
     }
 
     /// The plain text of `id` when it has no placeables (no formatting).
-    pub fn simple(&self, id: &str) -> Option<&Arc<str>> {
+    pub fn simple(&self, id: &str) -> Option<Value> {
         if id.contains('.') {
             return None;
         }
-        self.find(id).and_then(|(_, e)| e.simple())
+        self.find(id).and_then(|(l, e)| l.res.messages.simple(e))
     }
 }
 
@@ -918,7 +914,7 @@ impl I18n {
                 for path in site_files(site, &tag) {
                     if let Ok(src) = std::fs::read_to_string(&path) {
                         let (r, _) = fluent::parse(&src);
-                        ids.extend(r.messages.into_keys());
+                        ids.extend(r.messages.keys().map(Box::from));
                     }
                 }
             }
@@ -929,14 +925,14 @@ impl I18n {
     fn load(&self, tag: &str) -> Loaded {
         let mut res = Resource::default();
         if let Some((_, src)) = ENGINE_CATALOGUES.iter().find(|(t, _)| *t == tag) {
-            let (r, errs) = fluent::parse(src);
+            let (r, errs) = fluent::parse_static(src);
             for e in errs {
                 self.report(format!("engine catalogue {tag}.ftl: {e}"));
             }
             res = r;
             let site = self.site_ids();
             if !site.is_empty() {
-                res.messages.retain(|id, _| !site.contains(id));
+                res.messages.remove(|id| site.contains(id));
             }
         }
         if let Some(site) = &self.site_dir {
@@ -961,8 +957,6 @@ impl I18n {
                 res.terms.extend(r.terms);
             }
         }
-        res.messages.shrink_to_fit();
-        res.terms.shrink_to_fit();
         #[cfg(all(feature = "fault-injection", debug_assertions))]
         if self.fault() == faults::BROKEN_CATALOG && tag != self.locales.default().tag.as_ref() {
             self.report(format!(
@@ -1030,10 +1024,10 @@ impl I18n {
             .keys()
             .chain(source.res.messages.keys())
             .filter(|id| {
-                !own.res.messages.contains_key(*id)
+                !own.res.messages.contains_key(id)
                     && !parent
                         .as_ref()
-                        .is_some_and(|p| p.res.messages.contains_key(*id))
+                        .is_some_and(|p| p.res.messages.contains_key(id))
             })
             .map(|k| k.to_string())
             .collect();
@@ -1341,10 +1335,10 @@ pub fn register(env: &mut minijinja::Environment<'static>, src: Source) {
                     if i.fault() == faults::PANIC && *tag != *i.locales.default().tag {
                         return None;
                     }
-                    i.catalog(&tag).simple(&id).cloned()
+                    i.catalog(&tag).simple(&id)
                 }))
             {
-                return Ok(Value::from(s));
+                return Ok(s);
             }
             Ok(Value::from(i.translate(&tag, &id, &args)))
         },
@@ -1711,8 +1705,8 @@ mod tests {
                 .1,
         );
         assert!(errs.is_empty(), "{errs:?}");
-        fn plural_keys(p: &[fluent::Seg], out: &mut Vec<String>) {
-            for s in p {
+        fn plural_keys(p: &fluent::Pattern, out: &mut Vec<String>) {
+            for s in p.segs() {
                 if let fluent::Seg::Select { variants, .. } = s {
                     for (k, v) in variants {
                         if let fluent::Key::Ident(k) = k {
@@ -1723,9 +1717,11 @@ mod tests {
                 }
             }
         }
-        for (id, e) in &res.messages {
+        for (id, e) in res.messages.iter() {
             let mut keys = Vec::new();
-            plural_keys(e.value.as_deref().unwrap_or_default(), &mut keys);
+            if let Some(p) = &e.value {
+                plural_keys(p, &mut keys);
+            }
             for k in keys {
                 assert!(
                     !["zero", "one", "two", "few", "many"].contains(&k.as_str()),
