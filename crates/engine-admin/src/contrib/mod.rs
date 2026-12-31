@@ -402,6 +402,7 @@ impl TypeRights {
     }
 
     /// The rights on item `id` of `ty`, one of those asked for.
+    #[cfg(feature = "workflow")]
     pub(crate) fn on(&self, ty: &str, id: i64) -> Access {
         self.0.get(ty).map_or_else(Access::default, |r| r.on(id))
     }
