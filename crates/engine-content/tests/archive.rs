@@ -41,7 +41,7 @@ impl Site {
         Some(Site {
             store: Store::new(t.db.clone(), Arc::new(reg)),
             t,
-            who: Actor::cli(None),
+            who: Actor::cli(Some("kim".into())),
             _dir: d,
         })
     }
@@ -117,7 +117,7 @@ async fn an_archived_item_is_a_draft_nothing_changes_until_it_is_restored() {
     assert!(revs.iter().any(|r| r.data["fields"]["title"] == "Live"));
     let marks = st.archived("note", &[live.id, other.id]).await.unwrap();
     assert_eq!(marks.len(), 1);
-    assert_eq!(marks[&live.id].by.as_deref(), Some("cli"));
+    assert_eq!(marks[&live.id].by.as_deref(), Some("kim (cli)"));
     assert_eq!(
         s.n(
             "SELECT count(*) FROM engine_audit WHERE action = 'unpublish' AND note LIKE 'archived%'"
