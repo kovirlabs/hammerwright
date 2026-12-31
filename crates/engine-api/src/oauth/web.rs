@@ -360,13 +360,19 @@ fn consent_page(web: &Web, s: &Session, r: &Request, q: &FormData) -> Response {
         .iter()
         .map(|x| in_words(x, &web.inner.store))
         .collect();
-    let page = web.inner.ui.page(
+    let mut page = web.inner.ui.page(
         StatusCode::OK,
         "engine/oauth_consent.html",
         context! {
             title => "oauth-title", csrf => s.csrf, action => AUTHORIZE, fields, scopes,
             app => r.app.name, host => uri::shown(&r.redirect_uri), account => s.user.email,
         },
+    );
+    // The CSRF token stands next to what the request said: never compressed,
+    // or the length would give the token away (BREACH).
+    page.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(engine_core::serve::PRIVATE),
     );
     // The form's answer leads to this one address, which browsers check
     // against the policy of the page that held the form.

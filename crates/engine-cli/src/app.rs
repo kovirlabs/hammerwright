@@ -62,7 +62,14 @@ pub use server_side::*;
 
 /// Paths the engine's own routes live under; a site's handlers go
 /// elsewhere (also checked by `engine generate handler`).
-pub(crate) const RESERVED: &[&str] = &["/_engine/", "/admin", "/account", "/api/v1/", "/media/"];
+pub(crate) const RESERVED: &[&str] = &[
+    "/_engine/",
+    "/admin",
+    "/account",
+    "/api/v1/",
+    "/media/",
+    "/.well-known/oauth-authorization-server",
+];
 
 /// The engine prefix `path` falls under, if any: whole segments, so
 /// `/admin` and `/admin/...` but not `/administration/`.

@@ -306,7 +306,7 @@ async fn the_whole_flow() {
     page.assert_contains("app.example");
     page.assert_contains("Read, change, publish and delete all content");
     page.assert_header("x-frame-options", "DENY");
-    page.assert_header("cache-control", "no-store");
+    page.assert_header("cache-control", "private, no-store, no-transform");
     let csp = header(&page, "content-security-policy");
     assert!(
         csp.contains("form-action 'self' https://app.example;"),
