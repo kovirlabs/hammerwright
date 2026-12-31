@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1843
+[ar] 1844
 account-profile
 add-passkey
 add-to-cart
@@ -550,6 +550,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -1847,7 +1848,7 @@ your-name
 your-orders
 your-profile
 
-[bn] 1667
+[bn] 1668
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -2386,6 +2387,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -3516,7 +3518,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[es] 1583
+[es] 1584
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -4007,6 +4009,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -5101,7 +5104,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[fr] 1583
+[fr] 1584
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -5592,6 +5595,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -6686,7 +6690,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[hi] 1667
+[hi] 1668
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -7225,6 +7229,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -8355,7 +8360,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[pt] 1583
+[pt] 1584
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -8846,6 +8851,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -9940,7 +9946,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[sw] 1667
+[sw] 1668
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -10479,6 +10485,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state
@@ -11609,7 +11616,7 @@ use-recovery-code
 view-cart
 your-orders
 
-[zh-Hans] 1583
+[zh-Hans] 1584
 add-passkey
 add-to-cart
 admin-301-moved-for-good
@@ -12100,6 +12107,7 @@ admin-privacy-none
 admin-privacy-not-yourself
 admin-privacy-nothing
 admin-privacy-of-account
+admin-privacy-only-check
 admin-privacy-recent
 admin-privacy-refused
 admin-privacy-state

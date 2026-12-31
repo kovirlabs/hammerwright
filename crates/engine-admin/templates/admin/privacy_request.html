@@ -2,7 +2,7 @@
 {% block content %}
 <h1>{{ title }}</h1>
 <p role="status"><strong>{{ t("admin-privacy-is-" ~ r.status) }}</strong>.
-{% if r.account %}{{ t("admin-account") }} #{{ r.account }}.{% else %}{{ t("admin-privacy-no-account") }}.{% endif %}
+{% if r.account %}{{ t("admin-account") }} #{{ r.account }}.{% else %}{{ t("admin-privacy-no-account") }}.{% endif %}<br>
 {{ t("admin-privacy-kept-until", at=r.expires_at | time) }}</p>
 {% if r.waiting %}<p><a href="/admin/privacy/{{ r.id }}/">{{ t("admin-privacy-look-again") }}</a></p>{% endif %}
 {% if r.status == "failed" %}<p>{{ t("admin-privacy-failed-help") }}</p>{% endif %}
@@ -11,6 +11,7 @@
 <p><small>{{ t("admin-privacy-download-help") }}</small></p>
 {% endif %}
 {% if report %}
+{% if r.kind == "check" %}<p>{{ t("admin-privacy-only-check") }}</p>{% endif %}
 {% if report.stops %}
 <h2>{{ t("admin-privacy-stops") }}</h2>
 <ul>{% for s in report.stops %}<li>{{ s }}</li>{% endfor %}</ul>

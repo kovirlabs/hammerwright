@@ -2070,6 +2070,7 @@ admin-privacy-nothing = Nothing.
 admin-privacy-held = Not touched, under a legal hold: { $n }
 admin-privacy-unknown = Tables nobody described
 admin-privacy-unknown-help = This site's own code added these. The engine can't tell whether they name the person: look yourself.
+admin-privacy-only-check = Nothing was changed. This is what an erasure would do:
 admin-privacy-sure = I have checked who asked, and that nothing here must be kept. This can't be undone.
 admin-privacy-erase-now = Erase now
 admin-privacy-not-yourself = You can't erase your own account: ask another administrator.
