@@ -329,6 +329,11 @@ admin refuses any second role with "each role needs its own account with
 its own email address and passkeys". A role's own rights include the ones
 below it (an editor can do what a contributor can); that is still one role.
 
+Who may manage accounts can also change roles below administrator, but not the
+rights and limits of the role they hold themselves: another administrator, or a
+super-admin, does that. Making, changing and deleting a role is in the
+[audit log](/docs/model-lifecycle/#the-audit-log).
+
 | Role | Can |
 | --- | --- |
 | `super_admin` | everything an administrator can, plus security policy, the control room and administrator roles |
