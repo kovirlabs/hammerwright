@@ -1327,6 +1327,15 @@ async fn plan_content(
                 p.acts.push(Act::Item(idx, None));
             }
             Some(h) => {
+                if !store.archived(&rec.ty, &[h.id]).await?.is_empty() {
+                    p.changes.push(ch(
+                        Part::Content,
+                        Kind::Conflicting,
+                        label,
+                        "in this site's archive: left as it is (restore it first)",
+                    ));
+                    continue;
+                }
                 // What the import would replace: a published item's staged
                 // draft, or (with none) it stages one.
                 let live = h.status == Status::Published;

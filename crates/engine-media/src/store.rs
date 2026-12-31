@@ -901,8 +901,12 @@ impl MediaStore {
         self.set_details(id, expected, &d).await
     }
 
-    /// Delete a file read at `expected` version, with its copies.
+    /// Delete a file read at `expected` version, with its copies. The
+    /// database refuses ([`MediaError::Held`]) one that belongs to a
+    /// submission, or is shown by an item, under a legal hold.
     pub async fn delete(&self, id: i64, expected: i32) -> Result<(), MediaError> {
+        // That refusal asks the index of uses, so it must be built.
+        self.ensure_usage().await?;
         let m = self.get(id).await?.ok_or(MediaError::NotFound)?;
         let files = Self::files_with_crops(&self.db, &m).await?;
         let n = sql::DELETE

@@ -460,8 +460,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<db::MigrateCmd>,
     },
-    /// How long form submissions are kept, the cleanup, and the legal
-    /// holds that stand.
+    /// How long form submissions and content are kept, the cleanup, and
+    /// the legal holds that stand.
     #[cfg(any(feature = "content", feature = "forms"))]
     Retention {
         #[command(subcommand)]

@@ -23,8 +23,22 @@ change are in [DECISIONS.md](DECISIONS.md).
   super-admins, audited; lifting needs a fresh passkey check. The API
   answers `423` (`legal_hold`). Migrations `lifecycle/0005_legal_holds`
   and `content/0011_legal_holds`.
+- **An archive for content** (docs: "The admin"). Archive an item, or many
+  from a list, and it leaves the site, feeds, sitemap, search, the lists and
+  the API's lists, with its files, versions and address kept; nothing can
+  change it until it is restored, as a draft. Refused for an item in an open
+  release or in review. `engine content archive` / `unarchive` / `list
+  --archived`, `Store::archive`. Migration `content/0012_archive`.
+- **Retention rules for content**: per type, archive items nobody changed for
+  a number of days and optionally delete them a number of days later. Off by
+  default; set with `engine retention content`, which first says how many
+  items would go; run by the hourly cleanup.
+- Drafts a legal hold kept have a read-only page, linked from the item.
 
 ### Changed
+- A media file that an item under a legal hold shows cannot be deleted.
+- `ListQuery` has an `archived` field; a list of any status or of drafts
+  leaves archived items out by default.
 - Deleting a form submission also deletes the files uploaded with it, at
   the next hourly cleanup, unless something else uses them. An app that
   keeps the number of such a file needs a foreign key to

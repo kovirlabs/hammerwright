@@ -100,13 +100,15 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
     let forms = engine_forms::FormStore::new(db.clone());
     let audit = crate::life::audit_config(cfg)?;
     let cleanup_db = db.clone();
-    #[cfg(feature = "forms")]
+    #[cfg(any(feature = "forms", feature = "content"))]
     let cleanup_site = site.to_path_buf();
     handlers.register("engine.cleanup", move |_ctx| {
         let j = j.clone();
         let (audit, db) = (audit.clone(), cleanup_db.clone());
         #[cfg(feature = "forms")]
-        let (forms, site) = (forms.clone(), cleanup_site.clone());
+        let forms = forms.clone();
+        #[cfg(any(feature = "forms", feature = "content"))]
+        let site = cleanup_site.clone();
         async move {
             // Finished jobs a week, dead ones a month.
             let n = j
@@ -130,9 +132,25 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
                 );
             }
             engine_webhooks::prune(&db, 30).await?;
-            // Form submissions whose time is up, last: the jobs above do
-            // not wait for it. Well inside a job's 600 seconds; the next
-            // run goes on.
+            // What the retention rules say, last: the jobs above do not
+            // wait for it. Well inside a job's 600 seconds; the next run
+            // goes on. Content's failure does not keep the submissions.
+            #[cfg(feature = "content")]
+            let content = {
+                let who = engine_lifecycle::Actor::job("engine.cleanup");
+                let within = Duration::from_secs(120);
+                let r = crate::retention::run_content(&db, &site, &who, within).await;
+                for e in r.iter().flatten() {
+                    eprintln!(
+                        "content: archived {} and deleted {} item(s) of `{}`, {} refused",
+                        e.archived,
+                        e.deleted.len(),
+                        e.item_type,
+                        e.refused
+                    );
+                }
+                r
+            };
             #[cfg(feature = "forms")]
             {
                 let who = engine_lifecycle::Actor::job("engine.cleanup");
@@ -148,6 +166,8 @@ pub fn parts(site: &Path, cfg: &SiteConfig, db: &Db, public_url: &str) -> Result
                     eprintln!("forms: deleted {files} file(s) of deleted submissions");
                 }
             }
+            #[cfg(feature = "content")]
+            content?;
             Ok(())
         }
     });

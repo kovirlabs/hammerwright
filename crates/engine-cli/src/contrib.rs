@@ -457,6 +457,12 @@ impl ActingAs {
                     return Err(deny(&format!("publish or unpublish this {type_name}")));
                 }
             }
+            C::Archive { type_name, key, .. } | C::Unarchive { type_name, key, .. } => {
+                let (_, acc) = item(type_name, Some(key))?;
+                if !acc.can(type_name, Action::Publish) {
+                    return Err(deny(&format!("archive or unarchive this {type_name}")));
+                }
+            }
             C::Delete { type_name, key, .. } => {
                 let (_, acc) = item(type_name, Some(key))?;
                 if !acc.can(type_name, Action::Delete) {

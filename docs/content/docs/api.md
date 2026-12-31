@@ -38,7 +38,7 @@ for scripts on other sites.
 | Method and path | Does |
 | --- | --- |
 | `GET /api/v1/` | the account, the token's scopes, the types it may read and what it may do with them |
-| `GET /api/v1/content/<type>/` | a page of items: `page`, `per_page` (1 to 100, default 20), `status` (`published`, `draft`, `all`), `order`, `term`, `q` |
+| `GET /api/v1/content/<type>/` | a page of items: `page`, `per_page` (1 to 100, default 20), `status` (`published`, `draft`, `all`), `order`, `term`, `q`; never [archived](/docs/admin/#the-archive) items, which only their own address still reads (as drafts) and no request changes |
 | `GET /api/v1/content/<type>/<id or slug>` | one item, with its version as `ETag` |
 | `POST /api/v1/content/<type>/` | create: `{"fields": {...}, "slug": "...", "status": "draft"}` |
 | `PATCH /api/v1/content/<type>/<id or slug>` | change the given fields (plus `slug`, `status`); [staged](#changes-to-published-items-are-staged) over a published item |

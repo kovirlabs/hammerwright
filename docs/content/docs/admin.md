@@ -192,6 +192,47 @@ rollback, or the site's own code), the draft is not published over changes
 it does not have. Compare the two, tick **I have checked live version N**
 on the form and save it; it can then be published.
 
+### The archive
+
+What you no longer show, but do not want to lose, goes into the archive.
+**Archive…** on an item's page, or *Archive* on many items in a list
+([bulk actions](/docs/admin-tools/#bulk-actions)), needs the right to publish
+the item.
+
+An archived item:
+
+- is off the site: its page, the lists, feeds, the sitemap and search, as if
+  it had been unpublished;
+- is left out of the admin's lists, the relation choices, the translations
+  page, the API's lists and exports. The list's status filter **Archived**
+  shows it;
+- keeps its files, versions and permissions, and its address: another item
+  cannot take it;
+- cannot be edited, published, reviewed or added to a release, by nobody and
+  in no way, until it is restored.
+
+**Restore from the archive** gives a draft, never a live page.
+
+What else may stand on the item:
+
+| On the item | Archiving it |
+|---|---|
+| a staged draft over the live page | becomes the item's draft; the version that was live stays in the history |
+| an open [release](/docs/content-releases/) (scheduled or not) | is refused: take the item out of the release first |
+| a review that waits | is refused: decide or withdraw it first |
+| a time to unpublish it | is dropped, as the page is off the site already |
+| an embargo | stays, and still counts after a restore |
+| a [legal hold](/docs/retention/#legal-holds) | is allowed; the item still cannot be deleted |
+
+A type with a single item (a singleton) has no archive: unpublish it. Each
+language of a translated item is archived by itself. An environment bundle,
+a CSV or a library's update that would change an archived item leaves it
+alone and says so; undoing a release that published it is refused until it
+is restored.
+
+A type can also archive [by itself](/docs/retention/#how-long-content-is-kept)
+what nobody has changed for a long time.
+
 ### When two people edit the same item
 
 Each form remembers the version it was opened at. If someone else saved the

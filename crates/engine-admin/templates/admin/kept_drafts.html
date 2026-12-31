@@ -1,0 +1,34 @@
+{#- Drafts a legal hold kept (`engine_held_drafts`): the list, or one of
+    them (`one`). Nothing here can be changed. -#}
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p><a href="{{ back }}">{% if one %}{{ t("admin-kept-all") }}{% else %}{{ item_title }}{% endif %}</a></p>
+<p>{{ t("admin-kept-help") }}</p>
+{% if one %}
+<p>{{ t("admin-kept-by", who=one.author or t("admin-someone"), base=one.base) }} {{ one.at | time }}{{ t("admin-slug-2") }} <code>{{ one.slug }}</code>. {{ t("admin-kept-at") }}: {{ one.kept_at | time }}.</p>
+<dl>
+{% for f in one.fields %}
+<dt>{{ f.label }}</dt>
+<dd>{% if f.value %}<pre tabindex="0">{{ f.value }}</pre>{% else %}<small>{{ t("admin-empty") }}</small>{% endif %}</dd>
+{% endfor %}
+</dl>
+{% elif rows %}
+<table tabindex="0">
+<caption>{{ t("admin-kept-title") }}</caption>
+<thead><tr><th scope="col">{{ t("admin-version") }}</th><th scope="col">{{ t("admin-by") }}</th><th scope="col">{{ t("admin-updated") }}</th><th scope="col">{{ t("admin-kept-at") }}</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+<th scope="row"><a href="{{ r.href }}">{{ t("admin-kept-one", n=r.version) }}</a></th>
+<td data-label="{{ t('admin-by') }}">{{ r.author or t("admin-someone") }}</td>
+<td data-label="{{ t('admin-updated') }}">{{ r.at | time }}</td>
+<td data-label="{{ t('admin-kept-at') }}">{{ r.kept_at | time }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ t("admin-kept-none") }}</p>
+{% endif %}
+{% endblock %}

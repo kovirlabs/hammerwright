@@ -17,6 +17,7 @@
 
 #[cfg(feature = "api")]
 mod apitokens;
+mod archive;
 mod audit;
 mod blocksapi;
 mod bundle_zip;
@@ -829,6 +830,12 @@ pub fn router(admin: Admin) -> Router {
         .route(
             "/admin/content/{ty}/{id}/delete/",
             get(content::delete_form).post(content::delete),
+        )
+        .route("/admin/content/{ty}/{id}/archive/", post(archive::act))
+        .route("/admin/content/{ty}/{id}/kept-drafts/", get(archive::kept))
+        .route(
+            "/admin/content/{ty}/{id}/kept-drafts/{version}/",
+            get(archive::kept_one),
         )
         .route(
             "/admin/content/{ty}/{id}/revisions/",

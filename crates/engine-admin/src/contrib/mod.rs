@@ -22,7 +22,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use engine_auth::access::ObjectActions;
 use engine_auth::{Access, Action, FieldAccess, Session};
-use engine_content::store::{FieldFilter, Granted, ListQuery, Status};
+use engine_content::store::{Archived, FieldFilter, Granted, ListQuery, Status};
 use engine_content::types::{FieldDef, FieldKind, TypeDef};
 use minijinja::{Value, context};
 use serde_json::Value as Json;
@@ -81,6 +81,8 @@ pub(crate) fn routes(r: Router<Admin>) -> Router<Admin> {
 pub(crate) struct ListFilters {
     pub search: Option<String>,
     pub status: Option<Status>,
+    /// `status=archived`: the archive instead of the items outside it.
+    pub archived: bool,
     pub author: Option<String>,
     /// `(field, value)` of `f.<field>=<value>`, for fields of the type.
     pub fields: Vec<(String, String)>,
@@ -116,6 +118,7 @@ impl ListFilters {
         ListFilters {
             search: get("q"),
             status: get("status").as_deref().and_then(Status::parse),
+            archived: get("status").as_deref() == Some("archived"),
             author: get("author"),
             fields,
             page: get("page").and_then(|p| p.parse().ok()).unwrap_or(1),
@@ -128,6 +131,7 @@ impl ListFilters {
     pub fn is_filtered(&self) -> bool {
         self.search.is_some()
             || self.status.is_some()
+            || self.archived
             || self.author.is_some()
             || !self.fields.is_empty()
             || self.locale.is_some()
@@ -155,6 +159,10 @@ impl ListFilters {
                 .collect(),
             granted: granted(t, access, "view"),
             locale: self.locale.clone(),
+            archived: match self.archived {
+                true => Archived::Only,
+                false => Archived::No,
+            },
             ..Default::default()
         }
     }
@@ -168,6 +176,9 @@ impl ListFilters {
         }
         if let Some(st) = self.status {
             parts.push(format!("status={}", st.as_str()));
+        }
+        if self.archived {
+            parts.push("status=archived".into());
         }
         if let Some(a) = &self.author {
             parts.push(format!("author={}", enc(a)));

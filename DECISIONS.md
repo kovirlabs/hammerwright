@@ -9925,8 +9925,8 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
   type; versions and kept drafts by SQL; a submission's file by the media
   store.
 - **Limits:** the login that owns the schema can drop the triggers, and a
-  restore replaces the database. A media file shown by a held item can
-  still be deleted.
+  restore replaces the database. (A media file shown by a held item could
+  still be deleted; part 2 closes that.)
 
 ### No version of a held item is lost
 
@@ -9970,3 +9970,60 @@ suppressed addresses, inbound mail (whole messages), donors, orders and
 subscriptions, accounts and sign-in events, content items and their
 versions (part 2 archives them), media files. The audit log and webhook
 deliveries have theirs.
+
+## v0.1.3 retention and legal holds, part 2: the archive (2026-12-31)
+
+### An archived item is a draft with a mark beside it
+
+- **Context:** archived items must leave everything public and every list,
+  keep their history, and old and new binaries must both run on the schema.
+- **Decision:** archiving is the normal save to draft plus a row in
+  `engine_archived_items` (`content/0012_archive`), in one transaction. The
+  public queries ask for `published` and did not change; only lists of
+  drafts or of any status gain an anti-join on a primary key. An older
+  binary sees a draft.
+- **Decision:** triggers refuse to change a marked item (SQLSTATE `HW002`),
+  on `UPDATE OF version, status` of the content tables and on staged drafts.
+  Every save sets `version`, so all paths are covered without a query more
+  per save, older binaries included; a migration that fills a column is not
+  stopped. The mark is written after the save that archives and removed
+  before the one that restores.
+- **Rejected:** a third status (`status` is checked in every content table,
+  and older binaries fail on a value they do not know); a column on the
+  content tables (a change to every site's tables, for few rows).
+- **Consequence:** an archived item keeps its address, so a restore cannot
+  fail on a slug taken since. The mark stays in its cell, like staged drafts.
+
+### What stands on an item when it is archived
+
+- **Staged draft:** becomes the item's draft, as when a person unpublishes.
+- **Open release, review:** refused. Someone else counts on the item, and
+  leaving the release or closing the review silently would surprise them.
+  The rules skip such items.
+- **Time to unpublish:** dropped, or it would take the page down again after
+  a later restore. **Embargo:** kept, as it is about the content.
+- **Singleton:** refused; templates expect it, and unpublishing is there.
+- **Default, reversible:** archiving and restoring need the publish right,
+  also for a draft, and no fresh credential check, like unpublishing.
+- A legal hold allows archiving: nothing is lost by it.
+
+### Content rules live in the database and are set by command
+
+- **Decision:** `engine_content_retention`, one row per type, set with
+  `engine retention content`, which asks with the numbers like the forms'
+  rules. Not a key in the type's file: older nodes refuse a key they do not
+  know, and two places to set one rule need the waiting state forms have.
+- **Decision:** the cleanup saves item by item (hooks, audit, publish queue,
+  webhooks), each naming the version it read. That makes a claim on the
+  type unnecessary: a second node or an editor at the same moment is a
+  version conflict, and the item is left. Read in id order, 200 at a time, so
+  an item that is refused each time does not hold up the rest.
+- **Decision:** the last change is the later one of the item's and its staged
+  draft's.
+
+### A held item's files, from the index of uses
+
+- **Decision:** a trigger on `engine_media` asks `engine_media_usage`;
+  `MediaStore::delete` builds that index first if it is missing.
+- **Limit:** the index knows the live version and the staged draft, so a file
+  only older versions showed can still be deleted.

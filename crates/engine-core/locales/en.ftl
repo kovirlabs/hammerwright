@@ -1853,6 +1853,26 @@ admin-holds-drafts = { $n ->
     [one] { $n } replaced draft is kept as well.
    *[other] { $n } replaced drafts are kept as well.
 }
+admin-kept-title = Drafts kept by a legal hold
+admin-kept-all = All kept drafts
+admin-kept-one = Kept draft { $n }
+admin-kept-help = These drafts were replaced, published or discarded while the item was under a legal hold. They cannot be changed, and they go only when the item itself is deleted.
+admin-kept-by = Made by { $who } over version { $base },
+admin-kept-at = Kept since
+admin-kept-none = No draft was kept.
+admin-archive = Archive
+admin-archived = Archived
+admin-archive-is-title = In the archive
+admin-archive-is = This item is in the archive since
+admin-archive-is-help = An archived item cannot be changed, published, reviewed or put in a release until it is restored. It is not on the site, in lists or in search.
+admin-archive-ask = Archive…
+admin-archive-help = The item leaves every list but keeps its files, its history and its address. You find it under the status “Archived”, and restoring it gives a draft. Unsaved changes are not included.
+admin-archive-help-live = The page leaves the site.
+admin-archive-do = Archive
+admin-archive-restore = Restore from the archive
+admin-archive-done = Archived.
+admin-archive-restored = Restored from the archive, as a draft.
+admin-archive-refused = Nothing was changed
 admin-holds-not-deleted = Not deleted
 admin-holds-item-kept = This item is under a legal hold. It can be edited, but not deleted until an administrator lifts the hold.
 admin-holds-form-kept = This form or submission is under a legal hold. It cannot be deleted until an administrator lifts the hold.

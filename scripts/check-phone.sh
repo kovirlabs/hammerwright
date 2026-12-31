@@ -65,6 +65,8 @@ for f in "$site"/media-samples/*.jpg; do
 done
 "$E" content seed --site "$site" >/dev/null
 editorial_seed "$site" "$WORK/editorial"
+"$E" content create --site "$site" article --slug old-harbour-news --set 'title=Old news from the harbour, kept in the archive' --set body=Text >/dev/null
+"$E" content archive --site "$site" article old-harbour-news >/dev/null
 "$E" build --site "$site" >/dev/null
 # The administrator signs in with a passkey (scripts/a11y/passkey.mjs), which
 # needs a host name: the server's public address is localhost.
@@ -102,6 +104,11 @@ JOBS_SQL="$JOBS_SQL;
   INSERT INTO engine_legal_holds (name, reason, kind, target_type, target_id, set_by)
   VALUES ('Case 2026/0117-HARBOUR', 'A claim about the visit in May', 'submission', 'visit', 1, 'phone@example.org'),
          ('Case 2026/0118-FORGE', 'A dispute about the text', 'item', 'article', 1, 'phone@example.org')"
+# A draft the hold on article 1 kept (the list of them, and the draft).
+JOBS_SQL="$JOBS_SQL;
+  INSERT INTO engine_held_drafts (item_type, item_id, version, base_version, slug, fields, author, created_at, updated_at)
+  SELECT 'article', id, 1000000001, version, slug, '{\"title\": \"A title that was replaced\"}', 'phone-editor@example.org', now(), now()
+  FROM content_article WHERE id = 1"
 check_sql "$JOBS_SQL" >/dev/null
 "$E" serve --site "$site" --port "$PORT" --no-workers >"$site/serve.log" 2>&1 &
 SERVER=$!
@@ -124,6 +131,8 @@ cat "$WORK/editorial/admin-paths.txt" >> "$WORK/admin-paths.txt"
 # Article 1 has blocks: the edit form, and the visual editor with one open.
 printf '%s\n' /admin/ /admin/content/article/ /admin/content/article/1/ /admin/content/article/import/ \
   /admin/content/article/2/ /admin/content/article/2/staged/ \
+  '/admin/content/article/?status=archived' '/admin/content/article/?status=archived >> tbody th a' \
+  /admin/content/article/1/kept-drafts/ /admin/content/article/1/kept-drafts/1000000001/ \
   '/admin/editor/article/1/?block=1' '/admin/editor/article/1/?block=2' /account/passkeys/ > "$WORK/editor-paths.txt"
 cat "$WORK/editorial/editor-paths.txt" >> "$WORK/editor-paths.txt"
 ONLY=${HAMMERWRIGHT_PHONE_ONLY:-}

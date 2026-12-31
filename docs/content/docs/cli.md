@@ -266,8 +266,9 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine audit prune` | remove entries older than `[audit] retention_days` |
 | `engine credentials edit\|show [name]\|set name\|remove name` | the site's [encrypted credentials](/docs/operations/#credentials) |
 | `engine mail dkim-key [file] [--selector s] [--replace]` | import the key that [signs outgoing mail](/docs/jobs-and-mail/#signing-mail-dkim) and print its DNS record |
-| `engine retention status [--json]` | each form's [retention rule](/docs/retention/), what is due, and the legal holds that stand |
-| `engine retention run [--dry-run]` | delete the submissions whose time is up, as the hourly job does |
+| `engine retention status [--json]` | each form's and content type's [retention rule](/docs/retention/), what is due, and the legal holds that stand |
+| `engine retention run [--dry-run]` | archive and delete the content, and delete the submissions, whose time is up, as the hourly job does |
+| `engine retention content <type> --archive-after <days> [--delete-after <days>]` / `--off` | set or remove a [type's rule](/docs/retention/#how-long-content-is-kept); says first how many items would go, until you accept them with `--accept-archive <n> --accept-delete <n>` |
 | `engine retention confirm <form> [--delete <number>]` | put a form file's `retention_days` into force; without `--delete`, say how many submissions would go |
 | `engine flags list\|on name\|off name\|delete name` | [feature flags](/docs/operations/#feature-flags), each change audited |
 | `engine content seed` | create items from `seed/*.toml` (skips existing) |
@@ -275,10 +276,11 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine console [--read-only] [-c input]...` | SQL and content shell on the site's database ([console](/docs/console/)) |
 | `engine db seed` | run `seed/*.toml`, `seed/*.sql` and the app crate's seed functions (safe to run again) |
 | `engine db fixtures load [name] [--force]` / `list` | migrate and load `fixtures/<name>/` into a fresh database |
-| `engine content list <type> [--all] [--order o] [--limit n]` | list items |
+| `engine content list <type> [--all\|--archived] [--order o] [--limit n]` | list items: published, with drafts, or only [the archive](/docs/admin/#the-archive) |
 | `engine content show <type> [<id or slug>] [--draft]` | print one item as JSON (`--draft`: the draft staged over it, if any) |
 | `engine content create <type> --set f=v... [--slug s] [--publish]` | create an item |
 | `engine content set <type> [<id or slug>] --set f=v... [--publish/--unpublish] [--expect-version n]` | change an item; over a published one the change is staged as a draft unless `--publish` |
+| `engine content archive <type> <id or slug>` / `unarchive` | put an item in [the archive](/docs/admin/#the-archive), or take it out as a draft |
 | `engine content delete <type> <id or slug> [--expect-version n]` | delete an item |
 | `engine content revisions <type> [<id or slug>]` | list revisions |
 | `engine content restore <type> [<id or slug>] --version n` | save revision `n`'s fields as a new version (staged, over a published item) |

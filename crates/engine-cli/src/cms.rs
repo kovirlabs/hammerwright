@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_content::schema::{self, SyncOptions};
 use engine_content::store::{
-    Actor, ActorKind, Changes, Item, Key, ListQuery, SaveError, Saved, Status, Working,
+    Actor, ActorKind, Archived, Changes, Item, Key, ListQuery, SaveError, Saved, Status, Working,
 };
 use engine_content::{ContentApp, Registry, site as content_site, value};
 use engine_core::builder::{self, BuildOptions, BuildReport};
@@ -54,6 +54,9 @@ pub enum ContentCmd {
         /// Include drafts.
         #[arg(long)]
         all: bool,
+        /// Only the items in the archive.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
         #[arg(long)]
         limit: Option<i64>,
         /// newest, oldest, updated, title, <field> or -<field>.
@@ -135,6 +138,27 @@ pub enum ContentCmd {
         #[arg(value_name = "TYPE")]
         type_name: String,
         key: Option<String>,
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// Put an item in the archive: off the site and out of every list, with
+    /// its files and history kept.
+    Archive {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        key: String,
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// Take an item out of the archive, as a draft.
+    Unarchive {
+        #[command(flatten)]
+        site: SiteArg,
+        #[arg(value_name = "TYPE")]
+        type_name: String,
+        key: String,
         #[arg(long)]
         author: Option<String>,
     },
@@ -431,6 +455,8 @@ impl ContentCmd {
             | ContentCmd::Set { site, .. }
             | ContentCmd::Publish { site, .. }
             | ContentCmd::Unpublish { site, .. }
+            | ContentCmd::Archive { site, .. }
+            | ContentCmd::Unarchive { site, .. }
             | ContentCmd::Delete { site, .. }
             | ContentCmd::Revisions { site, .. }
             | ContentCmd::Restore { site, .. }
@@ -450,6 +476,8 @@ impl ContentCmd {
             | ContentCmd::Set { author, .. }
             | ContentCmd::Publish { author, .. }
             | ContentCmd::Unpublish { author, .. }
+            | ContentCmd::Archive { author, .. }
+            | ContentCmd::Unarchive { author, .. }
             | ContentCmd::Delete { author, .. }
             | ContentCmd::Restore { author, .. }
             | ContentCmd::Import { author, .. } => {
@@ -467,6 +495,8 @@ impl ContentCmd {
                 | ContentCmd::Set { .. }
                 | ContentCmd::Publish { .. }
                 | ContentCmd::Unpublish { .. }
+                | ContentCmd::Archive { .. }
+                | ContentCmd::Unarchive { .. }
                 | ContentCmd::Delete { .. }
                 | ContentCmd::Restore { .. }
                 | ContentCmd::Seed { .. }
@@ -515,6 +545,7 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
         ContentCmd::List {
             type_name,
             all,
+            archived,
             limit,
             order,
             ..
@@ -522,7 +553,11 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
             let items = rt.block_on(store.list(
                 &type_name,
                 &ListQuery {
-                    status: (!all).then_some(Status::Published),
+                    status: (!all && !archived).then_some(Status::Published),
+                    archived: match archived {
+                        true => Archived::Only,
+                        false => Archived::No,
+                    },
                     limit,
                     order,
                     ..Default::default()
@@ -673,6 +708,31 @@ pub(crate) fn content_with(app: &ContentApp, cmd: ContentCmd, kind: ActorKind) -
                     }
                 );
             }
+        }
+        ContentCmd::Archive {
+            type_name,
+            key,
+            author,
+            ..
+        } => {
+            let cur = find(app, &type_name, Some(&key))?;
+            let version = draft_of(app, &cur)?.draft().version;
+            let done = rt
+                .block_on(store.archive(&type_name, cur.id, version, &actor(author)))
+                .map_err(save_error)?;
+            saved(app, "archived", &done);
+        }
+        ContentCmd::Unarchive {
+            type_name,
+            key,
+            author,
+            ..
+        } => {
+            let cur = find(app, &type_name, Some(&key))?;
+            let done = rt
+                .block_on(store.unarchive(&type_name, cur.id, cur.version, &actor(author)))
+                .map_err(save_error)?;
+            saved(app, "restored from the archive:", &done);
         }
         ContentCmd::Delete {
             type_name,
