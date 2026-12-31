@@ -304,7 +304,7 @@ impl Auth {
         if done == 0 {
             return Err(AuthError::invalid("name", "is already a role"));
         }
-        let entry = role_entry(actor, "create", name, None, (label, &g));
+        let entry = role_entry(actor, "create", name, None, Some((label, &g)));
         crate::outbox::audit(&mut tx, &entry).await?;
         tx.commit().await?;
         self.relay_now().await;
@@ -312,13 +312,15 @@ impl Auth {
     }
 
     /// Change a role read at `expected_version`. Administrator roles cannot
-    /// be changed.
+    /// be changed; nor can the rights and limits of a role by an account
+    /// that holds it (`by`), unless it is a super-admin.
     pub async fn update_role(
         &self,
         name: &str,
         expected_version: i32,
         label: &str,
         grants: &Grants,
+        by: &Access,
         actor: &engine_lifecycle::Actor,
     ) -> Result<Role, AuthError> {
         let label = label.trim();
@@ -336,6 +338,15 @@ impl Auth {
             .role(name)
             .await?
             .filter(|r| r.version == expected_version);
+        let was = match &before {
+            Some(b) => serde_json::to_value(&b.grants).context("grants")?,
+            None => serde_json::Value::Null,
+        };
+        // `before` is the version the update below asks for, so the
+        // comparison holds for what is replaced.
+        if before.is_some() && was != g && !by.is_super_admin() && by.holds(name) {
+            return Err(AuthError::invalid("grants", OWN_ROLE));
+        }
         let mut tx = self.db().begin().await?;
         let updated: Option<i32> = sql::UPDATE_ROLE
             .bind(name)
@@ -349,13 +360,12 @@ impl Auth {
             drop(tx);
             return Err(self.role_problem(name, expected_version).await?);
         };
-        let was = serde_json::to_value(&before.grants).context("grants")?;
         let entry = role_entry(
             actor,
             "update",
             name,
             Some((&before.label, &was)),
-            (label, &g),
+            Some((label, &g)),
         );
         crate::outbox::audit(&mut tx, &entry).await?;
         tx.commit().await?;
@@ -363,18 +373,35 @@ impl Auth {
         self.role(name).await?.ok_or(AuthError::NotFound)
     }
 
-    pub async fn delete_role(&self, name: &str, expected_version: i32) -> Result<(), AuthError> {
+    /// Delete a role read at `expected_version`. Administrator roles cannot
+    /// be deleted.
+    pub async fn delete_role(
+        &self,
+        name: &str,
+        expected_version: i32,
+        actor: &engine_lifecycle::Actor,
+    ) -> Result<(), AuthError> {
+        // What the audit row says it was, as in `update_role`.
+        let before = self
+            .role(name)
+            .await?
+            .filter(|r| r.version == expected_version);
+        let mut tx = self.db().begin().await?;
         let done = sql::DELETE_ROLE
             .bind(name)
             .bind(expected_version)
-            .execute(self.db())
+            .execute(&mut tx)
             .await?;
-        if done == 1 {
-            self.relay_now().await;
-            Ok(())
-        } else {
-            Err(self.role_problem(name, expected_version).await?)
-        }
+        let (1, Some(before)) = (done, before) else {
+            drop(tx);
+            return Err(self.role_problem(name, expected_version).await?);
+        };
+        let was = serde_json::to_value(&before.grants).context("grants")?;
+        let entry = role_entry(actor, "delete", name, Some((&before.label, &was)), None);
+        crate::outbox::audit(&mut tx, &entry).await?;
+        tx.commit().await?;
+        self.relay_now().await;
+        Ok(())
     }
 
     /// Of the accounts `ids`, those holding a role that does content work:
@@ -434,20 +461,32 @@ pub struct RoleRequest {
 /// The roles an account may choose on upgrade (R14).
 pub const UPGRADE_CHOICES: [&str; 4] = ["super_admin", "admin", "developer", "editor"];
 
-/// The audit row of a role made or changed: its label and rights (with
-/// their limits), before and after, as far as they differ.
+/// Why [`Auth::update_role`] refused a change of one's own role.
+const OWN_ROLE: &str = "of a role you hold can only be changed by somebody else, or by a \
+     super-admin: ask another administrator";
+
+/// The audit row of a role made, changed or deleted: its label and rights
+/// (with their limits), before and after, as far as they differ.
 fn role_entry(
     actor: &engine_lifecycle::Actor,
     action: &str,
     name: &str,
     before: Option<(&str, &serde_json::Value)>,
-    after: (&str, &serde_json::Value),
+    after: Option<(&str, &serde_json::Value)>,
 ) -> Queued {
     let mut change = serde_json::Map::new();
     let was = |v: Option<serde_json::Value>| v.unwrap_or_default();
     for (key, from, to) in [
-        ("label", was(before.map(|b| b.0.into())), after.0.into()),
-        ("grants", was(before.map(|b| b.1.clone())), after.1.clone()),
+        (
+            "label",
+            was(before.map(|b| b.0.into())),
+            was(after.map(|a| a.0.into())),
+        ),
+        (
+            "grants",
+            was(before.map(|b| b.1.clone())),
+            was(after.map(|a| a.1.clone())),
+        ),
     ] {
         if from != to {
             change.insert(key.into(), serde_json::json!({ "from": from, "to": to }));

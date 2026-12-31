@@ -293,12 +293,16 @@ and
   retention prune (365 days by default).
 - Administrators are alerted to break-glass use, passwords being turned on,
   an owner's "not me" report, a full disk and failed jobs.
+- The audit log can be [exported to a SIEM](/docs/model-lifecycle/#exporting-to-a-siem):
+  `engine audit export` writes JSON Lines or CEF, and `[audit.export]` pushes
+  each entry over HTTPS, signed, in order and at least once.
 - Server logs can be [JSON lines](/docs/operations/#structured-logs) with a
   request id. Passwords in URLs are hidden.
 
 **What the operator must do**
 
 - Send the logs to a system of your own, with its own access and retention.
+  For the audit log, set up `[audit.export]`; it is off by default.
 - Keep the hosts' clocks in sync.
 - Turn on the front door's access log if you need one; the shipped Caddy
   files do not.
@@ -311,8 +315,8 @@ and
   the server log, and passkey changes are emailed to the owner.
 - It resists accidents, not a taken-over engine: the engine's own database
   login can run the prune. Copy entries elsewhere if you need proof against
-  that (`engine audit list --json`).
-- No built-in export to a SIEM and no intrusion detection.
+  that ([the export](/docs/model-lifecycle/#exporting-to-a-siem)).
+- No intrusion detection.
 
 **Shown by** the audit tests in
 [`lifecycle.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-content/tests/lifecycle.rs)
@@ -490,14 +494,20 @@ and
   for tracking.
 - Location and camera data are removed from JPEG, PNG and WebP uploads.
 - Submissions can be exported as CSV and deleted one at a time.
+- Submissions and content can be deleted by [retention rules](/docs/retention/)
+  after a number of days, and a legal hold keeps what it names from being
+  deleted at all.
 - Card details go to the payment provider's page, never to the engine.
 
 **What the operator must do**
 
 - Act as, or for, the data controller: the legal basis, the privacy notice,
   agreements with your suppliers and the place where data is kept.
-- Delete old submissions: they are kept until someone does, with the
-  sender's address and browser if recorded.
+- Set how long each form's submissions are kept
+  ([retention](/docs/retention/)). Without a rule they are kept until someone
+  deletes them, with the sender's address and browser if recorded.
+- Put a [legal hold](/docs/retention/#legal-holds) on what must not be deleted,
+  and lift it when the reason is gone.
 - Remember copies in backups and the audit log when someone asks to be
   forgotten.
 
@@ -505,8 +515,7 @@ and
 
 - **Accounts can be blocked but not deleted**, in the admin or on the
   command line.
-- No export of everything held about one person, no retention period for
-  submissions, no consent banner.
+- No export of everything held about one person and no consent banner.
 - The project offers no data processing agreement: it never receives your
   data.
 

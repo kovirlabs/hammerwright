@@ -198,7 +198,9 @@ async fn a_deleted_account_or_role_is_cleaned_up_in_the_site() {
     for id in [Some(ann), None] {
         assert_eq!(people.name(id), "deleted account");
     }
-    auth.delete_role("desk", 1).await.unwrap();
+    auth.delete_role("desk", 1, &engine_lifecycle::Actor::console())
+        .await
+        .unwrap();
     assert_eq!(count(users, WAITING).await, 0);
     let left = objects::grants_on(&auth, "page", 1).await.unwrap();
     assert_eq!(left.len(), 1);

@@ -444,6 +444,15 @@ impl Access {
         self.privilege.max(self.choice_privilege)
     }
 
+    /// Whether the account holds the role `name`, also one of several it has
+    /// still to choose from.
+    pub fn holds(&self, name: &str) -> bool {
+        self.roles
+            .iter()
+            .chain(&self.role_choices)
+            .any(|r| r == name)
+    }
+
     /// Security policy, the control room, granting privileged roles.
     pub fn is_super_admin(&self) -> bool {
         self.privilege == Privilege::SuperAdmin

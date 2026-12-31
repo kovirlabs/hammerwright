@@ -105,6 +105,7 @@ async fn role_set_and_privileged_changes() {
             r.version,
             "X",
             &Default::default(),
+            &engine_auth::Access::full(),
             &engine_lifecycle::Actor::console()
         )
         .await
@@ -979,6 +980,7 @@ async fn deleting_a_role_offers_no_role_never_held() {
             role.version,
             "Checker",
             &Default::default(),
+            &engine_auth::Access::full(),
             &engine_lifecycle::Actor::console(),
         )
         .await
@@ -988,7 +990,9 @@ async fn deleting_a_role_offers_no_role_never_held() {
         assert_eq!(acc.role_choices, [*kept, "reviewer"]);
     }
 
-    auth.delete_role("reviewer", role.version).await.unwrap();
+    auth.delete_role("reviewer", role.version, &Actor::console())
+        .await
+        .unwrap();
     for (u, kept, choices, privileged) in &held {
         let u = auth.user(u.id).await.unwrap().unwrap();
         assert_eq!(roles_of(&u), [*kept]);
@@ -1007,5 +1011,85 @@ async fn deleting_a_role_offers_no_role_never_held() {
     assert!(roles_of(&only).is_empty());
     assert!(!auth.access(&only).await.unwrap().role_choice_due);
     assert!(auth.access(&root).await.unwrap().is_super_admin());
+    t.cleanup().await;
+}
+
+/// Whoever may manage roles without being a super-admin does not widen its
+/// own; and the audit log has a role's end with what it allowed.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_role_is_not_changed_and_deleting_one_is_audited() {
+    let Some((t, auth)) = setup("auth_own_role").await else {
+        return;
+    };
+    let console = Actor::console();
+    let manage: engine_auth::Grants =
+        serde_json::from_value(serde_json::json!({ "users": true })).unwrap();
+    let more: engine_auth::Grants =
+        serde_json::from_value(serde_json::json!({ "users": true, "taxonomy": true })).unwrap();
+    for name in ["people", "other"] {
+        auth.create_role(name, "Label", &manage, &console)
+            .await
+            .unwrap();
+    }
+    let ann = user(&auth, "ann@example.org", &["people"]).await;
+    let sup = user(&auth, "sup@example.org", &["super_admin"]).await;
+    let (own, sup) = (
+        auth.access(&ann).await.unwrap(),
+        auth.access(&sup).await.unwrap(),
+    );
+    assert!(own.can_manage_users() && !own.is_admin());
+
+    let r = auth
+        .update_role("people", 1, "Label", &more, &own, &actor(&ann))
+        .await;
+    assert!(
+        matches!(&r, Err(AuthError::Invalid(e)) if e[0].0 == "grants"),
+        "{r:?}"
+    );
+    let now = auth.role("people").await.unwrap().unwrap();
+    assert_eq!((now.version, &now.grants), (1, &manage));
+    // Its label, and a role it doesn't hold, it may; a super-admin all.
+    for (name, v, label, g, by) in [
+        ("people", 1, "People", &manage, &own),
+        ("other", 1, "Label", &more, &own),
+        ("people", 2, "People", &more, &sup),
+    ] {
+        auth.update_role(name, v, label, g, by, &console)
+            .await
+            .unwrap();
+    }
+
+    let deleted = "SELECT coalesce(string_agg(actor || ' ' || object_id || ' ' ||
+            (changes #>> '{label,from}') || ' ' || (changes #>> '{grants,from,taxonomy}') || ' ' ||
+            coalesce(changes #>> '{grants,to}', 'gone'), ','), '')
+        FROM engine_audit WHERE object_type = 'role' AND action = 'delete'";
+    let log = async || {
+        engine_db::testing::query_text(&t.db, deleted)
+            .await
+            .unwrap()
+    };
+    // Refused (another version; a privileged role): nothing is written.
+    assert!(auth.delete_role("other", 1, &actor(&ann)).await.is_err());
+    assert!(auth.delete_role("admin", 1, &actor(&ann)).await.is_err());
+    assert_eq!(log().await, "");
+    auth.delete_role("other", 2, &actor(&ann)).await.unwrap();
+    assert_eq!(log().await, "ann@example.org other Label true gone");
+    // So the export has it too, whichever database the change was made in.
+    use engine_lifecycle::export::{Format, PAGE, read, settle};
+    let upto = settle(&t.db, 0, std::time::Duration::from_secs(10))
+        .await
+        .unwrap()
+        .upto;
+    let lines: Vec<String> = read(&t.db, &Default::default(), 0, upto, PAGE)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.line(Format::Json, "example.org"))
+        .collect();
+    let role_ends = lines
+        .iter()
+        .filter(|l| l.contains("\"delete\"") && l.contains("ann@example.org"));
+    assert_eq!(role_ends.count(), 1, "{lines:?}");
+    drop(auth);
     t.cleanup().await;
 }

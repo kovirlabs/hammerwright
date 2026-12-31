@@ -1013,7 +1013,7 @@ mod role_pages {
             .get("_version")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        match a.auth().update_role(&name, version, label, &g, &Admin::actor(&s, &headers)).await {
+        match a.auth().update_role(&name, version, label, &g, &s.access, &Admin::actor(&s, &headers)).await {
             Ok(_) => see_other(&format!("/admin/roles/{name}/?notice=saved")),
             Err(AuthError::Invalid(errs)) => {
                 role_page(&a, &s, StatusCode::UNPROCESSABLE_ENTITY, Some(&role), &name, label, &g, errors_map(errs), None).await
@@ -1050,7 +1050,11 @@ mod role_pages {
             .get("_version")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        match a.auth().delete_role(&name, version).await {
+        match a
+            .auth()
+            .delete_role(&name, version, &Admin::actor(&s, &headers))
+            .await
+        {
             Ok(()) => see_other("/admin/roles/?notice=deleted"),
             Err(AuthError::Invalid(errs)) => a.message(
                 &s,

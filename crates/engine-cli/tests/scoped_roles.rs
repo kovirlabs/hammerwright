@@ -573,6 +573,23 @@ async fn the_role_form_sets_limits_and_reaches_open_sessions() {
         .assert_status(200);
     let again = app.context().auth().role("desk").await.unwrap().unwrap();
     assert_eq!(again.grants, saved.grants);
+    // Somebody whose role lets them manage roles can't change what their
+    // own allows, only others'.
+    let g = serde_json::from_value(json!({ "users": true })).unwrap();
+    role(&app, "people", &g).await;
+    let (people, _, _) = account(&app, "people").await;
+    for (name, answer) in [("people", 422), ("desk", 200)] {
+        let page = people.get(&format!("/admin/roles/{name}/")).await;
+        let r = page
+            .form_with("only.article.sections")
+            .set("taxonomy", "true")
+            .submit()
+            .await;
+        r.assert_status(answer);
+        assert_eq!(r.text().contains("a role you hold"), answer == 422);
+        let r = app.context().auth().role(name).await.unwrap().unwrap();
+        assert_eq!(r.grants.taxonomy, answer == 200, "{name}");
+    }
     // The audit log has the change with its limits.
     boss.get("/admin/audit/?type=role")
         .await
