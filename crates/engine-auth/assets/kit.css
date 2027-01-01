@@ -71,7 +71,7 @@ main table {
 main :is(thead, tbody, tfoot, tr, caption) { display: block; }
 main :is(th, td) {
   display: block; border: 0; padding-block: 0.25rem; padding-inline: 0;
-  text-align: start;
+  text-align: start; overflow-wrap: anywhere;
 }
 main caption { text-align: start; padding-block-end: 0.5rem; }
 /* The column headings are read by screen readers, not shown: each cell
@@ -112,7 +112,7 @@ main td img { max-inline-size: 100%; block-size: auto; }
     display: table-row; border: 0; border-radius: 0; padding: 0; margin: 0;
   }
   main :is(th, td) {
-    display: table-cell; padding: var(--spacing-sm, 0.5rem);
+    display: table-cell; padding: var(--spacing-sm, 0.5rem); overflow-wrap: normal;
     border-block-start: var(--border-width, 1px) solid var(--color-border, #ccc);
   }
   main thead th { border-block-end: 2px solid var(--color-border, #ccc); }
