@@ -172,16 +172,16 @@ case "${1:-}" in
   "") ;;
   *) echo "usage: $0 [--in-host]" >&2; exit 2 ;;
 esac
-PORT="${HAMMERWRIGHT_PG_PORT:-55432}"
 SMTP_PORT="${HAMMERWRIGHT_SMTP_PORT:-51025}"
 MAILPIT_PORT="${HAMMERWRIGHT_MAILPIT_PORT:-58025}"
 . scripts/lib.sh
 exec_tmpdir
 
 echo "== test services (PostgreSQL, Mailpit)"
-start_postgres
+trap drop_own_postgres EXIT
+trap 'exit 130' INT TERM
+own_postgres
 compose_up deploy/compose.mailpit.yml
-export ENGINE_TEST_DATABASE_URL="postgres://wrought:wrought@127.0.0.1:${PORT}/wrought"
 export ENGINE_TEST_SMTP_URL="smtp://127.0.0.1:${SMTP_PORT}"
 export ENGINE_TEST_MAILPIT_URL="http://127.0.0.1:${MAILPIT_PORT}"
 # check-campaign.sh: this server, already running.
@@ -190,7 +190,7 @@ unset DATABASE_URL
 
 mkdir -p target
 DIR=$(mktemp -d target/acceptance-v012-XXXXXX)
-trap 'rm -rf "$DIR"' EXIT
+trap 'rm -rf "$DIR"; drop_own_postgres' EXIT
 : >"$DIR/failed"
 covered=""
 elsewhere() { # step job why

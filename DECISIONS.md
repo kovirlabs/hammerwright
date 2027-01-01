@@ -11026,12 +11026,14 @@ Spec v1.3, "Data protection", the backups part. Guide:
   workspace and the steps run the binaries, in their crates' folders. Before,
   each crate was built with features of its own, and steps side by side waited
   for each other's cargo.
-- **A PostgreSQL of its own, in memory, for the steps.** On the shared test
+- **A PostgreSQL of their own, in memory, for the acceptance scripts**
+  (`own_postgres` in `scripts/lib.sh`, all five scripts). On the shared test
   server steps failed now and then with "the database is unavailable". A test's
-  `DROP DATABASE` forces a checkpoint; while another job used the disk these
-  took up to 9.5 s with `fsync` off. The log shows `write=0.02 s` and
-  `sync=0.001 s` of that, so the time probably goes to creating and deleting
-  files. An engine gives up on a connection after 2 s. **Rejected:** fewer
+  `DROP DATABASE` forces a checkpoint; while other jobs used the disk these took
+  seconds, and once 83, with `fsync` off. The log shows `write=0.02 s` and
+  `sync=0.001 s` for the long ones looked at, so the time probably goes to
+  creating and deleting files. An engine gives up on a connection after 2 s.
+  The `wrought-test-postgres` container is not touched. **Rejected:** fewer
   databases at once (the long checkpoints stayed), retries, and a longer limit
   in the engine, which visitors would wait for.
 - **One person across the features** is `tests/person_journey.rs`, always with
@@ -11071,7 +11073,8 @@ Spec v1.3, "Data protection", the backups part. Guide:
 
 ### The phone check counted another page's scripts
 
-- The revisions page itself is small; the count was at fault.
+- The revisions page loads 27.9 KB of JavaScript by itself, under the limit of
+  30; the count was at fault.
   `phone-check.mjs` added up every request that finished, also those the page
   before had started (the visual editor's scripts). `f76d3a7` opens an empty
   page first. What was left was a page reached by pressing a button: now only

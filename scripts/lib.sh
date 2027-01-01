@@ -64,6 +64,38 @@ start_postgres() {
     -c "SELECT pg_reload_conf()" >/dev/null
 }
 
+# A PostgreSQL of this run's own, with its data in memory, for the tests of
+# the acceptance scripts; sets and exports ENGINE_TEST_DATABASE_URL. Dropping
+# a test database forces a checkpoint, and on the shared server's disk, behind
+# another job's writes, one took 83 s with fsync off (almost none of it
+# PostgreSQL's own writing), while an engine gives up on a connection after
+# 2 s. The settings are deploy/compose.postgres.yml's. Call
+# `drop_own_postgres` from the script's EXIT trap, set before.
+OWN_PG=""
+own_postgres() {
+  OWN_PG="wrought-test-acceptance-$$"
+  docker run -d --name "$OWN_PG" --tmpfs /var/lib/postgresql/data:rw,size=4g --shm-size 256m \
+    -e POSTGRES_USER=wrought -e POSTGRES_PASSWORD=wrought -e POSTGRES_DB=wrought \
+    -p 127.0.0.1::5432 postgres:17 postgres -c max_connections=300 -c fsync=off \
+    -c full_page_writes=off -c synchronous_commit=off >/dev/null
+  # Over TCP: the image's first, temporary server listens on its socket only.
+  i=0
+  until docker exec -e PGPASSWORD=wrought "$OWN_PG" \
+    psql -h 127.0.0.1 -U wrought -d wrought -Atc 'SELECT 1' >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ "$i" -gt 240 ]; then
+      docker logs --tail 20 "$OWN_PG" >&2
+      exit 1
+    fi
+    sleep 0.25
+  done
+  ENGINE_TEST_DATABASE_URL="postgres://wrought:wrought@$(docker port "$OWN_PG" 5432/tcp | head -1)/wrought"
+  export ENGINE_TEST_DATABASE_URL
+}
+drop_own_postgres() {
+  [ -z "$OWN_PG" ] || docker rm -f -v "$OWN_PG" >/dev/null 2>&1 || true
+}
+
 # Start the MinIO container (S3 tests) and wait until it answers.
 start_minio() {
   compose_up deploy/compose.minio.yml

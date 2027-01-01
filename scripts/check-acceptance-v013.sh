@@ -233,34 +233,11 @@ MAILPIT_PORT="${HAMMERWRIGHT_MAILPIT_PORT:-58025}"
 . scripts/lib.sh
 exec_tmpdir
 
-# The steps' own PostgreSQL, with its data in memory. Dropping a test
-# database forces a checkpoint, and on the shared server's disk one took up
-# to 9.5 s behind another job's writes, with fsync off: almost none of it
-# PostgreSQL's own writing. An engine gives up on a connection after 2 s. The
-# settings are deploy/compose.postgres.yml's.
-PG="wrought-test-acceptance-$$"
 DIR=""
-cleanup() {
-  docker rm -f -v "$PG" >/dev/null 2>&1 || true
-  [ -z "$DIR" ] || rm -rf "$DIR"
-}
-trap cleanup EXIT
+trap 'drop_own_postgres; [ -z "$DIR" ] || rm -rf "$DIR"' EXIT
 trap 'exit 130' INT TERM
 echo "== test services (PostgreSQL in memory, Mailpit, Dex)"
-docker run -d --name "$PG" --tmpfs /var/lib/postgresql/data:rw,size=4g --shm-size 256m \
-  -e POSTGRES_USER=wrought -e POSTGRES_PASSWORD=wrought -e POSTGRES_DB=wrought \
-  -p 127.0.0.1::5432 postgres:17 postgres -c max_connections=300 -c fsync=off \
-  -c full_page_writes=off -c synchronous_commit=off >/dev/null
-# Over TCP: the image's first, temporary server listens on its socket only.
-i=0
-until docker exec -e PGPASSWORD=wrought "$PG" \
-  psql -h 127.0.0.1 -U wrought -d wrought -Atc 'SELECT 1' >/dev/null 2>&1; do
-  i=$((i + 1))
-  [ "$i" -le 240 ] || { docker logs --tail 20 "$PG" >&2; exit 1; }
-  sleep 0.25
-done
-ENGINE_TEST_DATABASE_URL="postgres://wrought:wrought@$(docker port "$PG" 5432/tcp | head -1)/wrought"
-export ENGINE_TEST_DATABASE_URL
+own_postgres
 compose_up deploy/compose.mailpit.yml
 start_oidc
 export ENGINE_TEST_SMTP_URL="smtp://127.0.0.1:${SMTP_PORT}"
