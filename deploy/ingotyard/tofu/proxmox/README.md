@@ -127,13 +127,13 @@ git clone https://github.com/kovirlabs/hammerwright.git && cd hammerwright
 scripts/release.sh --dry-run --presets cms
 ```
 
-This builds `engine` with the `cms` preset for this machine's processor
-(x86-64 here; a first release build takes about half an hour) and writes,
-in `dist/`:
+This builds `engine` with the `cms` preset as a static binary for x86-64 and
+ARM64 (add `--targets x86_64-unknown-linux-musl` for x86-64 only; a first
+release build takes about half an hour) and writes, in `dist/`, for each:
 
 ```text
-hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-gnu.tar.gz   (the version is Cargo.toml's)
-hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-gnu.tar.gz.sig
+hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-musl.tar.gz   (the version is Cargo.toml's)
+hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-musl.tar.gz.sig
 SHA256SUMS, SHA256SUMS.sig, DRY-RUN, allowed_signers.dry-run
 ```
 
@@ -142,7 +142,7 @@ machine); the files are for this test only and must never be published.
 The checksum is what the role checks:
 
 ```sh
-ARCHIVE=$PWD/$(ls dist/hammerwright-*-cms-x86_64-unknown-linux-gnu.tar.gz)
+ARCHIVE=$PWD/$(ls dist/hammerwright-*-cms-x86_64-unknown-linux-musl.tar.gz)
 SHA256=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
 (cd dist && sha256sum -c --ignore-missing SHA256SUMS)
 ```
@@ -275,7 +275,7 @@ Verified so far:
 
 - the configuration, the lock file and the mocked tests (the check above);
 - step 1: `scripts/release.sh --dry-run --presets cms` builds
-  `hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-gnu.tar.gz`, and the
+  `hammerwright-0.0.9-alpha-cms-x86_64-unknown-linux-musl.tar.gz`, and the
   `SHA256SUMS` check passes;
 - the user data and both network configs (DHCP, static) this
   configuration renders are valid against cloud-init 26.2's schema

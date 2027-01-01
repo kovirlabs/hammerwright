@@ -13,6 +13,9 @@ server, x86-64 or ARM64, into a Hammerwright host serving one or many sites, lai
 - the units from `deploy/systemd/` and the Caddy files from `deploy/`
   (`Caddyfile.sites`, `front-door.caddy`, `hammerwright-site.caddy`), copied
   from this repository, never kept as copies inside the role;
+- the sites' slice with its limits, so all sites together leave the host
+  enough memory, CPU and tasks, and the supervisor that shares the sites'
+  part out, with its system user and polkit rule ("Limits" below);
 - per site: a system user `hammerwright-<site>`, the folder
   `/srv/hammerwright/<site>` (0750), the database and its two logins from
   `engine migrate roles`, root-only 0600 env files in
@@ -73,6 +76,42 @@ a site needs (SMTP, buckets, payment keys) go in its `.env` by hand
 file again. Restart the site's engine afterwards
 (`systemctl restart hammerwright-site@<site>.service`).
 
+## Limits
+
+All sites run in `hammerwright-sites.slice`. At every run the role computes
+its limits, and one site's memory ceiling, from the machine's memory and
+CPUs (`engine host slice --write`) and applies them before any site starts
+or restarts. **After giving the machine more or less memory, run the role
+again**; `engine doctor` warns until then.
+
+`hammerwright_host_settings` in the inventory sets
+`/etc/hammerwright/host.toml`, by section and key as in
+`deploy/systemd/host.toml.example`:
+
+```yaml
+hammerwright_host_settings:
+  reserve: { memory: "2G", cpu: 0.5 }     # kept for the host, not the sites
+  auth: { passwords: forbid }
+  sites:
+    blog: { engine_idle_exit_seconds: 300 }
+```
+
+- **PostgreSQL** runs outside the slice, so its memory comes out of the
+  reserve (an eighth of the machine, at least 512 MiB): with large
+  databases, set `reserve.memory` higher.
+- **A `host.toml` you made by hand is kept**, and the limits follow it. The
+  role refuses to run when the inventory has settings as well: move yours
+  there and remove the file.
+- **A changed setting restarts** the supervisor and the engines that are
+  running, since they read the file when they start. Changed limits alone
+  apply to running sites without a restart.
+- **The supervisor** (`hammerwright-supervisor.service`) runs as its own
+  system user, with no sudo and no capabilities; the polkit rule lets it set
+  properties of the sites' units and nothing else.
+
+A host set up by an earlier version of the role gets all this at its next
+run; each running engine is restarted once, after the limits are in place.
+
 ## With Ansible from your machine
 
 Use ansible-core 2.21 (the version pinned in `cloud-init/user-data.yml`):
@@ -91,7 +130,7 @@ server needs passwordless sudo, or run it with `-K`
 machine (a relative path is taken from the folder you run
 `ansible-playbook` in; `http://` and other addresses are refused); take `hammerwright_release_sha256` from the release's `SHA256SUMS`
 after checking its signature (`docs/content/docs/releases.md`). Use the
-`aarch64-unknown-linux-gnu` archive on ARM64; the role refuses an archive
+`aarch64-unknown-linux-musl` archive on ARM64; the role refuses an archive
 named for the other processor. Each site needs a `name` (1 to 19 of `a-z`,
 `0-9`, `_`, `-`), a `domain` and a `port` (its socket on 127.0.0.1, one per
 site). `preset: cms` (or `app`) makes a new site with `engine new` when the
@@ -166,12 +205,17 @@ the user data's `ingotyard-apply` with two sites, and checks that:
 - both sites answer through Caddy over HTTPS, and one site's user can't read
   the other's env files or folder;
 - the setup-link command above prints a link;
-- a second run changes nothing;
+- a second run changes nothing and restarts nothing;
 - a wrong or missing checksum is refused, and so is another version of the
   distribution;
-- that system's systemd accepts every unit in `deploy/systemd/`, a site runs
-  under the limits of the sites' slice once the slice is installed by hand,
-  and publishing is refused at the storage floor.
+- both sites run in the sites' slice, which has the planned memory limit and
+  no swap; the supervisor runs as its own user and sets a site's properties,
+  and that user can't stop a site or change another unit;
+- a host without the slice gets its limits before its running site restarts,
+  a `host.toml` made by hand is kept, and a reserve changed in the inventory
+  changes the limits in force;
+- that system's systemd accepts every unit in `deploy/systemd/`, and
+  publishing is refused at the storage floor.
 
 `scripts/check-ingotyard-tofu.sh` (CI job `ingotyard-tofu`) checks the
 Proxmox VE configuration with a mocked provider.
@@ -186,7 +230,8 @@ A container can't show these, so they are not claimed:
 - ARM64: the check runs on x86-64. Caddy's repository has the pinned version
   for ARM64;
 - memory limits on small hardware: the check reads that the slice's limits
-  are set, not how a machine with little memory behaves at them;
+  are set, not how a machine with little memory behaves at them
+  (`scripts/check-slice.sh` runs sites into them, on Ubuntu);
 - public certificates (ACME): the check uses Caddy's own certificate
   authority;
 - the storage floor on a disk partition or quota: the check uses a small
@@ -195,7 +240,5 @@ A container can't show these, so they are not claimed:
 ### Not yet
 
 - Rocky Linux.
-- Installed by the role: the sites' slice and its memory ceiling (by hand:
-  the deployment guide), the supervisor with its user and polkit rule, a
-  connection pooler, and the control-room capsule.
+- Installed by the role: the control-room capsule and a connection pooler.
 - OpenTofu for cloud accounts.

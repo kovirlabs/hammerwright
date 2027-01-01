@@ -13,10 +13,15 @@
 #   - each site's secrets are root's (0600), and one site's user can't read
 #     the other's env files or folder, while it can read its own folder;
 #   - the README's command prints the first administrator's setup link;
-#   - a second run reports no changes, and a wrong or missing checksum is
-#     refused, as is another version of the distribution;
-#   - this distribution's systemd accepts every unit in deploy/systemd, and
-#     with the sites' slice installed a site runs inside its limits;
+#   - both sites run inside the sites' slice, which has the planned memory
+#     limit and no swap; the supervisor runs as its own user without
+#     capabilities, and may set a site's properties and nothing else;
+#   - a second run reports no changes and restarts nothing, and a wrong or
+#     missing checksum is refused, as is another version of the distribution;
+#   - a host set up before the slice gets its limits before its running site
+#     restarts, a host.toml made by hand is kept, and new settings in the
+#     inventory reach the limits;
+#   - this distribution's systemd accepts every unit in deploy/systemd;
 #   - the engine refuses to publish at the storage floor (D033).
 #
 # The container (wrought-test-ingotyard, or wrought-test-ingotyard-debian, so
@@ -85,7 +90,9 @@ SUM=$(sha256sum "$WORK/$ARCHIVE_NAME.tar.gz" | cut -d' ' -f1)
 # libeatmydata turns fsync into nothing for package installs here and in the
 # runs below: dpkg syncs every step, which takes many minutes on a busy disk
 # and protects nothing in a container that is thrown away. Services don't get
-# it.
+# it. The base images' policy-rc.d goes: it stops packages from starting and
+# reloading services, which they do on a server (polkitd's reloads the
+# message bus, and polkit can't start before that).
 docker build -q -t "$IMAGE" --build-arg BASE="$BASE" - >/dev/null <<'EOF'
 ARG BASE
 FROM $BASE
@@ -96,7 +103,7 @@ RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus \
       cloud-init python3 python3-venv python3-yaml git ca-certificates curl \
       openssl >/dev/null \
- && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
  && systemctl mask cloud-init.service cloud-init-local.service \
       cloud-config.service cloud-final.service systemd-resolved.service \
       getty.target console-getty.service >/dev/null 2>&1 || true
@@ -160,6 +167,10 @@ hammerwright:
     hammerwright_release_archive: /root/release/$ARCHIVE_NAME.tar.gz
     hammerwright_release_sha256: "$SUM"
     hammerwright_caddy_local_ca: true
+    hammerwright_host_settings:
+      supervisor: { cpu_weight: 200 }
+      sites:
+        beta-two: { engine_idle_exit_seconds: 86400 }
     hammerwright_sites:
       - { name: alpha, domain: alpha.test, port: 4401, preset: cms }
       - { name: beta-two, domain: beta-two.test, port: 4402, preset: cms }
@@ -192,6 +203,13 @@ done
 for site in alpha beta-two; do
   code=$(get "$site.test" /)
   [ "$code" = 200 ] || fail "$site.test / answers $code"
+  # The first request starts the engine, which on a busy disk can take
+  # longer than Caddy waits (a 503). Its socket holds a request until the
+  # engine serves, so one readiness request (D049) waits for the start; 90 s
+  # is systemd's own default limit for a start.
+  port=4401 && [ "$site" = alpha ] || port=4402
+  code=$(ct curl -sS -o /dev/null -w '%{http_code}' --max-time 90 "http://127.0.0.1:$port/_engine/ready" 2>&1 || true)
+  [ "$code" = 200 ] || fail "$site's engine is not ready: $code"
   code=$(get "$site.test" /admin)
   case "$code" in 2* | 3*) ;; *) fail "$site.test /admin (the engine) answers $code" ;; esac
   ct systemctl is-active --quiet "hammerwright-site@$site.service" ||
@@ -238,14 +256,91 @@ logins=$(ct runuser -u postgres -- psql -X -tAc \
 [ "$logins" = 2 ] || fail "beta-two's logins: $logins of 2"
 ok "base_url set from the domain; beta-two's database and logins are beta_two*"
 
-# A second run changes nothing.
+# The sites' slice: both engines in it, under the limits the engine plans for
+# this machine and its host.toml.
+CG=/sys/fs/cgroup/hammerwright.slice/hammerwright-sites.slice
+planned() { ct /usr/local/bin/engine host slice | sed -n 's/^MemoryMax=\([0-9]*\)M$/\1/p' | sed -n "$1p"; }
+# The slice's limits in force are the planned ones (the plan's first
+# MemoryMax= is the slice's, the second a site's ceiling).
+check_limits() {
+  slice=$(planned 1) ceiling=$(planned 2)
+  [ -n "$slice" ] && [ -n "$ceiling" ] || fail "engine host slice printed no plan"
+  v=$(ct cat "$CG/memory.max")
+  [ "$v" = "$((slice * 1048576))" ] || fail "the slice's memory.max is $v, planned ${slice}M"
+  v=$(ct cat "$CG/memory.swap.max")
+  [ "$v" = 0 ] || fail "the slice's memory.swap.max is $v, not 0"
+  for f in pids.max cpu.max; do
+    v=$(ct cat "$CG/$f")
+    case "$v" in '' | max*) fail "the slice has no limit in $f ('$v')" ;; esac
+  done
+  for site in "$@"; do
+    u="hammerwright-site@$site.service"
+    ct grep -q . "$CG/$u/cgroup.procs" || fail "$site's engine is not in the sites' slice"
+    v=$(ct cat "$CG/$u/memory.max")
+    [ "$v" = "$((ceiling * 1048576))" ] || fail "$site's memory.max is $v, planned ${ceiling}M"
+  done
+}
+check_limits alpha beta-two
+ok "both sites run in the sites' slice: ${slice}M and no swap together, ${ceiling}M each"
+ct grep -qx 'cpu_weight = 200' /etc/hammerwright/host.toml || fail "host.toml lacks the inventory's cpu_weight"
+ct sh -c 'grep -A1 -Fx "[sites.beta-two]" /etc/hammerwright/host.toml | grep -qx "engine_idle_exit_seconds = 86400"' ||
+  fail "host.toml lacks the inventory's [sites.beta-two]"
+ok "host.toml has the inventory's settings"
+
+# The supervisor: its user, no capabilities, and polkit's one grant. With
+# cpu_weight = 200 in the inventory, a site's weight of 200 can only have
+# come from the supervisor.
+SUP=hammerwright-supervisor
+sup_runs() {
+  ct systemctl is-active --quiet "$SUP" && ct systemctl is-enabled --quiet "$SUP" ||
+    fail "the supervisor is not running and enabled"
+  pid=$(ct systemctl show -P MainPID "$SUP")
+  u=$(ct stat -c '%U %G' "/proc/$pid")
+  [ "$u" = "$SUP $SUP" ] || fail "the supervisor runs as $u"
+  ct grep -qE '^CapEff:[[:space:]]+0+$' "/proc/$pid/status" || fail "the supervisor has capabilities"
+}
+sup_runs
+id=$(ct getent passwd "$SUP" | cut -d: -f3,7)
+[ "${id%%:*}" -lt 1000 ] && case "$id" in *nologin | *false) ;; *) false ;; esac ||
+  fail "$SUP is no system user without a login shell ($id)"
+[ "$(ct id -Gn "$SUP")" = "$SUP" ] || fail "$SUP is in other groups: $(ct id -Gn "$SUP")"
+! ct grep -rqs "$SUP" /etc/sudoers /etc/sudoers.d || fail "$SUP is in sudoers"
+ok "the supervisor runs as $SUP (uid ${id%%:*}), its own group only, no capabilities, no sudo"
+# It looks every 2 s, and after a refused change waits 2 s, doubling: 20 s
+# is ten looks, or three refused tries.
+i=0
+until [ "$(ct systemctl show -P CPUWeight hammerwright-site@alpha.service)" = 200 ]; do
+  i=$((i + 1))
+  [ "$i" -le 20 ] || { ct journalctl --no-pager -n 10 -o cat -u "$SUP" >&2; fail "the supervisor set no CPUWeight=200 on alpha"; }
+  sleep 1
+done
+as_sup() { ct runuser -u "$SUP" -- systemctl --no-ask-password "$@" >/dev/null 2>&1; }
+as_sup set-property --runtime hammerwright-site@alpha.service CPUWeight=200 ||
+  fail "polkit refuses the supervisor's user a site's property"
+! as_sup stop hammerwright-site@alpha.service || fail "the supervisor's user may stop a site"
+! as_sup set-property --runtime caddy.service CPUWeight=200 || fail "the supervisor's user may change caddy.service"
+ok "the supervisor set a site's CPUWeight; its user may not stop a site or change another unit"
+if ct sh -c "cat $CG/memory.pressure" 2>/dev/null | grep -q '^some avg10='; then
+  ok "the supervisor has pressure readings (PSI) of the slice"
+else
+  echo "skip - pressure readings: this kernel gives the container no memory.pressure (PSI off)"
+fi
+
+# A second run changes nothing and restarts nothing.
+invocations() {
+  ct systemctl show -p Id -p InvocationID hammerwright-site@alpha.service hammerwright-site@beta-two.service \
+    hammerwright-site@alpha.socket hammerwright-site@beta-two.socket "$SUP.service" caddy.service
+}
+invocations >"$WORK/before.txt"
 apply >"$WORK/run2.log" 2>&1 || { tail -n 40 "$WORK/run2.log" >&2; fail "the second run failed"; }
 r=$(recap "$WORK/run2.log")
 case "$r" in *" changed=0 "*" failed=0 "*) ;; *)
   grep -B1 -E '^changed:' "$WORK/run2.log" | head -20 >&2
   fail "the second run changed something: $r" ;;
 esac
-ok "a second run changes nothing: $r"
+invocations >"$WORK/after.txt"
+diff "$WORK/before.txt" "$WORK/after.txt" >&2 || fail "the second run restarted a unit"
+ok "a second run changes nothing and restarts nothing: $r"
 
 # The README's first administrator: a single-use setup link, made by hand as
 # the site's user with its secrets (no account or password from the role).
@@ -284,7 +379,7 @@ for f in $OTHER_FILES; do
 done
 ok "another version is refused: $(grep -oE '(Ubuntu|Debian) [0-9.]+ +on [a-z0-9_]+ is not supported' "$WORK/other.log" | head -1)"
 
-# Every shipped unit, also those the role does not install yet, read by this
+# Every shipped unit, also those the role does not install, read by this
 # distribution's systemd: no setting it doesn't know or can't parse. (Units
 # they need that are not on this machine are not counted.)
 ct sh -c '
@@ -297,22 +392,49 @@ if grep -iE 'unknown|failed to parse|invalid|ignoring|deprecated|not supported' 
 fi
 ok "$(ct systemctl --version | head -1) accepts every unit in deploy/systemd"
 
-# The sites' slice, set up by hand as its file says: a site restarted after
-# it runs inside it, under the limits `engine host slice` wrote.
-ct cp /root/units/hammerwright-sites.slice /etc/systemd/system/
-ct /usr/local/bin/engine host slice --write >"$WORK/slice.log" 2>&1 ||
-  { tail -n 5 "$WORK/slice.log" >&2; fail "engine host slice --write failed"; }
-ct systemctl daemon-reload
-ct systemctl restart hammerwright-site@alpha.service
-CG=/sys/fs/cgroup/hammerwright.slice/hammerwright-sites.slice
-ct grep -q . "$CG/hammerwright-site@alpha.service/cgroup.procs" || fail "alpha's engine is not in the sites' slice"
-limits=
-for f in memory.max pids.max cpu.max hammerwright-site@alpha.service/memory.max; do
-  v=$(ct cat "$CG/$f")
-  case "$v" in '' | max*) fail "the sites' slice has no limit in $f ('$v')" ;; esac
-  limits="$limits $f=$(echo "$v" | tr ' ' /)"
-done
-ok "a site runs in the sites' slice, with limits:$limits"
+# A host set up before the role had the slice: no slice unit, limits or
+# supervisor, a site running without a limit, and a host.toml made by hand.
+# A drop-in writes down the slice's limit at the moment alpha's engine starts.
+ct systemctl disable --now --quiet "$SUP"
+ct systemctl stop hammerwright-site@alpha.service hammerwright-site@beta-two.service hammerwright-sites.slice
+ct sh -c '
+  cd /etc/systemd/system
+  rm -rf hammerwright-sites.slice hammerwright-supervisor.service hammerwright*.d/50-reserve.conf \
+    hammerwright*.d/50-ceiling.conf /etc/polkit-1/rules.d/50-hammerwright-supervisor.rules \
+    /run/hammerwright-supervisor /var/lib/hammerwright/started /var/lib/hammerwright/supervisor-started
+  userdel hammerwright-supervisor
+  printf "[auth]\npasswords = \"forbid\"\n" >/etc/hammerwright/host.toml
+  mkdir -p hammerwright-site@alpha.service.d
+  printf "[Service]\nExecStartPre=+/bin/sh -c \"cat %s/memory.max >/root/limit-at-start\"\n" "$1" \
+    >hammerwright-site@alpha.service.d/90-check.conf
+  systemctl daemon-reload
+  systemctl start hammerwright-site@alpha.service' sh "$CG"
+[ "$(ct cat /root/limit-at-start)" = max ] || fail "the host made to look old has a limit already"
+started=$(ct systemctl show -P InvocationID hammerwright-site@alpha.service)
+if apply >"$WORK/byhand.log" 2>&1; then fail "a run replaced a host.toml made by hand"; fi
+grep -q 'was not written by this role' "$WORK/byhand.log" ||
+  { tail -n 20 "$WORK/byhand.log" >&2; fail "settings beside a hand-made host.toml failed for another reason"; }
+ok "inventory settings beside a host.toml made by hand are refused"
+apply -e '{"hammerwright_host_settings": {}}' >"$WORK/run3.log" 2>&1 ||
+  { tail -n 40 "$WORK/run3.log" >&2; fail "the run on an older host failed"; }
+check_limits alpha
+[ "$(ct systemctl show -P InvocationID hammerwright-site@alpha.service)" != "$started" ] ||
+  fail "alpha's running engine was not restarted into its new unit"
+v=$(ct cat /root/limit-at-start)
+[ "$v" = "$((slice * 1048576))" ] || fail "alpha restarted before the limits were in place (memory.max $v)"
+ct grep -qx 'passwords = "forbid"' /etc/hammerwright/host.toml || fail "a run changed the hand-made host.toml"
+sup_runs
+ok "an older host gets its limits (${slice}M) before its site restarts, and keeps its own host.toml"
+
+# New settings in the inventory reach the limits: 3 GiB kept for the host.
+ct rm /etc/hammerwright/host.toml
+apply -e '{"hammerwright_host_settings": {"reserve": {"memory": "3G"}}}' >"$WORK/run4.log" 2>&1 ||
+  { tail -n 40 "$WORK/run4.log" >&2; fail "the run with a new reserve failed"; }
+check_limits alpha
+total=$(ct sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
+off=$((total / 1024 - 3072 - slice))
+[ "$off" -ge -1 ] && [ "$off" -le 1 ] || fail "the sites have ${slice}M of $((total / 1024))M with 3G reserved"
+ok "a reserve changed in the inventory changes the limits in force: ${slice}M"
 
 # The storage floor: alpha's folder on a small filesystem of its own, filled
 # to below the floor (a quarter of it, as it is so small).

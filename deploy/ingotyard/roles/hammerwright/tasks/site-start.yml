@@ -35,16 +35,46 @@
         group: root
         mode: "0644"
 
-    # A running engine (an upgrade) moves to the new binary; a stopped one
-    # starts on it at the next connection.
+# The engine's unit binds this folder when it starts; the supervisor makes
+# it within one look (2 s unless set otherwise, at most 60).
+- name: "{{ site.name }}: its share folder from the supervisor"
+  ansible.builtin.wait_for:
+    path: "/run/hammerwright-supervisor/sites/{{ site.name }}"
+    timeout: 90
+    msg: >-
+      hammerwright-supervisor made no folder for {{ site.name }}: see
+      journalctl -u hammerwright-supervisor
+
+- name: "{{ site.name }}: what its engine last started with"
+  ansible.builtin.slurp:
+    src: "/var/lib/hammerwright/started/{{ site.name }}"
+  register: hammerwright_started
+  failed_when: false
+
+# A running engine moves to the new binary, unit or host settings (and, on a
+# host from before the slice, into its limits); a stopped one starts with
+# them at the next connection.
+- name: "{{ site.name }}: a running engine takes what is new"
+  when: >-
+    (hammerwright_started.content | default('') | b64decode | trim)
+    != (hammerwright_site_inputs.stdout | trim)
+  block:
     - name: "{{ site.name }}: restart a running engine"
       ansible.builtin.command:
         argv: [systemctl, try-restart, "hammerwright-site@{{ site.name }}.service"]
       changed_when: true
 
+    - name: "{{ site.name }}: remember what it started with"
+      ansible.builtin.copy:
+        content: "{{ hammerwright_site_inputs.stdout }}\n"
+        dest: "/var/lib/hammerwright/started/{{ site.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+
 # `engine serve` needs the output folder: a site without one (a new one)
 # gets its first build, as the site's user with its secrets, the way its
-# engine runs.
+# engine runs: in the sites' slice, with the site unit's own shipped limits.
 - name: "{{ site.name }}: is there a build"
   ansible.builtin.stat:
     path: "/srv/hammerwright/{{ site.name }}/public"
@@ -59,6 +89,9 @@
       - --collect
       - --quiet
       - "--unit=hammerwright-build-{{ site.name }}"
+      - --slice=hammerwright-sites.slice
+      - --property=MemoryMax=60%
+      - --property=MemorySwapMax=0
       - "--property=User=hammerwright-{{ site.name }}"
       - "--property=Group=hammerwright-{{ site.name }}"
       - "--property=EnvironmentFile=/etc/hammerwright/sites/{{ site.name }}.env"

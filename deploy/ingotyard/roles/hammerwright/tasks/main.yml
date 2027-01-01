@@ -66,6 +66,30 @@
     loop_var: site
     label: "{{ site.name | default('?') }}"
 
+# A settings file somebody made by hand is theirs: it stays as it is and the
+# limits follow it. Settings in the inventory as well would have to replace
+# it, so that is refused before anything changes.
+- name: Read the host settings file
+  ansible.builtin.slurp:
+    src: /etc/hammerwright/host.toml
+  register: hammerwright_host_file
+  failed_when: false
+
+- name: Was it made by hand
+  ansible.builtin.set_fact:
+    hammerwright_host_file_by_hand: >-
+      {{ hammerwright_host_file.content is defined and
+      'Managed by the Ingotyard hammerwright role' not in (hammerwright_host_file.content | b64decode) }}
+
+- name: Refuse host settings beside a file made by hand
+  ansible.builtin.assert:
+    that: hammerwright_host_settings | length == 0 or not hammerwright_host_file_by_hand
+    fail_msg: >-
+      /etc/hammerwright/host.toml was not written by this role. Move its
+      settings to hammerwright_host_settings in the inventory and remove the
+      file, or leave hammerwright_host_settings empty to keep the file.
+    quiet: true
+
 - name: Packages
   ansible.builtin.import_tasks: packages.yml
 
@@ -74,6 +98,9 @@
 
 - name: Units and Caddy files from the repository
   ansible.builtin.import_tasks: files.yml
+
+- name: Host settings, the sites' limits and the supervisor
+  ansible.builtin.import_tasks: host.yml
 
 - name: Sites
   ansible.builtin.include_tasks: site.yml

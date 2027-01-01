@@ -9919,3 +9919,31 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
 - **No fsync for package installs in the check's containers**
   (libeatmydata): dpkg's syncs took many minutes on a busy disk. Services
   there don't get it.
+
+### Ingotyard installs the sites' slice and the supervisor (v0.1.4, 2027-01-01)
+Replaces "Units the role doesn't install" above for these two units (D011,
+D033, D047, D048). Code: `roles/hammerwright/tasks/host.yml`,
+`templates/host.toml.j2`, `files/slice-limits.sh`.
+- **Order:** the engine, the units, `host.toml`, the limits, one
+  `daemon-reload`, the supervisor, then the sites. The reload sets the
+  limits on a slice whose sites are already running, so nothing restarts
+  outside them. A new site's first build runs in the slice too.
+- **Limits at every run:** `engine host slice --write` always writes, so the
+  script compares the drop-ins before and after and reports a change only
+  then. A machine given more memory gets new limits when the role runs
+  again, not at boot; `engine doctor` warns in between.
+- **`host.toml` is the shipped example with the inventory's settings put in
+  their sections** (`hammerwright_host_settings`), checked by the new engine
+  before it replaces the old file. A file made by hand is never
+  overwritten: it may hold a policy such as `passwords = "forbid"`. It is
+  kept when the inventory has no settings and refused when it has.
+- **Restarts by marker:** the supervisor and each site have a file with the
+  checksums of what they last started with (engine, `host.toml`, unit). A
+  run that stopped halfway is made good by the next one, and a repeat run
+  restarts nothing. Rejected: restarting on the run's own "changed" facts,
+  which a failed run loses.
+- **The supervisor before the sites:** a site's unit binds its share folder
+  when it starts, so the role waits for the folder.
+- **PostgreSQL stays outside the slice** and the default reserve is not
+  raised for it; the README says to set `reserve.memory` for large
+  databases.

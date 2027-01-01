@@ -18,6 +18,19 @@ change are in [DECISIONS.md](DECISIONS.md).
   fields hidden from the role and `sensitive` ones.
 
 ### Added
+- **Ingotyard: Debian 13, the sites' slice and the supervisor** (v0.1.4;
+  `deploy/ingotyard/`; docs: "Deployment"). The role and the cloud-init
+  file set up Debian 13 (every point release) as well as Ubuntu 26.04, and
+  `scripts/check-ingotyard.sh` runs the same checks on both. The role now
+  installs `hammerwright-sites.slice` with limits computed from the
+  machine at every run, `/etc/hammerwright/host.toml` from
+  `hammerwright_host_settings` in the inventory (one made by hand is kept),
+  and the supervisor with its system user, `polkitd` and the polkit rule.
+  On a host that is already set up the limits are in place before its
+  running engines restart, once. Before this, hosts set up by the role had
+  no limit on all their sites together. Not yet: the control-room capsule
+  and Rocky Linux. The example inventories name the
+  `unknown-linux-musl` archives that releases contain.
 - **Drafts over live pages** (D053; docs: "The admin", "Content
   releases"). A published item can hold one staged draft beside its live
   version: save it, then

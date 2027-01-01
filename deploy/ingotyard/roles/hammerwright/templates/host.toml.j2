@@ -1,0 +1,38 @@
+# Managed by the Ingotyard hammerwright role: change hammerwright_host_settings
+# in the inventory and run the role again; a change made here is lost then.
+
+{# deploy/systemd/host.toml.example with the inventory's settings in their
+   sections: each goes right below its [section], and the example's own line
+   for that key is left out. Sections the example lacks ([sites.<name>])
+   follow at the end. TOML takes JSON's strings, numbers, booleans and
+   lists as they are. -#}
+{% set wanted = namespace(sections={}, seen=[], keys=[]) -%}
+{% for name, values in hammerwright_host_settings.items() -%}
+{% if name == 'sites' -%}
+{% for site, v in values.items() -%}
+{% set wanted.sections = wanted.sections | combine({'sites.' ~ site: v}) -%}
+{% endfor -%}
+{% else -%}
+{% set wanted.sections = wanted.sections | combine({name: values}) -%}
+{% endif -%}
+{% endfor -%}
+{% for line in lookup('ansible.builtin.file', hammerwright_deploy_dir ~ '/systemd/host.toml.example').splitlines() %}
+{% if line is match('\[.+\]$') %}
+{% set section = line[1:-1] %}
+{% set wanted.seen = wanted.seen + [section] %}
+{% set wanted.keys = (wanted.sections[section] | default({})).keys() | list %}
+{{ line }}
+{% for key in wanted.keys %}
+{{ key }} = {{ wanted.sections[section][key] | to_json }}
+{% endfor %}
+{% elif line.split('=')[0] | trim not in wanted.keys %}
+{{ line }}
+{% endif %}
+{% endfor %}
+{% for section in wanted.sections if section not in wanted.seen %}
+
+[{{ section }}]
+{% for key, value in wanted.sections[section].items() %}
+{{ key }} = {{ value | to_json }}
+{% endfor %}
+{% endfor %}

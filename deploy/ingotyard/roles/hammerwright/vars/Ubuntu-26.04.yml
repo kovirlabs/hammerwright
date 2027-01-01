@@ -8,6 +8,8 @@ hammerwright_base_packages:
   - gnupg
   # For the deb822_repository module.
   - python3-debian
+  # The supervisor may change the sites' shares through its polkit rule.
+  - polkitd
 hammerwright_postgresql_packages:
   - postgresql
   - postgresql-client

@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# What holds all sites together, before any site starts or restarts: the
+# host settings file, the limits of the sites' slice (the unit itself comes
+# with the others in files.yml) and the supervisor.
+
+# main.yml has refused inventory settings beside a file made by hand.
+- name: The host settings file
+  ansible.builtin.template:
+    src: host.toml.j2
+    dest: /etc/hammerwright/host.toml
+    owner: root
+    group: root
+    mode: "0644"
+    # The new engine reads it first: an unknown key or a reserve the machine
+    # can't give is refused, and the old file stays.
+    validate: /usr/bin/env ENGINE_HOST_CONFIG=%s /usr/local/bin/engine host slice
+  when: not hammerwright_host_file_by_hand
+
+# At every run, so the limits follow a change of the machine's memory or
+# CPUs as well as of the settings.
+- name: The limits of the sites' slice
+  ansible.builtin.script:
+    cmd: slice-limits.sh /usr/local/bin/engine
+    executable: /bin/sh
+  register: hammerwright_limits
+  changed_when: "'changed=yes' in hammerwright_limits.stdout"
+
+# Also what an earlier run wrote and stopped before systemd had read it.
+- name: Does systemd have the units and limits on disk
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=NeedDaemonReload
+      - hammerwright-sites.slice
+      - hammerwright-supervisor.service
+      - hammerwright-site@*.service
+  register: hammerwright_reload
+  changed_when: false
+
+# Now, not in a handler: this sets the limits on a slice whose sites are
+# running, and everything below starts these units.
+- name: systemd reads the new units and limits
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: >-
+    hammerwright_units is changed or hammerwright_limits is changed or
+    'NeedDaemonReload=yes' in hammerwright_reload.stdout
+
+- name: The supervisor's system user
+  ansible.builtin.command:
+    argv: [/usr/local/bin/engine, host, supervisor-user]
+  register: hammerwright_supervisor_user
+  changed_when: "'Made the system user' in hammerwright_supervisor_user.stdout"
+
+# polkitd sees a new or changed rule by itself.
+- name: The supervisor's polkit rule
+  ansible.builtin.copy:
+    src: "{{ hammerwright_deploy_dir }}/polkit/50-hammerwright-supervisor.rules"
+    dest: /etc/polkit-1/rules.d/50-hammerwright-supervisor.rules
+    owner: root
+    group: root
+    mode: "0644"
+
+# Without polkit the supervisor runs but can't change a site, and says so only
+# in the journal. Starting a running unit does nothing.
+- name: polkit answers
+  ansible.builtin.command:
+    argv: [systemctl, start, polkit.service]
+  changed_when: false
+
+# The supervisor and the sites' engines read these files when they start.
+# A marker holds the checksums they last started with, so a run that stopped
+# halfway is made good by the next one, and a repeat run restarts nothing.
+- name: What the supervisor starts with
+  ansible.builtin.command:
+    argv:
+      - sha256sum
+      - /usr/local/bin/engine
+      - /etc/hammerwright/host.toml
+      - /etc/systemd/system/hammerwright-supervisor.service
+      - /etc/systemd/system/hammerwright-sites.slice.d/50-reserve.conf
+  register: hammerwright_supervisor_inputs
+  changed_when: false
+
+- name: What it last started with
+  ansible.builtin.slurp:
+    src: /var/lib/hammerwright/supervisor-started
+  register: hammerwright_supervisor_started
+  failed_when: false
+
+# Before the sites: a site's engine gets its share folder from it.
+- name: The supervisor is running
+  ansible.builtin.systemd_service:
+    name: hammerwright-supervisor
+    enabled: true
+    state: >-
+      {{ 'started' if (hammerwright_supervisor_started.content | default('') | b64decode | trim)
+      == (hammerwright_supervisor_inputs.stdout | trim) else 'restarted' }}
+
+- name: Remember what it started with
+  ansible.builtin.copy:
+    content: "{{ hammerwright_supervisor_inputs.stdout }}\n"
+    dest: /var/lib/hammerwright/supervisor-started
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: What the sites' engines start with
+  ansible.builtin.command:
+    argv:
+      - sha256sum
+      - /usr/local/bin/engine
+      - /etc/hammerwright/host.toml
+      - /etc/systemd/system/hammerwright-site@.service
+  register: hammerwright_site_inputs
+  changed_when: false

@@ -7,11 +7,15 @@ hammerwright:
     web1.example.org:
   vars:
     # From the release page: the archive for the host's processor
-    # (x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu) and its line
+    # (x86_64-unknown-linux-musl or aarch64-unknown-linux-musl) and its line
     # in SHA256SUMS, after checking SHA256SUMS's signature
     # (docs/content/docs/releases.md). A path on this machine works too.
-    hammerwright_release_archive: https://github.com/kovirlabs/hammerwright/releases/download/v0.1.0/hammerwright-0.1.0-cms-x86_64-unknown-linux-gnu.tar.gz
+    hammerwright_release_archive: https://github.com/kovirlabs/hammerwright/releases/download/v0.1.0/hammerwright-0.1.0-cms-x86_64-unknown-linux-musl.tar.gz
     hammerwright_release_sha256: "set-me-from-SHA256SUMS"
+    # Optional: what the host keeps from the sites, and its other settings
+    # (README.md, "Limits"). Without it the limits follow the hardware.
+    # hammerwright_host_settings:
+    #   reserve: { memory: "2G" }
     hammerwright_sites:
       - name: blog
         domain: blog.example.org

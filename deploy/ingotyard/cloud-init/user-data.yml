@@ -36,7 +36,7 @@ write_files:
             ansible_connection: local
             ansible_python_interpreter: /usr/bin/python3
         vars:
-          hammerwright_release_archive: https://github.com/kovirlabs/hammerwright/releases/download/v0.1.0/hammerwright-0.1.0-cms-x86_64-unknown-linux-gnu.tar.gz
+          hammerwright_release_archive: https://github.com/kovirlabs/hammerwright/releases/download/v0.1.0/hammerwright-0.1.0-cms-x86_64-unknown-linux-musl.tar.gz
           hammerwright_release_sha256: "set-me-from-SHA256SUMS"
           hammerwright_sites:
             - name: blog

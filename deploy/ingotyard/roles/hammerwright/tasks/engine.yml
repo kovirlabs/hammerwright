@@ -23,6 +23,7 @@
     - /opt/hammerwright/releases
     - /var/lib/hammerwright
     - /var/lib/hammerwright/migrated
+    - /var/lib/hammerwright/started
 
 - name: Download the release archive
   ansible.builtin.get_url:

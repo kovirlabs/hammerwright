@@ -14,13 +14,10 @@
     - hammerwright-migrate@.service
     - hammerwright-wake@.service
     - hammerwright-wake@.timer
+    - hammerwright-sites.slice
+    - hammerwright-supervisor.service
+  # systemd reads them in host.yml, together with the slice's limits.
   register: hammerwright_units
-
-# Now, not in a handler: the sites below start these units.
-- name: systemd reads the new units
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-  when: hammerwright_units is changed
 
 - name: Host folders
   ansible.builtin.file:

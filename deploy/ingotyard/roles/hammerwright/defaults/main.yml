@@ -18,6 +18,18 @@ hammerwright_release_sha256: ""
 #                             # folder has no site.toml yet
 hammerwright_sites: []
 
+# The host's own settings, /etc/hammerwright/host.toml, by section and key
+# as in deploy/systemd/host.toml.example, which explains each. Left empty,
+# the limits of all sites together follow the machine's memory and CPUs.
+# PostgreSQL runs outside those limits: with large databases, add its memory
+# to reserve.memory. For example:
+#   hammerwright_host_settings:
+#     reserve: { memory: "2G", cpu: 0.5 }
+#     auth: { passwords: forbid }
+#     sites:
+#       blog: { engine_idle_exit_seconds: 300 }
+hammerwright_host_settings: {}
+
 # Caddy's own certificate authority instead of ACME (tests and private
 # networks; browsers must be told to trust its root). Off: Caddy gets
 # public certificates, which needs ports 80 and 443 open and DNS in place.
