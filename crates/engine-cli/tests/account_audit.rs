@@ -125,7 +125,7 @@ impl Log<'_> {
     /// The new entries: who (`kind name`), what was done to which account,
     /// and the changes. Each change is asserted right after it, so one that
     /// is missing, doubled or not relayed shows.
-    async fn new(&mut self) -> Vec<(String, String, i64, Json)> {
+    async fn gained(&mut self) -> Vec<(String, String, i64, Json)> {
         let sql = format!(
             "SELECT coalesce(json_agg(json_build_array(actor_kind || ' ' || actor, action, \
              object_id::bigint, changes, id, note) ORDER BY id), '[]')::text FROM engine_audit \
@@ -146,7 +146,7 @@ impl Log<'_> {
 
     async fn one(&mut self, who: &str, action: &str, id: i64, changes: Json) {
         let want = (who.to_string(), action.to_string(), id, changes);
-        assert_eq!(self.new().await, [want], "{action} by {who}");
+        assert_eq!(self.gained().await, [want], "{action} by {who}");
     }
 }
 
@@ -184,7 +184,7 @@ async fn each_change_of_an_account_is_in_the_log_once() {
         last: 0,
         all: String::new(),
     };
-    log.new().await;
+    log.gained().await;
     log.all.clear();
 
     // In the admin: made, renamed, moved, given a role, blocked.
@@ -213,7 +213,7 @@ async fn each_change_of_an_account_is_in_the_log_once() {
     log.one(&boss, "update", id, json!({ "email": "changed" }))
         .await;
     save("name", "Zelda Marten").await;
-    assert_eq!(log.new().await, [], "nothing changed");
+    assert_eq!(log.gained().await, [], "nothing changed");
     save("roles", "").await;
     let roles = json!({ "roles": { "from": ["editor"], "to": [] } });
     log.one(&boss, "update", id, roles).await;
@@ -231,7 +231,7 @@ async fn each_change_of_an_account_is_in_the_log_once() {
     let me = "app marten@example.org";
     let own = app.client();
     own.login("marten@example.org", PASSWORD).await;
-    assert_eq!(log.new().await, [], "signing in is not in the log");
+    assert_eq!(log.gained().await, [], "signing in is not in the log");
     let profile = "/account/profile/";
     let fields = [("action", "name"), ("name", "Zelda Quint")];
     post(&own, profile, profile, &fields).await;
@@ -293,7 +293,7 @@ async fn each_change_of_an_account_is_in_the_log_once() {
     log.one(&boss, "create_api_token", boss_id, made).await;
     for left in [1, 0] {
         post(&admin, tokens, &format!("{tokens}{t}/revoke/"), &[]).await;
-        assert_eq!(log.new().await.len(), left, "a token is revoked once");
+        assert_eq!(log.gained().await.len(), left, "a token is revoked once");
     }
 
     // On the command line, and what the export for a SIEM has of it.
@@ -315,9 +315,9 @@ async fn each_change_of_an_account_is_in_the_log_once() {
     let active = json!({ "active": { "from": true, "to": false } });
     log.one(cli, "update", cleo, active).await;
     run(&["user", "set", "--email", email, "--active", "true"]);
-    log.new().await;
+    log.gained().await;
     run(&["user", "totp-off", "--email", email]);
-    assert_eq!(log.new().await, [], "it was not on");
+    assert_eq!(log.gained().await, [], "it was not on");
     let args = [
         "api", "token", "create", "--email", email, "--name", "Ash's",
     ];

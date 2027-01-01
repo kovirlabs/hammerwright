@@ -10,14 +10,14 @@ repository.workspace = true
 [features]
 roles = ["engine-auth/roles"]
 # The OAuth 2.1 authorisation server (see `oauth`).
-oauth = ["engine-core/oauth", "axum/form", "dep:include_dir", "dep:minijinja", "dep:engine-lifecycle"]
+oauth = ["engine-core/oauth", "axum/form", "dep:include_dir", "dep:minijinja"]
 
 [dependencies]
 engine-core = { workspace = true, features = ["api"] }
 engine-db.workspace = true
 engine-content.workspace = true
 engine-auth.workspace = true
-engine-lifecycle = { workspace = true, optional = true }
+engine-lifecycle.workspace = true
 anyhow.workspace = true
 axum = { workspace = true, features = ["json", "query"] }
 base64 = "0.22"
