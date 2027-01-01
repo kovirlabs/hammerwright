@@ -759,3 +759,54 @@ async fn preloaded_build_matches_the_per_page_queries() {
     assert_eq!(a.1, b.1, "the same cache tags per page");
     t.cleanup().await;
 }
+
+/// A reader who asks for a new page between its save and the publish batch
+/// gets it rendered on demand, and the page is in the sitemap all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_rendered_before_its_batch_is_in_the_sitemap() {
+    let Some(t) = TestDb::create("rendered_before_its_batch").await else {
+        return;
+    };
+    let fx = fixture(&t).await;
+    let cms = fx.cms.clone();
+    blocking(move || cms.build(&BuildOptions::default())).await.unwrap();
+    let cms = fx.cms.clone();
+    let p = Arc::new(blocking(move || cms.publisher()).await.unwrap());
+    let save = async |title: &str| {
+        let changes = Changes::default()
+            .set("title", title)
+            .status(Status::Published);
+        let by = Actor::system("test");
+        fx.store.create("article", &changes, &by).await.unwrap();
+    };
+    let miss = async |path: &'static str| {
+        let p = p.clone();
+        assert!(blocking(move || p.render_missing(path)).await.unwrap());
+    };
+    let batch = async || {
+        let p = p.clone();
+        let r = blocking(move || p.process_pending()).await.unwrap();
+        assert!(r.errors.is_empty(), "{}", r.summary());
+    };
+    let sitemap = || std::fs::read_to_string(fx.out.join("sitemap.xml")).unwrap();
+
+    save("Early").await;
+    miss("/articles/early/").await;
+    assert!(!sitemap().contains("/articles/early/"));
+    batch().await;
+    assert!(sitemap().contains("/articles/early/"), "{}", sitemap());
+    assert_eq!(p.index().sitemap_due(&[]).await.unwrap(), [""; 0]);
+
+    // Also when the batch is another page's: one in the index that no
+    // change is waiting for.
+    p.index().remove("/articles/early/").await.unwrap();
+    std::fs::remove_file(fx.out.join("articles/early/index.html")).unwrap();
+    std::fs::remove_file(fx.out.join("sitemap.xml")).unwrap();
+    miss("/articles/early/").await;
+    save("Later").await;
+    batch().await;
+    for path in ["/articles/early/", "/articles/later/"] {
+        assert!(sitemap().contains(path), "{path}: {}", sitemap());
+    }
+    t.cleanup().await;
+}

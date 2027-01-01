@@ -35,10 +35,16 @@ pub use target::{DiskTarget, PublishTarget};
 
 /// The `publish` feature's own schema (tag index, cursor).
 pub fn migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "publish/0001_tag_index",
-        include_str!("../migrations/postgres/0001_tag_index.sql"),
-    )]
+    vec![
+        Migration::new(
+            "publish/0001_tag_index",
+            include_str!("../migrations/postgres/0001_tag_index.sql"),
+        ),
+        Migration::new(
+            "publish/0002_sitemap_due",
+            include_str!("../migrations/postgres/0002_sitemap_due.sql"),
+        ),
+    ]
 }
 
 /// `[publish]` settings as far as this crate is concerned: the target. The

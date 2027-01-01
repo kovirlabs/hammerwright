@@ -39,16 +39,26 @@ impl TagIndex {
         Ok(sql::LOOKUP.bind(tags).scalars(&self.db).await?)
     }
 
-    /// How many of `paths` the index does not hold yet (pages that are
-    /// new: the sitemap changes).
-    pub async fn unknown(&self, paths: &[String]) -> Result<i64> {
-        if paths.is_empty() {
-            return Ok(0);
-        }
-        Ok(sql::COUNT_UNKNOWN_PATHS
+    /// The pages the sitemap does not list yet: those of `paths` the index
+    /// has not seen, and every page a render on demand added since the
+    /// sitemap was last written. Empty: the sitemap stands.
+    pub async fn sitemap_due(&self, paths: &[String]) -> Result<Vec<String>> {
+        Ok(sql::SITEMAP_DUE
             .bind(paths.to_vec())
-            .scalar(&self.db)
+            .scalars(&self.db)
             .await?)
+    }
+
+    /// The sitemap was written with `paths`, as [`Self::sitemap_due`] named
+    /// them: a page added since then stays due.
+    pub async fn sitemap_done(&self, paths: &[String]) -> Result<()> {
+        if !paths.is_empty() {
+            sql::SITEMAP_DONE
+                .bind(paths.to_vec())
+                .execute(&self.db)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Tags recorded for one path.
@@ -81,7 +91,8 @@ impl TagIndex {
         Ok(sql::ALL_PAGES_HASHED.q().fetch_all(&self.db).await?)
     }
 
-    /// Record (or replace) one page's entry.
+    /// Record (or replace) the entry of one page rendered on demand. A new
+    /// one is due in the sitemap ([`Self::sitemap_due`]).
     pub async fn record(&self, e: &PageEntry) -> Result<()> {
         let mut tx = self.db.begin().await?;
         record_in(&mut tx, e).await?;

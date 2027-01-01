@@ -11,8 +11,14 @@ engine_db::statements! {
         (SELECT 1 FROM engine_page_tags t WHERE t.path = p.path AND t.tag = 's:_fallback')
         ORDER BY p.path";
     ALL_PAGES_HASHED = "SELECT path, output, sha256 FROM engine_pages ORDER BY path";
-    COUNT_UNKNOWN_PATHS = "SELECT count(*) FROM unnest($1::text[]) AS p(path)
-        WHERE NOT EXISTS (SELECT 1 FROM engine_pages e WHERE e.path = p.path)";
+    // Pages the sitemap does not know yet: those of this batch the index
+    // has not seen, and those indexed by a render on demand since the
+    // sitemap was last written.
+    SITEMAP_DUE = "SELECT p.path FROM unnest($1::text[]) AS p(path)
+        WHERE NOT EXISTS (SELECT 1 FROM engine_pages e WHERE e.path = p.path)
+        UNION SELECT path FROM engine_pages WHERE sitemap_due";
+    SITEMAP_DONE = "UPDATE engine_pages SET sitemap_due = false
+        WHERE sitemap_due AND path = ANY($1)";
     REMOVE_PAGE = "DELETE FROM engine_pages WHERE path = $1";
     CLEAR_PAGES = "DELETE FROM engine_pages";
     // `engine build` commits the tag index without waiting for the WAL to
@@ -28,7 +34,10 @@ engine_db::statements! {
         WHERE id > $1 ORDER BY id LIMIT $2";
     ADVANCE = "UPDATE engine_publish_state SET last_change = GREATEST(last_change, $1)";
     PRUNE_CHANGES = "DELETE FROM engine_changes WHERE id <= $1";
-    UPSERT_PAGE = "INSERT INTO engine_pages (path, output, sha256, rendered_at) VALUES ($1, $2, $3, $4)
+    // One page, rendered on demand: a new one is due in the sitemap, which
+    // the next batch writes.
+    UPSERT_PAGE = "INSERT INTO engine_pages (path, output, sha256, rendered_at, sitemap_due)
+        VALUES ($1, $2, $3, $4, true)
         ON CONFLICT (path) DO UPDATE
           SET output = excluded.output, sha256 = excluded.sha256, rendered_at = excluded.rendered_at";
     CLEAR_PAGE_TAGS = "DELETE FROM engine_page_tags WHERE path = $1";

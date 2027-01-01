@@ -685,18 +685,19 @@ impl Publisher {
         self.flush(&mut pending)?;
         self.write_marks(marks)?;
         drop(bulk);
-        // A page that appears or goes changes the sitemap.
-        let new_pages = if report.deleted.is_empty() {
-            let rendered: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
-            self.block_on(self.index.unknown(&rendered))?
-        } else {
-            1
-        };
+        // A page that appears or goes changes the sitemap. One that a reader
+        // asked for before this batch is in the index already, and due.
+        let rendered: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
+        let due = self.block_on(self.index.sitemap_due(&rendered))?;
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
-        if new_pages > 0 {
+        let mut listed = Vec::new();
+        if !due.is_empty() || !report.deleted.is_empty() {
             match self.write_sitemap(&entries, &report.deleted) {
-                Ok(files) => changed.extend(files),
+                Ok(files) => {
+                    changed.extend(files);
+                    listed = due;
+                }
                 Err(e) => report
                     .errors
                     .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
@@ -709,6 +710,7 @@ impl Publisher {
         // target's batch end (a CDN invalidation): if that fails, nothing
         // is recorded and the changes are published again.
         self.block_on(self.index.record_many_and_advance(&entries, advance))?;
+        self.block_on(self.index.sitemap_done(&listed))?;
         Ok(())
     }
 
@@ -908,8 +910,12 @@ impl Publisher {
         }
         let mut changed = report.rendered.clone();
         changed.extend(report.deleted.iter().cloned());
+        let due = self.block_on(self.index.sitemap_due(&[]))?;
         match self.write_sitemap(&[], &[]) {
-            Ok(files) => changed.extend(files),
+            Ok(files) => {
+                changed.extend(files);
+                self.block_on(self.index.sitemap_done(&due))?;
+            }
             Err(e) => report
                 .errors
                 .push(format!("sitemap.xml: {e:#} (its last copy is kept)")),
