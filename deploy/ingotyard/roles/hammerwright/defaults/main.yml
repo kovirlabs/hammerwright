@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Settings of the hammerwright role. Only the release and the sites must be
-# set; everything distribution-specific is in vars/<distribution>-<version>.yml.
+# set; everything distribution-specific is in vars/<distribution>-<version>.yml
+# (Debian by its major version, Debian-13.yml).
 
 # The engine's release archive (scripts/release.sh:
 # hammerwright-<version>-<preset>-<target>.tar.gz), a path on the machine

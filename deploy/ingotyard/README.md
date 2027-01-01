@@ -1,12 +1,12 @@
-# Ingotyard: a Hammerwright host from a fresh Ubuntu LTS server
+# Ingotyard: a Hammerwright host from a fresh Ubuntu LTS or Debian server
 
 An Ansible role (`roles/hammerwright`) and a cloud-init file
-(`cloud-init/user-data.yml`) that turn a fresh Ubuntu 26.04 LTS server, x86-64
-or ARM64, into a Hammerwright host serving one or many sites, laid out as
+(`cloud-init/user-data.yml`) that turn a fresh Ubuntu 26.04 LTS or Debian 13
+server, x86-64 or ARM64, into a Hammerwright host serving one or many sites, laid out as
 "Many sites on one host" in the deployment guide
 (`docs/content/docs/deployment.md`):
 
-- PostgreSQL (Ubuntu's) and Caddy (2.11.8, from Caddy's signed repository,
+- PostgreSQL (the distribution's) and Caddy (2.11.8, from Caddy's signed repository,
   held at that version);
 - the `engine` binary from a release archive, refused unless its SHA-256
   matches the one you give;
@@ -27,6 +27,34 @@ copies, and moves to the Ingotyard repository later (DECISIONS.md,
 "Ingotyard: an Ansible role and cloud-init for Ubuntu LTS"). Everything in
 `deploy/ingotyard/` is licensed MIT OR Apache-2.0 (`LICENSE-MIT`,
 `LICENSE-APACHE` at the repository's root), unlike the engine.
+
+## Supported systems
+
+| System | Versions | PostgreSQL | Values |
+|---|---|---|---|
+| Ubuntu LTS | 26.04 only | 18 | `roles/hammerwright/vars/Ubuntu-26.04.yml` |
+| Debian | 13, every point release (13.x) | 17 | `roles/hammerwright/vars/Debian-13.yml` |
+| Rocky Linux | not yet | | |
+
+The role refuses any other system or version before it changes anything.
+The steps below are the same on both systems; what differs between them is
+in the values file only.
+
+### Debian 13
+
+- **Image:** a Debian 13 "generic" or "genericcloud" cloud image, or an
+  installed server with SSH and Python 3. Both processors use the same steps.
+- **With cloud-init:** give `cloud-init/user-data.yml` as it is, with the
+  inventory filled in; nothing needs changing for Debian.
+- **With Ansible from your machine:** log in as the image's user (`debian`
+  on Debian's cloud images), for example `ansible_user: debian` in the
+  inventory. Debian's cloud images give it passwordless sudo. A server
+  installed by hand with a root password has no `sudo`: install it first
+  (`apt install sudo`, then `adduser <you> sudo`) and use `-K`.
+- **Engine:** use a release archive. Its binary is static and needs no C
+  library. A binary you built yourself for glibc runs only where glibc is
+  at least as new as on the build machine, and Debian 13 has 2.41, older
+  than Ubuntu 26.04's.
 
 ## Secrets
 
@@ -95,7 +123,7 @@ link: [`tofu/proxmox/README.md`](tofu/proxmox/README.md).
 Fill in `/etc/ingotyard/inventory.yml` in `cloud-init/user-data.yml` (the
 release, its checksum and the sites) and `INGOTYARD_REF` (the Hammerwright
 release whose role to use), and give the file as the server's user data. On
-the first boot it installs `git` and `python3-venv`, ansible-core 2.21.2 in
+the first boot it installs `ca-certificates`, `git` and `python3-venv`, ansible-core 2.21.2 in
 `/opt/ingotyard/venv`, fetches this repository at `INGOTYARD_REF` and runs
 the role on the server itself (`/usr/local/sbin/ingotyard-apply`). The file
 holds no secrets and must never be given any: on most clouds every process
@@ -130,17 +158,44 @@ A site name may hold `-`; its database and logins use `_` there
 
 ## Checked by
 
-`scripts/check-ingotyard.sh` (host CI, job `ingotyard`): in a throwaway
-Ubuntu 26.04 container running systemd, it validates the cloud-init file
-against cloud-init's schema, runs the user data's `ingotyard-apply` with two
-sites, and checks that both answer through Caddy over HTTPS, that one
-site's user can't read the other's env files or folder, that the setup-link
-command above prints a link, that a second run changes nothing and that a
-wrong or missing checksum is refused.
+`scripts/check-ingotyard.sh [ubuntu|debian]` (host CI, job `ingotyard`, once
+for each): in a throwaway Ubuntu 26.04 or Debian 13 container running
+systemd, it validates the cloud-init file against cloud-init's schema, runs
+the user data's `ingotyard-apply` with two sites, and checks that:
+
+- both sites answer through Caddy over HTTPS, and one site's user can't read
+  the other's env files or folder;
+- the setup-link command above prints a link;
+- a second run changes nothing;
+- a wrong or missing checksum is refused, and so is another version of the
+  distribution;
+- that system's systemd accepts every unit in `deploy/systemd/`, a site runs
+  under the limits of the sites' slice once the slice is installed by hand,
+  and publishing is refused at the storage floor.
 
 `scripts/check-ingotyard-tofu.sh` (CI job `ingotyard-tofu`) checks the
 Proxmox VE configuration with a mocked provider.
 
-Not yet: Debian and Rocky Linux (v0.1.4; each needs only a file in
-`roles/hammerwright/vars/`), OpenTofu for cloud accounts, the sites' slice
-and its memory ceiling, and the control-room capsule.
+### Not tested
+
+A container can't show these, so they are not claimed:
+
+- a real first boot from a cloud image, on either system: the check runs the
+  script the user data installs, not cloud-init's own boot stages (package
+  installation, `write_files`, `runcmd`), and doesn't restart the machine;
+- ARM64: the check runs on x86-64. Caddy's repository has the pinned version
+  for ARM64;
+- memory limits on small hardware: the check reads that the slice's limits
+  are set, not how a machine with little memory behaves at them;
+- public certificates (ACME): the check uses Caddy's own certificate
+  authority;
+- the storage floor on a disk partition or quota: the check uses a small
+  filesystem in memory.
+
+### Not yet
+
+- Rocky Linux.
+- Installed by the role: the sites' slice and its memory ceiling (by hand:
+  the deployment guide), the supervisor with its user and polkit rule, a
+  connection pooler, and the control-room capsule.
+- OpenTofu for cloud accounts.

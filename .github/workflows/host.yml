@@ -523,14 +523,21 @@ jobs:
 
   # The Ingotyard role and cloud-init file (roadmap item 13; DECISIONS.md,
   # "Ingotyard: an Ansible role and cloud-init for Ubuntu LTS"): in a
-  # throwaway Ubuntu 26.04 container running systemd (wrought-test-ingotyard,
+  # throwaway container running systemd, one job for Ubuntu 26.04 and one for
+  # Debian 13 (wrought-test-ingotyard and wrought-test-ingotyard-debian,
   # removed afterwards), the user data is checked against cloud-init's
   # schema and its pinned ansible-core runs the role with two sites; both
   # answer through Caddy over HTTPS (local CA), neither site's user reads
   # the other's secrets or folder, and a second run changes nothing
   # (scripts/check-ingotyard.sh).
   ingotyard:
-    name: Ingotyard role and cloud-init (Ubuntu 26.04 container)
+    name: Ingotyard role and cloud-init (${{ matrix.system }} container)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, system: Ubuntu 26.04 }
+          - { distro: debian, system: Debian 13 }
     runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -540,7 +547,7 @@ jobs:
         with:
           cache-key: host-test-all
       - run: cargo build -q -p engine-cli --features app
-      - run: scripts/check-ingotyard.sh
+      - run: scripts/check-ingotyard.sh ${{ matrix.distro }}
 
   # v0.1.0 prep acceptance (roadmap item 13; DECISIONS.md, "v0.1.0 prep
   # acceptance"): the static musl binaries for both processors built twice

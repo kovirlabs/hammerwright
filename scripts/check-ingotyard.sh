@@ -1,7 +1,8 @@
 #!/bin/sh
 # The Ingotyard role and cloud-init file (deploy/ingotyard; roadmap item 13;
 # DECISIONS.md, "Ingotyard: an Ansible role and cloud-init for Ubuntu LTS").
-# In a throwaway Ubuntu 26.04 container running systemd:
+# In a throwaway container of the distribution running systemd (the same
+# checks on each; Ubuntu 26.04 unless told otherwise):
 #
 #   - cloud-init/user-data.yml is valid against cloud-init's schema;
 #   - its ingotyard-apply script installs the pinned ansible-core and runs
@@ -13,24 +14,38 @@
 #     the other's env files or folder, while it can read its own folder;
 #   - the README's command prints the first administrator's setup link;
 #   - a second run reports no changes, and a wrong or missing checksum is
-#     refused.
+#     refused, as is another version of the distribution;
+#   - this distribution's systemd accepts every unit in deploy/systemd, and
+#     with the sites' slice installed a site runs inside its limits;
+#   - the engine refuses to publish at the storage floor (D033).
 #
-# The container (wrought-test-ingotyard, privileged for systemd's sandboxing)
-# is removed afterwards; the image (hammerwright-ingotyard-test:26.04) is kept
+# The container (wrought-test-ingotyard, or wrought-test-ingotyard-debian, so
+# both can run at once; privileged for systemd's sandboxing)
+# is removed afterwards; the image (hammerwright-ingotyard-test:<version>) is kept
 # as a build cache. Nothing listens on the host. Needs Docker and network
-# access (Ubuntu's and Caddy's package repositories, PyPI). Never skips
+# access (the distribution's and Caddy's package repositories, PyPI). Never skips
 # (D015). Build the engine first:
 #
 #   cargo build -q -p engine-cli --features app
-#   scripts/check-ingotyard.sh
+#   scripts/check-ingotyard.sh [ubuntu|debian]
 #
 #   HAMMERWRIGHT_ENGINE  the engine binary (target/debug/engine)
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-NAME=wrought-test-ingotyard
-IMAGE=hammerwright-ingotyard-test:26.04
-WORK="$ROOT/target/check-ingotyard"
+DISTRO="${1:-ubuntu}"
+# OTHER: a version the role must refuse, and the file that names the version.
+case "$DISTRO" in
+  ubuntu)
+    BASE=ubuntu:26.04 NAME=wrought-test-ingotyard
+    OTHER='s/26\.04/26.10/g' OTHER_FILES="/etc/os-release /etc/lsb-release" ;;
+  debian)
+    BASE=debian:13 NAME=wrought-test-ingotyard-debian
+    OTHER='s/13/12/g' OTHER_FILES="/etc/os-release /etc/debian_version" ;;
+  *) echo "usage: scripts/check-ingotyard.sh [ubuntu|debian]" >&2; exit 2 ;;
+esac
+IMAGE="hammerwright-ingotyard-test:${BASE#*:}"
+WORK="$ROOT/target/$NAME"
 ENGINE_SRC="${HAMMERWRIGHT_ENGINE:-$ROOT/target/debug/engine}"
 
 fail_setup() {
@@ -48,7 +63,7 @@ esac
 
 cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
 # HAMMERWRIGHT_INGOTYARD_KEEP=1 keeps the container after a failure, to look
-# inside (docker exec -it wrought-test-ingotyard bash); remove it by hand.
+# inside (docker exec -it <container> bash); remove it by hand.
 keep_on_fail() { [ "${HAMMERWRIGHT_INGOTYARD_KEEP:-0}" = 1 ] && trap - EXIT INT TERM; }
 trap cleanup EXIT INT TERM
 cleanup
@@ -65,12 +80,19 @@ tar -C "$WORK/stage" -cf - "$ARCHIVE_NAME" | gzip -1 >"$WORK/$ARCHIVE_NAME.tar.g
 rm -rf "$WORK/stage"
 SUM=$(sha256sum "$WORK/$ARCHIVE_NAME.tar.gz" | cut -d' ' -f1)
 
-# An Ubuntu LTS image that boots systemd, with what cloud-init's packages
-# list adds (git, python3-venv) and cloud-init itself for the schema check.
-docker build -q -t "$IMAGE" - >/dev/null <<'EOF'
-FROM ubuntu:26.04
+# An image of the distribution that boots systemd, with what cloud-init's packages
+# list adds (ca-certificates, git, python3-venv) and cloud-init itself for the schema check.
+# libeatmydata turns fsync into nothing for package installs here and in the
+# runs below: dpkg syncs every step, which takes many minutes on a busy disk
+# and protects nothing in a container that is thrown away. Services don't get
+# it.
+docker build -q -t "$IMAGE" --build-arg BASE="$BASE" - >/dev/null <<'EOF'
+ARG BASE
+FROM $BASE
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends libeatmydata1 >/dev/null \
+ && export LD_PRELOAD=libeatmydata.so \
  && apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus \
       cloud-init python3 python3-venv python3-yaml git ca-certificates curl \
       openssl >/dev/null \
@@ -101,6 +123,12 @@ fail() {
   keep_on_fail
   exit 1
 }
+
+# A glibc build needs the container's glibc to be as new as the one it was
+# linked with (releases are static and don't).
+docker cp -q "$WORK/$ARCHIVE_NAME.tar.gz" "$NAME:/root/engine.tar.gz"
+ct sh -c 'tar -xzf /root/engine.tar.gz -C /root --strip-components=1 && /root/engine --version' >"$WORK/engine.log" 2>&1 ||
+  { tail -n 5 "$WORK/engine.log" >&2; fail_setup "$ENGINE_SRC does not run on $BASE"; }
 
 # The cloud-init file against cloud-init's schema.
 docker cp deploy/ingotyard/cloud-init/user-data.yml "$NAME:/root/user-data.yml"
@@ -137,11 +165,13 @@ hammerwright:
       - { name: beta-two, domain: beta-two.test, port: 4402, preset: cms }
 EOF
 
-apply() { ct env ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0 /usr/local/sbin/ingotyard-apply "$@"; }
+apply() { ct env LD_PRELOAD=libeatmydata.so ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0 /usr/local/sbin/ingotyard-apply "$@"; }
 recap() { sed -n 's/^localhost *: *//p' "$1"; }
 
 apply >"$WORK/run1.log" 2>&1 || { tail -n 40 "$WORK/run1.log" >&2; fail "the first run failed"; }
-ok "the role ran: $(recap "$WORK/run1.log")"
+ok "the role ran on $BASE: $(recap "$WORK/run1.log")"
+versions=$(ct dpkg-query -W -f '${Package} ${Version}, ' systemd postgresql caddy)
+ok "installed: ${versions%, }"
 if grep -nE 'ENGINE_SECRET_KEY|postgres://[^ ]*:[^ ]*@' "$WORK/run1.log" >&2; then
   fail "a secret is in the run's output"
 fi
@@ -242,4 +272,71 @@ done
 ct cmp -s /usr/local/bin/engine /root/engine.before || fail "a refused run changed the engine"
 ok "a wrong or missing checksum is refused"
 
-echo "check-ingotyard: all $n checks passed"
+# Another version of the distribution is refused.
+for f in $OTHER_FILES; do
+  ct sh -c "[ ! -e $f ] || { cat $f >/root/\$(basename $f).before; sed '$OTHER' /root/\$(basename $f).before >$f; }"
+done
+if apply >"$WORK/other.log" 2>&1; then fail "the role ran on another version"; fi
+grep -q 'is not supported' "$WORK/other.log" ||
+  { tail -n 20 "$WORK/other.log" >&2; fail "another version failed for another reason"; }
+for f in $OTHER_FILES; do
+  ct sh -c "[ ! -e $f ] || cat /root/\$(basename $f).before >$f"
+done
+ok "another version is refused: $(grep -oE '(Ubuntu|Debian) [0-9.]+ +on [a-z0-9_]+ is not supported' "$WORK/other.log" | head -1)"
+
+# Every shipped unit, also those the role does not install yet, read by this
+# distribution's systemd: no setting it doesn't know or can't parse. (Units
+# they need that are not on this machine are not counted.)
+ct sh -c '
+  mkdir /root/units && cp /opt/ingotyard/hammerwright/deploy/systemd/hammerwright-* /root/units/
+  cd /root/units && for u in *.service *.socket *.timer *.slice; do
+    systemd-analyze verify --man=no "./$u" 2>&1 || true
+  done' >"$WORK/units.log"
+if grep -iE 'unknown|failed to parse|invalid|ignoring|deprecated|not supported' "$WORK/units.log" | sort -u | head -20 | grep . >&2; then
+  fail "systemd does not accept a unit in deploy/systemd"
+fi
+ok "$(ct systemctl --version | head -1) accepts every unit in deploy/systemd"
+
+# The sites' slice, set up by hand as its file says: a site restarted after
+# it runs inside it, under the limits `engine host slice` wrote.
+ct cp /root/units/hammerwright-sites.slice /etc/systemd/system/
+ct /usr/local/bin/engine host slice --write >"$WORK/slice.log" 2>&1 ||
+  { tail -n 5 "$WORK/slice.log" >&2; fail "engine host slice --write failed"; }
+ct systemctl daemon-reload
+ct systemctl restart hammerwright-site@alpha.service
+CG=/sys/fs/cgroup/hammerwright.slice/hammerwright-sites.slice
+ct grep -q . "$CG/hammerwright-site@alpha.service/cgroup.procs" || fail "alpha's engine is not in the sites' slice"
+limits=
+for f in memory.max pids.max cpu.max hammerwright-site@alpha.service/memory.max; do
+  v=$(ct cat "$CG/$f")
+  case "$v" in '' | max*) fail "the sites' slice has no limit in $f ('$v')" ;; esac
+  limits="$limits $f=$(echo "$v" | tr ' ' /)"
+done
+ok "a site runs in the sites' slice, with limits:$limits"
+
+# The storage floor: alpha's folder on a small filesystem of its own, filled
+# to below the floor (a quarter of it, as it is so small).
+ct systemctl stop hammerwright-site@alpha.socket hammerwright-site@alpha.service
+ct sh -c '
+  set -e
+  d=/srv/hammerwright/alpha
+  mount -t tmpfs -o size=128M,mode=0750 tmpfs /mnt
+  cp -a $d/. /mnt/
+  mount --move /mnt $d 2>/dev/null || { mount --bind /mnt $d; }
+  chown hammerwright-alpha:hammerwright-alpha $d'
+build() {
+  ct systemd-run --wait --pipe --collect --quiet \
+    -p User=hammerwright-alpha -p EnvironmentFile=/etc/hammerwright/sites/alpha.env \
+    -p Environment=ENGINE_SITE_ID=alpha -p WorkingDirectory=/srv/hammerwright/alpha \
+    /usr/local/bin/engine build --site /srv/hammerwright/alpha --output "/srv/hammerwright/alpha/$1"
+}
+build before >"$WORK/floor.log" 2>&1 ||
+  { tail -n 5 "$WORK/floor.log" >&2; fail "a build above the storage floor failed"; }
+ct sh -c 'free=$(df --output=avail -B1M /srv/hammerwright/alpha | tail -1)
+  fallocate -l "$((free - 8))M" /srv/hammerwright/alpha/filler'
+if build after >"$WORK/floor.log" 2>&1; then fail "a site published past the storage floor"; fi
+grep -q 'storage floor reached' "$WORK/floor.log" ||
+  { tail -n 5 "$WORK/floor.log" >&2; fail "the build at the storage floor failed for another reason"; }
+ok "publishing is refused at the storage floor, and works above it"
+
+echo "check-ingotyard: all $n checks passed on $BASE"

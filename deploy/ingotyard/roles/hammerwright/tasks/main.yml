@@ -3,10 +3,15 @@
 # a release archive, the units, then each site as "Many sites on one host"
 # in docs/content/docs/deployment.md lays it out.
 
+# The exact version first, then the major one: a file named for a major
+# version (Debian-13.yml) covers its point releases (13.1, 13.2, ...), and a
+# file named for a full version (Ubuntu-26.04.yml) covers only that one.
 - name: Load the distribution's settings
   ansible.builtin.include_vars: "{{ item }}"
   with_first_found:
-    - files: ["{{ ansible_facts['distribution'] }}-{{ ansible_facts['distribution_version'] }}.yml"]
+    - files:
+        - "{{ ansible_facts['distribution'] }}-{{ ansible_facts['distribution_version'] }}.yml"
+        - "{{ ansible_facts['distribution'] }}-{{ ansible_facts['distribution_major_version'] }}.yml"
       paths: ["{{ role_path }}/vars"]
       skip: true
 
@@ -17,7 +22,7 @@
       - ansible_facts['architecture'] in hammerwright_targets
     fail_msg: >-
       {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
-      on {{ ansible_facts['architecture'] }} is not supported (Ubuntu 26.04 on x86-64 or ARM64).
+      on {{ ansible_facts['architecture'] }} is not supported (Ubuntu 26.04 or Debian 13, on x86-64 or ARM64).
     quiet: true
 
 - name: Refuse a missing release or checksum, or a bad site list

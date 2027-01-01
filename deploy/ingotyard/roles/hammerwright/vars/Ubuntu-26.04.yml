@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Ubuntu 26.04 LTS. Everything that differs between distributions is here,
-# so Debian and Rocky Linux each need only a file of their own (v0.1.4).
+# so another system needs only a file of its own (Debian-13.yml).
 hammerwright_os_family: apt
 hammerwright_base_packages:
   - ca-certificates

@@ -1,7 +1,8 @@
 #cloud-config
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# A fresh Ubuntu 26.04 LTS server to a Hammerwright host on its first boot:
+# A fresh Ubuntu 26.04 LTS or Debian 13 server to a Hammerwright host on its
+# first boot:
 # install a pinned ansible-core, fetch the Ingotyard role at a pinned
 # revision and run it on the server itself. Give this file as the server's
 # user data (most clouds take it at creation; or a NoCloud seed).
@@ -20,6 +21,7 @@
 
 package_update: true
 packages:
+  - ca-certificates
   - git
   - python3-venv
 

@@ -9898,3 +9898,24 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
   read; one approved at another version meanwhile fails the release, which
   can be published again. Its drafts' titles, findings and preview are
   shown to admins and to accounts that may view the types in it.
+
+## v0.1.4 small systems (roadmap item 17)
+
+### Ingotyard on Debian 13 (v0.1.4, 2027-01-01)
+- **What:** `vars/Debian-13.yml` beside `Ubuntu-26.04.yml`; no task knows a
+  distribution's name. The role looks for a file named for the exact version,
+  then for the major one, so `Debian-13.yml` covers 13.x while Ubuntu, which
+  has only a file for its full version, stays at 26.04.
+- **Versions:** Debian's own PostgreSQL 17 and systemd 257; Caddy 2.11.8 from
+  the same signed repository and pinned key as on Ubuntu (Debian's package
+  is 2.6).
+- **One check, two systems:** `scripts/check-ingotyard.sh [ubuntu|debian]`
+  runs the same checks on both; host.yml's `ingotyard` job is a matrix, so
+  jobs that `needs` it wait for both.
+- **Units the role doesn't install** (the slice, the supervisor and the
+  others): the check has each system's systemd read them, and tries the
+  slice and the storage floor (D033) in the container. Rejected for this
+  job: installing them from the role, which would change Ubuntu hosts too.
+- **No fsync for package installs in the check's containers**
+  (libeatmydata): dpkg's syncs took many minutes on a busy disk. Services
+  there don't get it.
