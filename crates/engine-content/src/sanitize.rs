@@ -83,6 +83,18 @@ mod tests {
         assert!(html.contains("<h1 id=\"c-title\">Title</h1>"), "{html}");
     }
 
+    /// Guards our configuration: `style` is dropped without its CSS being
+    /// parsed, so deep nesting in it can't reach a CSS parser
+    /// (RUSTSEC-2026-0756).
+    #[test]
+    fn deeply_nested_css_in_a_style_attribute_is_dropped() {
+        for (open, close) in [("{", "}"), ("calc(", ")")] {
+            let css = format!("width:{}1px{}", open.repeat(500), close.repeat(500));
+            let html = clean_html(&format!("<p style=\"{css}\">kept</p>"));
+            assert_eq!(html, "<p>kept</p>");
+        }
+    }
+
     #[test]
     fn urls() {
         for ok in ["https://a.b/c", "HTTP://x", "mailto:a@b", "/about/", "#top"] {
