@@ -69,6 +69,9 @@ pub struct Personal {
     /// Addresses the table holds of people without an account (one text
     /// column), to find those whose erasure is applied again.
     pub addresses: &'static str,
+    /// The name under which the erasure's audit row says how many rows
+    /// were deleted (a number, nothing about the person); empty: it doesn't.
+    pub audit_count: &'static str,
     /// A row that stands in the way of an erasure, and what to do first.
     pub stop: Option<(&'static str, &'static str)>,
 }
@@ -86,6 +89,7 @@ impl Personal {
         held: "",
         at: "",
         addresses: "",
+        audit_count: "",
         stop: None,
     };
     /// The same for a table in the accounts' database.

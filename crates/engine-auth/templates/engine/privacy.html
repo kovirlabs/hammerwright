@@ -2,7 +2,7 @@
 {% block main %}
 <h1>{{ t("privacy-title") }}</h1>
 {% if notice %}<p role="status">{{ t(notice) }}</p>{% endif %}
-<p>{{ t("privacy-intro") }}</p>
+{% if can_export %}<p>{{ t("privacy-intro") }}</p>
 <form method="post" action="/account/privacy/">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <p><button type="submit">{{ t("privacy-ask") }}</button></p>
@@ -16,6 +16,22 @@
 <small>{{ t("privacy-until", at=e.expires_at | time) }}</small>
 {% elif e.status == "failed" %}{{ t("privacy-failed") }}
 {% else %}{{ t("privacy-waiting") }} <a href="/account/privacy/">{{ t("privacy-look-again") }}</a>{% endif %}</p></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+{% if consents %}
+<h2>{{ t("privacy-consents") }}</h2>
+<p>{{ t("privacy-consents-intro") }}</p>
+<ul>
+{% for c in consents %}
+<li><p>{% if c.wording %}<q{% if c.lang and c.lang != "und" %} lang="{{ c.lang }}"{% endif %}>{{ c.wording }}</q><br>{% endif %}
+{{ t("privacy-consent-" ~ c.state | replace("_", "-"), at=c.at | time) }} <small>{{ c.purpose }}{% if c.address %}, {{ c.address }}{% endif %}</small></p>
+{% if c.state == "given" %}<form method="post" action="/account/privacy/withdraw/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="purpose" value="{{ c.purpose }}">
+<p><button type="submit" aria-label="{{ t('privacy-withdraw') }}: {{ c.purpose }}">{{ t("privacy-withdraw") }}</button></p>
+</form>{% endif %}</li>
 {% endfor %}
 </ul>
 {% endif %}

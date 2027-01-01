@@ -52,6 +52,10 @@ item  /admin/editor/{ty}/{id}/
 item  /admin/editor/{ty}/{id}/frame/
 items /admin/environments/
 items /admin/environments/apply/
+site  /admin/consents/
+site  /admin/consents/export.csv
+site  /admin/consents/{id}/
+site  /admin/consents/{id}/withdraw/
 site  /admin/forms/
 site  /admin/forms/new/
 site  /admin/forms/{name}/

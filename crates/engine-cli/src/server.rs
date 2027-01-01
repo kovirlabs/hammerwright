@@ -1136,6 +1136,12 @@ pub(crate) fn wire(w: Wire<'_>) -> Result<Wired> {
             &public_url,
             notifier,
         );
+        #[cfg(feature = "forms")]
+        if let Some(store) = extras.forms.as_ref().and_then(|f| f.store()) {
+            auth.set_consents(Arc::new(crate::formhooks::OwnConsents(
+                engine_forms::Consents::new(store.db().clone()),
+            )));
+        }
         // People may ask for a copy of their own data where jobs run.
         #[cfg(all(feature = "admin", feature = "jobs"))]
         if jobs_parts.is_some() {

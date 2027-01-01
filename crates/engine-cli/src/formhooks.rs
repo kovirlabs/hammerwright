@@ -156,3 +156,47 @@ impl Hooks for OfflineHooks {
         Box::pin(async { Ok(()) })
     }
 }
+
+/// The consent records, for the account page of whoever gave them.
+#[cfg(feature = "auth")]
+pub(crate) struct OwnConsents(pub engine_forms::Consents);
+
+#[cfg(feature = "auth")]
+impl engine_auth::privacy::OwnConsents for OwnConsents {
+    fn list(
+        &self,
+        account: i64,
+        address: Option<String>,
+    ) -> engine_auth::privacy::BoxFuture<anyhow::Result<Vec<engine_auth::privacy::OwnConsent>>>
+    {
+        let c = self.0.clone();
+        Box::pin(async move {
+            let found = c.of_person(account, address.as_deref()).await?;
+            Ok(found
+                .into_iter()
+                .map(|r| engine_auth::privacy::OwnConsent {
+                    at: r.at(),
+                    address: r.address().map(str::to_string),
+                    purpose: r.purpose,
+                    state: r.state,
+                    wording: r.wording,
+                    lang: r.lang,
+                })
+                .collect())
+        })
+    }
+
+    fn withdraw(
+        &self,
+        account: i64,
+        address: Option<String>,
+        purpose: String,
+        actor: engine_lifecycle::Actor,
+    ) -> engine_auth::privacy::BoxFuture<anyhow::Result<bool>> {
+        let c = self.0.clone();
+        Box::pin(async move {
+            c.withdraw_own(account, address.as_deref(), &purpose, &actor)
+                .await
+        })
+    }
+}

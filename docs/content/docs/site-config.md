@@ -363,3 +363,32 @@ languages = ["en"]                               # optional
 
 Without `contact` the file names only the engine's own reporting address,
 and `engine check` reminds you to add yours.
+
+## `[residency]`
+
+The regions your data may be in, and the region each place is in.
+`engine doctor` lists the places and fails (exit status 1) if one is outside
+the allowed regions, or is in use with no region stated.
+
+```toml
+[residency]
+allowed = ["eu-central-1", "eu-west-3"]   # names of your choice
+
+[residency.places]
+site_database = "eu-central-1"    # with its replicas
+users_database = "eu-central-1"   # if accounts have a database of their own
+bucket = "eu-central-1"           # [publish] target = "s3"
+backup = "eu-west-3"              # [backup]
+mail = "eu-west-3"                # the SMTP relay
+key_service = "eu-central-1"      # [auth.key_service]
+audit_export = "eu-central-1"     # [audit.export]
+```
+
+**This checks what you wrote, not where a server is.** The engine can't find
+that out: a wrong entry passes. Take the regions from your suppliers'
+contracts and consoles, and check again when you move something.
+
+A region stated for a place you don't use yet is checked too. Names are
+compared without regard to case. Other places data can go to are not in the
+list: webhooks, a CDN, the payment provider and sign-in providers. Without the
+section nothing is checked.

@@ -278,6 +278,7 @@ fn scenario(db: &str) {
             "/admin/webhooks/",
             "/admin/redirects/",
             "/admin/moderation/",
+            "/admin/consents/",
             "/admin/users/",
             "/admin/security/",
             "/admin/audit/",
@@ -290,7 +291,7 @@ fn scenario(db: &str) {
             );
         }
         let operator_only = |p: &str| {
-            if !forms && p.starts_with("/admin/forms") {
+            if !forms && (p.starts_with("/admin/forms") || p.starts_with("/admin/consents")) {
                 return false;
             }
             [
@@ -298,6 +299,7 @@ fn scenario(db: &str) {
                 "/admin/webhooks",
                 "/admin/redirects",
                 "/admin/moderation",
+                "/admin/consents",
             ]
             .iter()
             .any(|x| p.starts_with(x))

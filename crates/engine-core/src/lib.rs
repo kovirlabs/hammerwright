@@ -44,6 +44,7 @@ pub mod memory;
 pub mod precompress;
 pub mod readings;
 pub mod redirects;
+pub mod residency;
 pub mod resources;
 pub mod routes;
 pub mod scope;

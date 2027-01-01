@@ -408,7 +408,7 @@ pub(crate) async fn set_retention(
 
 /// A CSV cell. Values that a spreadsheet would run as a formula are
 /// prefixed with `'` (CSV injection).
-fn csv(v: &str) -> String {
+pub(crate) fn csv(v: &str) -> String {
     let v = if v.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{v}")
     } else {
@@ -461,6 +461,11 @@ pub(crate) async fn export(
             out.push_str("\r\n");
         }
     }
+    csv_response(&name, out)
+}
+
+/// `out` as the download `<name>.csv`.
+pub(crate) fn csv_response(name: &str, out: String) -> Response {
     let mut r = (StatusCode::OK, out).into_response();
     let h = r.headers_mut();
     h.insert(
@@ -486,6 +491,7 @@ struct Row {
     options: String,
     max_length: String,
     help: String,
+    consent: String,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -539,6 +545,7 @@ impl Draft {
                     options: f.options.join("\n"),
                     max_length: f.max_length.map(|m| m.to_string()).unwrap_or_default(),
                     help: f.help.clone().unwrap_or_default(),
+                    consent: f.consent.clone().unwrap_or_default(),
                 })
                 .collect(),
         }
@@ -588,6 +595,7 @@ impl Draft {
                     options: g(&format!("f{i}.options")),
                     max_length: g(&format!("f{i}.max_length")),
                     help: g(&format!("f{i}.help")),
+                    consent: g(&format!("f{i}.consent")),
                 })
                 .collect(),
         }
@@ -631,6 +639,7 @@ impl Draft {
                     .map(str::to_string)
                     .collect(),
                 help: opt(&r.help),
+                consent: opt(&r.consent),
                 placeholder: None,
                 autocomplete: None,
                 accept: Vec::new(),

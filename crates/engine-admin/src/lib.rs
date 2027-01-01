@@ -23,6 +23,8 @@ mod archive;
 mod audit;
 mod blocksapi;
 mod bundle_zip;
+#[cfg(feature = "forms")]
+mod consents;
 mod content;
 mod contrib;
 pub mod design;
@@ -617,6 +619,7 @@ impl Admin {
                 security => a.is_admin(),
                 forms => self.has_forms() && a.can_edit_forms(),
                 moderation => self.has_forms() && a.can_manage_forms(),
+                consents => self.has_forms() && a.can_manage_forms(),
                 review => cfg!(feature = "workflow"),
                 workflows => cfg!(feature = "workflow") && a.is_admin(),
                 // Content roles only (D039): those who may view a whole
@@ -1069,7 +1072,7 @@ pub fn router(admin: Admin) -> Router {
             post(formsadmin::delete_submission),
         );
     #[cfg(feature = "forms")]
-    let r = moderation::routes(r);
+    let r = consents::routes(moderation::routes(r));
     #[cfg(feature = "media")]
     let r = match admin.media() {
         Some(m) => media::routes(r, m.config().max_bytes()),

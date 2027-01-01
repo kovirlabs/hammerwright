@@ -46,6 +46,33 @@ pub type Queue = Arc<dyn Fn(i64) -> BoxFuture<Result<()>> + Send + Sync>;
 /// Keeps an entry of the list of erased people outside the database.
 pub type Keep = Arc<dyn Fn(Erased) -> BoxFuture<Result<()>> + Send + Sync>;
 
+/// A consent of a signed-in person, for their page.
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnConsent {
+    pub purpose: String,
+    /// The address it was given with, if there is one.
+    pub address: Option<String>,
+    /// `given`, `not_given` or `withdrawn`.
+    pub state: String,
+    pub wording: Option<String>,
+    pub lang: Option<String>,
+    pub at: String,
+}
+
+/// Where the consent records are (the `forms` feature; the server sets it:
+/// this crate has no forms). `address`: only one confirmed to be theirs.
+pub trait OwnConsents: Send + Sync {
+    fn list(&self, account: i64, address: Option<String>) -> BoxFuture<Result<Vec<OwnConsent>>>;
+    /// Record that they withdrew; `false`: nothing to withdraw.
+    fn withdraw(
+        &self,
+        account: i64,
+        address: Option<String>,
+        purpose: String,
+        actor: Actor,
+    ) -> BoxFuture<Result<bool>>;
+}
+
 pub mod sql {
     engine_db::statements! {
         INSERT = "INSERT INTO engine_privacy_requests
@@ -577,7 +604,24 @@ impl Auth {
 
     /// Erase `person`, whatever stops the plan names (the caller asked).
     /// Harmless to repeat, also after it stopped half way.
-    async fn erase(&self, parts: &[Part], person: &Person, actor: &Actor) -> Result<()> {
+    /// `plan` is what was found before the first run.
+    async fn erase(
+        &self,
+        parts: &[Part],
+        person: &Person,
+        plan: &Report,
+        actor: &Actor,
+    ) -> Result<()> {
+        let mut counts = Map::new();
+        for p in parts.iter().flat_map(|p| p.personal) {
+            let found = plan
+                .lines
+                .iter()
+                .find(|l| l.table == p.table && l.what == p.what && l.rows > 0);
+            if let Some(l) = found.filter(|_| !p.audit_count.is_empty()) {
+                counts.insert(p.audit_count.into(), l.rows.into());
+            }
+        }
         // No new rows while the old ones go.
         if let Some(id) = person.account {
             let mut tx = self.db().begin().await?;
@@ -628,7 +672,7 @@ impl Auth {
                 "privacy.erase",
                 "person",
                 "",
-                Map::new(),
+                counts,
                 Some("erased what was held about an address without an account"),
                 None,
             )
@@ -647,7 +691,7 @@ impl Auth {
                 "privacy.erase",
                 "user",
                 &id.to_string(),
-                Map::new(),
+                counts,
                 Some("erased the account and what was held about its owner"),
             );
             crate::outbox::audit(&mut tx, &entry).await?;
@@ -661,6 +705,15 @@ impl Auth {
     /// Whether somebody can ask for an export here, and how it is queued.
     pub fn set_export_queue(&self, q: Queue) {
         let _ = self.inner.exports.set(q);
+    }
+
+    /// Lets people see and withdraw their consents on their account page.
+    pub fn set_consents(&self, c: Arc<dyn OwnConsents>) {
+        let _ = self.inner.consents.set(c);
+    }
+
+    pub(crate) fn consents(&self) -> Option<&Arc<dyn OwnConsents>> {
+        self.inner.consents.get()
     }
 
     pub(crate) fn export_queue(&self) -> Option<&Queue> {
@@ -947,7 +1000,7 @@ impl Auth {
                 .await
                 .context("writing the erasure beside the backups; nothing was erased")?;
         }
-        self.erase(parts, person, actor).await?;
+        self.erase(parts, person, &plan, actor).await?;
         let mut report = plan;
         let left = self.erasure_plan(parts, person).await?;
         for l in &mut report.lines {
@@ -1059,7 +1112,7 @@ impl Auth {
             if !left.lines.iter().any(|l| l.action != "keep" && l.rows > 0) {
                 continue;
             }
-            match self.erase(parts, &p, actor).await {
+            match self.erase(parts, &p, &left, actor).await {
                 Ok(()) => out.erased += 1,
                 Err(e) => out.failed.push(match p.account {
                     Some(id) => format!("account {id}: {e:#}"),

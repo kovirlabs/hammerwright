@@ -9,6 +9,15 @@ change are in [DECISIONS.md](DECISIONS.md).
 ## [Unreleased] - v0.1.3 identity
 
 ### Added
+- **Consent records** (docs: "Forms"). `consent = "<purpose>"` on a form's
+  checkbox stores each answer with the exact words shown, the language and the
+  time it was sent. People withdraw on their account page; administrators
+  list, filter and export consents and record withdrawals under *Consents*.
+  App code asks with `cx.consents().given(..)`. The built-in newsletter form
+  uses it. Exports and erasures cover the records.
+- **`[residency]`** states the allowed regions and the region of each place
+  data goes to. `engine doctor` lists them and fails on one that is outside or
+  not stated. It checks the statement, not where a server is.
 - **Export and erase what is held about a person** (docs: "Privacy"), under
   *Personal data* in the admin and with `engine privacy`. A background job
   makes a zip of JSON files, kept for 24 hours. An erasure starts from a check

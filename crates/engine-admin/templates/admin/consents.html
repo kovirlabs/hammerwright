@@ -1,0 +1,33 @@
+{% extends "admin/base.html" %}
+{% import "engine/kit/macros.html" as kit %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>{{ t("admin-consents-intro") }}</p>
+<form method="get" action="/admin/consents/" role="search" aria-labelledby="consents-filter">
+<fieldset>
+<legend id="consents-filter">{{ t("filter") }}</legend>
+<p><label for="purpose">{{ t("admin-consents-purpose") }}</label> <select id="purpose" name="purpose"><option value="">{{ t("admin-any") }}</option>{% for p in purposes %}<option value="{{ p }}"{% if p == purpose %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></p>
+<p><label for="state">{{ t("admin-consents-state") }}</label> <select id="state" name="state"><option value="">{{ t("admin-any") }}</option>{% for x in states %}<option value="{{ x }}"{% if x == state %} selected{% endif %}>{{ t("admin-consents-is-" ~ x | replace("_", "-")) }}</option>{% endfor %}</select></p>
+<p><button type="submit">{{ t("admin-show") }}</button>{% if purpose or state %} <a href="/admin/consents/">{{ t("admin-clear-the-filter") }}</a>{% endif %}</p>
+</fieldset>
+</form>
+<p><a href="/admin/consents/export.csv?{{ query }}" hx-boost="false">{{ t("admin-consents-csv") }}</a></p>
+<table tabindex="0">
+<caption>{{ t("admin-consents-count", n=pager.total) }}</caption>
+<thead><tr><th scope="col">{{ t("admin-who") }}</th><th scope="col">{{ t("admin-consents-purpose") }}</th><th scope="col">{{ t("admin-consents-state") }}</th><th scope="col">{{ t("admin-when") }}</th><th scope="col">{{ t("admin-form") }}</th></tr></thead>
+<tbody>
+{% for x in rows %}
+<tr>
+<th scope="row"><a href="/admin/consents/{{ x.r.id }}/">{{ x.who }}</a></th>
+<td data-label="{{ t('admin-consents-purpose') }}">{{ x.r.purpose }}</td>
+<td data-label="{{ t('admin-consents-state') }}">{{ t("admin-consents-is-" ~ x.r.state | replace("_", "-")) }}</td>
+<td data-label="{{ t('admin-when') }}">{{ x.at | time }}</td>
+<td data-label="{{ t('admin-form') }}">{{ x.r.form }}</td>
+</tr>
+{% else %}
+<tr><td colspan="5">{{ t("admin-consents-none") }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{{ kit.pager(pager, prev=t("admin-newer"), next=t("admin-older"), show_page=true) }}
+{% endblock %}

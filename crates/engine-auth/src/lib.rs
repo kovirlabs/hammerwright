@@ -567,6 +567,7 @@ struct Inner {
     later: Arc<Semaphore>,
     later_lanes: Arc<Semaphore>,
     exports: std::sync::OnceLock<privacy::Queue>,
+    consents: std::sync::OnceLock<Arc<dyn privacy::OwnConsents>>,
 }
 
 /// Follow-up work ([`Auth::later`]) waiting or running at once. A full
@@ -622,6 +623,7 @@ impl Auth {
                 later: Arc::new(Semaphore::new(LATER_MAX as usize)),
                 later_lanes: Arc::new(Semaphore::new(LATER_LANES)),
                 exports: std::sync::OnceLock::new(),
+                consents: std::sync::OnceLock::new(),
             }),
         }
     }

@@ -392,8 +392,8 @@ async fn submit(
         return success_redirect(&def, &page, ctx.csrf.secure);
     }
     // Spam guard 2: the time trap.
-    let fresh_stamp = ctx.forms.stamp(&name);
-    let age = ctx.forms.stamp_age(&name, &stamp_in);
+    let stamp = ctx.forms.read_stamp(&name, &stamp_in);
+    let age = stamp.as_ref().map(|s| s.age);
     let too_fast = age.is_none_or(|a| a < def.spam.min_seconds as f64);
     let too_old = age.is_some_and(|a| a > (def.spam.max_age_hours * 3600) as f64);
     if too_fast || too_old {
@@ -417,7 +417,33 @@ async fn submit(
             &ctx,
             &headers,
             StatusCode::UNPROCESSABLE_ENTITY,
-            shown(raw, Errors::new(), Some(msg), steps - 1, fresh_stamp),
+            // A new stamp, for the page as it is shown now.
+            shown(raw, Errors::new(), Some(msg), steps - 1, String::new()),
+        )
+        .await;
+    }
+    // A consent is to the words the person saw: if they changed since the
+    // page was shown, it is shown again, with those boxes empty.
+    let stamp = stamp.expect("its age was checked");
+    if !crate::consent::same_words(&def, stamp.words.as_deref()) {
+        let mut raw = raw;
+        let asked: Vec<&crate::def::Field> =
+            def.fields.iter().filter(|f| f.consent.is_some()).collect();
+        raw.retain(|k, _| !asked.iter().any(|f| f.name == *k));
+        let at = (0..steps)
+            .find(|i| def.step_fields(*i).iter().any(|f| f.consent.is_some()))
+            .unwrap_or(0);
+        return again(
+            &ctx,
+            &headers,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            shown(
+                raw,
+                Errors::new(),
+                Some(&engine_core::i18n::t("form-consent-changed", &[])),
+                at,
+                String::new(),
+            ),
         )
         .await;
     }
@@ -560,6 +586,13 @@ async fn submit(
     });
     // The post's idempotency key (not `key`, the client's address).
     let idem = crate::spool::new_key();
+    let consents = crate::consent::answers(
+        &def,
+        &data,
+        stamp.lang.as_deref().unwrap_or("und"),
+        visitor.as_ref().map(|v| (v.user_id, v.email.as_str())),
+        &idem,
+    );
     let spooled = || Spooled {
         key: idem.clone(),
         form: name.clone(),
@@ -572,6 +605,7 @@ async fn submit(
         user_agent: client.user_agent.clone(),
         created_at: now_utc(),
         store: def.store,
+        consents: consents.clone(),
     };
     // While the database is unavailable, and while older posts still wait
     // in the spool (to keep the order), the post goes to the spool.
@@ -625,6 +659,7 @@ async fn submit(
             ip.as_deref(),
             &client.user_agent,
             held,
+            &consents,
         )
         .await
         {
@@ -873,6 +908,7 @@ async fn replay_one(
             post.ip.as_deref(),
             &post.user_agent,
             held,
+            &post.consents,
         )
         .await?
         {

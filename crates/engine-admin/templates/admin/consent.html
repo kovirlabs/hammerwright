@@ -1,0 +1,23 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p><a href="/admin/consents/">{{ t("admin-back-to-the-list") }}</a></p>
+<p><strong>{{ who }}</strong></p>
+<h2>{{ t("admin-consents-history") }}</h2>
+<ol>
+{% for x in history %}
+<li><p><strong>{{ t("admin-consents-is-" ~ x.r.state | replace("_", "-")) }}</strong>, {{ x.at | time }}<br>
+{% if x.r.wording %}<q{% if x.r.lang and x.r.lang != "und" %} lang="{{ x.r.lang }}"{% endif %}>{{ x.r.wording }}</q><br>{% endif %}
+<small>{{ t("admin-form") }}: {{ x.r.form }}{% if x.r.submission_id %}, <a href="/admin/forms/{{ x.r.form }}/submissions/{{ x.r.submission_id }}/">{{ t("admin-consents-submission", id=x.r.submission_id) }}</a>{% endif %}{% if x.r.recorded_by == "self" %}. {{ t("admin-consents-by-self") }}{% elif x.r.recorded_by %}. {{ t("admin-consents-by", who=x.r.recorded_by) }}{% endif %}</small></p></li>
+{% else %}
+<li><p>{{ t("admin-consents-waiting") }}</p></li>
+{% endfor %}
+</ol>
+{% if given %}
+<form method="post" action="/admin/consents/{{ record.id }}/withdraw/">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<p><small id="withdraw-help">{{ t("admin-consents-withdraw-help") }}</small></p>
+<p><button type="submit" aria-describedby="withdraw-help">{{ t("admin-consents-withdraw") }}</button></p>
+</form>
+{% endif %}
+{% endblock %}

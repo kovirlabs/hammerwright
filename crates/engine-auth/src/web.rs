@@ -569,6 +569,7 @@ pub fn router(web: Web) -> Router {
         .route("/account/profile/", get(profile_page).post(profile_post))
         .route("/account/sessions/", get(sessions_page).post(sessions_post))
         .route("/account/privacy/", get(privacy_page).post(privacy_post))
+        .route("/account/privacy/withdraw/", post(privacy_withdraw))
         .route("/account/privacy/{id}/download/", get(privacy_download))
         .route("/account/not-me/", get(not_me_page).post(not_me_post))
         .route("/account/notices/", get(notices_page).post(notices_post))
@@ -1403,7 +1404,7 @@ async fn profile_view(
             csrf => s.csrf, account => s.user, next, notice, errors,
             totp_secret => secret, totp_uri => uri, totp_qr => qr,
             totp_available => web.auth.totp_available(), sso, has_password, passwords,
-            apps_page => web.apps_page, exports_page => web.auth.export_queue().is_some(),
+            apps_page => web.apps_page, exports_page => web.auth.export_queue().is_some() || web.auth.consents().is_some(),
         },
     );
     allow_sso_form_action(&web.auth, r)
@@ -1573,18 +1574,33 @@ async fn sessions_post(
 
 const PRIVACY: &str = "/account/privacy/";
 
-/// Signed in, on a site that makes exports; `fresh`: and the credential
-/// checked a few minutes ago at most.
-async fn for_export(
-    web: &Web,
-    headers: &HeaderMap,
-    fresh: bool,
-) -> Result<crate::Session, Box<Response>> {
+/// Signed in, on a site that has something on this page.
+async fn for_privacy(web: &Web, headers: &HeaderMap) -> Result<crate::Session, Box<Response>> {
     let Some(s) = web.auth.signed_in(headers).await else {
         return Err(Box::new(see_other(&format!(
             "/account/login/?next={PRIVACY}"
         ))));
     };
+    if web.auth.export_queue().is_none() && web.auth.consents().is_none() {
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
+    }
+    Ok(s)
+}
+
+/// An address is shown its consents only once it is confirmed: anybody can
+/// register with somebody else's.
+fn own_address(s: &crate::Session) -> Option<String> {
+    s.user.email_verified.then(|| s.user.email.clone())
+}
+
+/// [`for_privacy`] on a site that makes exports; `fresh`: and the
+/// credential checked a few minutes ago at most.
+async fn for_export(
+    web: &Web,
+    headers: &HeaderMap,
+    fresh: bool,
+) -> Result<crate::Session, Box<Response>> {
+    let s = for_privacy(web, headers).await?;
     if web.auth.export_queue().is_none() {
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }
@@ -1596,15 +1612,23 @@ async fn for_export(
     Ok(s)
 }
 
-/// `GET /account/privacy/`: ask for a copy of your data, and fetch it.
+/// `GET /account/privacy/`: ask for a copy of your data and fetch it; see
+/// and withdraw your consents.
 async fn privacy_page(
     State(web): State<Web>,
     headers: HeaderMap,
     Query(q): Query<NextQuery>,
 ) -> Response {
-    let s = match for_export(&web, &headers, false).await {
+    let s = match for_privacy(&web, &headers).await {
         Ok(s) => s,
         Err(r) => return *r,
+    };
+    let consents = match web.auth.consents() {
+        Some(c) => match c.list(s.user.id, own_address(&s)).await {
+            Ok(v) => v,
+            Err(e) => return server_error(&web, e),
+        },
+        None => Vec::new(),
     };
     let exports = match web.auth.own_exports(s.user.id).await {
         Ok(v) => v,
@@ -1622,12 +1646,14 @@ async fn privacy_page(
     let notice = match q.done.as_deref() {
         Some("asked") => Some("privacy-asked"),
         Some("limit") => Some("privacy-limit"),
+        Some("withdrawn") => Some("privacy-withdrawn"),
         _ => None,
     };
     web.ui.page(
         StatusCode::OK,
         "engine/privacy.html",
-        context! { title => "privacy-title", csrf => s.csrf, exports, notice },
+        context! { title => "privacy-title", csrf => s.csrf, exports, notice, consents,
+        can_export => web.auth.export_queue().is_some() },
     )
 }
 
@@ -1664,6 +1690,34 @@ async fn privacy_post(
     match asked {
         Ok(Some(_)) => see_other(&format!("{PRIVACY}?done=asked")),
         Ok(None) => see_other(&format!("{PRIVACY}?done=limit")),
+        Err(e) => server_error(&web, e),
+    }
+}
+
+/// `POST /account/privacy/withdraw/`: withdraw the consent to `purpose`.
+/// As easy as giving it was: no second credential check.
+async fn privacy_withdraw(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<FormData>,
+) -> Response {
+    let s = match for_privacy(&web, &headers).await {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    if !csrf_ok(&s, &headers, &form) {
+        return forbidden_csrf(&web.ui);
+    }
+    let Some(c) = web.auth.consents() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let purpose = form.get("purpose").unwrap_or("").to_string();
+    match c
+        .withdraw(s.user.id, own_address(&s), purpose, own_actor(&s))
+        .await
+    {
+        Ok(true) => see_other(&format!("{PRIVACY}?done=withdrawn")),
+        Ok(false) => see_other(PRIVACY),
         Err(e) => server_error(&web, e),
     }
 }

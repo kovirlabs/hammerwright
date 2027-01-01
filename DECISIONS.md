@@ -10909,3 +10909,39 @@ top of the identity work.
 - **The fresh check takes a recovery code too**, as role changes do.
 - **Invitations are found under row security** with a third setting,
   `hammerwright.person`, beside the organisation and the account.
+
+## Privacy tooling: consent records and data residency (2027-01-01)
+
+- **Records are only added.** The newest by the time it was sent holds, so a
+  post replayed from the spool doesn't undo a withdrawal made while it waited.
+  A trigger refuses changes. **Rejected:** a current state per person beside
+  the log; an index seek finds it, and two copies can differ.
+- **A consent belongs to an address if the form has one,** else to the
+  account. Mail goes to addresses, and most sign-ups have no account. An
+  account sees the records of an address only if it is confirmed, or if the
+  newest record was made from that account.
+- **The words shown are proved by the form's stamp.** It carries a signed
+  digest of the consents' labels and the page's language. If the words changed
+  since the page was shown, the page is shown again with the box empty.
+  **Rejected:** a table of wording versions. The words themselves are short,
+  and a record that holds them needs nothing else to be read.
+- **Stored in the submission's own statement,** so there is no submission
+  without its answers and no extra round trip. It is stored too when the
+  `unique` value is there already: somebody who withdrew can sign up again.
+- **An unticked box counts as a no,** also after an earlier yes. That errs
+  towards not writing to somebody.
+- **Answers outlive submissions.** Retention deletes what people wrote; the
+  proof goes with an erasure. A post that was never published takes its answers
+  with it.
+- **An admin-made form keeps its purposes in a column beside the definition,**
+  as with retention rules: an older node refuses a definition with a key it
+  doesn't know.
+- **An erasure deletes consent records** and its audit entry has their number.
+  Legal holds win, by form or submission.
+- **Withdrawing needs no fresh credential check.** It has to be as easy as
+  agreeing was.
+- **`[residency]` holds what the operator declares against the configuration.**
+  An endpoint's name or address doesn't say where its disks are, so the engine
+  doesn't guess. `engine doctor` reads the configuration without the features'
+  own parsers, so a place counts as used even if this build lacks the feature.
+  Without the section nothing changes.

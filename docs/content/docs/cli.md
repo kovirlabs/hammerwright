@@ -130,6 +130,9 @@ site's configuration set it, which key did. See [limits](/docs/site-config/#limi
 It also compares the limits of the sites' slice, and the memory ceiling of
 each running site unit, with the planned ones, and warns about any site unit
 outside the slice or without a ceiling.
+With a [`[residency]`](/docs/site-config/#residency) section it ends with the
+places your data goes to and their stated regions, and exits with status 1 if
+one is not allowed or not stated.
 Under the database it says whether [account fields](/docs/databases/#sealed-account-fields)
 are sealed or plain, and whether the key that seals them can be had.
 

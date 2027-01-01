@@ -51,7 +51,8 @@ not found, since the message may be somebody else's.
 Ask for a check first. It changes nothing and lists what would be:
 
 - **deleted**: the account with its sessions, passkeys, tokens and data key,
-  the person's form submissions and their files, mail received from them,
+  the person's form submissions and their files,
+  [consent records](/docs/forms/#consent-records), mail received from them,
   jobs and invitations;
 - **kept without the name**: orders and subscriptions, versions of content,
   review comments, files in the media library;
@@ -68,7 +69,7 @@ tried again and goes on; the account stays blocked meanwhile.
 | --- | --- |
 | Anything under a [legal hold](/docs/retention/#legal-holds) | A hold always wins. The report counts what it kept. Erase again when it is lifted |
 | Orders, donations, payment messages | Accounting, tax and refunds. The link to the account is removed; a donation keeps the giver's details |
-| The audit log | It can't be changed. Its rows about the person, with their address, go when [its retention](/docs/model-lifecycle/) removes them. The erasure's own entry has the account's number, not the address |
+| The audit log | It can't be changed. Its rows about the person, with their address, go when [its retention](/docs/model-lifecycle/) removes them. The erasure's own entry has the account's number and how many consent records were deleted, not the address |
 | Operator alerts | The security record. They are removed by age |
 | A stop on mail after a complaint, or set by hand | Without it the address would be written to again |
 | The list of erased people | Account numbers and keyed hashes, no address |

@@ -6,6 +6,31 @@ use engine_db::privacy::{Erase, Part, Personal};
 
 pub const PART: Part = Part {
     personal: &[
+        // Before the submissions, which find some of them.
+        Personal {
+            table: "engine_consents",
+            what: "Consent records",
+            find: "t.user_id = $1 OR t.subject = ANY($2) OR EXISTS (SELECT 1 FROM engine_form_submissions s
+                WHERE s.id = t.submission_id AND (s.user_id = $1 OR EXISTS (SELECT 1
+                    FROM jsonb_each_text(s.data) f WHERE lower(btrim(f.value)) = ANY($2))))",
+            export: "t.id, t.subject, t.purpose, t.state, t.wording, t.lang, t.form, t.submission_id, t.at, t.recorded_at, t.recorded_by = 'self' AS withdrawn_by_yourself",
+            erase: Erase::Delete,
+            at: "at",
+            held: "engine_legal_held('submission', t.form, t.submission_id)",
+            addresses: "t.subject",
+            audit_count: "consents",
+            ..Personal::SITE
+        },
+        Personal {
+            table: "engine_consents",
+            what: "Withdrawals this person recorded for others",
+            find: by_actor!("recorded_by"),
+            export: "",
+            erase: Erase::Unlink("recorded_by = 'erased account'"),
+            at: "at",
+            why: "Not in the export: they are others' consents.",
+            ..Personal::SITE
+        },
         Personal {
             table: "engine_form_submissions",
             what: "Form submissions",

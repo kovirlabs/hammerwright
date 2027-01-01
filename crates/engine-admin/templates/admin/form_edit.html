@@ -46,6 +46,8 @@
 <p><label for="f{{ i }}-options">{{ t("admin-choices-select-and-radio-one-per") }}</label><textarea id="f{{ i }}-options" name="f{{ i }}.options" rows="2">{{ r.options }}</textarea></p>
 <p><label for="f{{ i }}-max">{{ t("admin-longest-answer-in-characters") }}</label><input id="f{{ i }}-max" name="f{{ i }}.max_length" type="number" min="1" value="{{ r.max_length }}"></p>
 <p><label for="f{{ i }}-help">{{ t("admin-help-text-optional") }}</label><input id="f{{ i }}-help" name="f{{ i }}.help" value="{{ r.help }}" maxlength="300"></p>
+<p><label for="f{{ i }}-consent">{{ t("admin-consents-field") }}</label><input id="f{{ i }}-consent" name="f{{ i }}.consent" value="{{ r.consent }}" pattern="[a-z][a-z0-9_\-]*" maxlength="40" aria-describedby="f{{ i }}-consent-help">
+<small id="f{{ i }}-consent-help">{{ t("admin-consents-field-help") }}</small></p>
 <p>
 {% if i > 0 %}<button type="submit" name="_action" value="up:{{ i }}" formnovalidate>{{ t("admin-move-up") }}</button>{% endif %}
 {% if not loop.last %}<button type="submit" name="_action" value="down:{{ i }}" formnovalidate>{{ t("admin-move-down") }}</button>{% endif %}

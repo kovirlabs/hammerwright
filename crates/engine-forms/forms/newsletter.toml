@@ -16,4 +16,5 @@ autocomplete = "email"
 name = "consent"
 label = "Send me the newsletter. I can unsubscribe at any time."
 type = "checkbox"
+consent = "newsletter"
 required = true

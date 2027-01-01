@@ -57,6 +57,9 @@ pub struct Spooled {
     pub created_at: String,
     /// Whether the form stores submissions (`store = true`).
     pub store: bool,
+    /// Its consents, with the time it was sent.
+    #[serde(default)]
+    pub consents: Vec<crate::consent::Answer>,
 }
 
 /// Replays of one post the database refused before it is set aside.
@@ -419,6 +422,7 @@ mod tests {
             user_agent: "test".into(),
             created_at: "2026-11-27T12:00:00Z".into(),
             store: true,
+            consents: Vec::new(),
         }
     }
 

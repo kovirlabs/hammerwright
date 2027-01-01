@@ -185,6 +185,11 @@ pub struct SiteConfig {
     /// ([`crate::securitytxt`]).
     #[serde(default, skip_serializing)]
     pub security: crate::securitytxt::Config,
+    /// `[residency]`: the regions data may be in, and the stated region of
+    /// each place it goes to ([`crate::residency`]), checked by
+    /// `engine doctor`.
+    #[serde(default, skip_serializing)]
+    pub residency: Option<crate::residency::Config>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -658,6 +663,9 @@ impl SiteConfig {
         crate::ui::UiProviders::from_config(&self.ui)?;
         self.seo.validate().map_err(ConfigError::Invalid)?;
         if let Some(p) = self.security.problems().into_iter().next() {
+            return Err(ConfigError::Invalid(p));
+        }
+        if let Some(p) = self.residency.as_ref().and_then(|r| r.problem()) {
             return Err(ConfigError::Invalid(p));
         }
         if self.security.contact.is_empty() && self.site.base_url.starts_with("https://") {

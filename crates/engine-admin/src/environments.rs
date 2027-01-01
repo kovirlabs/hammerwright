@@ -366,6 +366,19 @@ fn checked_redirects(
     Ok(out)
 }
 
+/// The forms made in the admin; none in a build without the feature.
+async fn admin_forms(store: &Store) -> anyhow::Result<BTreeMap<String, Json>> {
+    #[cfg(feature = "forms")]
+    return engine_forms::FormStore::new(store.db().clone())
+        .definitions()
+        .await;
+    #[cfg(not(feature = "forms"))]
+    {
+        let _ = store;
+        Ok(BTreeMap::new())
+    }
+}
+
 /// A bundle's form definition, checked as the forms page checks one.
 fn check_form(name: &str, def: &Json) -> anyhow::Result<()> {
     #[cfg(feature = "forms")]
@@ -571,11 +584,7 @@ pub async fn export(site: &Site<'_>, spec: &ExportSpec) -> anyhow::Result<Vec<u8
         let (ui, _) = split_ui(&toml);
         files.push(("build/site-ui.toml".into(), ui.into_bytes()));
         if table_exists(store, "engine_forms").await? {
-            let rows: Vec<(String, Json)> =
-                engine_db::query("SELECT name, definition FROM engine_forms ORDER BY name")
-                    .fetch_all(store.db())
-                    .await?;
-            let forms: BTreeMap<String, Json> = rows.into_iter().collect();
+            let forms = admin_forms(store).await?;
             files.push(("build/forms.json".into(), json(&forms)?));
         }
     }
@@ -1102,11 +1111,7 @@ async fn plan_inner(site: &Site<'_>, b: &Bundle, overwrite: bool) -> anyhow::Res
                 table_exists(store, "engine_forms").await?,
                 "the bundle has forms made in the admin; this site has no forms feature"
             );
-            let rows: Vec<(String, Json)> =
-                engine_db::query("SELECT name, definition FROM engine_forms")
-                    .fetch_all(store.db())
-                    .await?;
-            let here: BTreeMap<String, Json> = rows.into_iter().collect();
+            let here = admin_forms(store).await?;
             for (name, def) in &forms {
                 check_form(name, def)?;
             }
@@ -1623,15 +1628,10 @@ async fn apply_tx(
                 let tx = b.tx()?;
                 match def {
                     Some(d) => {
-                        engine_db::query(
-                            "INSERT INTO engine_forms (name, definition) VALUES ($1, $2)
-                             ON CONFLICT (name) DO UPDATE SET definition = EXCLUDED.definition,
-                                version = engine_forms.version + 1, updated_at = now()",
-                        )
-                        .bind(name.as_str())
-                        .bind(d)
-                        .execute(&mut *tx)
-                        .await?;
+                        #[cfg(feature = "forms")]
+                        engine_forms::FormStore::put_form(tx, name, d).await?;
+                        #[cfg(not(feature = "forms"))]
+                        anyhow::bail!("form `{name}` ({d}): this build has no forms feature");
                     }
                     None => {
                         engine_db::query("DELETE FROM engine_forms WHERE name = $1")

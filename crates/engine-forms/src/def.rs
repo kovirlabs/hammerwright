@@ -27,6 +27,8 @@
 //! type = "email"                   # text, email, textarea, number, select,
 //!                                  # radio, checkbox, date, url, tel, file
 //! required = true
+//! # consent = "newsletter"         # checkbox: the answer is a consent record
+//!                                  # for this purpose ([`crate::consent`])
 //! # accept = ["image", "pdf"]     # file fields (`media` feature): kinds
 //! # max_mb = 5                     # and size; stored privately
 //!
@@ -138,6 +140,10 @@ pub struct Field {
     /// `autocomplete` attribute (e.g. `name`, `email`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocomplete: Option<String>,
+    /// Checkbox fields: the purpose this box asks consent for. Each answer
+    /// is recorded with the label as shown ([`crate::consent`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<String>,
     /// File fields: accepted kinds, `image` and/or `pdf` (default both).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accept: Vec<String>,
@@ -424,6 +430,7 @@ impl FormDef {
             bail!("at most 100 fields");
         }
         let mut seen = BTreeSet::new();
+        let mut purposes = BTreeSet::new();
         for f in &self.fields {
             if !valid_field_name(&f.name) || f.name.starts_with('_') {
                 bail!(
@@ -461,6 +468,30 @@ impl FormDef {
             }
             if f.pattern_message.is_some() && f.pattern.is_none() {
                 bail!("field `{}`: pattern_message needs pattern", f.name);
+            }
+            if let Some(p) = &f.consent {
+                if f.kind != Kind::Checkbox {
+                    bail!("field `{}`: only a checkbox can be a consent", f.name);
+                }
+                if !valid_name(p) {
+                    bail!(
+                        "field `{}`: a consent names its purpose in lower-case letters, digits, \
+                         `-` or `_`, starting with a letter",
+                        f.name
+                    );
+                }
+                if f.label.as_ref().is_none_or(|l| l.trim().is_empty()) {
+                    bail!(
+                        "field `{}`: a consent needs a `label`: the words people agree to",
+                        f.name
+                    );
+                }
+                if !purposes.insert(p.as_str()) {
+                    bail!("the consent `{p}` is asked for twice");
+                }
+                if !self.store {
+                    bail!("a form with a consent must store its submissions (`store = true`)");
+                }
             }
             if f.kind == Kind::File {
                 if !cfg!(feature = "media") {
@@ -606,6 +637,18 @@ type = "textarea"
             (
                 "title = 'x'\n[[fields]]\nname = 'a'\n[[fields]]\nname = 'b'\n[[steps]]\ntitle = 's'\nfields = ['a']",
                 "exactly one",
+            ),
+            (
+                "title = 'x'\n[[fields]]\nname = 'a'\nlabel = 'Yes'\nconsent = 'news'",
+                "only a checkbox",
+            ),
+            (
+                "title = 'x'\n[[fields]]\nname = 'a'\ntype = 'checkbox'\nconsent = 'news'",
+                "needs a `label`",
+            ),
+            (
+                "title = 'x'\nstore = false\n[[fields]]\nname = 'a'\nlabel = 'Yes'\ntype = 'checkbox'\nconsent = 'news'",
+                "must store",
             ),
             (
                 "title = 'x'\ncolour = 1\n[[fields]]\nname = 'a'",

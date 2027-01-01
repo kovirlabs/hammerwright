@@ -367,15 +367,16 @@ async fn the_migration_goes_down_unless_a_hold_stands() {
     fill(&t.db, "f", 1, 0).await;
     let h = hold(&t.db, Target::Form("f".into()), "c").await;
     assert!(
-        migrate::rollback_with(&t.db, &all, None, true)
+        migrate::rollback_with(&t.db, &all, Some("forms/0004_records"), true)
             .await
             .is_err()
     );
     holds::lift(&t.db, h, &Actor::cli(None)).await.unwrap();
-    let undone = migrate::rollback_with(&t.db, &all, None, true)
+    let undone = migrate::rollback_with(&t.db, &all, Some("forms/0004_records"), true)
         .await
         .unwrap();
-    assert_eq!(undone, ["forms/0005_retention"]);
+    assert_eq!(undone, ["forms/0006_consents", "forms/0005_retention"]);
     s.delete_submission(1).await.unwrap();
-    assert_eq!(migrate::apply(&t.db, &all).await.unwrap(), undone);
+    let again = migrate::apply(&t.db, &all).await.unwrap();
+    assert!(again.iter().rev().eq(undone.iter()), "{again:?}");
 }

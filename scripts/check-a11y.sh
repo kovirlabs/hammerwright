@@ -313,7 +313,7 @@ check_site() {
         $PROVISIONING_SQL"
       # Retention, legal holds and the archive, and the SCIM and group
       # sections of /admin/security/.
-      printf '%s\n' /admin/security/ /admin/holds/ /admin/privacy/ /admin/privacy/1000001/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
+      printf '%s\n' /admin/security/ /admin/holds/ /admin/privacy/ /admin/privacy/1000001/ /admin/consents/ '/admin/consents/?purpose=offers&state=withdrawn' /admin/consents/1000001/ /admin/consents/1000003/ /admin/forms/visit/ /admin/forms/visit/submissions/1/ \
         '/admin/forms/visit/ >> form[action$="/retention/"] button' >> "$site/admin-paths.txt"
       printf '%s\n' '/admin/content/article/?status=archived' \
         '/admin/content/article/?status=archived >> tbody th a' \

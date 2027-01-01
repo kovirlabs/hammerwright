@@ -502,6 +502,14 @@ and
 - Submissions and content can be deleted by [retention rules](/docs/retention/)
   after a number of days, and a legal hold keeps what it names from being
   deleted at all.
+- A form's checkbox can be a [consent](/docs/forms/#consent-records). Each
+  answer is kept with the exact words shown, the language and the time. People
+  withdraw on their account page; a withdrawal is added and changes no earlier
+  record.
+- `engine doctor` checks the regions you state for your databases, bucket,
+  backups, mail relay, key service and audit export against the ones you allow
+  ([`[residency]`](/docs/site-config/#residency)). It checks your statement. It
+  can't prove where a server is.
 - Card details go to the payment provider's page, never to the engine.
 
 **What the operator must do**
@@ -521,7 +529,8 @@ and
 
 **What is not provided**
 
-- No record of consent and no consent banner.
+- No cookie or consent banner. Consent is recorded for forms only.
+- No check that an address in a form belongs to the person who typed it.
 - Files sent with a form are named in an export but not included.
 - The project offers no data processing agreement: it never receives your
   data.

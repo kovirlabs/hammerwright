@@ -81,13 +81,14 @@ async fn admin_forms_are_version_checked_and_files_win() {
     }
     assert_eq!(names, expected);
     // Time-trap stamps are signed with a key kept in the database.
-    let stamp = forms.stamp("survey");
-    assert!(forms.stamp_age("survey", &stamp).unwrap() < 1.0);
+    let survey = forms.get("survey").await.unwrap().unwrap().def;
+    let stamp = forms.stamp(&survey, "en");
+    assert!(forms.read_stamp("survey", &stamp).unwrap().age < 1.0);
     assert!(
-        forms.stamp_age("other", &stamp).is_none(),
+        forms.read_stamp("other", &stamp).is_none(),
         "bound to the form"
     );
-    assert!(forms.stamp_age("survey", "1.00").is_none());
+    assert!(forms.read_stamp("survey", "1.00").is_none());
     let again = Forms::open(
         site.path(),
         Some(t.db.clone()),
@@ -96,7 +97,7 @@ async fn admin_forms_are_version_checked_and_files_win() {
     .await
     .unwrap();
     assert!(
-        again.stamp_age("survey", &stamp).is_some(),
+        again.read_stamp("survey", &stamp).is_some(),
         "same key after a restart"
     );
     t.cleanup().await;
@@ -189,16 +190,36 @@ async fn spool_keys_are_used_once() {
     let store = FormStore::new(t.db.clone());
     let data = serde_json::json!({"message": "hello"});
     let key = engine_forms::spool::new_key();
-    let first =
-        FormStore::insert_keyed(&t.db, &key, "contact", &data, None, None, None, "ua", None)
-            .await
-            .unwrap();
+    let first = FormStore::insert_keyed(
+        &t.db,
+        &key,
+        "contact",
+        &data,
+        None,
+        None,
+        None,
+        "ua",
+        None,
+        &[],
+    )
+    .await
+    .unwrap();
     assert!(first.is_some());
     // The same key again (a replay of a post whose first insert committed).
-    let again =
-        FormStore::insert_keyed(&t.db, &key, "contact", &data, None, None, None, "ua", None)
-            .await
-            .unwrap();
+    let again = FormStore::insert_keyed(
+        &t.db,
+        &key,
+        "contact",
+        &data,
+        None,
+        None,
+        None,
+        "ua",
+        None,
+        &[],
+    )
+    .await
+    .unwrap();
     assert_eq!(again, None);
     assert_eq!(
         FormStore::submission_by_key(&t.db, &key).await.unwrap(),
@@ -274,6 +295,7 @@ async fn new_accounts_first_posts_wait_in_the_queue() {
             None,
             "ua",
             held,
+            &[],
         )
         .await
         .unwrap()

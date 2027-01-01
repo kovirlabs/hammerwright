@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use engine_core::limits::{self, Limits, LimitsConfig, SectionOverrides, Source};
 #[cfg(any(
     feature = "content",
@@ -17,19 +17,21 @@ use engine_db::migrate::Target;
 
 pub fn run(site: &Path) -> Result<()> {
     #[allow(unused_variables)]
-    let (loaded, cdn, hooks, i18n, mail) = if site.join("site.toml").is_file() {
+    let (loaded, cdn, hooks, i18n, mail, residency) = if site.join("site.toml").is_file() {
         let (cfg, _) = engine_core::builder::load_config(site)?;
         let mail = cfg.mail.clone();
         let i18n = engine_core::i18n::I18n::for_site(&cfg, Some(site));
+        let residency = residency_report(&cfg, |v| std::env::var(v).ok());
         (
             Some(cfg.site.name),
             Some(cfg.cache.cdn),
             Some(cfg.webhooks),
             Some(i18n),
             mail,
+            residency,
         )
     } else {
-        (None, None, None, None, None)
+        (None, None, None, None, None, None)
     };
     let (cfg, sections) = limits::overrides();
     let (cpus, memory) = engine_core::resources::describe();
@@ -72,7 +74,66 @@ pub fn run(site: &Path) -> Result<()> {
             crate::control::capsule::DEFAULT_STATE
         ))
     );
+    if let Some((text, failed)) = residency {
+        print!("{text}");
+        if failed > 0 {
+            bail!("[residency]: {failed} place(s) outside the allowed regions or not stated");
+        }
+    }
     Ok(())
+}
+
+/// `[residency]`: each place data goes to with the region the operator
+/// stated, and how many of them fail. `None` without the section. Reads
+/// the configuration only, so a place counts as used even if this build
+/// lacks its feature. `env`: the environment's variables.
+fn residency_report(
+    cfg: &engine_core::config::SiteConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<(String, usize)> {
+    use engine_core::residency::{PLACES, Verdict, check};
+    let r = cfg.residency.as_ref()?;
+    let set = |v: &str| env(v).is_some_and(|x| !x.trim().is_empty());
+    let has = |t: &Option<toml::Table>, k: &str| t.as_ref().is_some_and(|t| t.contains_key(k));
+    let used = |place: &str| match place {
+        "site_database" => set("ENGINE_DATABASE_URL") || has(&cfg.database, "url"),
+        // As engine_db::config reads it: the section's belongs to its `url`.
+        "users_database" => {
+            set("ENGINE_DATABASE_USERS_URL")
+                || (has(&cfg.database, "users_url") && !set("ENGINE_DATABASE_URL"))
+        }
+        "bucket" => cfg
+            .publish
+            .as_ref()
+            .and_then(|t| t.get("target")?.as_str())
+            .is_some_and(|t| t == "s3"),
+        "backup" => cfg.backup.is_some(),
+        "mail" => set("ENGINE_SMTP_URL") || has(&cfg.mail, "smtp_url"),
+        "key_service" => has(&cfg.auth, "key_service"),
+        "audit_export" => has(&cfg.audit, "export"),
+        _ => true,
+    };
+    let mut out = format!(
+        "\nData residency ([residency]; as the operator declared it, which the engine can't verify)\n  \
+         allowed: {}\n",
+        r.allowed.join(", ")
+    );
+    let mut failed = 0;
+    for (place, region, verdict) in check(r, used) {
+        let what = PLACES.iter().find(|p| p.0 == place).map_or("", |p| p.1);
+        let says = match verdict {
+            Verdict::Allowed => "ok",
+            Verdict::Outside => "FAIL: not an allowed region",
+            Verdict::NotStated => "FAIL: in use, no region stated",
+            Verdict::NotUsed => "not used",
+        };
+        failed += usize::from(verdict.fails());
+        out.push_str(&format!(
+            "  {place:<15} {:<15} {says} ({what})\n",
+            region.as_deref().unwrap_or("-")
+        ));
+    }
+    Some((out, failed))
 }
 
 /// The site's languages and their catalogues: how each language's URLs
@@ -803,6 +864,48 @@ fn report(
 mod tests {
     use super::*;
     use engine_core::resources::Resources;
+
+    fn residency(extra: &str, env: &[(&str, &str)]) -> Option<(String, usize)> {
+        let text = format!(
+            "[site]\nname = \"R\"\nbase_url = \"https://r.example\"\n\
+             [database]\nurl = \"postgres://localhost/r\"\n\
+             [backup]\ntarget = \"s3\"\n{extra}"
+        );
+        let cfg: engine_core::config::SiteConfig = toml::from_str(&text).unwrap();
+        residency_report(&cfg, |k| {
+            env.iter().find(|e| e.0 == k).map(|e| e.1.to_string())
+        })
+    }
+
+    #[test]
+    fn residency_passes_and_fails() {
+        assert_eq!(residency("", &[]), None);
+        let ok = "[residency]\nallowed = [\"eu-1\", \"eu-2\"]\n\
+                  [residency.places]\nsite_database = \"eu-1\"\nbackup = \"EU-2\"\n";
+        let (text, failed) = residency(ok, &[]).unwrap();
+        assert_eq!(failed, 0, "{text}");
+        for (place, _) in engine_core::residency::PLACES {
+            assert!(text.contains(place), "{place} in {text}");
+        }
+        // The environment adds a mail relay and a second database.
+        let env = [
+            ("ENGINE_SMTP_URL", "smtp://u:secret@relay.example"),
+            ("ENGINE_DATABASE_USERS_URL", "postgres://x"),
+        ];
+        let (text, failed) = residency(ok, &env).unwrap();
+        assert_eq!(failed, 2, "{text}");
+        assert!(
+            text.contains("no region stated") && !text.contains("secret"),
+            "{text}"
+        );
+        // One outside, whether it is used yet or not.
+        for place in ["backup", "audit_export"] {
+            let bad = ok.replace("backup = \"EU-2\"\n", "");
+            let bad = format!("{bad}{place} = \"us-1\"\n");
+            let (text, _) = residency(&bad, &[]).unwrap();
+            assert!(text.contains("us-1            FAIL"), "{text}");
+        }
+    }
 
     #[cfg(any(
         feature = "content",

@@ -229,6 +229,11 @@ SHARE_SQL="UPDATE engine_share_site SET organisation = 'Acme', offering = true, 
 # shellcheck disable=SC2034
 RETENTION_SQL="INSERT INTO engine_form_submissions (form, data, created_at)
     SELECT 'visit', '{\"email\": \"someone.with.a.long.name@example.org\"}', now() - interval '60 days' FROM generate_series(1, 2);
+  INSERT INTO engine_consents (id, subject, purpose, state, wording, lang, form, user_id, recorded_by, at) VALUES
+    (1000001, 'someone.with.a.long.name@example.org', 'newsletter', 'given', 'Send me the newsletter. I can unsubscribe at any time.', 'en', 'newsletter', 1, NULL, now() - interval '2 days'),
+    (1000002, 'someone.with.a.long.name@example.org', 'offers', 'given', 'Send me offers, at most once a month.', 'en', 'visit', 1, NULL, now() - interval '2 days'),
+    (1000003, 'someone.with.a.long.name@example.org', 'offers', 'withdrawn', NULL, NULL, 'visit', 1, 'checks@example.org', now()),
+    (1000004, 'post:0123456789abcdef', 'a-purpose-with-quite-a-long-name-here', 'not_given', 'Call me about it.', 'en', 'visit', NULL, NULL, now());
   INSERT INTO engine_legal_holds (name, reason, kind, target_type, target_id, set_by) VALUES
     ('Case 2026/0117-HARBOUR', 'A claim about the visit in May', 'submission', 'visit', 1, 'checks@example.org'),
     ('Case 2026/0118-FORGE', 'A dispute about the text', 'item', 'article', 1, 'checks@example.org');

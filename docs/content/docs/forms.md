@@ -59,6 +59,21 @@ Field types: `text`, `email`, `textarea`, `number`, `select`, `radio`,
 file is checked when the engine starts: an unknown key, a select without
 options or a receipt field that is not an `email` field is an error.
 
+### Consents
+
+```toml
+[[fields]]
+name = "offers"
+type = "checkbox"
+label = "Send me offers by email, at most once a month."
+consent = "offers"               # the purpose, a short name you choose
+```
+
+Each post then records the answer, yes or no: see
+[consent records](#consent-records). Only a checkbox can be a consent. It
+needs a `label`, a form asks for a purpose once, and the form must store its
+submissions. The built-in newsletter form asks for `newsletter`.
+
 ### File uploads
 
 With the `media` feature a field can take a file:
@@ -179,6 +194,54 @@ moderation = "first_posts"   # the default
 
 Only stored posts can wait (`store = true`, the default).
 
+## Consent records
+
+For a field with `consent`, every post stores:
+
+- the purpose, and whether the box was ticked;
+- the exact words of the label, and the language of the page;
+- the time it was sent, also for a post that waited in the spool;
+- the form, the submission, and whose consent it is: the address in the form
+  (the receipt's or the `unique` one if it has several email fields), else
+  the account.
+
+If you change the words while somebody has the form open, their post isn't
+taken. They see the form again with the new words and an empty box.
+
+**What holds now** is the newest record for a person and purpose. An empty box
+on a later form counts as a no. So does a withdrawal. Records are only added,
+never changed. An answer in a post that [waits for a moderator](#moderation)
+counts once the post is published, and never if it is rejected.
+
+**Withdrawing.** People withdraw on *Your data* in their account
+(`/account/privacy/`). They see what they gave while signed in, and what was
+given with their address once they have confirmed it. Somebody without an
+account writes to you, and you record it under **Consents** in the admin.
+
+**In the admin**, **Consents** lists what holds now, by purpose and state,
+and downloads the same list as CSV. It is for the roles that may read
+submissions.
+
+**In your own code**, ask before each mailing:
+
+```rust
+use engine_forms::Who;
+
+if cx.consents().given("offers", Who::Address(&to)).await? {
+    // send it
+}
+```
+
+`Who::Account(id)` asks for the person who last answered while signed in to
+that account. `App`'s `Context` and `JobContext` both have `consents()`.
+
+The engine doesn't check that an address belongs to the person who typed it.
+If you need that, confirm the address yourself before you write to it.
+
+Records stay when a submission is deleted, also by a
+[retention rule](/docs/retention/): they are your proof. An
+[erasure](/docs/privacy/#erasing) deletes them.
+
 ## The spam guard
 
 No captcha, no outside service:
@@ -234,7 +297,8 @@ spam, shows each submission, deletes them, and downloads all as CSV (cells
 that a spreadsheet would run as formulas are defused). **New form** builds a
 form in the browser (fields added, moved and removed with buttons, no
 JavaScript needed); such forms are stored in the database and
-version-checked like content. Forms from files are read-only there.
+version-checked like content. A checkbox can be given a purpose under
+*Consent to*. Forms from files are read-only there.
 
 The page of a form also sets how long its submissions are kept, and shows
 the legal holds on it: see

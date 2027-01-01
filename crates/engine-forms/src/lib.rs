@@ -29,6 +29,7 @@
 //! file (never served at `/media/`), and recorded in the submission as
 //! `{media_id, name, type, bytes}`; the admin links to it.
 
+pub mod consent;
 pub mod def;
 pub mod outage;
 pub mod privacy_part;
@@ -52,6 +53,7 @@ use minijinja::{Error, ErrorKind, State};
 use serde::Serialize;
 use sha2::Sha256;
 
+pub use consent::{Consents, Who};
 pub use def::{FIRST_POSTS, FormDef, Moderation, Source};
 pub use store::{FormStore, SaveError, Submission, hold_reason};
 
@@ -80,6 +82,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "forms/0005_retention",
             include_str!("../migrations/postgres/0005_retention.sql"),
+        ),
+        Migration::new(
+            "forms/0006_consents",
+            include_str!("../migrations/postgres/0006_consents.sql"),
         ),
     ]);
     all
@@ -482,16 +488,26 @@ impl Forms {
         self.inner.files.contains_key(name)
     }
 
-    /// A signed stamp of now, for the time trap.
-    pub fn stamp(&self, form: &str) -> String {
+    /// A signed stamp of now, for the time trap. A form with consents adds
+    /// what its page shows: `<ms>.<signature>.<digest of the words>.<lang>`.
+    pub fn stamp(&self, def: &FormDef, lang: &str) -> String {
         let ms = now_ms();
-        format!("{ms}.{}", self.sign(form, ms))
+        match consent::digest(def) {
+            None => format!("{ms}.{}", self.sign(&def.name, ms, "")),
+            Some(words) => {
+                let shown = format!("{words}.{lang}");
+                format!("{ms}.{}.{shown}", self.sign(&def.name, ms, &shown))
+            }
+        }
     }
 
-    fn sign(&self, form: &str, ms: u128) -> String {
+    fn sign(&self, form: &str, ms: u128, shown: &str) -> String {
         let mut mac =
             <Hmac<Sha256> as Mac>::new_from_slice(&self.inner.stamp_key).expect("any key length");
         mac.update(format!("{form}:{ms}").as_bytes());
+        if !shown.is_empty() {
+            mac.update(format!(":{shown}").as_bytes());
+        }
         mac.finalize()
             .into_bytes()
             .iter()
@@ -500,15 +516,21 @@ impl Forms {
             .collect()
     }
 
-    /// Seconds since a stamp was made, if it is genuine.
-    pub fn stamp_age(&self, form: &str, stamp: &str) -> Option<f64> {
-        let (ms, sig) = stamp.split_once('.')?;
+    /// What a stamp says, if it is genuine.
+    pub fn read_stamp(&self, form: &str, stamp: &str) -> Option<Stamp> {
+        let (ms, rest) = stamp.split_once('.')?;
+        let (sig, shown) = rest.split_once('.').unwrap_or((rest, ""));
         let ms: u128 = ms.parse().ok()?;
-        if !engine_core::web::secret::same(&self.sign(form, ms), sig) {
+        if !engine_core::web::secret::same(&self.sign(form, ms, shown), sig) {
             return None;
         }
         let now = now_ms();
-        (ms <= now + 5_000).then(|| (now.saturating_sub(ms)) as f64 / 1000.0)
+        let (words, lang) = shown.split_once('.').unzip();
+        (ms <= now + 5_000).then(|| Stamp {
+            age: (now.saturating_sub(ms)) as f64 / 1000.0,
+            words: words.map(str::to_string),
+            lang: lang.map(str::to_string),
+        })
     }
 
     /// The template extension (functions and components).
@@ -517,6 +539,17 @@ impl Forms {
             forms: self.clone(),
         })
     }
+}
+
+/// A form's stamp, read ([`Forms::read_stamp`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamp {
+    /// Seconds since the form was shown.
+    pub age: f64,
+    /// The digest of the consents' words on the page ([`consent::digest`]).
+    pub words: Option<String>,
+    /// The page's language, with `words`.
+    pub lang: Option<String>,
 }
 
 fn now_ms() -> u128 {
@@ -532,6 +565,16 @@ struct FormsExtension {
 
 fn mj(e: impl std::fmt::Display) -> Error {
     Error::new(ErrorKind::InvalidOperation, e.to_string())
+}
+
+/// The language of the page being rendered: the locale's, else the site's.
+fn page_lang(state: &State) -> String {
+    let text = |v: Value| v.as_str().map(str::to_string);
+    lookup(state, "lang")
+        .and_then(text)
+        .or_else(|| text(lookup(state, "site")?.get_attr("language").ok()?))
+        .filter(|l| l.len() <= 35 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .unwrap_or_else(|| "und".into())
 }
 
 fn lookup(state: &State, key: &str) -> Option<Value> {
@@ -604,7 +647,9 @@ impl FormsExtension {
             .min(def.step_count() - 1);
         let stamp = get("stamp")
             .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| self.forms.stamp(&name));
+            // Empty: the post asks for a new one.
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.forms.stamp(&def, &page_lang(state)));
         let shown: Vec<&def::Field> = def.step_fields(step);
         let fields: Vec<Value> = shown
             .iter()

@@ -442,6 +442,13 @@ mod server_side {
             engine_lifecycle::model::Models::new(self.db.clone())
         }
 
+        /// The consent records (`consent = "..."` on a form's checkbox):
+        /// `cx.consents().given("newsletter", Who::Address(&to)).await?`.
+        #[cfg(feature = "forms")]
+        pub fn consents(&self) -> engine_forms::Consents {
+            engine_forms::Consents::new(self.db.clone())
+        }
+
         /// The job queue, for work that must not be lost or may be slow.
         #[cfg(feature = "jobs")]
         pub fn jobs(&self) -> engine_jobs::Jobs {
@@ -1158,6 +1165,13 @@ mod server_side {
         /// The site's models (`App::model`).
         pub fn models(&self) -> engine_lifecycle::model::Models {
             engine_lifecycle::model::Models::new(self.db.clone())
+        }
+
+        /// The consent records (`consent = "..."` on a form's checkbox):
+        /// `cx.consents().given("newsletter", Who::Address(&to)).await?`.
+        #[cfg(feature = "forms")]
+        pub fn consents(&self) -> engine_forms::Consents {
+            engine_forms::Consents::new(self.db.clone())
         }
 
         /// Who this job's changes are by, for the audit log: the job's kind.

@@ -140,6 +140,18 @@ impl Site {
                      ('contact', '{{\"email\": \"{email}\", \"message\": \"by {id}\"}}', NULL),
                      ('held', '{{\"email\": \"{email}\"}}', NULL)"
                 ),
+                // Given with the account and without, one of them on the
+                // held form, and a withdrawal Ada recorded for Bob.
+                format!(
+                    "INSERT INTO engine_consents (subject, purpose, state, wording, form, user_id, at) VALUES
+                     ('other{id}@example.org', 'news', 'given', 'Words for {id}', 'contact', {id}, now()),
+                     ('{email}', 'news', 'not_given', 'Words for {id}', 'contact', NULL, now()),
+                     ('{email}', 'news', 'given', 'Words for {id}', 'held', NULL, now())"
+                ),
+                format!(
+                    "INSERT INTO engine_consents (subject, purpose, state, form, recorded_by, at) VALUES
+                     ('{BOB}', 'news', 'withdrawn', 'contact', '{email}', now())"
+                ),
                 format!(
                     "INSERT INTO engine_revisions (content_type, item_id, version, op, data, author)
                      VALUES ('note', {id}, 1, 'create', '{{}}', '{email} (api)')"
@@ -322,6 +334,7 @@ async fn export_and_erase(s: Site) {
         "laptop",
         "192.0.2.7",
         &format!("comment by {}", s.ada),
+        &format!("Words for {}", s.ada),
         &format!("by {}", s.ada),
         "orders.json",
         "org-invitations.json",
@@ -330,9 +343,11 @@ async fn export_and_erase(s: Site) {
         assert!(text.contains(has), "no {has} in {text}");
     }
     let bob_said = format!("by {}\"", s.bob);
+    let bob_read = format!("Words for {}", s.bob);
     for not in [
         BOB,
         &bob_said,
+        &bob_read,
         "secret link",
         "token_hash",
         "v2:",
@@ -347,6 +362,8 @@ async fn export_and_erase(s: Site) {
     assert!(plan.stops.is_empty(), "{plan:#?}");
     let subs = line(&plan, "Form submissions");
     assert_eq!((subs.rows, subs.held), (2, 1), "{subs:?}");
+    let consents = line(&plan, "Consent records");
+    assert_eq!((consents.rows, consents.held), (2, 1), "{consents:?}");
     assert_eq!(line(&plan, "Orders").action, "unlink");
     assert!(line(&plan, "Orders").why.contains("accounting"));
     assert_eq!(
@@ -386,6 +403,16 @@ async fn export_and_erase(s: Site) {
     let left = "SELECT string_agg(form, ',') FROM engine_form_submissions
         WHERE data::text LIKE '%ada@%'";
     assert_eq!(query_text(site, left).await.unwrap(), "held");
+    let left = format!(
+        "SELECT string_agg(form, ',') FROM engine_consents
+         WHERE subject = '{ADA}' OR user_id = {id} OR recorded_by = '{ADA}'"
+    );
+    assert_eq!(query_text(site, &left).await.unwrap(), "held");
+    let bobs = format!(
+        "SELECT count(*) FROM engine_consents WHERE subject = '{BOB}' OR user_id = {}",
+        s.bob
+    );
+    assert_eq!(n(site, &bobs).await, 5);
     // Kept without her: the order, the comment, the version. Bob's stand.
     for q in [
         "SELECT count(*) FROM engine_orders",
@@ -403,6 +430,9 @@ async fn export_and_erase(s: Site) {
     let rows = format!("SELECT count(*) FROM engine_audit WHERE id > {audit}");
     let own = format!("{rows} AND action = 'privacy.erase' AND object_id = '{id}'");
     assert_eq!(n(site, &own).await, 1);
+    // How many consents went, and nothing about whose.
+    let counted = format!("{own} AND changes ->> 'consents' = '2'");
+    assert_eq!(n(site, &counted).await, 1);
     let named = format!("{rows} AND to_jsonb(engine_audit)::text LIKE '%ada@%'");
     assert_eq!(n(site, &named).await, 0);
     let list = serde_json::to_string(&s.auth.erased().await.unwrap()).unwrap();

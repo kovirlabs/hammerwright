@@ -5,6 +5,8 @@ use engine_db::{Db, Timestamp};
 use serde::Serialize;
 use serde_json::Value as Json;
 
+use crate::consent::{self, Answer};
+
 /// A stored submission.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Submission {
@@ -61,6 +63,7 @@ pub struct FormStore {
 struct FormRow {
     name: String,
     definition: sqlx::types::Json<Json>,
+    consents: sqlx::types::Json<Json>,
     version: i32,
     updated_at: Timestamp,
 }
@@ -69,7 +72,7 @@ impl From<FormRow> for StoredForm {
     fn from(r: FormRow) -> StoredForm {
         StoredForm {
             name: r.name,
-            definition: r.definition.0,
+            definition: consent::join(r.definition.0, &r.consents.0),
             version: r.version,
             updated_at: r.updated_at.iso(),
         }
@@ -121,9 +124,11 @@ impl FormStore {
     }
 
     pub async fn create_form(&self, name: &str, def: &Json) -> Result<(), SaveError> {
+        let (def, consents) = consent::split(def);
         let n = sql::CREATE_FORM
             .bind(name)
             .bind(def)
+            .bind(consents)
             .execute(&self.db)
             .await?;
         if n == 0 {
@@ -140,11 +145,13 @@ impl FormStore {
         expected: i32,
         def: &Json,
     ) -> Result<i32, SaveError> {
+        let (def, consents) = consent::split(def);
         let v: Option<i32> = sql::UPDATE_FORM
             .bind(name)
             .bind(expected)
             .bind(def)
             .bind(Timestamp::now())
+            .bind(consents)
             .scalar_opt(&self.db)
             .await?;
         match v {
@@ -157,6 +164,24 @@ impl FormStore {
                 None => Err(SaveError::NotFound),
             },
         }
+    }
+
+    /// The definitions by name, for an environment's bundle.
+    pub async fn definitions(&self) -> Result<std::collections::BTreeMap<String, Json>> {
+        let forms = self.admin_forms().await?;
+        Ok(forms.into_iter().map(|f| (f.name, f.definition)).collect())
+    }
+
+    /// Write a form from an environment's bundle over what is here.
+    pub async fn put_form(tx: &mut engine_db::Tx, name: &str, def: &Json) -> Result<()> {
+        let (def, consents) = consent::split(def);
+        sql::PUT_FORM
+            .bind(name)
+            .bind(def)
+            .bind(consents)
+            .execute(tx)
+            .await?;
+        Ok(())
     }
 
     pub async fn delete_form(&self, name: &str, expected: i32) -> Result<(), SaveError> {
@@ -189,7 +214,16 @@ impl FormStore {
         user_agent: &str,
     ) -> Result<Option<i64>> {
         insert_on(
-            &self.db, None, form, data, unique_key, user_id, ip, user_agent, None,
+            &self.db,
+            None,
+            form,
+            data,
+            unique_key,
+            user_id,
+            ip,
+            user_agent,
+            None,
+            &[],
         )
         .await
     }
@@ -197,7 +231,9 @@ impl FormStore {
     /// [`FormStore::insert`] with the post's idempotency key, on `ex` (the
     /// pool, or a replay's transaction). `None` if the unique value or the
     /// key was already stored. `held`: the reason it waits in the
-    /// moderation queue ([`hold_reason`]), if it does.
+    /// moderation queue ([`hold_reason`]), if it does. `answers`: its
+    /// consents, recorded in the same statement, and also when the unique
+    /// value was there already (somebody who withdrew signs up again).
     #[allow(clippy::too_many_arguments)]
     pub async fn insert_keyed(
         ex: impl engine_db::Exec,
@@ -209,6 +245,7 @@ impl FormStore {
         ip: Option<&str>,
         user_agent: &str,
         held: Option<&str>,
+        answers: &[Answer],
     ) -> Result<Option<i64>> {
         insert_on(
             ex,
@@ -220,6 +257,7 @@ impl FormStore {
             ip,
             user_agent,
             held,
+            answers,
         )
         .await
     }
@@ -425,6 +463,7 @@ async fn insert_on(
     ip: Option<&str>,
     user_agent: &str,
     held: Option<&str>,
+    answers: &[Answer],
 ) -> Result<Option<i64>> {
     let ua: String = user_agent.chars().take(300).collect();
     Ok(sql::INSERT_SUBMISSION
@@ -437,6 +476,7 @@ async fn insert_on(
         .bind(key)
         .bind(if held.is_some() { "held" } else { "published" })
         .bind(held)
+        .bind(serde_json::to_value(answers)?)
         .scalar_opt(ex)
         .await?)
 }
@@ -466,18 +506,36 @@ pub async fn hold_reason(
 /// The `forms` feature's statements (see `engine_db::sql`).
 pub mod sql {
     engine_db::statements! {
-        FORMS = "SELECT name, definition, version, updated_at FROM engine_forms ORDER BY name";
-        FORM = "SELECT name, definition, version, updated_at FROM engine_forms WHERE name = $1";
-        CREATE_FORM = "INSERT INTO engine_forms (name, definition) VALUES ($1, $2)
+        FORMS = "SELECT name, definition, consents, version, updated_at FROM engine_forms ORDER BY name";
+        FORM = "SELECT name, definition, consents, version, updated_at FROM engine_forms WHERE name = $1";
+        CREATE_FORM = "INSERT INTO engine_forms (name, definition, consents) VALUES ($1, $2, $3)
             ON CONFLICT (name) DO NOTHING";
-        UPDATE_FORM = "UPDATE engine_forms SET definition = $3, version = version + 1, updated_at = $4
+        PUT_FORM = "INSERT INTO engine_forms (name, definition, consents) VALUES ($1, $2, $3)
+            ON CONFLICT (name) DO UPDATE SET definition = EXCLUDED.definition,
+                consents = EXCLUDED.consents, version = engine_forms.version + 1,
+                updated_at = now()";
+        UPDATE_FORM = "UPDATE engine_forms SET definition = $3, version = version + 1, updated_at = $4,
+                consents = $5
             WHERE name = $1 AND version = $2 RETURNING version";
         DELETE_FORM = "DELETE FROM engine_forms WHERE name = $1 AND version = $2";
-        INSERT_SUBMISSION = "INSERT INTO engine_form_submissions
+        // With the post's consents ($10, a list of `consent::Answer`). If
+        // its unique value is stored already, they go with that submission.
+        INSERT_SUBMISSION = "WITH new AS (INSERT INTO engine_form_submissions
                 (form, data, unique_key, user_id, ip, user_agent, idem_key, status, held_reason)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             ON CONFLICT DO NOTHING
-            RETURNING id";
+            RETURNING id),
+            answers AS (INSERT INTO engine_consents
+                (subject, purpose, state, wording, lang, form, submission_id, post_key, user_id, at)
+            SELECT a.subject, a.purpose, CASE WHEN a.given THEN 'given' ELSE 'not_given' END,
+                a.wording, a.lang, $1,
+                coalesce((SELECT id FROM new), (SELECT id FROM engine_form_submissions
+                    WHERE form = $1 AND unique_key = $3)),
+                $7, $4, a.at
+            FROM jsonb_to_recordset($10) AS a (subject text, purpose text, given boolean,
+                wording text, lang text, at timestamptz)
+            ON CONFLICT (post_key, purpose) DO NOTHING)
+            SELECT id FROM new";
         SUBMISSION_BY_KEY = "SELECT id FROM engine_form_submissions WHERE idem_key = $1";
         CLAIM_REPLAY = "INSERT INTO engine_form_replays (key) VALUES ($1)
             ON CONFLICT (key) DO NOTHING";
