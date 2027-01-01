@@ -605,3 +605,24 @@ jobs:
         with:
           cache-key: host-test-all
       - run: scripts/check-acceptance-v012.sh --in-host
+
+  # v0.1.3 acceptance (roadmap item 16, spec v1.3): sign-in, provisioning,
+  # session rules, limited roles, the OAuth server, two databases, sealed
+  # fields, the audit export, retention, privacy, one person across all of
+  # it, and the security questionnaire in one run
+  # (scripts/check-acceptance-v013.sh --in-host). The checks that already
+  # have a job here run there once; this job waits for them, so it is green
+  # only when they are. The whole history: the questionnaire names a commit.
+  acceptance-v013:
+    name: v0.1.3 acceptance (roadmap item 16)
+    needs: [restore, rolling, memory-budget-musl, browser-checks, containment]
+    runs-on: ${{ vars.HAMMERWRIGHT_DOCKER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: host-test-all
+      - run: scripts/check-acceptance-v013.sh --in-host

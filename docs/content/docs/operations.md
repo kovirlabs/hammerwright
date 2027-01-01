@@ -240,3 +240,9 @@ When a client sends a questionnaire, start from the
 is your part as the operator, what is not provided, and a mapping to SOC 2
 and ISO 27001. The [accessibility conformance
 report](/docs/accessibility-conformance/) covers WCAG 2.2 A and AA.
+
+`scripts/check-acceptance-v013.sh` runs the tests behind those answers in one
+go: sign-in, provisioning, roles, connected apps, the two databases, sealed
+fields, the audit export, retention and privacy. It also checks that every
+question has an answer and that the page's links resolve. The backup, upgrade,
+browser and phone checks follow, which take much longer. It needs Docker.

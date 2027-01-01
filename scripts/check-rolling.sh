@@ -13,7 +13,10 @@
 #   3. sets up the example CMS site with the old binary (migrate, seed,
 #      build), migrates it with the new one, and runs the old binary's
 #      smoke test against the new schema: up, published and per-request
-#      pages, and an edit published by the old node; then the new binary's;
+#      pages, and an edit published by the old node; then the new binary's.
+#      The site has data of each kind first, and no table loses a row. An
+#      item the new release archives is off the old node's site, and the
+#      old binary can't change it (content/0012_archive);
 #   4. seals the accounts' addresses (`engine keys move-accounts`): after it
 #      the old binary can't store a plain one.
 #
@@ -86,14 +89,76 @@ cp -r "$WORK/old/examples/cms-site" "$SITE"
 
 echo "== the site on the old release"
 "$OLD" migrate --site "$SITE" >/dev/null
+for f in "$SITE"/media-samples/*.jpg; do
+  "$OLD" media add --site "$SITE" "$f" --alt "Sample picture" >/dev/null
+done
 "$OLD" content seed --site "$SITE" >/dev/null
 "$OLD" build --site "$SITE" >/dev/null 2>&1
 person() { "$1" user create --site "$SITE" --email "$2" --role editor >"$WORK/person.txt" 2>&1; }
 person "$OLD" before@example.org || fail "the old binary: $(tail -n 3 "$WORK/person.txt")"
-ok "migrated, seeded and built by $BASE, with an account"
+# A draft staged over a live page, and what a visitor sent.
+"$OLD" content set article 3 --site "$SITE" --set "title=Staged by the old release" >/dev/null
+check_sql "INSERT INTO engine_form_submissions (form, data)
+  SELECT 'visit', '{\"email\": \"visitor@example.org\"}' FROM generate_series(1, 3)" >/dev/null
+ok "migrated, seeded and built by $BASE, with an account, pictures, a staged draft and submissions"
+
+# Every table with its number of rows, one a line.
+rows() {
+  check_sql "SELECT table_name || ' ' || (xpath('/row/n/text()', query_to_xml(
+      format('SELECT count(*) AS n FROM %I', table_name), false, true, '')))[1]::text
+    FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      AND table_name NOT LIKE '%migrations' ORDER BY 1"
+}
+rows >"$WORK/rows-before.txt"
+[ "$(wc -l <"$WORK/rows-before.txt")" -ge 20 ] || fail "the old site's tables were not counted"
+for t in content_article engine_media engine_users engine_staged_drafts engine_form_submissions; do
+  grep -Eq "^$t [1-9]" "$WORK/rows-before.txt" || fail "the old site has nothing in $t"
+done
 
 echo "== the new release migrates (expand)"
 "$NEW" migrate --site "$SITE"
+rows >"$WORK/rows-after.txt"
+lost="$(grep -vxFf "$WORK/rows-after.txt" "$WORK/rows-before.txt" || true)"
+[ -z "$lost" ] || fail "the migration changed how many rows these had: $lost"
+ok "every table of the old release has the rows it had"
+
+# While the old node serves, the new release archives an article: the page
+# goes, and the old binary, which knows no archive, can't change the item.
+# Out of the archive it is an ordinary draft again, for both.
+archived() {
+  slug="$(check_sql "SELECT slug FROM content_article WHERE id = 2")"
+  page="$SITE/public/articles/$slug/index.html"
+  [ -n "$slug" ] && [ -e "$page" ] || fail "article 2 has no page to archive: $page"
+  "$NEW" content archive article 2 --site "$SITE" >/dev/null
+  i=0
+  while [ -e "$page" ]; do
+    i=$((i + 1))
+    [ "$i" -le 150 ] || fail "the old node kept the page of an archived article"
+    sleep 0.2
+  done
+  before="$(check_sql "SELECT version || status FROM content_article WHERE id = 2")"
+  for try in "set article 2 --set title=No" "set article 2 --publish" "publish article 2"; do
+    # shellcheck disable=SC2086
+    if "$OLD" content $try --site "$SITE" >"$WORK/archived.txt" 2>&1; then
+      fail "the old binary changed an archived article (content $try)"
+    fi
+    grep -q "is in the archive" "$WORK/archived.txt" ||
+      fail "the old binary refused for another reason: $(tail -n 3 "$WORK/archived.txt")"
+  done
+  [ "$(check_sql "SELECT version || status FROM content_article WHERE id = 2")" = "$before" ] ||
+    fail "the archived article changed"
+  "$NEW" content unarchive article 2 --site "$SITE" >/dev/null
+  "$OLD" content publish article 2 --site "$SITE" >/dev/null ||
+    fail "the old binary can't publish an article that left the archive"
+  i=0
+  until [ -e "$page" ]; do
+    i=$((i + 1))
+    [ "$i" -le 150 ] || fail "the old node did not publish the article again"
+    sleep 0.2
+  done
+  ok "an archived article is off the old node's site, and the old binary can't change it"
+}
 
 get() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT$1"; }
 smoke() {
@@ -125,6 +190,7 @@ smoke() {
     [ "$i" -le 150 ] || fail "the $name binary did not publish an edit: $(tail -n 5 "$WORK/$name.log")"
     sleep 0.2
   done
+  [ "$name" != old ] || archived
   stop_pid "$PID"
   PID=""
   ok "the $name binary serves, edits and publishes against the new schema"

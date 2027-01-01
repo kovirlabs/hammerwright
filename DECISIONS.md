@@ -11014,3 +11014,65 @@ Spec v1.3, "Data protection", the backups part. Guide:
 - **`Bucket::get_file` doesn't sync.** Its callers are the restore, which syncs
   all files together, `wal-fetch`, where PostgreSQL syncs the segments it
   keeps, and temporary files that are deleted again.
+
+## v0.1.3 acceptance (roadmap item 16)
+
+### One acceptance run for v0.1.3 (2027-01-01)
+
+- **Decision:** `scripts/check-acceptance-v013.sh` has a step per v1.3
+  deliverable, with `check-acceptance-v012.sh`'s rules (D015, every failure
+  listed, `--in-host`).
+- **One build for all steps.** The tests are built once for the whole
+  workspace and the steps run the binaries, in their crates' folders. Before,
+  each crate was built with features of its own, and steps side by side waited
+  for each other's cargo.
+- **A PostgreSQL of its own, in memory, for the steps.** On the shared test
+  server steps failed now and then with "the database is unavailable". A test's
+  `DROP DATABASE` forces a checkpoint; while another job used the disk these
+  took up to 9.5 s with `fsync` off. The log shows `write=0.02 s` and
+  `sync=0.001 s` of that, so the time probably goes to creating and deleting
+  files. An engine gives up on a connection after 2 s. **Rejected:** fewer
+  databases at once (the long checkpoints stayed), retries, and a longer limit
+  in the engine, which visitors would wait for.
+- **One person across the features** is `tests/person_journey.rs`, always with
+  two databases. At its end it reads every column of every table in both
+  databases, `bytea` in hex too, for the person's name and address. Only the
+  audit log and operator alerts may have them, as `privacy.md` says. The same
+  search must find the person while the holds stand, so an empty result means
+  something.
+- **A legal hold stops the erasure of what it holds, not of the account.** That
+  is what `privacy.md` promises, so that is what the scenario checks: the
+  account goes, the held submission and the held article's versions stay, and a
+  second erasure by address takes them once the holds are lifted.
+- **The questionnaire is checked as built HTML**
+  (`scripts/check-questionnaire.py`): answers, headings, pages, files and the
+  commit named. Links into the repository are looked up in the checkout, and
+  nothing is fetched. `--self-test` spoils the page in six ways and each must be
+  refused.
+- **The upgrade is `check-rolling.sh`'s:** the old site now has pictures, a
+  staged draft and submissions, no old table may change its number of rows, and
+  the new release archives an article while the old node serves. The page goes,
+  and the old binary's saves are refused by the triggers of
+  `content/0012_archive`.
+
+### The sitemap knows which pages it lacks
+
+- **Context:** a batch wrote the sitemap when it met a page that was not in the
+  tag index. A page that a reader asked for between its save and the batch was
+  indexed by that render, so the batch took it for an old one and the sitemap
+  never listed it.
+- **Decision:** the render on demand marks a new page `sitemap_due`
+  (`publish/0002_sitemap_due`, expand-only). The next batch writes the sitemap
+  when anything is due, and clears the mark only for pages it had read before
+  writing. A partial index keeps the question cheap: it holds due pages only.
+- **Rejected:** writing the sitemap in the render on demand (a reader would wait
+  for it, and it runs on nodes that do not publish), and not indexing the page
+  there (a page no change is waiting for would never be updated).
+
+### The phone check counted another page's scripts
+
+- The revisions page itself is small; the count was at fault.
+  `phone-check.mjs` added up every request that finished, also those the page
+  before had started (the visual editor's scripts). `f76d3a7` opens an empty
+  page first. What was left was a page reached by pressing a button: now only
+  requests since the page's own navigation count. The limit is unchanged.

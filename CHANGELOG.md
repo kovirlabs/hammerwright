@@ -197,6 +197,10 @@ change are in [DECISIONS.md](DECISIONS.md).
 - `engine migrate lint` fails on a malformed `-- migrate:` line, as
   `engine migrate` already did.
 
+### Fixed
+- A page that a reader opened between its save and the publish batch is now
+  listed in the sitemap. It was left out until the next page appeared or went.
+
 ## [Unreleased] - v0.1.3 supply chain
 
 ### Added
