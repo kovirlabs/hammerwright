@@ -28,9 +28,17 @@ change are in [DECISIONS.md](DECISIONS.md).
   and the supervisor with its system user, `polkitd` and the polkit rule.
   On a host that is already set up the limits are in place before its
   running engines restart, once. Before this, hosts set up by the role had
-  no limit on all their sites together. Not yet: the control-room capsule
-  and Rocky Linux. The example inventories name the
+  no limit on all their sites together. Not yet: the control-room capsule. The example inventories name the
   `unknown-linux-musl` archives that releases contain.
+- **Ingotyard: Rocky Linux 10** (v0.1.4; `deploy/ingotyard/`; docs:
+  "Deployment"). The role, the cloud-init file and
+  `scripts/check-ingotyard.sh` cover every 10.x release beside Ubuntu 26.04
+  and Debian 13: Rocky's own PostgreSQL 18, Caddy 2.11.8 from its release
+  file by checksum, SELinux labels for Caddy, the sites' folders and ports
+  with SELinux left enforcing, and the web ports opened when firewalld is
+  running. Not tested yet: a server with SELinux enforcing, which a container
+  can't show. Rocky's kernel reports pressure to the supervisor only when it
+  boots with `psi=1`.
 - **Drafts over live pages** (D053; docs: "The admin", "Content
   releases"). A published item can hold one staged draft beside its live
   version: save it, then

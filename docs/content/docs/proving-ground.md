@@ -26,7 +26,7 @@ It runs, or names the `host` workflow job that runs, each part:
 | The host-shell code for a single administrator ([Admin](/docs/admin/)) | engine test `role_code` |
 | DKIM signing ([Jobs and mail](/docs/jobs-and-mail/)) | mail and engine tests |
 | Swahili, Hindi and Bengali, and shaped social cards ([Languages](/docs/languages/), [SEO and sharing](/docs/seo/)) | engine tests |
-| Ingotyard's role and cloud-init ([Deployment](/docs/deployment/#with-ansible-or-cloud-init-ingotyard)) | `scripts/check-ingotyard.sh` in an Ubuntu 26.04 and a Debian 13 container: also the sites' slice and the supervisor the role installs |
+| Ingotyard's role and cloud-init ([Deployment](/docs/deployment/#with-ansible-or-cloud-init-ingotyard)) | `scripts/check-ingotyard.sh` in an Ubuntu 26.04, a Debian 13 and a Rocky Linux 10 container: also the sites' slice and the supervisor the role installs |
 | The load generator (`bench/proving-ground/`) | `bench/proving-ground/smoke.sh`: all four run shapes against a local engine |
 
 It needs Docker. The `host` workflow's job `acceptance-v010-prep` runs it

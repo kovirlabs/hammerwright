@@ -9947,3 +9947,44 @@ D033, D047, D048). Code: `roles/hammerwright/tasks/host.yml`,
 - **PostgreSQL stays outside the slice** and the default reserve is not
   raised for it; the README says to set `reserve.memory` for large
   databases.
+
+### Ingotyard on Rocky Linux 10 (v0.1.4, 2027-01-01)
+Code: `vars/Rocky-10.yml`, `tasks/selinux.yml`, `files/selinux-rules.sh`,
+`files/firewall-open.sh`, `files/caddy.service`.
+- **PostgreSQL 18 from Rocky's own AppStream** (`postgresql18-server`), the
+  version Ubuntu 26.04 has; every engine migration runs on it. Rocky's
+  unnumbered package is 16. PostgreSQL's own repository isn't needed. The
+  role makes the cluster with `scram-sha-256` on 127.0.0.1 and UTF-8:
+  `postgresql-setup`'s defaults are `ident`, which refuses the sites' logins,
+  and the caller's locale.
+- **Caddy 2.11.8 from its release file, SHA-256 pinned per processor**, at
+  `/usr/local/bin/caddy` with a unit of ours. Its x86-64 binary is byte for
+  byte the one in the package Ubuntu and Debian get. No package owns it, so
+  that is the hold. Rejected: Caddy's COPR repository (it prunes old builds
+  and is at 2.11.9, so a pinned 2.11.8 stops installing); EPEL (its version
+  moves); converting the `.deb`.
+- **SELinux: Caddy confined as `httpd_t`**, with labels for its files, the
+  sites' folder (read only) and `http_port_t` for the sites' ports, so
+  `httpd_can_network_relay` is enough. Rejected:
+  `httpd_can_network_connect` (Caddy could reach PostgreSQL and every other
+  port); leaving Caddy unconfined. The engine runs as
+  `unconfined_service_t`, held by its unit's sandbox: a policy module of its
+  own is separate work.
+- **One policy build per run that needs one:** the script compares the wanted
+  rules with `semanage export` and imports the missing ones together, so a
+  repeat run changes nothing. It labels `/srv/hammerwright` again at each
+  run, as files an operator moved in keep their old label. It never touches
+  the mode.
+- **Not claimed:** SELinux enforcing. The rules were checked against Rocky's
+  policy; a container can't run under them.
+- **`psi=1` is documented, not set:** Rocky's kernel has pressure readings
+  off by default, and turning them on needs a boot option and a restart,
+  which is the operator's decision.
+- **`python3-venv` left cloud-init's `packages`:** Rocky has no such package
+  and dnf refuses the whole list for one unknown name, so `ingotyard-apply`
+  installs it where Python lacks `ensurepip`. Still one file for all systems.
+- **The check enters a container only after its systemd has started a
+  service.** A `docker exec` during the boot sits in the container's root
+  cgroup, and the kernel then refuses systemd the memory and CPU
+  controllers: one Rocky run had no limits on the slice that way. The race
+  was there on every system.

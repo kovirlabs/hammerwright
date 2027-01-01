@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Rocky Linux 10, every minor release: tasks/main.yml finds this file by the
+# major version. Everything that differs between distributions is here.
+hammerwright_os_family: dnf
+hammerwright_base_packages:
+  - ca-certificates
+  - tar
+  - gzip
+  # Ansible's modules label the files they write with it.
+  - python3-libselinux
+  # semanage, for the SELinux rules below.
+  - policycoreutils-python-utils
+  # The supervisor may change the sites' shares through its polkit rule.
+  - polkit
+# Rocky's own PostgreSQL 18, from its signed AppStream repository. Its
+# unnumbered `postgresql` packages are version 16.
+hammerwright_postgresql_packages:
+  - postgresql18-server
+  - postgresql18
+hammerwright_postgresql_service: postgresql
+# Debian's packages make the first database cluster; Rocky's leave it to this
+# command. Its defaults are wrong here: `ident` refuses the sites' passwords
+# on 127.0.0.1, and without a locale the encoding would be SQL_ASCII.
+hammerwright_postgresql_setup:
+  argv: [/usr/bin/postgresql-setup, --initdb, --unit, postgresql]
+  creates: /var/lib/pgsql/data/PG_VERSION
+  environment:
+    PGSETUP_INITDB_OPTIONS: --auth-host=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8
+hammerwright_nologin: /usr/sbin/nologin
+
+# Caddy from its release file, by checksum. Its repository for Rocky (COPR)
+# deletes older versions, so a version pinned there stops installing. No
+# package owns the file, so no system update replaces it. The checksums are
+# the release's own; the x86-64 binary is the same file as in the package
+# the other systems install.
+hammerwright_caddy_version: "2.11.8"
+hammerwright_caddy_release_url: https://github.com/caddyserver/caddy/releases/download
+hammerwright_caddy_releases:
+  x86_64:
+    name: amd64
+    sha256: f032f8805e4df2ce5e1a8a624495c91e9ff763d8ff3ceddadd4784a07c472f40
+  aarch64:
+    name: arm64
+    sha256: 6781a68e090fecda8c563b5a3b00115e18d7134084099ae804a017622471bed1
+hammerwright_caddy_bin: /usr/local/bin/caddy
+hammerwright_caddy_user: caddy
+hammerwright_caddy_home: /var/lib/caddy
+hammerwright_caddy_data: /var/lib/caddy/.local/share/caddy
+
+# SELinux stays enforcing. Caddy runs in the web servers' confined domain
+# (httpd_t); these are the labels it needs. The sites' ports are added to
+# them (tasks/selinux.yml). The engine's own label comes from its path.
+hammerwright_selinux_fcontexts:
+  - { path: '/usr/local/bin/caddy', type: httpd_exec_t }
+  - { path: '/etc/caddy(/.*)?', type: httpd_config_t }
+  - { path: '/var/lib/caddy(/.*)?', type: httpd_var_lib_t }
+  - { path: '/srv/hammerwright(/.*)?', type: httpd_sys_content_t }
+# Connections to web ports only: the sites' sockets, and the certificate
+# authority's servers.
+hammerwright_selinux_booleans: [httpd_can_network_relay]
+hammerwright_selinux_port_type: http_port_t
+
+# Opened when firewalld is running: TCP 80, TCP 443 and UDP 443 (HTTP/3).
+hammerwright_firewalld_services: [http, https, http3]
+
+# `uname -m` names (ansible_architecture) to the release targets'.
+hammerwright_targets:
+  x86_64: x86_64
+  aarch64: aarch64

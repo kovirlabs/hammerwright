@@ -2,7 +2,7 @@
 galaxy_info:
   role_name: hammerwright
   author: Hammerwright contributors
-  description: Turn a fresh Ubuntu LTS or Debian server into a Hammerwright host (PostgreSQL, Caddy, the engine, many sites)
+  description: Turn a fresh Ubuntu LTS, Debian or Rocky Linux server into a Hammerwright host (PostgreSQL, Caddy, the engine, many sites)
   license: MIT OR Apache-2.0
   min_ansible_version: "2.21"
   platforms:
@@ -10,4 +10,6 @@ galaxy_info:
       versions: ["26.04"]
     - name: Debian
       versions: ["trixie"]
+    - name: EL
+      versions: ["10"]
 dependencies: []

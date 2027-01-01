@@ -1,13 +1,14 @@
-# Ingotyard: a Hammerwright host from a fresh Ubuntu LTS or Debian server
+# Ingotyard: a Hammerwright host from a fresh Ubuntu, Debian or Rocky Linux server
 
 An Ansible role (`roles/hammerwright`) and a cloud-init file
-(`cloud-init/user-data.yml`) that turn a fresh Ubuntu 26.04 LTS or Debian 13
-server, x86-64 or ARM64, into a Hammerwright host serving one or many sites, laid out as
+(`cloud-init/user-data.yml`) that turn a fresh Ubuntu 26.04 LTS, Debian 13
+or Rocky Linux 10 server, x86-64 or ARM64, into a Hammerwright host serving
+one or many sites, laid out as
 "Many sites on one host" in the deployment guide
 (`docs/content/docs/deployment.md`):
 
-- PostgreSQL (the distribution's) and Caddy (2.11.8, from Caddy's signed repository,
-  held at that version);
+- PostgreSQL (the distribution's) and Caddy (2.11.8 on every system, from a
+  source checked against a pinned key or checksum, and held at that version);
 - the `engine` binary from a release archive, refused unless its SHA-256
   matches the one you give;
 - the units from `deploy/systemd/` and the Caddy files from `deploy/`
@@ -33,14 +34,14 @@ copies, and moves to the Ingotyard repository later (DECISIONS.md,
 
 ## Supported systems
 
-| System | Versions | PostgreSQL | Values |
-|---|---|---|---|
-| Ubuntu LTS | 26.04 only | 18 | `roles/hammerwright/vars/Ubuntu-26.04.yml` |
-| Debian | 13, every point release (13.x) | 17 | `roles/hammerwright/vars/Debian-13.yml` |
-| Rocky Linux | not yet | | |
+| System | Versions | PostgreSQL | Caddy 2.11.8 from | Values |
+|---|---|---|---|---|
+| Ubuntu LTS | 26.04 only | 18 | Caddy's signed repository, held | `roles/hammerwright/vars/Ubuntu-26.04.yml` |
+| Debian | 13, every point release (13.x) | 17 | Caddy's signed repository, held | `roles/hammerwright/vars/Debian-13.yml` |
+| Rocky Linux | 10, every minor release (10.x) | 18 | its release file, by SHA-256 | `roles/hammerwright/vars/Rocky-10.yml` |
 
 The role refuses any other system or version before it changes anything.
-The steps below are the same on both systems; what differs between them is
+The steps below are the same on every system; what differs between them is
 in the values file only.
 
 ### Debian 13
@@ -58,6 +59,45 @@ in the values file only.
   library. A binary you built yourself for glibc runs only where glibc is
   at least as new as on the build machine, and Debian 13 has 2.41, older
   than Ubuntu 26.04's.
+
+### Rocky Linux 10
+
+- **Image:** a Rocky Linux 10 "GenericCloud" image, or an installed server
+  with SSH. Rocky Linux 10 needs an x86-64-v3 processor (about 2013 or
+  later) or ARM64.
+- **With cloud-init:** the same `cloud-init/user-data.yml`, with the
+  inventory filled in.
+- **With Ansible from your machine:** log in as the image's user (`rocky` on
+  Rocky's cloud images), for example `ansible_user: rocky`.
+- **PostgreSQL:** Rocky's own `postgresql18-server`. The role makes the
+  first database cluster, with UTF-8 and password logins on 127.0.0.1. An
+  existing cluster in `/var/lib/pgsql/data` is left as it is.
+- **Caddy:** `/usr/local/bin/caddy` from the release file. No package owns
+  it, so `dnf upgrade` can't move it; a new version comes with the role.
+- **SELinux** stays as it is, enforcing on a Rocky server: the role never
+  changes the mode. It adds these rules and labels the files:
+
+  | What | Label |
+  |---|---|
+  | `/usr/local/bin/caddy` | `httpd_exec_t`: Caddy runs confined, as web servers do |
+  | `/etc/caddy`, `/var/lib/caddy` | `httpd_config_t`, `httpd_var_lib_t` |
+  | `/srv/hammerwright` | `httpd_sys_content_t`: Caddy may read it, not write |
+  | each site's port | `http_port_t` |
+  | boolean `httpd_can_network_relay` | on: Caddy may connect to web ports (the sites, the certificate authority), not to any port |
+
+  The engine has no policy of its own: it runs as `unconfined_service_t`,
+  and its systemd unit's sandbox is what confines it. A site's port label
+  stays when you take the site out of the inventory
+  (`semanage port -d -p tcp <port>` removes it).
+- **firewalld:** when it is running, the role opens `http`, `https` and
+  `http3` (TCP 80 and 443, UDP 443) in the default zone. It does not install
+  or start it. If the public interface is in another zone, open them there.
+- **Pressure readings are off in Rocky's kernel** unless it boots with
+  `psi=1`. Until then the supervisor gives the sites equal shares but holds
+  none back when another is short; each site's ceiling and the slice's
+  limits hold all the same. The role
+  doesn't change how the machine boots. To turn them on:
+  `sudo grubby --update-kernel=ALL --args=psi=1`, then restart the machine.
 
 ## Secrets
 
@@ -162,13 +202,13 @@ link: [`tofu/proxmox/README.md`](tofu/proxmox/README.md).
 Fill in `/etc/ingotyard/inventory.yml` in `cloud-init/user-data.yml` (the
 release, its checksum and the sites) and `INGOTYARD_REF` (the Hammerwright
 release whose role to use), and give the file as the server's user data. On
-the first boot it installs `ca-certificates`, `git` and `python3-venv`, ansible-core 2.21.2 in
-`/opt/ingotyard/venv`, fetches this repository at `INGOTYARD_REF` and runs
+the first boot it installs `ca-certificates` and `git` (and `python3-venv` on
+Ubuntu and Debian), ansible-core 2.21.2 in `/opt/ingotyard/venv`, fetches this repository at `INGOTYARD_REF` and runs
 the role on the server itself (`/usr/local/sbin/ingotyard-apply`). The file
 holds no secrets and must never be given any: on most clouds every process
 on the server can read its user data. To change the sites later, edit
 `/etc/ingotyard/inventory.yml` on the server and run
-`sudo ingotyard-apply` again.
+`sudo /usr/local/sbin/ingotyard-apply` again.
 
 ## The first administrator
 
@@ -197,9 +237,9 @@ A site name may hold `-`; its database and logins use `_` there
 
 ## Checked by
 
-`scripts/check-ingotyard.sh [ubuntu|debian]` (host CI, job `ingotyard`, once
-for each): in a throwaway Ubuntu 26.04 or Debian 13 container running
-systemd, it validates the cloud-init file against cloud-init's schema, runs
+`scripts/check-ingotyard.sh [ubuntu|debian|rocky]` (host CI, job `ingotyard`,
+once for each): in a throwaway Ubuntu 26.04, Debian 13 or Rocky Linux 10
+container running systemd, it validates the cloud-init file against cloud-init's schema, runs
 the user data's `ingotyard-apply` with two sites, and checks that:
 
 - both sites answer through Caddy over HTTPS, and one site's user can't read
@@ -214,8 +254,11 @@ the user data's `ingotyard-apply` with two sites, and checks that:
 - a host without the slice gets its limits before its running site restarts,
   a `host.toml` made by hand is kept, and a reserve changed in the inventory
   changes the limits in force;
+- every engine migration is applied on that system's PostgreSQL;
 - that system's systemd accepts every unit in `deploy/systemd/`, and
-  publishing is refused at the storage floor.
+  publishing is refused at the storage floor;
+- on Rocky Linux, a running firewalld has the web ports open, no package
+  owns Caddy, and the SELinux rules above are in the machine's policy.
 
 `scripts/check-ingotyard-tofu.sh` (CI job `ingotyard-tofu`) checks the
 Proxmox VE configuration with a mocked provider.
@@ -224,11 +267,17 @@ Proxmox VE configuration with a mocked provider.
 
 A container can't show these, so they are not claimed:
 
-- a real first boot from a cloud image, on either system: the check runs the
+- SELinux enforcing, on Rocky Linux: a container has no SELinux of its own.
+  The check reads the rules from the policy, but nothing in it ran under
+  them, so a denial on a real server would not show. The check prints this
+  as skipped. On the first Rocky server, look for denials with
+  `sudo ausearch -m AVC -ts boot`;
+- a real first boot from a cloud image, on any system: the check runs the
   script the user data installs, not cloud-init's own boot stages (package
   installation, `write_files`, `runcmd`), and doesn't restart the machine;
-- ARM64: the check runs on x86-64. Caddy's repository has the pinned version
-  for ARM64;
+- ARM64: the check runs on x86-64. Caddy's repository and its release have
+  the pinned version for ARM64;
+- pressure readings on Rocky's own kernel: a container uses its host's;
 - memory limits on small hardware: the check reads that the slice's limits
   are set, not how a machine with little memory behaves at them
   (`scripts/check-slice.sh` runs sites into them, on Ubuntu);
@@ -239,6 +288,5 @@ A container can't show these, so they are not claimed:
 
 ### Not yet
 
-- Rocky Linux.
 - Installed by the role: the control-room capsule and a connection pooler.
 - OpenTofu for cloud accounts.

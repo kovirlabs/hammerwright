@@ -22,17 +22,23 @@
 #     restarts, a host.toml made by hand is kept, and new settings in the
 #     inventory reach the limits;
 #   - this distribution's systemd accepts every unit in deploy/systemd;
-#   - the engine refuses to publish at the storage floor (D033).
+#   - every engine migration is applied on the distribution's PostgreSQL;
+#   - the engine refuses to publish at the storage floor (D033);
+#   - on Rocky Linux: firewalld has the web ports open, Caddy is the pinned
+#     release and no package's, and the SELinux rules are in the machine's
+#     policy and give each file and port its label. A container has no
+#     SELinux of its own, so that the sites run with it enforcing is printed
+#     as skipped.
 #
-# The container (wrought-test-ingotyard, or wrought-test-ingotyard-debian, so
-# both can run at once; privileged for systemd's sandboxing)
+# The container (wrought-test-ingotyard, or that with -debian or -rocky, so
+# all can run at once; privileged for systemd's sandboxing)
 # is removed afterwards; the image (hammerwright-ingotyard-test:<version>) is kept
 # as a build cache. Nothing listens on the host. Needs Docker and network
-# access (the distribution's and Caddy's package repositories, PyPI). Never skips
-# (D015). Build the engine first:
+# access (the distribution's and Caddy's package repositories, GitHub, PyPI). Nothing
+# a container can check is skipped (D015). Build the engine first:
 #
 #   cargo build -q -p engine-cli --features app
-#   scripts/check-ingotyard.sh [ubuntu|debian]
+#   scripts/check-ingotyard.sh [ubuntu|debian|rocky]
 #
 #   HAMMERWRIGHT_ENGINE  the engine binary (target/debug/engine)
 set -eu
@@ -40,6 +46,8 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 DISTRO="${1:-ubuntu}"
 # OTHER: a version the role must refuse, and the file that names the version.
+# FAST: what package installs are preloaded with (the image's comment below).
+FAST=LD_PRELOAD=libeatmydata.so
 case "$DISTRO" in
   ubuntu)
     BASE=ubuntu:26.04 NAME=wrought-test-ingotyard
@@ -47,7 +55,11 @@ case "$DISTRO" in
   debian)
     BASE=debian:13 NAME=wrought-test-ingotyard-debian
     OTHER='s/13/12/g' OTHER_FILES="/etc/os-release /etc/debian_version" ;;
-  *) echo "usage: scripts/check-ingotyard.sh [ubuntu|debian]" >&2; exit 2 ;;
+  rocky)
+    # Rocky has no libeatmydata; rpm syncs far less than dpkg.
+    BASE=rockylinux/rockylinux:10 NAME=wrought-test-ingotyard-rocky FAST=
+    OTHER='s/10/9/g' OTHER_FILES="/etc/os-release /etc/rocky-release" ;;
+  *) echo "usage: scripts/check-ingotyard.sh [ubuntu|debian|rocky]" >&2; exit 2 ;;
 esac
 IMAGE="hammerwright-ingotyard-test:${BASE#*:}"
 WORK="$ROOT/target/$NAME"
@@ -85,15 +97,34 @@ tar -C "$WORK/stage" -cf - "$ARCHIVE_NAME" | gzip -1 >"$WORK/$ARCHIVE_NAME.tar.g
 rm -rf "$WORK/stage"
 SUM=$(sha256sum "$WORK/$ARCHIVE_NAME.tar.gz" | cut -d' ' -f1)
 
-# An image of the distribution that boots systemd, with what cloud-init's packages
-# list adds (ca-certificates, git, python3-venv) and cloud-init itself for the schema check.
+# An image of the distribution that boots systemd, with cloud-init itself for
+# the schema check. What the user data installs comes later, from its own list.
 # libeatmydata turns fsync into nothing for package installs here and in the
 # runs below: dpkg syncs every step, which takes many minutes on a busy disk
 # and protects nothing in a container that is thrown away. Services don't get
 # it. The base images' policy-rc.d goes: it stops packages from starting and
 # reloading services, which they do on a server (polkitd's reloads the
 # message bus, and polkit can't start before that).
-docker build -q -t "$IMAGE" --build-arg BASE="$BASE" - >/dev/null <<'EOF'
+if [ "$DISTRO" = rocky ]; then
+  # With the SELinux policy, which every Rocky server has, and firewalld,
+  # which an installed one has and a cloud image may lack.
+  docker build -q -t "$IMAGE" --build-arg BASE="$BASE" - >/dev/null <<'EOF'
+ARG BASE
+FROM $BASE
+RUN dnf -qy --setopt=install_weak_deps=False install systemd dbus-broker \
+      cloud-init python3 python3-pyyaml curl openssl diffutils findutils \
+      procps-ng firewalld selinux-policy-targeted >/dev/null \
+ && dnf -q clean all \
+ && systemctl enable firewalld.service >/dev/null 2>&1 \
+ && systemctl mask cloud-init.service cloud-init-local.service \
+      cloud-init-main.service cloud-init-network.service \
+      cloud-config.service cloud-final.service systemd-resolved.service \
+      getty.target console-getty.service >/dev/null 2>&1
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+EOF
+else
+  docker build -q -t "$IMAGE" --build-arg BASE="$BASE" - >/dev/null <<'EOF'
 ARG BASE
 FROM $BASE
 ENV DEBIAN_FRONTEND=noninteractive
@@ -101,8 +132,8 @@ RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends libeatmydata1 >/dev/null \
  && export LD_PRELOAD=libeatmydata.so \
  && apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus \
-      cloud-init python3 python3-venv python3-yaml git ca-certificates curl \
-      openssl >/dev/null \
+      cloud-init python3 python3-yaml ca-certificates curl openssl \
+      >/dev/null \
  && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
  && systemctl mask cloud-init.service cloud-init-local.service \
       cloud-config.service cloud-final.service systemd-resolved.service \
@@ -110,10 +141,21 @@ RUN apt-get update -qq \
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOF
+fi
 
 docker run -d --name "$NAME" --privileged --cgroupns=private \
   --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec "$IMAGE" >/dev/null
 ct() { docker exec -i "$NAME" "$@"; }
+# Nothing enters the container before its systemd has started a service: a
+# `docker exec` lands in the root cgroup, and while a process is there the
+# kernel refuses systemd the controllers. It doesn't ask again, and the sites'
+# slice would have no limits. `docker top` looks from outside.
+i=0
+until docker top "$NAME" 2>/dev/null | grep -q systemd-journal; do
+  i=$((i + 1))
+  [ "$i" -le 60 ] || fail_setup "systemd did not start in the container"
+  sleep 1
+done
 i=0
 until ct systemctl is-system-running --wait >/dev/null 2>&1 ||
   [ "$(ct systemctl is-system-running 2>/dev/null)" = degraded ]; do
@@ -156,6 +198,18 @@ for f in d["write_files"]:
         open(f["path"], "w").write(f["content"])
 '
 ct chmod 0755 /usr/local/sbin/ingotyard-apply
+# `package_update` and `packages`, as cloud-init does them: one install of
+# the whole list, which fails if the system lacks a name in it.
+packages=$(ct python3 -I -c '
+import yaml
+print(*yaml.safe_load(open("/root/user-data.yml"))["packages"])')
+case "$DISTRO" in
+  rocky) install="dnf -qy install $packages" ;;
+  *) install="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $packages" ;;
+esac
+ct env $FAST sh -c "$install" >"$WORK/packages.log" 2>&1 ||
+  { tail -n 10 "$WORK/packages.log" >&2; fail "the user data's packages don't install on $BASE"; }
+ok "the user data's packages install: $packages"
 ct mkdir -p /etc/ingotyard
 ct sh -c 'cat > /etc/ingotyard/inventory.yml' <<EOF
 hammerwright:
@@ -176,12 +230,15 @@ hammerwright:
       - { name: beta-two, domain: beta-two.test, port: 4402, preset: cms }
 EOF
 
-apply() { ct env LD_PRELOAD=libeatmydata.so ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0 /usr/local/sbin/ingotyard-apply "$@"; }
+apply() { ct env $FAST ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0 /usr/local/sbin/ingotyard-apply "$@"; }
 recap() { sed -n 's/^localhost *: *//p' "$1"; }
 
 apply >"$WORK/run1.log" 2>&1 || { tail -n 40 "$WORK/run1.log" >&2; fail "the first run failed"; }
 ok "the role ran on $BASE: $(recap "$WORK/run1.log")"
-versions=$(ct dpkg-query -W -f '${Package} ${Version}, ' systemd postgresql caddy)
+case "$DISTRO" in
+  rocky) versions="$(ct rpm -q --qf '%{NAME} %{VERSION}-%{RELEASE}, ' systemd postgresql18-server)caddy $(ct /usr/local/bin/caddy version)" ;;
+  *) versions=$(ct dpkg-query -W -f '${Package} ${Version}, ' systemd postgresql caddy) ;;
+esac
 ok "installed: ${versions%, }"
 if grep -nE 'ENGINE_SECRET_KEY|postgres://[^ ]*:[^ ]*@' "$WORK/run1.log" >&2; then
   fail "a secret is in the run's output"
@@ -256,6 +313,16 @@ logins=$(ct runuser -u postgres -- psql -X -tAc \
 [ "$logins" = 2 ] || fail "beta-two's logins: $logins of 2"
 ok "base_url set from the domain; beta-two's database and logins are beta_two*"
 
+# Every migration the engine has, on this PostgreSQL.
+ct sh -c '
+  set -a; . /etc/hammerwright/sites/alpha.env; . /etc/hammerwright/sites/alpha.owner.env; set +a
+  cd /srv/hammerwright/alpha && /usr/local/bin/engine migrate --status' >"$WORK/migrations.log" 2>&1 ||
+  { tail -n 5 "$WORK/migrations.log" >&2; fail "engine migrate --status failed"; }
+! grep -w pending "$WORK/migrations.log" >&2 || fail "migrations are pending"
+v=$(grep -cw applied "$WORK/migrations.log" || true)
+[ "$v" -gt 0 ] || fail "engine migrate --status lists no migration"
+ok "all $v of the engine's migrations are applied on PostgreSQL $(ct runuser -u postgres -- psql -X -tAc 'SHOW server_version')"
+
 # The sites' slice: both engines in it, under the limits the engine plans for
 # this machine and its host.toml.
 CG=/sys/fs/cgroup/hammerwright.slice/hammerwright-sites.slice
@@ -265,7 +332,7 @@ planned() { ct /usr/local/bin/engine host slice | sed -n 's/^MemoryMax=\([0-9]*\
 check_limits() {
   slice=$(planned 1) ceiling=$(planned 2)
   [ -n "$slice" ] && [ -n "$ceiling" ] || fail "engine host slice printed no plan"
-  v=$(ct cat "$CG/memory.max")
+  v=$(ct cat "$CG/memory.max" 2>&1) || fail "the slice has no memory limit to read: $v"
   [ "$v" = "$((slice * 1048576))" ] || fail "the slice's memory.max is $v, planned ${slice}M"
   v=$(ct cat "$CG/memory.swap.max")
   [ "$v" = 0 ] || fail "the slice's memory.swap.max is $v, not 0"
@@ -326,6 +393,44 @@ else
   echo "skip - pressure readings: this kernel gives the container no memory.pressure (PSI off)"
 fi
 
+# Rocky Linux: the firewall, Caddy's hold, and SELinux as far as a container
+# shows it.
+if [ "$DISTRO" = rocky ]; then
+  for when in "" --permanent; do
+    v=$(ct firewall-cmd $when --list-services)
+    for s in http https http3; do
+      case " $v " in *" $s "*) ;; *) fail "firewalld ${when:-now} lacks $s: $v" ;; esac
+    done
+  done
+  ok "firewalld is running with http, https and http3 open, now and after a restart"
+  case "$(ct /usr/local/bin/caddy version)" in v2.11.8*) ;; *) fail "Caddy is not 2.11.8" ;; esac
+  ! ct rpm -qf /usr/local/bin/caddy >/dev/null 2>&1 || fail "a package owns Caddy, so an update can move it"
+  ! ct rpm -q caddy >/dev/null 2>&1 || fail "a caddy package is installed"
+  ok "Caddy is the pinned 2.11.8 and no package's"
+  label() {
+    v=$(ct matchpathcon -n "$1")
+    [ "$v" = "system_u:object_r:$2:s0" ] || fail "SELinux's label for $1 is $v, not $2"
+  }
+  label /usr/local/bin/engine bin_t
+  label /usr/local/bin/caddy httpd_exec_t
+  label /etc/caddy/Caddyfile httpd_config_t
+  label /var/lib/caddy/.local httpd_var_lib_t
+  label /srv/hammerwright/alpha/public/index.html httpd_sys_content_t
+  ct semanage port -l -n | grep -E '^http_port_t +tcp ' >"$WORK/ports.txt"
+  for port in 4401 4402; do
+    grep -qw "$port" "$WORK/ports.txt" || fail "SELinux has no http_port_t label for port $port"
+  done
+  ct semanage boolean -l -n >"$WORK/booleans.txt"
+  grep -qE '^httpd_can_network_relay +\(on +, +on\)' "$WORK/booleans.txt" ||
+    fail "SELinux's httpd_can_network_relay is off"
+  grep -qE '^httpd_can_network_connect +\(off +, +off\)' "$WORK/booleans.txt" ||
+    fail "SELinux lets Caddy connect anywhere"
+  ct grep -qx 'SELINUX=enforcing' /etc/selinux/config || fail "/etc/selinux/config no longer says enforcing"
+  ! ct semanage export | grep '^permissive -a' >&2 || fail "a domain was made permissive"
+  ok "the SELinux rules are in the policy: labels, the sites' ports, one boolean; the configured mode is still enforcing"
+  echo "skip - SELinux enforcing: a container has none of its own, so nothing here ran under these rules"
+fi
+
 # A second run changes nothing and restarts nothing.
 invocations() {
   ct systemctl show -p Id -p InvocationID hammerwright-site@alpha.service hammerwright-site@beta-two.service \
@@ -377,7 +482,7 @@ grep -q 'is not supported' "$WORK/other.log" ||
 for f in $OTHER_FILES; do
   ct sh -c "[ ! -e $f ] || cat /root/\$(basename $f).before >$f"
 done
-ok "another version is refused: $(grep -oE '(Ubuntu|Debian) [0-9.]+ +on [a-z0-9_]+ is not supported' "$WORK/other.log" | head -1)"
+ok "another version is refused: $(grep -oE '(Ubuntu|Debian|Rocky) [0-9.]+ +on [a-z0-9_]+ is not supported' "$WORK/other.log" | head -1)"
 
 # Every shipped unit, also those the role does not install, read by this
 # distribution's systemd: no setting it doesn't know or can't parse. (Units

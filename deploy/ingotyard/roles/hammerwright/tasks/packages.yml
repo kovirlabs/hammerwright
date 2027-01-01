@@ -50,6 +50,90 @@
     selection: hold
   when: hammerwright_os_family == 'apt'
 
+- name: Base packages and PostgreSQL (dnf)
+  ansible.builtin.dnf:
+    name: "{{ hammerwright_base_packages + hammerwright_postgresql_packages }}"
+  when: hammerwright_os_family == 'dnf'
+
+# Caddy from its release file, as its packages install it: a system user, its
+# folder, the binary and the unit. No package owns it, so a system update
+# can't move it past the version the shipped Caddy files were checked with.
+- name: Caddy from its release file
+  when: hammerwright_os_family == 'dnf'
+  block:
+    - name: Caddy's group
+      ansible.builtin.group:
+        name: "{{ hammerwright_caddy_user }}"
+        system: true
+
+    - name: Caddy's user
+      ansible.builtin.user:
+        name: "{{ hammerwright_caddy_user }}"
+        system: true
+        group: "{{ hammerwright_caddy_user }}"
+        create_home: false
+        home: "{{ hammerwright_caddy_home }}"
+        shell: "{{ hammerwright_nologin }}"
+
+    - name: Caddy's folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner | default('root') }}"
+        group: "{{ item.owner | default('root') }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ hammerwright_caddy_home }}", owner: "{{ hammerwright_caddy_user }}", mode: "0750" }
+        - { path: /var/cache/hammerwright, mode: "0755" }
+        - { path: "/opt/caddy/{{ hammerwright_caddy_release.sha256[:16] }}", mode: "0755" }
+
+    # Refused, and not kept, unless it has the pinned checksum.
+    - name: Download Caddy's release
+      ansible.builtin.get_url:
+        url: "{{ hammerwright_caddy_release_url }}/v{{ hammerwright_caddy_version }}/{{ hammerwright_caddy_file }}"
+        dest: "/var/cache/hammerwright/{{ hammerwright_caddy_file }}"
+        checksum: "sha256:{{ hammerwright_caddy_release.sha256 }}"
+        mode: "0644"
+
+    - name: Unpack Caddy
+      ansible.builtin.unarchive:
+        src: "/var/cache/hammerwright/{{ hammerwright_caddy_file }}"
+        dest: "/opt/caddy/{{ hammerwright_caddy_release.sha256[:16] }}"
+        remote_src: true
+        extra_opts: [--no-same-owner]
+        creates: "/opt/caddy/{{ hammerwright_caddy_release.sha256[:16] }}/caddy"
+
+    - name: Install Caddy
+      ansible.builtin.copy:
+        src: "/opt/caddy/{{ hammerwright_caddy_release.sha256[:16] }}/caddy"
+        dest: "{{ hammerwright_caddy_bin }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart Caddy
+
+    # systemd reads it in host.yml, with the other units.
+    - name: Caddy's unit
+      ansible.builtin.copy:
+        src: caddy.service
+        dest: /etc/systemd/system/caddy.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart Caddy
+  vars:
+    hammerwright_caddy_release: "{{ hammerwright_caddy_releases[ansible_facts['architecture']] }}"
+    hammerwright_caddy_file: "caddy_{{ hammerwright_caddy_version }}_linux_{{ hammerwright_caddy_release.name }}.tar.gz"
+
+# Where the packages don't make the first database cluster themselves.
+- name: PostgreSQL's first-time set-up
+  ansible.builtin.command:
+    argv: "{{ hammerwright_postgresql_setup.argv }}"
+    creates: "{{ hammerwright_postgresql_setup.creates }}"
+  environment: "{{ hammerwright_postgresql_setup.environment }}"
+  when: hammerwright_postgresql_setup is defined
+
 - name: PostgreSQL is running
   ansible.builtin.systemd_service:
     name: "{{ hammerwright_postgresql_service }}"

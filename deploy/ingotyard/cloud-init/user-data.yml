@@ -1,11 +1,11 @@
 #cloud-config
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# A fresh Ubuntu 26.04 LTS or Debian 13 server to a Hammerwright host on its
-# first boot:
-# install a pinned ansible-core, fetch the Ingotyard role at a pinned
-# revision and run it on the server itself. Give this file as the server's
-# user data (most clouds take it at creation; or a NoCloud seed).
+# A fresh Ubuntu 26.04 LTS, Debian 13 or Rocky Linux 10 server to a
+# Hammerwright host on its first boot: install a pinned ansible-core, fetch
+# the Ingotyard role at a pinned revision and run it on the server itself.
+# Give this file as the server's user data (most clouds take it at creation;
+# or a NoCloud seed).
 #
 # It holds no secrets and must never be given any: user data is readable by
 # every process on most clouds (the metadata service). Each site's database
@@ -23,7 +23,6 @@ package_update: true
 packages:
   - ca-certificates
   - git
-  - python3-venv
 
 write_files:
   - path: /etc/ingotyard/inventory.yml
@@ -60,6 +59,12 @@ write_files:
       SRC=$DIR/hammerwright
       umask 022
       if [ ! -x "$DIR/venv/bin/ansible-playbook" ]; then
+        # Debian and Ubuntu keep this part of Python in a package of its own.
+        # It isn't under `packages` above: one unknown name there stops the
+        # whole list on Rocky Linux.
+        if ! python3 -c 'import ensurepip' 2>/dev/null; then
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-venv
+        fi
         python3 -m venv "$DIR/venv"
         "$DIR/venv/bin/pip" install --quiet --disable-pip-version-check \
           "ansible-core==$ANSIBLE_CORE_VERSION"

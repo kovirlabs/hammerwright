@@ -35,6 +35,7 @@
       - hammerwright-sites.slice
       - hammerwright-supervisor.service
       - hammerwright-site@*.service
+      - caddy.service
   register: hammerwright_reload
   changed_when: false
 

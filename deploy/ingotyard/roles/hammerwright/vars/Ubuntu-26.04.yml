@@ -23,6 +23,7 @@ hammerwright_caddy_apt_key_url: https://dl.cloudsmith.io/public/caddy/stable/gpg
 hammerwright_caddy_apt_key_fingerprint: 65760C51EDEA2017CEA2CA15155B6D79CA56EA34
 hammerwright_caddy_apt_repo: https://dl.cloudsmith.io/public/caddy/stable/deb/debian
 hammerwright_caddy_apt_suite: any-version
+hammerwright_caddy_bin: /usr/bin/caddy
 hammerwright_caddy_user: caddy
 hammerwright_caddy_data: /var/lib/caddy/.local/share/caddy
 

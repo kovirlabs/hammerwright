@@ -529,9 +529,11 @@ polkit rule lets it do one thing: set runtime properties of
 `hammerwright-site@<name>.service`. `engine doctor` warns if it is missing
 while the unit is installed, or if it has gained a shell or a group. The
 `[supervisor]` keys in the host file change the thresholds. It needs
-`polkitd` (Ubuntu LTS ships it; on Debian 13 install the package). If systemd refuses a change, the journal
-says "not changed" and the supervisor waits, doubling up to a minute,
-before it tries again. A host without polkit runs without the supervisor;
+polkit (Ubuntu LTS ships it; install `polkitd` on Debian 13, `polkit` on
+Rocky Linux 10), and a kernel that reports pressure: Rocky's does so only
+when it boots with `psi=1`, and without it no site is held back. If systemd
+refuses a change, the journal says "not changed" and the supervisor waits,
+doubling up to a minute, before it tries again. A host without polkit runs without the supervisor;
 the ceiling and the slice's limits still hold.
 
 - **What the site does when held back:** the supervisor writes each site's
@@ -586,9 +588,9 @@ change its configuration: restart Caddy after a change.
 
 ### With Ansible or cloud-init (Ingotyard)
 
-`deploy/ingotyard/` does all of the above on a fresh Ubuntu 26.04 LTS or
-Debian 13 server (x86-64 or ARM64): an Ansible role that installs PostgreSQL, Caddy
-and the engine from a release archive (refused unless its SHA-256 matches),
+`deploy/ingotyard/` does all of the above on a fresh Ubuntu 26.04 LTS,
+Debian 13 or Rocky Linux 10 server (x86-64 or ARM64): an Ansible role that
+installs PostgreSQL, Caddy and the engine from a release archive (refused unless its SHA-256 matches),
 copies the units and Caddy files from `deploy/`, installs the sites' slice
 with limits that fit the machine and the supervisor with its user and polkit
 rule, and sets up each site in
@@ -598,8 +600,11 @@ ansible-core and runs the role on the new server itself. It makes no
 account: its README shows the command that prints the first
 administrator's setup link. Run the role again after changing the machine's
 memory or CPUs: it refreshes the limits. `scripts/check-ingotyard.sh` runs it
-with two sites in an Ubuntu 26.04 and in a Debian 13 container. It does not
-install the control room yet, and Rocky Linux is not supported yet. See
+with two sites in an Ubuntu 26.04, a Debian 13 and a Rocky Linux 10
+container. On Rocky Linux the role also adds the SELinux labels that Caddy and
+the sites' ports need, leaving SELinux enforcing, and opens the web ports
+when firewalld is running; a container can't show SELinux enforcing, so that
+part is not tested yet. The role does not install the control room yet. See
 `deploy/ingotyard/README.md`.
 
 To try it on a Proxmox VE server, `deploy/ingotyard/tofu/proxmox/` is an

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SELinux and firewalld, on systems whose values file has rules for them:
+# before any site's socket or Caddy starts.
+- name: SELinux rules and labels
+  ansible.builtin.script:
+    cmd: selinux-rules.sh /usr/local/bin/engine {{ hammerwright_caddy_bin }} /etc/caddy {{ hammerwright_caddy_home }} /srv/hammerwright
+    executable: /bin/sh
+  environment:
+    HAMMERWRIGHT_SELINUX_RULES: |
+      {% for name in hammerwright_selinux_booleans %}
+      boolean -m -1 {{ name }}
+      {% endfor %}
+      {% for site in hammerwright_sites %}
+      port -a -t {{ hammerwright_selinux_port_type }} -r 's0' -p tcp {{ site.port }}
+      {% endfor %}
+      {% for context in hammerwright_selinux_fcontexts %}
+      fcontext -a -f a -t {{ context.type }} -r 's0' '{{ context.path }}'
+      {% endfor %}
+  register: hammerwright_selinux
+  changed_when: "'changed=yes' in hammerwright_selinux.stdout"
+  when: hammerwright_selinux_fcontexts is defined
+
+- name: Open the web ports in firewalld
+  ansible.builtin.script:
+    cmd: firewall-open.sh {{ hammerwright_firewalld_services | join(' ') }}
+    executable: /bin/sh
+  register: hammerwright_firewall
+  changed_when: "'changed=yes' in hammerwright_firewall.stdout"
+  when: hammerwright_firewalld_services is defined

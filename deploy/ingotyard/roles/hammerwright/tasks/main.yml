@@ -22,7 +22,7 @@
       - ansible_facts['architecture'] in hammerwright_targets
     fail_msg: >-
       {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
-      on {{ ansible_facts['architecture'] }} is not supported (Ubuntu 26.04 or Debian 13, on x86-64 or ARM64).
+      on {{ ansible_facts['architecture'] }} is not supported (Ubuntu 26.04, Debian 13 or Rocky Linux 10, on x86-64 or ARM64).
     quiet: true
 
 - name: Refuse a missing release or checksum, or a bad site list
@@ -99,6 +99,9 @@
 - name: Units and Caddy files from the repository
   ansible.builtin.import_tasks: files.yml
 
+- name: SELinux and the firewall
+  ansible.builtin.import_tasks: selinux.yml
+
 - name: Host settings, the sites' limits and the supervisor
   ansible.builtin.import_tasks: host.yml
 
@@ -112,7 +115,7 @@
 # A broken Caddyfile would take every site down at the restart below.
 - name: Check Caddy's configuration
   ansible.builtin.command:
-    argv: [caddy, validate, --adapter, caddyfile, --config, /etc/caddy/Caddyfile]
+    argv: ["{{ hammerwright_caddy_bin }}", validate, --adapter, caddyfile, --config, /etc/caddy/Caddyfile]
   changed_when: false
 
 - name: Caddy is running
