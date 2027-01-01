@@ -179,10 +179,18 @@ async function open({ page, cdp }, path, measure) {
   // scripts) is dropped, not counted as this one's.
   else if (measure) await page.goto("about:blank");
   if (upload) await page.setInputFiles('main input[type="file"]', upload);
+  // Counted from this page's own request on: what the page with the form
+  // (`click`) still loads when its button is pressed is not this one's.
   const requests = [];
+  const started = new Set();
+  const onRequest = (r) => {
+    if (r.isNavigationRequest() && r.frame() === page.mainFrame() && !r.redirectedFrom()) started.clear();
+    started.add(r);
+  };
   const onFinished = (r) => requests.push(r);
   if (measure) {
     await cdp.send("Network.clearBrowserCache");
+    page.on("request", onRequest);
     page.on("requestfinished", onFinished);
   }
   let status = 200;
@@ -197,17 +205,19 @@ async function open({ page, cdp }, path, measure) {
   if (!measure) return { status };
   // A page with an open event stream never goes idle: what came in by then.
   await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
+  page.off("request", onRequest);
   page.off("requestfinished", onFinished);
   let bytes = 0;
   let js = 0;
-  for (const r of requests) {
+  const own = requests.filter((r) => started.has(r));
+  for (const r of own) {
     if (!r.url().startsWith("http")) continue;
     const s = await r.sizes();
     const n = Math.max(0, s.responseBodySize) + s.responseHeadersSize;
     bytes += n;
     if (r.resourceType() === "script") js += n;
   }
-  return { status, kb: +(bytes / 1024).toFixed(1), js_kb: +(js / 1024).toFixed(1), requests: requests.length };
+  return { status, kb: +(bytes / 1024).toFixed(1), js_kb: +(js / 1024).toFixed(1), requests: own.length };
 }
 
 const pages = [];
