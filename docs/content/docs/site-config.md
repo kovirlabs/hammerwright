@@ -289,7 +289,7 @@ and [publishing](/docs/publishing/#publish-targets).
 | `[database] pooler` | `"transaction"` when `url` is PgBouncer in transaction mode: needs **PgBouncer 1.21 or later with `max_prepared_statements` above 0** (prepared statements stay on, unlike the spec's wording; see [databases](/docs/databases/)); `ENGINE_DATABASE_POOLER` overrides it |
 | `[database] direct_url` | the server itself, not the pooler, for `LISTEN` and the publish lock; `ENGINE_DATABASE_DIRECT_URL` overrides it. More keys (replicas, failover): [several engine nodes](/docs/scale-out/) |
 | `[database] users_url` | a second database for accounts, with logins of its own; unset: one database. `ENGINE_DATABASE_USERS_URL` overrides it. Goes with `users_owner_url`, `users_direct_url` and `users_replica_urls`; the two pools share `max_connections`. See [a users database](/docs/databases/#a-users-database-of-its-own) |
-| `[backup]` | `target` (a folder or `s3`), `every`, `keep_daily` (7), `keep_weekly` (4), `fast_checkpoint`, `max_rate`, `staging`; see [backups](/docs/backups/) |
+| `[backup]` | `target` (a folder or `s3`), `every`, `keep_daily` (7), `keep_weekly` (4), `fast_checkpoint`, `max_rate`, `staging`, `encrypt` (false), `key_file`, `previous_key_file` (the key itself never goes here: `ENGINE_BACKUP_KEY`, that file or a systemd credential); see [backups](/docs/backups/) |
 | `[publish] target` | `disk` (default) or `s3` (the `s3` feature): `bucket`, `prefix`, `endpoint`, `region`, `credentials` and `[publish.cdn]`, see [publishing to a bucket](/docs/buckets/). Keys never go here |
 
 A build without a feature parses its section anyway, so a site written for

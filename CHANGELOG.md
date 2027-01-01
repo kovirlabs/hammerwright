@@ -269,6 +269,31 @@ change are in [DECISIONS.md](DECISIONS.md).
 - `FormStore::delete_submission` returns `SaveError`; `SaveError` of forms
   and content and `MediaError` have a `Held` variant.
 
+## [Unreleased] - v0.1.3 encrypted backups
+
+### Added
+- **Encrypted backups** (spec v1.3, "Data protection"; docs: "Backups",
+  "Encryption"). `[backup] encrypt = true` encrypts files, WAL segments and
+  manifests on their way to the folder or bucket, with a backup key of its
+  own from `ENGINE_BACKUP_KEY`, `key_file` or a systemd credential.
+  `engine backup new-key` makes one. File names in the target become keyed
+  hashes; unchanged files are still stored once. Changed, cut, reordered or
+  swapped files are refused. An earlier key still reads
+  (`ENGINE_BACKUP_KEY_PREVIOUS`, `previous_key_file`), and unencrypted
+  backups from before restore with `--allow-plain`. `engine doctor` warns
+  about an unencrypted bucket.
+
+### Changed
+- `engine backup wal-fetch` exits with 200, not 1, when it fails for
+  another reason than a missing file. PostgreSQL then stops the recovery;
+  before, it took a network error for the end of the archive and opened the
+  database there.
+- A backup stopped by SIGTERM or Ctrl-C ends `pg_basebackup` and empties its
+  staging folder; what a killed one left is removed by the next.
+- Backups store files with the same content once within one backup too, and
+  a restore syncs its files together at the end, which is several times
+  faster on a busy disk.
+
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Security

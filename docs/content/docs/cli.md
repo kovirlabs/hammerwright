@@ -322,9 +322,10 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine env export [--config [all\|build\|operate]] [--content <type\|type:slugs\|release:id>]... [--out f]` | write an [environment bundle](/docs/environments/) of this site's configuration and/or content (never secrets, users, sessions, the audit log or submissions) |
 | `engine env import <bundle> --dry-run\|--apply [--overwrite]` | check a bundle against this site and print the diff (added, changed, removed, conflicting), or apply it in one transaction; content lands as drafts ([environments](/docs/environments/)) |
 | `engine backup run [--no-prune]` | back up the database (base backup), media and published output to `[backup] target`, then prune ([backups](/docs/backups/)) |
-| `engine backup wal-push <path>` / `wal-fetch <name> <dest>` | PostgreSQL's `archive_command` / `restore_command` |
+| `engine backup wal-push <path>` / `wal-fetch <name> <dest> [--allow-plain]` | PostgreSQL's `archive_command` / `restore_command`; `wal-fetch` exits with 1 when there is no such file and 200 on any other failure, which stops a recovery |
+| `engine backup new-key [--out file]` | make a key for `[backup] encrypt = true`, on standard output or in a new private file; keep a copy away from the backups ([encryption](/docs/backups/#encryption)) |
 | `engine backup list` / `prune [--dry-run]` | the backups kept / remove those past `keep_daily` and `keep_weekly` |
-| `engine backup restore --to <time\|latest> --into <dir> [--engine path]` | a data folder set for point-in-time recovery, the media and the published output, checked against the manifest |
+| `engine backup restore --to <time\|latest> --into <dir> [--engine path] [--allow-plain]` | a data folder set for point-in-time recovery, the media and the published output, checked against the manifest; `--allow-plain` takes an unencrypted backup although `encrypt` is on |
 | `engine media add <file> [--alt text]` | add a file to the media library (checked and cleaned like an upload); prints its number |
 | `engine media list [--limit n]` | list the media library |
 | `engine media reindex` | read every content item again for [where files are used](/docs/media/#where-a-file-is-used); only needed after changing items directly in SQL |

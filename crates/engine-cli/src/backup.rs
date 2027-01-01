@@ -16,6 +16,9 @@
 //! * `restore`: a data directory with `recovery_target_time`, the media and
 //!   the published output, every file checked against the manifest.
 //!
+//! * With `encrypt = true` all of it is sealed on its way to the target
+//!   ([`seal`]).
+//!
 //! Only the three sources are read: never the site folder, the capsule
 //! store or a key file, so a backup never holds the cell's signing key
 //! (D017) or the site key.
@@ -23,14 +26,16 @@
 // Builds without `s3` have a folder target only; without `jobs`, no schedule.
 #![cfg_attr(
     not(all(feature = "s3", feature = "jobs")),
-    allow(dead_code, unused_variables, irrefutable_let_patterns)
+    allow(dead_code, unused_variables, unused_mut, irrefutable_let_patterns)
 )]
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -42,6 +47,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::SiteArg;
+
+pub mod seal;
+
+use seal::{Keys, SEALED};
 
 /// The scheduled backup's job kind: leader-only, like the Site
 /// maintenance page's kinds (D039).
@@ -80,6 +89,17 @@ pub enum BackupCmd {
         name: String,
         /// Where to put it (`%p`).
         dest: PathBuf,
+        /// With `encrypt = true`, take WAL stored before that too. A restore
+        /// of an unencrypted backup sets it.
+        #[arg(long)]
+        allow_plain: bool,
+    },
+    /// Make a key for `[backup] encrypt = true`. Keep a copy away from the
+    /// backups.
+    NewKey {
+        /// Write it to this new file (mode 0600), not to standard output.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// The backups kept in the target.
     List {
@@ -111,8 +131,17 @@ pub enum BackupCmd {
         /// this one).
         #[arg(long)]
         engine: Option<PathBuf>,
+        /// With `encrypt = true`, restore from the unencrypted backups made
+        /// before that too. Nothing proves who wrote those.
+        #[arg(long)]
+        allow_plain: bool,
     },
 }
+
+/// `wal-fetch` failed, as opposed to "there is no such file" (1).
+/// PostgreSQL reads 1 to 125 as the end of the archive and would open the
+/// database there; above 125 it stops the recovery.
+const WAL_FETCH_FAILED: i32 = 200;
 
 pub fn cmd(c: BackupCmd) -> Result<()> {
     let rt = crate::runtime()?;
@@ -122,7 +151,7 @@ pub fn cmd(c: BackupCmd) -> Result<()> {
             let r = rt.block_on(b.run())?;
             println!("{r}");
             if !no_prune {
-                let p = rt.block_on(b.prune(false))?;
+                let p = rt.block_on(or_stopped(b.prune(false)))?;
                 println!("{p}");
             }
         }
@@ -130,25 +159,45 @@ pub fn cmd(c: BackupCmd) -> Result<()> {
             let b = Backup::open(&site.site)?;
             rt.block_on(b.wal_push(&path))?;
         }
-        BackupCmd::WalFetch { site, name, dest } => {
-            let b = Backup::open(&site.site)?;
-            if !rt.block_on(b.wal_fetch(&name, &dest))? {
+        BackupCmd::WalFetch {
+            site,
+            name,
+            dest,
+            allow_plain,
+        } => {
+            let got = Backup::open(&site.site)
+                .and_then(|b| rt.block_on(b.wal_fetch(&name, &dest, allow_plain)));
+            match got {
+                Ok(true) => {}
                 // PostgreSQL asks for files that may not exist (the next
                 // timeline's history): a quiet non-zero exit.
-                std::process::exit(1);
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("engine backup wal-fetch {name}: {e:#}");
+                    std::process::exit(WAL_FETCH_FAILED);
+                }
             }
         }
+        BackupCmd::NewKey { out } => seal::new_key_cmd(out.as_deref())?,
         BackupCmd::List { site } => {
             let b = Backup::open(&site.site)?;
-            for m in rt.block_on(b.manifests())? {
+            let (all, unread) = rt.block_on(b.survey())?;
+            for m in &all {
                 let size: u64 = m.files.iter().map(|f| f.size).sum();
                 println!(
-                    "{}  consistent from {}  {} file(s), {} MiB",
+                    "{}  consistent from {}  {} file(s), {} MiB{}",
                     m.id,
                     m.finished,
                     m.files.len(),
-                    size >> 20
+                    size >> 20,
+                    if m.key.is_some() { ", encrypted" } else { "" }
                 );
+            }
+            for u in &unread {
+                println!("{}  can't be read: {}", u.id, u.why);
+            }
+            if !unread.is_empty() {
+                bail!("{} backup(s) can't be read", unread.len());
             }
         }
         BackupCmd::Prune { site, dry_run } => {
@@ -160,6 +209,7 @@ pub fn cmd(c: BackupCmd) -> Result<()> {
             to,
             into,
             engine,
+            allow_plain,
         } => {
             let b = Backup::open(&site.site)?;
             let to = Target::parse(&to)?;
@@ -167,7 +217,7 @@ pub fn cmd(c: BackupCmd) -> Result<()> {
                 Some(e) => e,
                 None => std::env::current_exe()?,
             };
-            let r = rt.block_on(b.restore(to, &into, &engine))?;
+            let r = rt.block_on(b.restore(to, &into, &engine, allow_plain))?;
             println!("{r}");
         }
     }
@@ -189,6 +239,10 @@ struct Raw {
     fast_checkpoint: bool,
     max_rate: Option<String>,
     staging: Option<PathBuf>,
+    #[serde(default)]
+    encrypt: bool,
+    key_file: Option<PathBuf>,
+    previous_key_file: Option<PathBuf>,
     // A bucket (`target = "s3"`), as in `[publish]`.
     bucket: Option<String>,
     prefix: Option<String>,
@@ -215,8 +269,10 @@ pub struct Config {
     pub keep_weekly: u32,
     pub fast_checkpoint: bool,
     pub max_rate: Option<String>,
-    /// Where a bucket target's base backup is put together first.
+    /// Where the base backup is put together first, for a bucket target or
+    /// an encrypted one.
     pub staging: PathBuf,
+    pub seal: seal::Settings,
 }
 
 impl Config {
@@ -268,6 +324,11 @@ impl Config {
                 .staging
                 .as_deref()
                 .unwrap_or(Path::new(".backup-staging"))),
+            seal: seal::Settings {
+                encrypt: raw.encrypt,
+                key_file: raw.key_file.as_deref().map(abs),
+                previous_key_file: raw.previous_key_file.as_deref().map(abs),
+            },
         }))
     }
 }
@@ -344,6 +405,15 @@ pub fn register(h: &mut engine_jobs::Handlers, site: &Path, cfg: &SiteConfig) ->
         }
     });
     Ok(())
+}
+
+/// `engine doctor`: whether the backups are encrypted.
+pub fn doctor_report(site: &Path, cfg: &SiteConfig) -> String {
+    match Config::from_site(site, cfg) {
+        Ok(None) => String::new(),
+        Ok(Some(c)) => seal::doctor_report(&c.seal, !matches!(c.to, Store::Folder(_))),
+        Err(e) => format!("\nBackups\n  warning: {e:#}\n"),
+    }
 }
 
 // ---------------------------------------------------------------- store
@@ -435,7 +505,8 @@ impl Store {
         }
     }
 
-    /// Fetch `rel` into `dest`: its size and SHA-256, or `None`.
+    /// Fetch `rel` into `dest`: its size and SHA-256, or `None`. Not synced:
+    /// a restore syncs all its files at the end, PostgreSQL the WAL it keeps.
     async fn get_file(&self, rel: &str, dest: &Path) -> Result<Option<(u64, String)>> {
         match self {
             Store::Folder(root) => {
@@ -459,7 +530,6 @@ impl Store {
                     out.write_all(&buf[..k])?;
                     n += k as u64;
                 }
-                out.sync_all()?;
                 Ok(Some((n, hex(&h.finalize()))))
             }
             #[cfg(feature = "s3")]
@@ -628,6 +698,62 @@ fn private_dir(d: &Path) -> Result<()> {
         .with_context(|| format!("{}", d.display()))
 }
 
+/// Run `f` until it ends, or until the process is told to stop (SIGTERM,
+/// Ctrl-C): then `f` is dropped where it waits and this is an error, so the
+/// caller still cleans up.
+async fn or_stopped<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        biased;
+        r = f => r,
+        _ = term.recv() => bail!("stopped by a signal"),
+        _ = int.recv() => bail!("stopped by a signal"),
+    }
+}
+
+/// The process group of `pg_basebackup` and its WAL receiver: when the
+/// backup is dropped they end before their folder is removed.
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+        let Some(pid) = self.0.and_then(|p| Pid::from_raw(p as i32)) else {
+            return;
+        };
+        let _ = kill_process_group(pid, Signal::KILL);
+        for _ in 0..500 {
+            if test_kill_process_group(pid).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// The staging folder, held by this backup alone while the lock lives and
+/// emptied of what a killed one left behind. The folder of each backup in
+/// it is private, whatever the mode of this one.
+fn own_staging(root: &Path) -> Result<fs::File> {
+    private_dir(root)?;
+    let lock = fs::File::create(root.join(".lock"))?;
+    if lock.try_lock().is_err() {
+        bail!("another backup is using {}", root.display());
+    }
+    for e in fs::read_dir(root)? {
+        let e = e?;
+        let name = e.file_name();
+        let ours = NaiveDateTime::parse_from_str(&name.to_string_lossy(), "%Y%m%dT%H%M%SZ");
+        if ours.is_ok() && e.file_type()?.is_dir() {
+            fs::remove_dir_all(e.path())
+                .with_context(|| format!("removing {}", e.path().display()))?;
+        }
+    }
+    Ok(lock)
+}
+
 fn tmp_in(root: &Path) -> Result<PathBuf> {
     let d = root.join(".tmp");
     private_dir(&d)?;
@@ -703,6 +829,15 @@ pub struct Manifest {
     pub databases: Vec<String>,
     pub dirs: Vec<Entry>,
     pub files: Vec<Entry>,
+    /// The key it and its files are sealed with; none: stored plain.
+    #[serde(skip)]
+    pub key: Option<Arc<seal::Key>>,
+}
+
+/// A manifest that is there but can't be read, and why.
+pub struct Unread {
+    pub id: String,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -725,6 +860,20 @@ fn object(sha: &str) -> String {
 }
 
 impl Manifest {
+    /// Where the content with this SHA-256 is stored.
+    fn object(&self, sha: &str) -> String {
+        match &self.key {
+            Some(k) => k.object(sha),
+            None => object(sha),
+        }
+    }
+
+    /// The manifest's own name in the target.
+    fn name(&self) -> String {
+        let end = if self.key.is_some() { SEALED } else { "" };
+        format!("{MANIFESTS}{}.json{end}", self.id)
+    }
+
     fn finished_at(&self) -> Result<DateTime<Utc>> {
         Ok(DateTime::parse_from_rfc3339(&self.finished)
             .with_context(|| format!("backup {}: its finish time", self.id))?
@@ -761,6 +910,7 @@ impl Target {
 
 pub struct Backup {
     cfg: Config,
+    keys: Keys,
     site: PathBuf,
     db_url: String,
     /// The users database, when the site has one.
@@ -787,7 +937,12 @@ impl Backup {
         let media = None;
         let output = site.join(&cfg.site.output);
         served_outside(&bc, &output, media.as_deref())?;
+        let gens = engine_core::generations::store(&output);
+        let mut read = vec![output.as_path(), gens.as_path()];
+        read.extend(media.as_deref());
+        seal::check_places(&bc.seal, &bc.to, &bc.staging, &read)?;
         Ok(Backup {
+            keys: Keys::load(&bc.seal)?,
             cfg: bc,
             output,
             site,
@@ -846,20 +1001,26 @@ impl Backup {
         let _lock = self.cfg.to.lock()?;
         let started = Utc::now();
         let id = started.format("%Y%m%dT%H%M%SZ").to_string();
-        // A folder target stages inside itself, so files move in by rename.
+        // A plain folder target stages inside itself, so files move in by
+        // rename. An encrypted one never holds a plain file, not for a moment.
         let stage_root = match &self.cfg.to {
-            Store::Folder(root) => root.join(".staging"),
-            #[cfg(feature = "s3")]
-            Store::Bucket(_) => self.cfg.staging.clone(),
+            Store::Folder(root) if !self.keys.encrypts() => root.join(".staging"),
+            _ => self.cfg.staging.clone(),
         };
+        let _staging = own_staging(&stage_root)?;
         let stage = stage_root.join(&id);
-        if stage.exists() {
-            fs::remove_dir_all(&stage)?;
-        }
         private_dir(&stage)?;
-        let result = self.run_in(&id, started, &stage, databases).await;
-        let _ = fs::remove_dir_all(&stage);
-        result
+        let result = or_stopped(self.run_in(&id, started, &stage, databases)).await;
+        match (fs::remove_dir_all(&stage), result) {
+            (Ok(()), r) => r,
+            (Err(e), Ok(r)) => Err(e).with_context(|| {
+                format!("{r}\nbut its plain files are still in {}", stage.display())
+            }),
+            (Err(e), Err(r)) => Err(r.context(format!(
+                "plain files of a failed backup are still in {} ({e})",
+                stage.display()
+            ))),
+        }
     }
 
     /// The names of the site's databases. A base backup copies one server,
@@ -898,7 +1059,7 @@ impl Backup {
         databases: Vec<String>,
     ) -> Result<String> {
         let db = stage.join("db");
-        self.base_backup(&db, id)?;
+        self.base_backup(&db, id).await?;
         let finished = Utc::now();
         if fs::read_dir(db.join("pg_tblspc"))
             .map(|mut d| d.next().is_some())
@@ -929,10 +1090,15 @@ impl Backup {
             databases,
             dirs: Vec::new(),
             files: Vec::new(),
+            key: self.keys.write().cloned(),
         };
         // What the target holds already (one listing, not a request per file).
-        let have: HashSet<String> = self.cfg.to.list(OBJECTS).await?.into_iter().collect();
+        let mut have: HashSet<String> = self.cfg.to.list(OBJECTS).await?.into_iter().collect();
         let (mut added, mut bytes) = (0usize, 0u64);
+        let write = m.key.clone();
+        let mut sealed = write
+            .as_ref()
+            .map(|k| seal::Puts::new(&self.cfg.to, k, &self.cfg.staging));
         let mut parts: Vec<(&str, PathBuf, bool)> = vec![("db", db.clone(), true)];
         if let Some(m) = &self.media
             && m.is_dir()
@@ -966,10 +1132,17 @@ impl Backup {
                 Ok(())
             })?;
             for (rel, p) in files {
+                // Between files, a signal may stop the backup (or_stopped).
+                tokio::task::yield_now().await;
                 let (size, sha) = sha_file(&p)?;
-                let key = object(&sha);
-                if !have.contains(&key[OBJECTS.len()..]) {
-                    self.cfg.to.put_file(&key, &p, &sha, take).await?;
+                let key = m.object(&sha);
+                // Files with the same bytes (the template databases') go once.
+                if have.insert(key[OBJECTS.len()..].to_string()) {
+                    let to = &self.cfg.to;
+                    match &mut sealed {
+                        Some(s) => s.put(&key, &p, &sha).await?,
+                        None => to.put_file(&key, &p, &sha, take).await?,
+                    }
                     added += 1;
                     bytes += size;
                 }
@@ -981,16 +1154,20 @@ impl Backup {
                 });
             }
         }
+        if let Some(s) = &mut sealed {
+            s.finish()?;
+        }
         let json = serde_json::to_vec_pretty(&m)?;
-        self.cfg
-            .to
-            .put_bytes(&format!("{MANIFESTS}{id}.json"), &json)
-            .await?;
+        match &m.key {
+            Some(k) => self.cfg.to.put_sealed_bytes(k, &m.name(), &json).await?,
+            None => self.cfg.to.put_bytes(&m.name(), &json).await?,
+        }
         Ok(format!(
-            "backup {id}: {} file(s), {added} new ({} MiB) in {}; restorable from {}",
+            "backup {id}: {} file(s), {added} new ({} MiB) in {}{}; restorable from {}",
             m.files.len(),
             bytes >> 20,
             self.cfg.to.describe(),
+            if m.key.is_some() { ", encrypted" } else { "" },
             m.finished
         ))
     }
@@ -998,7 +1175,7 @@ impl Backup {
     /// `pg_basebackup` (plain format, WAL streamed alongside), at a lower
     /// CPU priority. The password goes in the environment, never on the
     /// command line.
-    fn base_backup(&self, dir: &Path, id: &str) -> Result<()> {
+    async fn base_backup(&self, dir: &Path, id: &str) -> Result<()> {
         let (url, password) = split_password(&self.db_url);
         let mut c = Command::new("nice");
         c.args([
@@ -1020,15 +1197,28 @@ impl Backup {
         })
         .arg("-d")
         .arg(&url);
+        // Files that are copied to the target and then removed need no sync.
+        if self.keys.encrypts() || !matches!(self.cfg.to, Store::Folder(_)) {
+            c.arg("--no-sync");
+        }
         if let Some(r) = &self.cfg.max_rate {
             c.arg(format!("--max-rate={r}"));
         }
         if let Some(p) = password {
             c.env("PGPASSWORD", p);
         }
-        let out = c
-            .output()
+        let child = c
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
             .context("running pg_basebackup (is it on PATH?)")?;
+        let mut group = Group(Some(child.id()));
+        let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+            .await
+            .context("waiting for pg_basebackup")??;
+        group.0 = None;
         if !out.status.success() {
             bail!(
                 "pg_basebackup failed: {}",
@@ -1038,20 +1228,55 @@ impl Backup {
         Ok(())
     }
 
+    /// Every backup's manifest; an error if one can't be read.
     pub async fn manifests(&self) -> Result<Vec<Manifest>> {
-        let mut out = Vec::new();
+        let (all, unread) = self.survey().await?;
+        if let Some(u) = unread.first() {
+            bail!("backup {}: {}", u.id, u.why);
+        }
+        Ok(all)
+    }
+
+    /// The backups in the target, and those whose manifest can't be read (a
+    /// key that isn't set, changed bytes).
+    pub async fn survey(&self) -> Result<(Vec<Manifest>, Vec<Unread>)> {
+        let (mut all, mut unread) = (Vec::new(), Vec::new());
         let mut names = self.cfg.to.list(MANIFESTS).await?;
         names.sort();
-        for n in names.iter().filter(|n| n.ends_with(".json")) {
-            let Some(b) = self.cfg.to.get_bytes(&format!("{MANIFESTS}{n}")).await? else {
+        for n in names {
+            let sealed = n.strip_suffix(SEALED);
+            let Some(id) = sealed.unwrap_or(&n).strip_suffix(".json") else {
                 continue;
             };
-            out.push(
-                serde_json::from_slice::<Manifest>(&b)
-                    .with_context(|| format!("backup manifest {n}"))?,
-            );
+            let rel = format!("{MANIFESTS}{n}");
+            let Some(b) = self.cfg.to.get_bytes(&rel).await? else {
+                continue;
+            };
+            let read = || -> Result<Manifest> {
+                let (b, key) = if sealed.is_some() {
+                    let (b, key) = self.keys.open_bytes(&rel, &b)?;
+                    (b, Some(key))
+                } else {
+                    (b, None)
+                };
+                let mut m: Manifest =
+                    serde_json::from_slice(&b).with_context(|| format!("backup manifest {n}"))?;
+                m.key = key;
+                // It goes into the restored postgresql.auto.conf.
+                if m.id != id || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    bail!("backup manifest {n} is not the one of backup {id}");
+                }
+                Ok(m)
+            };
+            match read() {
+                Ok(m) => all.push(m),
+                Err(e) => unread.push(Unread {
+                    id: id.to_string(),
+                    why: format!("{e:#}"),
+                }),
+            }
         }
-        Ok(out)
+        Ok((all, unread))
     }
 
     pub async fn wal_push(&self, path: &Path) -> Result<()> {
@@ -1062,24 +1287,56 @@ impl Backup {
             .with_context(|| format!("{} is not a WAL file", path.display()))?;
         let rel = format!("{WAL}{name}");
         let (_, sha) = sha_file(path)?;
-        match self.cfg.to.sha_of(&rel).await? {
+        let to = &self.cfg.to;
+        let there = to.sha_of(&rel).await?;
+        if there.as_ref().is_some_and(|s| *s != sha) {
+            bail!("{rel} is archived already with other bytes: not overwritten");
+        }
+        let staging = &self.cfg.staging;
+        let sealed = format!("{rel}{SEALED}");
+        // Looked for with encryption off too: it may have been on.
+        match to.sealed_is(&self.keys, &sealed, &sha, staging).await? {
             // Archived already (PostgreSQL retries after a crash).
-            Some(s) if s == sha => Ok(()),
-            Some(_) => bail!("{rel} is archived already with other bytes: not overwritten"),
-            None => self.cfg.to.put_file(&rel, path, &sha, false).await,
+            Some(true) => return Ok(()),
+            Some(false) => bail!("{sealed} is archived already with other bytes: not overwritten"),
+            None => {}
+        }
+        match self.keys.write() {
+            Some(k) => {
+                let mut puts = seal::Puts::new(to, k, staging);
+                puts.put(&sealed, path, &sha).await?;
+                puts.finish()
+            }
+            None if there.is_some() => Ok(()),
+            None => to.put_file(&rel, path, &sha, false).await,
         }
     }
 
-    pub async fn wal_fetch(&self, name: &str, dest: &Path) -> Result<bool> {
+    pub async fn wal_fetch(&self, name: &str, dest: &Path, allow_plain: bool) -> Result<bool> {
         if !wal_name(name) {
             bail!("{name} is not a WAL file name");
         }
-        Ok(self
-            .cfg
-            .to
-            .get_file(&format!("{WAL}{name}"), dest)
-            .await?
-            .is_some())
+        let rel = format!("{WAL}{name}");
+        let to = &self.cfg.to;
+        let sealed = format!("{rel}{SEALED}");
+        if to.get_sealed(&self.keys, &sealed, dest).await?.is_some() {
+            return Ok(true);
+        }
+        if self.keys.encrypts() && !allow_plain {
+            if to.sha_of(&rel).await?.is_none() {
+                return Ok(false);
+            }
+            // The base backup brings the history of its own timeline.
+            if name.ends_with(".history") {
+                eprintln!("engine backup wal-fetch: {rel} is not encrypted: not used");
+                return Ok(false);
+            }
+            bail!(
+                "{rel} is not encrypted and [backup] encrypt is on: not used (--allow-plain \
+                 takes it, for an unencrypted backup from before)"
+            );
+        }
+        Ok(to.get_file(&rel, dest).await?.is_some())
     }
 
     pub async fn prune(&self, dry_run: bool) -> Result<String> {
@@ -1094,7 +1351,7 @@ impl Backup {
                 used.extend(
                     m.files
                         .iter()
-                        .map(|f| object(&f.sha256)[OBJECTS.len()..].to_string()),
+                        .map(|f| m.object(&f.sha256)[OBJECTS.len()..].to_string()),
                 );
                 if oldest_wal.is_none_or(|w| m.start_wal[8..] < w[8..]) {
                     oldest_wal = Some(&m.start_wal);
@@ -1102,10 +1359,7 @@ impl Backup {
             } else {
                 dropped += 1;
                 if !dry_run {
-                    self.cfg
-                        .to
-                        .delete(&format!("{MANIFESTS}{}.json", m.id))
-                        .await?;
+                    self.cfg.to.delete(&m.name()).await?;
                 }
             }
         }
@@ -1123,7 +1377,8 @@ impl Backup {
         let mut wal = 0;
         if let Some(oldest) = oldest_wal {
             for w in self.cfg.to.list(WAL).await? {
-                if w.len() >= 24 && !w.ends_with(".history") && w[8..24] < oldest[8..24] {
+                let name = w.strip_suffix(SEALED).unwrap_or(&w);
+                if name.len() >= 24 && !name.ends_with(".history") && name[8..24] < oldest[8..24] {
                     wal += 1;
                     if !dry_run {
                         self.cfg.to.delete(&format!("{WAL}{w}")).await?;
@@ -1138,12 +1393,19 @@ impl Backup {
         ))
     }
 
-    pub async fn restore(&self, to: Target, into: &Path, engine: &Path) -> Result<String> {
+    pub async fn restore(
+        &self,
+        to: Target,
+        into: &Path,
+        engine: &Path,
+        allow_plain: bool,
+    ) -> Result<String> {
         if into.exists() && fs::read_dir(into)?.next().is_some() {
             bail!("{} is not empty", into.display());
         }
-        let all = self.manifests().await?;
-        let m = pick(&all, to)?;
+        let (all, unread) = self.survey().await?;
+        let only_sealed = self.keys.encrypts() && !allow_plain;
+        let m = choose(&all, &unread, to, only_sealed)?;
         fs::create_dir_all(into)?;
         let into = fs::canonicalize(into)?;
         for part in ["db", "media", "public"] {
@@ -1151,18 +1413,23 @@ impl Backup {
         }
         set_mode(&into.join("db"), 0o700)?;
         for d in &m.dirs {
-            let p = into.join(&d.part).join(safe(&d.path)?);
+            let p = into.join(safe(&d.part)?).join(safe(&d.path)?);
             fs::create_dir_all(&p)?;
             if d.part == "db" {
                 set_mode(&p, 0o700)?;
             }
         }
         for f in &m.files {
-            let p = into.join(&f.part).join(safe(&f.path)?);
+            let p = into.join(safe(&f.part)?).join(safe(&f.path)?);
             if let Some(parent) = p.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let got = self.cfg.to.get_file(&object(&f.sha256), &p).await?;
+            let from = m.object(&f.sha256);
+            let got = match &m.key {
+                Some(_) => self.cfg.to.get_sealed(&self.keys, &from, &p).await,
+                None => self.cfg.to.get_file(&from, &p).await,
+            }
+            .with_context(|| format!("{}/{}", f.part, f.path))?;
             match got {
                 Some((size, sha)) if size == f.size && sha == f.sha256 => {}
                 Some(_) => bail!("{}/{}: its bytes don't match the manifest", f.part, f.path),
@@ -1172,6 +1439,12 @@ impl Backup {
                 set_mode(&p, 0o600)?;
             }
         }
+        let files: Vec<PathBuf> = m
+            .files
+            .iter()
+            .map(|f| into.join(&f.part).join(&f.path))
+            .collect();
+        seal::sync_files(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
         // Point-in-time recovery: replay the archived WAL up to the time.
         let db = into.join("db");
         fs::write(db.join("recovery.signal"), "")?;
@@ -1185,9 +1458,14 @@ impl Backup {
                 Target::At(t) => format!("to {}", t.to_rfc3339()),
             },
             q(&format!(
-                "{} backup wal-fetch --site {} %f %p",
+                "{} backup wal-fetch --site {}{} %f %p",
                 shell_word(&engine.to_string_lossy()),
-                shell_word(&self.site.to_string_lossy())
+                shell_word(&self.site.to_string_lossy()),
+                if allow_plain && m.key.is_none() {
+                    " --allow-plain"
+                } else {
+                    ""
+                }
             )),
         );
         if let Target::At(t) = to {
@@ -1225,6 +1503,43 @@ impl Backup {
             }
         ))
     }
+}
+
+/// The backup a restore starts from. One that can't be read or used is
+/// never passed over in silence for an older one.
+fn choose<'a>(
+    all: &'a [Manifest],
+    unread: &[Unread],
+    to: Target,
+    only_sealed: bool,
+) -> Result<&'a Manifest> {
+    let by_time = |id: &str| match to {
+        Target::Latest => true,
+        // An id is the backup's start.
+        Target::At(t) => id <= t.format("%Y%m%dT%H%M%SZ").to_string().as_str(),
+    };
+    let best = pick(all, to);
+    let newest = best.as_ref().map(|m| m.id.as_str()).unwrap_or("");
+    if let Some(u) = unread
+        .iter()
+        .rev()
+        .find(|u| by_time(&u.id) && u.id.as_str() > newest)
+    {
+        bail!(
+            "backup {} would be the one to restore, but it can't be read: {}",
+            u.id,
+            u.why
+        );
+    }
+    let m = best?;
+    if only_sealed && m.key.is_none() {
+        bail!(
+            "backup {} is not encrypted and [backup] encrypt is on: nothing proves who wrote it. \
+             If it is yours from before, restore it with --allow-plain",
+            m.id
+        );
+    }
+    Ok(m)
 }
 
 /// The backup to start from: the newest one finished by the time.
@@ -1288,6 +1603,7 @@ fn wal_name(n: &str) -> bool {
         && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
         && !n.starts_with('.')
         && !n.contains("..")
+        && !n.ends_with(SEALED)
 }
 
 /// `every`: like `12h` or `1d`.
@@ -1393,6 +1709,7 @@ mod tests {
             databases: Vec::new(),
             dirs: vec![],
             files: vec![],
+            key: None,
         }
     }
 
@@ -1551,6 +1868,7 @@ mod tests {
             fast_checkpoint: false,
             max_rate: None,
             staging: site.join(staging),
+            seal: Default::default(),
         };
         let ok = |to: &str, staging: &str| {
             served_outside(&with(to, staging), &output, Some(&media)).is_ok()

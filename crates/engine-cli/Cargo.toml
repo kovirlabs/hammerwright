@@ -32,7 +32,7 @@ required-features = ["testing", "app"]
 # it on themselves, and the default (static) build has none of it.
 default = ["static"]
 static = ["engine-core/static"]
-db-postgres = ["dep:chrono", "dep:engine-db", "dep:engine-lifecycle", "engine-core/db-postgres"]
+db-postgres = ["dep:chrono", "dep:ring", "dep:rustix", "dep:engine-db", "dep:engine-lifecycle", "engine-core/db-postgres"]
 content = ["db-postgres", "dep:engine-content", "engine-core/content"]
 publish = ["content", "dep:engine-publish", "engine-core/publish"]
 # The `request` render mode: per-request pages with the fragment cache.
@@ -146,7 +146,8 @@ sha2.workspace = true
 # peers (X25519, the audited dalek crate), their configs as a QR code
 # (already in the tree through engine-auth), and a listener bound to the
 # WireGuard interface (`SO_BINDTODEVICE`; already in the tree through tokio).
-# The cells' Ed25519 signing keys, in the control room's store (D017).
+# The cells' Ed25519 signing keys, in the control room's store (D017), and
+# encrypted backups (ChaCha20-Poly1305, HKDF; src/backup/seal.rs).
 ring = { workspace = true, optional = true }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"], optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
@@ -157,8 +158,9 @@ base64 = { version = "0.22", optional = true }
 # tree through reqwest, with ring).
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 # The control room's filesystem scan: statvfs without unsafe code
-# (already in the tree, with the same features, through tempfile).
-rustix = { version = "1", default-features = false, features = ["std", "fs"], optional = true }
+# (already in the tree through tempfile). `process`: ending pg_basebackup
+# with its WAL receiver when a backup is stopped.
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"], optional = true }
 # The ETag of a page rendered per request: BLAKE2b, a cryptographic hash a
 # few times faster than SHA-256 on CPUs without SHA instructions (already
 # in the tree through argon2; DECISIONS.md, "Contrib set and SEO").

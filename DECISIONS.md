@@ -10945,3 +10945,52 @@ top of the identity work.
   doesn't guess. `engine doctor` reads the configuration without the features'
   own parsers, so a place counts as used even if this build lacks the feature.
   Without the section nothing changes.
+
+## v0.1.3 data protection (roadmap item 16)
+
+### Encrypted backups, with a key that is never in the backup (2026-12-30)
+Spec v1.3, "Data protection", the backups part. Guide:
+`docs/content/docs/backups.md`, "Encryption". Code:
+`crates/engine-cli/src/backup/seal.rs`.
+- **Decision:** the engine encrypts on the way to the target, off by
+  default (`[backup] encrypt`). A bucket's own encryption does not protect
+  from whoever may read the bucket; age or gpg would be another program on
+  each host and could not keep "stored once".
+- **Format:** ChaCha20-Poly1305 from `ring` (already in the tree; fast
+  without AES instructions), chunks of 64 KiB, the nonce being the chunk's
+  number and a last-chunk mark (the STREAM construction, as in age). Each
+  file has a key of its own: HKDF-SHA256 over a random 32-byte salt, bound
+  to the header and the file's name in the target. So cutting, reordering,
+  repeating and swapping all fail to open, and no nonce repeats.
+- **Names** are HMAC-SHA256 of the plain SHA-256, under a derived key. A new
+  key therefore gives new names and stores everything once more: after the
+  old backups are pruned nothing depends on the old key. Rejected: a
+  wrapped data key that survives a key change, since a leaked old key would
+  then still open new backups.
+- **Key text** has one strict form (`hwbackup1_` and 32 bytes in hex), so a
+  passphrase, which could be guessed offline, is refused. The key file may
+  be readable by its group: `archive_command` runs as PostgreSQL's user.
+- **Plain backups from before need `--allow-plain`** while `encrypt` is on.
+  Otherwise someone who can write to the target could plant one, and a
+  restore would take it. WAL follows the same rule: the `restore_command`
+  of a restored plain backup carries the flag. Reversible.
+- **An unreadable backup is never passed over:** `restore` stops if the one
+  it would take can't be opened, `prune` removes nothing, `list` names it.
+- **`wal-fetch` exits with 200 on a failure.** PostgreSQL takes 1 to 125 as
+  "no such file" and ends the recovery there without an error (with
+  `latest`); above 125 it stops. This holds for plain backups too, where a
+  network error did the same.
+- **Staging:** an encrypted folder target is staged in `[backup] staging`,
+  not inside the target, which so never holds a plain file; this costs the
+  rename. Files up to 32 MiB for a bucket are encrypted in memory, larger
+  ones through an encrypted temporary file. SIGTERM and Ctrl-C end the
+  backup through its normal clean-up; after SIGKILL the next run removes
+  the leftovers, under a lock.
+- **`fsync` in batches:** encrypted files get their names after 256 files
+  or 256 MiB are synced together, and a restore syncs at its end. One by
+  one it took 107 ms a file on a busy disk, 16 at a time 16 ms. The base
+  backup in a staging folder is not synced (`--no-sync`): it is copied and
+  removed.
+- **Not done:** hiding sizes (padding), noticing that the newest backup was
+  deleted (the bucket's versioning or object lock does that), a key from a
+  key service, encryption of the live database and media.
