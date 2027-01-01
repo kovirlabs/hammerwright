@@ -602,6 +602,7 @@ pub fn serve(site: &Path, addr: SocketAddr, opts: ServeOptions) -> Result<bool> 
             let mut wo = wo;
             wo.schedules.extend(schedules);
             wo.compartments = Some(reg.clone());
+            crate::backup::warn_without_key(&site, &cfg);
             #[cfg(all(feature = "admin", feature = "publish"))]
             {
                 wo.leader = leader.clone();

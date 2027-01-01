@@ -66,6 +66,10 @@ pub enum PrivacyCmd {
         /// A list written by `engine privacy erased`.
         #[arg(long, value_name = "FILE")]
         list: Option<PathBuf>,
+        /// Also take entries beside the backups that are not encrypted
+        /// although `[backup] encrypt` is on (from before it was).
+        #[arg(long)]
+        allow_plain: bool,
     },
     /// Print the list of erased people as JSON lines: account numbers and
     /// keyed hashes, no address. Keep a copy where your database backups
@@ -271,10 +275,12 @@ pub fn privacy_cmd(cmd: PrivacyCmd) -> Result<()> {
                     }
                 }
             }
-            PrivacyCmd::Reapply { list, .. } => {
+            PrivacyCmd::Reapply {
+                list, allow_plain, ..
+            } => {
                 let mut all = auth.erased().await?;
                 if Backup::configured(&site)? {
-                    all.extend(Backup::open(&site)?.erasures().await?);
+                    all.extend(Backup::open(&site)?.erasures(allow_plain).await?);
                 }
                 if let Some(f) = list {
                     let text = std::fs::read_to_string(&f)

@@ -10994,3 +10994,23 @@ Spec v1.3, "Data protection", the backups part. Guide:
 - **Not done:** hiding sizes (padding), noticing that the newest backup was
   deleted (the bucket's versioning or object lock does that), a key from a
   key service, encryption of the live database and media.
+
+### Encrypted backups on the merged branch (2027-01-01)
+- **Two databases need nothing extra:** a base backup is the whole server, so a
+  split site's users database is sealed with the rest. `check-restore.sh` looks
+  for a known text of each database in the target and restores both.
+- **The list of erased people is sealed too.** It holds account numbers and
+  keyed hashes, and "everything in the target is encrypted" has to be true.
+  It is never pruned, so after a key change `prune` seals its entries again
+  with the new key; otherwise the old key could never be dropped.
+- **A plain entry is refused while `encrypt` is on** (`engine privacy reapply
+  --allow-plain` takes it), as plain backups are: whoever can write to the
+  target could otherwise have an account erased. Refused, not skipped, since a
+  skipped entry leaves somebody in the site who asked to go.
+- **`.tmp` is swept by age, a day,** because `wal-push` takes no lock and may be
+  writing there. Storing one file takes minutes at most.
+- **A missing key is a warning at start, not a refusal:** pages and editing
+  don't depend on it, and the backup job fails loudly by itself.
+- **`Bucket::get_file` doesn't sync.** Its callers are the restore, which syncs
+  all files together, `wal-fetch`, where PostgreSQL syncs the segments it
+  keeps, and temporary files that are deleted again.

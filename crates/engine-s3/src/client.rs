@@ -452,7 +452,8 @@ impl Bucket {
 
     /// Download `key` into `path` (streamed, never whole in memory).
     /// Returns the bytes written and their SHA-256 (hex), or `None` when
-    /// the object is not there.
+    /// the object is not there. Not synced to the disk: that is the caller's,
+    /// who may have many files to sync together.
     pub async fn get_file(
         &self,
         key: &str,
@@ -481,7 +482,7 @@ impl Bucket {
             out.write_all(&chunk)?;
             n += chunk.len() as u64;
         }
-        out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        out.flush()?;
         let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         Ok(Some((n, sum)))
     }

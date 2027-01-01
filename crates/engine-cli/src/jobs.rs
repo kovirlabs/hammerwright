@@ -519,6 +519,7 @@ pub fn jobs_cmd(cmd: JobsCmd) -> Result<()> {
                 reg.enable(engine_core::compartments::Compartment::for_job(&k));
             }
             wo.compartments = Some(reg);
+            crate::backup::warn_without_key(&site.site, &cfg);
             println!(
                 "Job workers: {} at a time, kinds: {} (Ctrl+C to stop)",
                 wo.concurrency,

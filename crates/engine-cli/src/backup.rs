@@ -62,6 +62,9 @@ const WAL: &str = "wal/";
 /// The list of erased people (`engine_auth::privacy`), one file each:
 /// never pruned, and not part of a backup, so a restore doesn't undo it.
 const ERASURES: &str = "erasures/";
+/// How long an unfinished file stays in a folder target's `.tmp`: far longer
+/// than storing any one file takes.
+const TMP_KEPT: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Subcommand)]
 pub enum BackupCmd {
@@ -407,6 +410,23 @@ pub fn register(h: &mut engine_jobs::Handlers, site: &Path, cfg: &SiteConfig) ->
     Ok(())
 }
 
+/// Where job workers start: say now that the scheduled backups can't run for
+/// want of a key, not only when the first one fails.
+#[cfg(feature = "jobs")]
+pub fn warn_without_key(site: &Path, cfg: &SiteConfig) {
+    if let Some(why) = no_key(site, cfg) {
+        engine_core::log::warn(&format!("backup: the scheduled backups can't run: {why}"));
+    }
+}
+
+/// Why the scheduled backups, if there are any, have no usable key.
+#[cfg(feature = "jobs")]
+fn no_key(site: &Path, cfg: &SiteConfig) -> Option<String> {
+    let c = Config::from_site(site, cfg).ok().flatten()?;
+    c.every?;
+    Keys::load(&c.seal).err().map(|e| format!("{e:#}"))
+}
+
 /// `engine doctor`: whether the backups are encrypted.
 pub fn doctor_report(site: &Path, cfg: &SiteConfig) -> String {
     match Config::from_site(site, cfg) {
@@ -606,6 +626,40 @@ impl Store {
             #[cfg(feature = "s3")]
             Store::Bucket(s) => s.bucket.delete(&Self::key(s, rel)).await,
         }
+    }
+
+    /// Remove what a killed backup or `wal-push` left under a temporary name
+    /// in a folder target; how many. `wal-push` takes no lock, so only files
+    /// older than [`TMP_KEPT`] go.
+    fn sweep_tmp(&self, dry_run: bool) -> Result<usize> {
+        let root = match self {
+            Store::Folder(root) => root,
+            #[cfg(feature = "s3")]
+            Store::Bucket(_) => return Ok(0),
+        };
+        let dir = match fs::read_dir(root.join(".tmp")) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e).context("reading the target's .tmp folder"),
+        };
+        let mut n = 0;
+        for e in dir {
+            let e = e?;
+            // Gone since it was listed: a push that finished.
+            let Ok(meta) = e.metadata() else { continue };
+            let old = meta.modified()?.elapsed().is_ok_and(|t| t > TMP_KEPT);
+            if !meta.is_file() || !old {
+                continue;
+            }
+            n += 1;
+            if !dry_run {
+                match fs::remove_file(e.path()) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+        }
+        Ok(n)
     }
 
     /// One backup or prune at a time on a folder target (a bucket target's
@@ -958,24 +1012,66 @@ impl Backup {
         Ok(Config::from_site(site, &cfg)?.is_some())
     }
 
-    /// Keep an entry of the list of erased people beside the backups.
+    /// Keep an entry of the list of erased people beside the backups,
+    /// encrypted as they are.
     #[cfg(all(feature = "admin", feature = "jobs"))]
     pub async fn keep_erasure(&self, e: &engine_auth::privacy::Erased) -> Result<()> {
         let rel = format!("{ERASURES}{}.json", e.key);
-        self.cfg.to.put_bytes(&rel, &serde_json::to_vec(e)?).await
+        let json = serde_json::to_vec(e)?;
+        match self.keys.write() {
+            Some(k) => {
+                let rel = format!("{rel}{SEALED}");
+                self.cfg.to.put_sealed_bytes(k, &rel, &json).await
+            }
+            None => self.cfg.to.put_bytes(&rel, &json).await,
+        }
     }
 
-    /// The entries kept beside the backups.
+    /// The entries kept beside the backups. One that can't be read, or is
+    /// plain although backups are encrypted, is an error: passed over, its
+    /// person would stay; taken, whoever can write to the target could have
+    /// an account erased.
     #[cfg(all(feature = "admin", feature = "jobs"))]
-    pub async fn erasures(&self) -> Result<Vec<engine_auth::privacy::Erased>> {
+    pub async fn erasures(&self, allow_plain: bool) -> Result<Vec<engine_auth::privacy::Erased>> {
         let mut all = Vec::new();
         for name in self.cfg.to.list(ERASURES).await? {
             let rel = format!("{ERASURES}{name}");
-            if let Some(b) = self.cfg.to.get_bytes(&rel).await? {
-                all.push(serde_json::from_slice(&b).with_context(|| rel)?);
+            let Some(mut b) = self.cfg.to.get_bytes(&rel).await? else {
+                continue;
+            };
+            if name.ends_with(SEALED) {
+                b = self.keys.open_bytes(&rel, &b)?.0;
+            } else if self.keys.encrypts() && !allow_plain {
+                bail!(
+                    "{rel} is not encrypted and [backup] encrypt is on: --allow-plain takes it, \
+                     for an entry from before"
+                );
             }
+            all.push(serde_json::from_slice(&b).with_context(|| rel)?);
         }
         Ok(all)
+    }
+
+    /// The list of erased people is never pruned, so after a change of the
+    /// backup key its entries are encrypted again with the new one: else they
+    /// would need the old key for ever.
+    async fn reseal_erasures(&self) -> Result<()> {
+        let Some(key) = self.keys.write().filter(|_| self.keys.has_earlier()) else {
+            return Ok(());
+        };
+        for name in self.cfg.to.list(ERASURES).await? {
+            let rel = format!("{ERASURES}{name}");
+            if !name.ends_with(SEALED) {
+                continue;
+            }
+            if let Some(b) = self.cfg.to.get_bytes(&rel).await? {
+                let (plain, with) = self.keys.open_bytes(&rel, &b)?;
+                if !with.same_as(key) {
+                    self.cfg.to.put_sealed_bytes(key, &rel, &plain).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Why a scheduled backup should not run now: the disk past the
@@ -1386,10 +1482,19 @@ impl Backup {
                 }
             }
         }
+        let left = self.cfg.to.sweep_tmp(dry_run)?;
+        if !dry_run {
+            self.reseal_erasures().await?;
+        }
         Ok(format!(
-            "prune{}: {} backup(s) kept, {dropped} removed; {objects} file(s) and {wal} WAL segment(s) no longer needed",
+            "prune{}: {} backup(s) kept, {dropped} removed; {objects} file(s) and {wal} WAL segment(s) no longer needed{}",
             if dry_run { " (dry run)" } else { "" },
-            keep.len()
+            keep.len(),
+            if left > 0 {
+                format!("; {left} unfinished file(s) left behind")
+            } else {
+                String::new()
+            }
         ))
     }
 
@@ -1849,6 +1954,40 @@ mod tests {
         assert_eq!(mode(&root), 0o700);
         assert_eq!(mode(&root.join(object(&sha))), 0o600);
         assert_eq!(mode(&root.join("backups/x.json")), 0o600);
+    }
+
+    /// A prune removes unfinished files of more than a day, not one that may
+    /// still be written.
+    #[test]
+    fn a_prune_sweeps_old_unfinished_files() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::Folder(d.path().into());
+        assert_eq!(s.sweep_tmp(false).unwrap(), 0, "no .tmp yet");
+        let file = |hours: u64| {
+            let p = tmp_in(d.path()).unwrap();
+            let f = fs::File::create(&p).unwrap();
+            let then = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+            f.set_modified(then).unwrap();
+            p
+        };
+        let (new, old) = (file(23), file(25));
+        assert_eq!(s.sweep_tmp(true).unwrap(), 1);
+        assert!(old.exists(), "a dry run removes nothing");
+        assert_eq!(s.sweep_tmp(false).unwrap(), 1);
+        assert!(new.exists() && !old.exists());
+    }
+
+    /// Only a schedule that needs a key and has none is warned about.
+    #[cfg(feature = "jobs")]
+    #[test]
+    fn scheduled_backups_without_a_key_are_named() {
+        let d = tempfile::tempdir().unwrap();
+        let why = |rest: &str| no_key(d.path(), &site(&format!("target = \"b\"\n{rest}")));
+        let gone = "encrypt = true\nkey_file = \"gone.key\"";
+        let e = why(&format!("every = \"1d\"\n{gone}")).unwrap();
+        assert!(e.contains("gone.key"), "{e}");
+        assert!(why(gone).is_none(), "no schedule");
+        assert!(why("every = \"1d\"").is_none(), "not encrypted");
     }
 
     /// A target or staging folder inside what the site serves is refused.

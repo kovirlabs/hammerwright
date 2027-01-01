@@ -83,6 +83,10 @@ impl hkdf::KeyType for Len32 {
 }
 
 impl Key {
+    pub fn same_as(&self, other: &Key) -> bool {
+        self.id == other.id
+    }
+
     pub fn parse(text: &str) -> Result<Key> {
         let digits = text
             .trim()
@@ -285,6 +289,11 @@ impl Keys {
 
     pub fn encrypts(&self) -> bool {
         self.write.is_some()
+    }
+
+    /// Whether earlier keys are set beside the current one.
+    pub fn has_earlier(&self) -> bool {
+        self.read.len() > 1
     }
 
     /// Open the sealed file `name`: the size and SHA-256 of the plain bytes

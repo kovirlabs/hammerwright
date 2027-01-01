@@ -293,6 +293,16 @@ change are in [DECISIONS.md](DECISIONS.md).
 - Backups store files with the same content once within one backup too, and
   a restore syncs its files together at the end, which is several times
   faster on a busy disk.
+- The list of erased people in the backup target (`erasures/`) is encrypted
+  when the backups are, and encrypted again by the first prune after the key
+  changes. `engine privacy reapply` refuses a plain entry then, unless given
+  `--allow-plain`.
+- `engine backup prune` removes unfinished files older than a day from a
+  folder target's `.tmp`.
+- The server and `engine jobs work` warn at start when scheduled backups have
+  no usable key.
+- `Bucket::get_file` (`engine-s3`) no longer syncs each file it writes; a
+  restore syncs them together at its end.
 
 ## [Unreleased] - v0.1.2 editorial at scale
 

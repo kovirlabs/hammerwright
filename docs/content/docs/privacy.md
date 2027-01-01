@@ -117,7 +117,9 @@ the backup:
 
 - With `[backup]` set, each entry is also written to `erasures/` in the backup
   target, before anything is erased. If it can't be written, nothing is
-  erased. `engine backup prune` never removes these files.
+  erased. `engine backup prune` never removes these files. They are
+  [encrypted](/docs/backups/#encryption) when the backups are; one that is not,
+  from before, is taken only with `--allow-plain`.
 - With backups of your own, save `engine privacy erased` with them and pass it
   as `engine privacy reapply --list erased.jsonl`.
 

@@ -186,8 +186,15 @@ key until `engine backup list` works without it. If a backup's key is
 missing, `list` names the backup, `prune` removes nothing, and `restore`
 stops rather than take an older backup in its place.
 
+The list of erased people in `erasures/` is encrypted too. `prune` never
+removes it, so the first `prune` with the new key encrypts its entries again;
+let one run before you drop the old key. Entries written before encryption was
+on stay plain, and [`engine privacy reapply`](/docs/privacy/#after-restoring-a-backup)
+takes them with `--allow-plain`.
+
 `engine doctor` says whether backups are encrypted and warns about an
-unencrypted bucket.
+unencrypted bucket. With `every` set, the server (and `engine jobs work`) warns
+in its log when it starts without a usable key.
 
 ## The schedule
 
@@ -204,7 +211,9 @@ storage watermark. After each backup it prunes.
 backup, the newest of each of the last `keep_daily` days that have one and
 of each of the last `keep_weekly` ISO weeks. It removes the other
 manifests, then the files no kept backup lists and the WAL from before the
-oldest kept backup. `--dry-run` only reports. On a folder target a backup
+oldest kept backup. In a folder target it also removes files older than a day
+from `.tmp`, where a killed backup or `wal-push` leaves what it had not
+finished. `--dry-run` only reports. On a folder target a backup
 and a prune never run at once (a lock file); on a bucket the job's leader
 lock keeps them apart, so don't run `engine backup prune` by hand while a
 backup runs.
@@ -242,7 +251,8 @@ is in `erasures/` in the backup target, which `prune` never touches.
 ## The restore check
 
 `scripts/check-restore.sh` (the host workflow's `restore` job) writes
-rows, a media file and published pages to a PostgreSQL of its own, takes a
+rows to the two databases of a site (its own and the accounts'), a media file
+and published pages, on a PostgreSQL of its own, takes a
 backup, writes more rows, notes a time, writes more, and restores to that
 time. The restored data folder is recovered in a fresh container with no
 network, and the check requires exactly the rows up to the time, the media
@@ -252,4 +262,5 @@ the site key appears in any backup file.
 It does so twice, with plain and with encrypted backups. The encrypted run
 also requires that a known text in a row, a media file and a page appears
 nowhere in the target, that a stopped or failed backup leaves nothing in
-the staging folder, and that a changed byte or a wrong key is refused.
+the staging folder, and that a changed byte, a missing key and a wrong key are
+refused.

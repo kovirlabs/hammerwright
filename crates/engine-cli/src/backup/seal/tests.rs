@@ -208,6 +208,42 @@ fn backup(dir: &Path, to: &Store, ks: Keys) -> Backup {
     }
 }
 
+/// The list of erased people is sealed like the rest, follows a change of
+/// the key at the next prune, and a plain entry is only taken when asked for.
+#[cfg(all(feature = "admin", feature = "jobs"))]
+async fn erased_people(dir: &Path, to: &Store) {
+    let (old, new) = (Arc::new(key()), Arc::new(key()));
+    let person = |n: i64| engine_auth::privacy::Erased {
+        key: format!("person{n}"),
+        account_id: Some(n),
+        hashes: vec![],
+        erased_at: engine_db::Timestamp::now(),
+    };
+    let first = backup(dir, to, keys(&old, &[]));
+    let who = person(1);
+    first.keep_erasure(&who).await.unwrap();
+    let rel = format!("erasures/person1.json{SEALED}");
+    let stored = to.get_bytes(&rel).await.unwrap().unwrap();
+    assert!(stored.starts_with(MAGIC), "stored plain");
+    let got = first.erasures(false).await.unwrap();
+    assert_eq!((got.len(), &got[0].key), (1, &who.key));
+
+    let none = backup(dir, to, keys(&new, &[]));
+    let e = none.erasures(true).await.unwrap_err();
+    assert!(format!("{e:#}").contains("another key"), "{e:#}");
+    let both = backup(dir, to, keys(&new, &[&old]));
+    both.reseal_erasures().await.unwrap();
+    assert_eq!(none.erasures(false).await.unwrap().len(), 1);
+
+    backup(dir, to, Keys::default())
+        .keep_erasure(&person(2))
+        .await
+        .unwrap();
+    let e = none.erasures(false).await.unwrap_err();
+    assert!(format!("{e:#}").contains("--allow-plain"), "{e:#}");
+    assert_eq!(none.erasures(true).await.unwrap().len(), 2);
+}
+
 const SEG: &str = "000000010000000000000002";
 
 /// What a target must do with sealed files, a folder or a bucket.
@@ -340,6 +376,9 @@ async fn target(dir: &Path, to: Store) {
     assert!(e.contains("does not open"), "{e}");
     assert!(!dir.join("r8/public/index.html").exists());
     assert_ne!(new.object(&sha), object(&sha));
+
+    #[cfg(all(feature = "admin", feature = "jobs"))]
+    erased_people(dir, &to).await;
 
     let left = |d: PathBuf| fs::read_dir(d).map(|d| d.count()).unwrap_or(0);
     assert_eq!(left(dir.join("staging/.tmp")), 0, "temporary files");
