@@ -169,7 +169,7 @@ the database (a backup, a dump, an SQL injection) doesn't show them:
 Each account has a random data key. It seals the account's fields and is
 itself stored encrypted ("wrapped") by a key that is not in the database: one
 derived from the site key, or one that stays in a
-[key service](/docs/site-config/#authkey_service). A value copied to another
+[key service](/docs/site-config/#auth-key-service). A value copied to another
 account or column doesn't open, and deleting an account deletes its data key.
 
 What this does not do:

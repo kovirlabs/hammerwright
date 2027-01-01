@@ -5,8 +5,8 @@ weight = 56
 +++
 
 Checked against commit
-[`61e45a9`](https://github.com/kovirlabs/hammerwright/commit/61e45a9) of
-`main` on 2026-12-19.
+[`5c40018`](https://github.com/kovirlabs/hammerwright/commit/5c40018) of
+`v0.1.3-identity` on 2027-01-01.
 
 This report follows the layout of an Accessibility Conformance Report (the
 completed form of the VPAT). It is the project's own assessment. No outside
@@ -18,11 +18,11 @@ evaluated", not assumed to pass.
 
 | | |
 | --- | --- |
-| Product | Hammerwright, pre-1.0, `main` at the commit above |
+| Product | Hammerwright, pre-1.0, at the commit above |
 | Standard | WCAG 2.2, levels A and AA |
 | Admin | `/admin/` and the engine's sign-in and account pages, in English unless a remark says otherwise |
 | Themes | The starter themes `docs`, `business` and `dashboard`, with their sample content |
-| Not covered | The control room; order, donation and organisation pages; emails; your own templates and content; PDFs people upload |
+| Not covered | The control room; order, donation and organisation pages; the page that chooses among a SAML federation's universities; emails; your own templates and content; PDFs people upload |
 | Contact | [Open an issue](https://github.com/kovirlabs/hammerwright/issues) |
 
 A site you build is yours to check: run
@@ -40,6 +40,22 @@ A site you build is yours to check: run
   left: targets of at least 44 px and no sideways scrolling. It does not
   cover the themes.
 - Reading the templates and style sheets.
+
+These pages are newer than the first version of this report. Both scripts open
+them, with sample data that fills their lists:
+
+- releases and their checks, workflows, the review queue, schedules and drafts
+  staged over a live page;
+- translations and their import, environments and shared content;
+- media folders, rights and search;
+- retention, legal holds, the archive and drafts kept by a hold;
+- personal data (export and erasure) and consents;
+- security settings: sign-in rules for each role, SCIM tokens and roles from
+  groups (a role with limits on sections and languages: `check-phone.sh` only);
+- registered apps, the page that asks whether an app may have access, and the
+  apps a person has connected;
+- a person's sessions, the export of their own data, and the passkey step after
+  a provider's sign-in.
 
 Both scripts passed on the date above: no axe-core violation and no TagCheck
 error on any site `check-a11y.sh` lists, and no problem on any page
@@ -60,10 +76,12 @@ support", but those not evaluated may still fail.
   strength. On a white page that computes to between 2.1:1 and 2.5:1 for
   the admin and the three themes; 3:1 is required.
 - **Session end without warning (2.2.1).** A session ends after 2 hours idle
-  or 12 hours in all, and the page does not warn or offer more time.
+  or 12 hours in all, and the page does not warn or offer more time. An
+  administrator can make both shorter for a role, down to 5 and 15 minutes.
 - **Deleting without confirmation (3.3.4).** Redirects, media, form
-  submissions and taxonomy terms are deleted by one button, and cannot be
-  restored. Content items ask first.
+  submissions, taxonomy terms, media folders, open releases and registered apps
+  are deleted by one button, and cannot be restored. Content items ask first,
+  and so do erasing a person, a shorter retention rule and undoing a release.
 - **Filter results not announced (4.1.3).** The content list updates while
   you type, with no status message.
 - **English in a translated admin (3.1.2).** Some messages and the whole

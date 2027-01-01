@@ -5,8 +5,8 @@ weight = 55
 +++
 
 Checked against commit
-[`61e45a9`](https://github.com/kovirlabs/hammerwright/commit/61e45a9) of
-`main` on 2026-12-19. Hammerwright is pre-1.0; check the page again for the
+[`5c40018`](https://github.com/kovirlabs/hammerwright/commit/5c40018) of
+`v0.1.3-identity` on 2027-01-01. Hammerwright is pre-1.0; check the page again for the
 version you run.
 
 Hammerwright is software you host. "The product" below is the engine, the
@@ -26,9 +26,11 @@ them yourself.
 | Multi-factor sign-in? | Yes: passkeys that check a PIN or biometric. Required by default for administrators and developers. An administrator can [require a second factor](/docs/admin/#sign-in-rules-for-each-role) of each other role; that is off by default |
 | Single sign-on? | [OpenID Connect](/docs/oidc/) in a build with `oidc`, [SAML 2.0](/docs/saml/) in one with `saml`. [SCIM 2.0](/docs/provisioning/) makes and blocks accounts, off by default |
 | Encrypted in transit? | Yes from the browser to the front door, with the shipped Caddy files. Connections behind it are [the operator's to secure](#encryption-in-transit) |
-| Encrypted at rest? | **Only** stored credentials and two-factor secrets. Content, personal data, uploads and backups are [not encrypted by the product](#encryption-at-rest) |
-| Audit log? | Yes, for content, privileged roles and operations. Sign-ins and several account changes are [not in it](#logging-and-audit) |
-| Tested backups? | Yes, with point-in-time restore. Copies elsewhere are the operator's |
+| Encrypted at rest? | Partly. Accounts' names and addresses, credentials and two-factor secrets are, once the site has a key; backups are if you turn it on. Content, form submissions and uploads are [not encrypted by the product](#encryption-at-rest) |
+| Audit log? | Yes, for content, roles, privacy requests and operations, with an export to a SIEM. Sign-ins and several account changes are [not in it](#logging-and-audit) |
+| Tested backups? | Yes, with point-in-time restore, encrypted if you turn it on. Copies elsewhere are the operator's |
+| Retention and legal hold? | Yes, for [form submissions and content](/docs/retention/). Not for [every store](/docs/retention/#what-has-no-rule-yet) |
+| Software bill of materials? | One for each release binary, in CycloneDX. [No release has been published yet](#supply-chain) |
 | Personal data erased on request? | Yes, with a [report](/docs/privacy/) of what is kept and why. Copies in backups and the audit log [stay until they expire](#privacy) |
 | Telemetry sent to the project? | None |
 
@@ -57,6 +59,11 @@ them yourself.
   passkey, or a password with a two-factor code where passwords are allowed.
   Emailed codes and a provider's own checks don't meet it. Signed-in accounts
   without one are stopped at their next request.
+- With [SCIM 2.0](/docs/provisioning/) a directory can make, change and block
+  accounts and give roles through groups. It can't touch a privileged account
+  or give a privileged role, and its tokens open nothing else.
+- [SAML](/docs/saml/#what-is-checked) assertions must be signed, meant for this
+  site, in date, used once, and the answer to a sign-in that began here.
 - Each role can have a shorter session, a shorter idle time and a limit on
   sessions at once. People can end their own sessions, and account managers
   those of accounts that are not privileged.
@@ -96,8 +103,9 @@ them yourself.
 
 - Set `[auth] behind_proxy = true` behind a proxy, or the limits count the
   proxy's address.
-- Block accounts when people leave. A provider's sign-out or removal does
-  not end a session here.
+- Block accounts when people leave, or let your directory do it over SCIM,
+  which also ends their sessions and API tokens. With a sign-in provider
+  alone, removing someone there does not end a session here.
 - Protect the host shell: it can make accounts and break-glass links.
 - Without a mail server, sign-in links go to the server log: treat it as
   secret.
@@ -105,6 +113,8 @@ them yourself.
 **What is not provided**
 
 - No LDAP, and no sign-in rule by network or country.
+- SAML has no encrypted assertions, signed requests, single logout or sign-in
+  started at the provider ([limits](/docs/saml/#limits)).
 - A second factor is off for editors, contributors and members until an
   administrator requires it. Until then an editor who never adds a passkey
   signs in by emailed code, so their mailbox is the only factor. With a
@@ -125,6 +135,14 @@ them yourself.
 [`saml.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/saml.rs),
 [`saml_federation.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/saml_federation.rs)
 (sign-in);
+[`session_rules.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/session_rules.rs)
+(a role's second factor and session limits);
+[`scim.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/scim.rs)
+and
+[`scim.rs (end to end)`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/scim.rs)
+(provisioning);
+[`oauth.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/oauth.rs)
+(apps, and attacks on the flow);
 [`admin_origin.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/admin_origin.rs)
 (admin address);
 [`refusals.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/refusals.rs)
@@ -164,6 +182,8 @@ and
 **Shown by**
 [`admin_gate.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/admin_gate.rs)
 (every admin route refuses the wrong role),
+[`scoped_roles.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/scoped_roles.rs)
+(roles limited to sections and languages),
 [`role_changes.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/role_changes.rs),
 [`credential_recheck.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/credential_recheck.rs).
 
@@ -249,35 +269,73 @@ systemd settings are checked as text in
 | --- | --- |
 | Site [credentials](/docs/operations/#credentials) (API keys, the DKIM key) | **Encrypted**, ChaCha20-Poly1305, with a site key that is not in the database |
 | Two-factor (TOTP) secrets | **Encrypted**, the same way |
+| Accounts: names, email addresses, open invitations, session network addresses and browsers, device names, the address a sign-in provider gave, a SCIM client's id for the person | **Encrypted** once the site has a key, ChaCha20-Poly1305, each account with [a data key of its own](/docs/databases/#sealed-account-fields), which the site key or a key service wraps. Without a key: **not encrypted**. A site that had accounts before also has to [move them](/docs/databases/#moving-an-existing-site) |
+| Exports of a person's data, kept for 24 hours | **Encrypted** once the site has a key |
+| Backups, archived WAL and the list of erased people beside them | **Encrypted** with `[backup] encrypt = true`, ChaCha20-Poly1305, with [a key of their own](/docs/backups/#encryption). Off by default: then **not encrypted**, in a folder target readable by its owner only |
 | Passwords | Argon2id hash |
 | Session tokens, API tokens, apps' codes, tokens and secrets, sign-in and reset links | SHA-256 of a random value |
-| Accounts: names, email addresses, session network addresses and browsers | **Not encrypted** |
-| Content, revisions and the audit log | **Not encrypted** |
-| Form submissions, orders and received mail | **Not encrypted** |
+| Accounts: everything else, such as roles, group names, dates and a sign-in provider's id for the person | **Not encrypted** |
+| Content and revisions | **Not encrypted** |
+| The audit log, mail log and queued jobs, which contain people's addresses | **Not encrypted** |
+| Form submissions, consent records, orders and received mail | **Not encrypted** |
 | Uploaded files, including private attachments | **Not encrypted**, on disk |
 | Form posts waiting for the database (spool) | **Not encrypted**, files readable by the engine's user only (0600) |
-| Backups and archived WAL | **Not encrypted**; in a folder target, readable by its owner only |
+| The staging folder while a backup runs | **Not encrypted**, in a folder only its user can read (0700), removed when the backup ends |
+| A restored folder | **Not encrypted** |
 | The site key, database passwords and provider secrets | **Not encrypted**, in the host's environment files (0600, root's) |
+| The backup key | **Not encrypted**, in the environment or a file that others than its owner and group can't read (0600 or 0640) |
 | The control room's operators, passkeys and log | **Not encrypted**, in a folder only its user can read (0700) |
+
+**What the product does**
+
+- Keys stay out of the database and out of the backups. The data keys can be
+  wrapped by a [key service](/docs/site-config/#auth-key-service), the transit
+  engine of HashiCorp Vault or OpenBao. If it doesn't answer, nothing is stored
+  in plain text instead.
+- [`engine keys rotate`](/docs/databases/#changing-the-key) changes the site
+  key while the site serves. The backup key
+  [can be changed too](/docs/backups/#turning-it-on-changing-the-key).
+- A base backup holds both databases of a site whose accounts are
+  [in a database of their own](/docs/databases/), encrypted alike. A changed
+  file, a wrong key and a missing key are refused.
+- `engine doctor` says whether account fields and backups are encrypted. The
+  server warns when it starts if scheduled backups have no usable key.
 
 **What the operator must do**
 
+- Set a site key, and move the accounts of a site that had none.
+- Turn on `[backup] encrypt`.
 - Encrypt the disks or volumes of the database, the sites and the backups.
-- Turn on encryption in the bucket, if one holds media or backups.
-- Keep a copy of `ENGINE_SECRET_KEY` apart from the backups. Without it the
-  encrypted values are lost.
+  Nothing else protects what the table calls not encrypted.
+- Turn on encryption in the bucket, if one holds media.
+- Keep copies of the site key and the backup key away from the backups and
+  from each other. Without them the encrypted values and backups are lost.
 
 **What is not provided**
 
-- No field or database encryption for personal data, no encryption of
-  backups by the engine, no key management service or hardware module.
-- No command that re-encrypts stored values with a new site key.
+- No encryption of content, form submissions, orders, uploads or the audit
+  log, and no encryption of the whole database.
+- No protection from someone who takes over the running engine: it holds the
+  key.
+- No key service for the site key, credentials or backup key, and no support
+  for a hardware module except through the key service.
 
-**Shown by** the tests in
+**Shown by**
+[`sealed_accounts.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/sealed_accounts.rs)
+(a dump of the accounts' database shows no address or name),
+[`user_keys.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-auth/tests/user_keys.rs)
+(changed and copied values, rotation, a key service that goes away),
+[`keys.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/keys.rs),
+the tests in
 [`sitekey.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-lifecycle/src/sitekey.rs)
 and
-[`credentials.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-lifecycle/src/credentials.rs);
-`check-restore.sh` shows that no key is in a backup.
+[`credentials.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-lifecycle/src/credentials.rs),
+and for backups
+[`seal/tests.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/src/backup/seal/tests.rs)
+and
+[`check-restore.sh`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/check-restore.sh)
+(a known text of each database, a file name and the keys are not in an
+encrypted backup, which restores).
 
 ## Logging and audit
 
@@ -287,8 +345,12 @@ and
   change, when, from where, and the old and new values, in the same
   transaction as the change. Secrets are shown as `[redacted]`.
 - It covers content, app models, redirects, item permissions, privileged
-  role changes, the password policy, feature flags, maintenance actions,
-  control-room levers and compartment states.
+  role changes, the rights and limits of roles, sign-in and session rules,
+  accounts and groups changed over SCIM, apps that get access over OAuth,
+  someone else's sessions being ended, retention rules and what they deleted,
+  legal holds, withdrawn consents, exports and erasures of a person's data,
+  changes of encryption keys, the password policy, feature flags, maintenance
+  actions, control-room levers and compartment states.
 - A database trigger refuses to change or delete entries, except the
   retention prune (365 days by default).
 - Administrators are alerted to break-glass use, passwords being turned on,
@@ -310,9 +372,10 @@ and
 **What is not provided**
 
 - The audit log does **not** record sign-ins, failed sign-ins, accounts
-  being made or blocked, changes to ordinary roles, passkey changes, API
-  tokens being made or revoked, or credential changes. Sign-in holds go to
-  the server log, and passkey changes are emailed to the owner.
+  being made or blocked in the admin or on the command line, an account being
+  given another ordinary role there, passkey changes, API tokens being made or
+  revoked, or credential changes. Sign-in holds go to the server log, and
+  passkey changes are emailed to the owner.
 - It resists accidents, not a taken-over engine: the engine's own database
   login can run the prune. Copy entries elsewhere if you need proof against
   that ([the export](/docs/model-lifecycle/#exporting-to-a-siem)).
@@ -320,7 +383,11 @@ and
 
 **Shown by** the audit tests in
 [`lifecycle.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-content/tests/lifecycle.rs)
-(entries are written with the change, and edits to them refused)
+(entries are written with the change, and edits to them refused),
+[`export.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-lifecycle/tests/export.rs)
+and
+[`audit_export.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/audit_export.rs)
+(the export skips no entry, and retention waits for it)
 and
 [`check-control-room.sh`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/check-control-room.sh)
 (a lever pulled while the database is down still reaches the log).
@@ -332,14 +399,19 @@ and
 - `engine backup` copies the database, media and published pages to a
   folder or a bucket, on a schedule, with daily and weekly retention
   ([backups](/docs/backups/)).
-- With WAL archiving, the database can be restored to a chosen moment.
-- A restore checks every file against its SHA-256.
+- With WAL archiving, the database can be restored to a chosen moment. A site
+  with a second database for its accounts gets both back at that moment.
+- Files, WAL and manifests can be [encrypted](/docs/backups/#encryption) before
+  they leave the machine, with a key that is never in the backup.
+- A restore checks every file against its SHA-256. An encrypted one that was
+  changed, cut short or swapped does not open.
 
 **What the operator must do**
 
 - Turn it on: no backup runs until `[backup]` and PostgreSQL's archiving
   are set.
-- Keep a copy on another machine or account, encrypted, and watch for failed
+- Turn on `encrypt`, and keep a copy of the backup key somewhere else.
+- Keep a copy on another machine or account, and watch for failed
   `maintenance.backup` jobs.
 - Back up the site folder, the site key and the control room's state
   yourself. They are left out on purpose or by design.
@@ -348,11 +420,14 @@ and
 **What is not provided**
 
 - No hosted backup storage, no immutable copies, no promised recovery time.
+- Nothing notices that someone deleted the newest backup. Use the bucket's
+  versioning or object lock.
 
 **Shown by**
 [`check-restore.sh`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/check-restore.sh)
-(restores to a noted time in a fresh container: the rows up to then and
-nothing after, the files, and no keys in the backup).
+(restores a site with two databases to a noted time in a fresh container, from
+plain and from encrypted backups: the rows up to then and nothing after, the
+files, and no keys in the backup; refused with a missing or a wrong key).
 
 ## Vulnerability handling
 
@@ -429,6 +504,11 @@ and
   fails on any difference.
 - The release workflow signs every file and refuses to run without a key.
 - Release binaries are static and need no other package.
+- The release workflow makes a
+  [software bill of materials](/docs/releases/#what-is-in-a-binary-sbom) for
+  each binary, in CycloneDX 1.6: every Rust crate with its checksum, the C code
+  and the npm packages in it. It is signed like the archive, and a release
+  whose list is missing or wrong fails.
 
 **What the operator must do**
 
@@ -440,12 +520,15 @@ and
 
 - **No signed release exists yet**, and the release key is not published.
   Until then, build from source.
-- No software bill of materials (SBOM) and no SLSA provenance. `Cargo.lock`
-  lists every Rust dependency.
+- No SLSA provenance.
+- Nobody scans the bills of materials for you after a release. Give them to a
+  scanner from time to time.
 - GitHub's own CI actions are pinned to a major version, not to a commit.
 
 **Shown by**
-[`release.sh`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/release.sh)
+[`release.sh`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/release.sh),
+[`check-sbom.py`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/check-sbom.py)
+(compares each bill of materials with what was built)
 and the `reproducible`, `audit` and `deny` jobs of `ci.yml`.
 
 ## Availability
@@ -499,9 +582,12 @@ and
 - An erasure deletes the account and its data key. Payment records are kept
   without the account; what a legal hold names is not touched.
 - Submissions can be exported as CSV and deleted one at a time.
-- Submissions and content can be deleted by [retention rules](/docs/retention/)
-  after a number of days, and a legal hold keeps what it names from being
-  deleted at all.
+- Submissions can be deleted, and content archived and then deleted, by
+  [retention rules](/docs/retention/) after a number of days. A
+  [legal hold](/docs/retention/#legal-holds) keeps what it names from being
+  deleted at all: the database refuses it.
+- Content can be [archived](/docs/admin/#the-archive): off the site, feeds,
+  search and the API's lists, but kept.
 - A form's checkbox can be a [consent](/docs/forms/#consent-records). Each
   answer is kept with the exact words shown, the language and the time. People
   withdraw on their account page; a withdrawal is added and changes no earlier
@@ -529,11 +615,30 @@ and
 
 **What is not provided**
 
+- No retention rule for orders, received mail, accounts or media
+  ([the list](/docs/retention/#what-has-no-rule-yet)).
 - No cookie or consent banner. Consent is recorded for forms only.
 - No check that an address in a form belongs to the person who typed it.
 - Files sent with a form are named in an export but not included.
 - The project offers no data processing agreement: it never receives your
   data.
+
+**Shown by**
+[`privacy.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/privacy.rs)
+(every table is known, an export holds nobody else's data, an erasure leaves
+only what it names),
+[`privacy_web.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/privacy_web.rs),
+[`retention.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/retention.rs)
+and
+[`retention.rs (the database)`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-forms/tests/retention.rs)
+(rules and legal holds),
+[`holds.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-content/tests/holds.rs),
+[`archive.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/archive.rs),
+[`consents.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-forms/tests/consents.rs)
+and
+[`consents_web.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/consents_web.rs),
+and for regions the tests in
+[`residency.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-core/src/residency.rs).
 
 ## Control mapping
 
@@ -555,33 +660,34 @@ control that is entirely yours.
 | CC3 | Risk assessment | Operator | |
 | CC4 | Monitoring of controls | Operator | The check scripts can be evidence |
 | CC5 | Control activities and policies | Operator | |
-| CC6.1–CC6.3 | Logical access, accounts and roles | Shared | [Access control](#access-control-and-sign-in), [roles](#roles), [tenant isolation](#tenant-isolation) |
+| CC6.1–CC6.3 | Logical access, accounts and roles | Shared | [Access control](#access-control-and-sign-in) with single sign-on and SCIM, [roles](#roles), [tenant isolation](#tenant-isolation), [encryption at rest](#encryption-at-rest) |
 | CC6.4 | Physical access | Operator | Your hosting provider's report |
-| CC6.5 | Disposal of data and equipment | Operator | [Privacy](#privacy) |
+| CC6.5 | Disposal of data and equipment | Shared | [Privacy](#privacy): erasure and retention rules. Equipment is yours |
 | CC6.6–CC6.7 | Outside threats, data in transit | Shared | [Encryption in transit](#encryption-in-transit) |
 | CC6.8 | Malicious software | Shared | [Secure development](#secure-development), [supply chain](#supply-chain) |
 | CC7.1 | Finding vulnerabilities | Shared | [Vulnerability handling](#vulnerability-handling) |
-| CC7.2 | Monitoring for anomalies | Shared | [Logging and audit](#logging-and-audit) and its gaps |
+| CC7.2 | Monitoring for anomalies | Shared | [Logging and audit](#logging-and-audit), its export to a SIEM and its gaps |
 | CC7.3–CC7.4 | Incident evaluation and response | Operator | The [control room](/docs/control-room/) has the levers |
 | CC7.5 | Recovery | Shared | [Backup and restore](#backup-and-restore) |
 | CC8.1 | Change management | Shared | [Secure development](#secure-development); your own changes are yours |
 | CC9 | Risk mitigation and suppliers | Operator | |
 | A1.1 | Capacity | Shared | [Availability](#availability) |
 | A1.2–A1.3 | Backup, recovery and testing it | Shared | [Backup and restore](#backup-and-restore) |
-| C1 | Confidentiality | Shared | [Encryption at rest](#encryption-at-rest) and its gaps |
+| C1 | Confidentiality | Shared | [Encryption at rest](#encryption-at-rest) and its gaps; [retention](/docs/retention/) for disposal |
 | PI1 | Processing integrity | Shared | [Model lifecycle](/docs/model-lifecycle/) |
-| P1–P8 | Privacy | Operator | [Privacy](#privacy) |
+| P1–P8 | Privacy | Shared | [Privacy](#privacy): export, erasure, consent records, retention and stated regions. The notice, legal basis and answers to people are yours |
 
 ### ISO/IEC 27001:2022 Annex A
 
 | Theme and controls | Subject | Who | Start from |
 | --- | --- | --- | --- |
 | A.5, most controls | Policies, responsibilities, assets, legal | Operator | |
-| A.5.15–A.5.18 | Access control, identity, access rights | Shared | [Access control](#access-control-and-sign-in), [roles](#roles) |
-| A.5.19–A.5.23 | Suppliers and cloud services | Operator | [Supply chain](#supply-chain) |
+| A.5.15–A.5.18 | Access control, identity, access rights | Shared | [Access control](#access-control-and-sign-in) with single sign-on and SCIM, [roles](#roles) |
+| A.5.19–A.5.23 | Suppliers and cloud services | Operator | [Supply chain](#supply-chain), with the bill of materials |
 | A.5.24–A.5.28 | Incident management | Operator | [Logging and audit](#logging-and-audit) |
 | A.5.29–A.5.30 | Continuity | Shared | [Availability](#availability) |
-| A.5.34 | Privacy | Operator | [Privacy](#privacy) |
+| A.5.33 | Protection of records | Shared | [Legal holds](/docs/retention/#legal-holds), [logging and audit](#logging-and-audit) |
+| A.5.34 | Privacy | Shared | [Privacy](#privacy) |
 | A.5.35 | Independent review | Operator | None exists for the product |
 | A.6, all controls | People: screening, training, remote work | Operator | |
 | A.7, all controls | Physical security | Operator | Your hosting provider's certificate |
@@ -589,11 +695,11 @@ control that is entirely yours.
 | A.8.6, A.8.14 | Capacity, redundancy | Shared | [Availability](#availability) |
 | A.8.7 | Malware | Shared | [Secure development](#secure-development) |
 | A.8.8 | Technical vulnerabilities | Shared | [Vulnerability handling](#vulnerability-handling) |
-| A.8.10–A.8.12 | Deletion, masking, leakage | Operator | [Privacy](#privacy) and its gaps |
-| A.8.13 | Backup | Shared | [Backup and restore](#backup-and-restore) |
+| A.8.10–A.8.12 | Deletion, masking, leakage | Shared | [Privacy](#privacy) and its gaps: deletion only, masking and leakage are yours |
+| A.8.13 | Backup | Shared | [Backup and restore](#backup-and-restore), encrypted if you turn it on |
 | A.8.15–A.8.16 | Logging, monitoring | Shared | [Logging and audit](#logging-and-audit) and its gaps |
 | A.8.17 | Clock synchronisation | Operator | |
 | A.8.20–A.8.22 | Networks and their separation | Shared | [Encryption in transit](#encryption-in-transit), [tenant isolation](#tenant-isolation) |
-| A.8.24 | Cryptography | Shared | [In transit](#encryption-in-transit), [at rest](#encryption-at-rest) |
+| A.8.24 | Cryptography | Shared | [In transit](#encryption-in-transit), [at rest](#encryption-at-rest) with keys and their rotation |
 | A.8.25–A.8.29 | Secure development and testing | Shared | [Secure development](#secure-development): the product's part only |
 | A.8.31–A.8.32 | Separate environments, change management | Operator | [Rolling deploys](/docs/scale-out/#rolling-deploys) |

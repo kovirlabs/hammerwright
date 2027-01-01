@@ -311,7 +311,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine user breached-import <list> <out> [--min-count n]` | make the breached-password file `[auth] breached_passwords` reads |
 | `engine privacy export --email e\|--account n --out <file>` | write everything held about a person to a zip ([privacy](/docs/privacy/)) |
 | `engine privacy erase --email e\|--account n [--yes]` | list what an erasure would delete, unlink and keep; with `--yes`, erase |
-| `engine privacy reapply [--list <file>]` | after restoring a backup: erase again who was erased since |
+| `engine privacy reapply [--list <file>] [--allow-plain]` | after restoring a backup: erase again who was erased since |
 | `engine privacy erased` | print the list of erased people (account numbers and keyed hashes) |
 | `engine jobs list [--status queued/running/done/dead] [--limit n]` | list background jobs, with counts and last errors |
 | `engine jobs retry <id>` | queue a dead job again with fresh attempts |

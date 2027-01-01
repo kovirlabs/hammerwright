@@ -243,7 +243,7 @@ What an app needs besides the database:
 | `ENGINE_SMTP_URL` | sending mail (`smtps://user:password@host:465`); see [jobs and mail](/docs/jobs-and-mail/) |
 | `ENGINE_SECRET_KEY` | encrypting two-factor secrets, credentials and [account fields](/docs/databases/#sealed-account-fields) (32+ random characters) |
 | `ENGINE_SECRET_KEY_PREVIOUS` | the key before it, during a [key change](/docs/databases/#changing-the-key) |
-| `ENGINE_KEY_SERVICE_TOKEN` | the token for a [key service](/docs/site-config/#authkey_service) |
+| `ENGINE_KEY_SERVICE_TOKEN` | the token for a [key service](/docs/site-config/#auth-key-service) |
 | `ENGINE_PUBLIC_URL` | links in emails |
 
 Job workers run inside `engine serve`. To scale them separately, run
