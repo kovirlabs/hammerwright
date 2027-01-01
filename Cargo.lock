@@ -1281,6 +1281,7 @@ dependencies = [
  "engine-db",
  "include_dir",
  "minijinja",
+ "percent-encoding",
  "pulldown-cmark",
  "rust-stemmers",
  "serde",

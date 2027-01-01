@@ -1005,7 +1005,8 @@ pub enum SearchCmd {
         #[command(flatten)]
         site: SiteArg,
     },
-    /// Run a query and print the results.
+    /// Run a query and print the results, why each ranks where it does,
+    /// and the facets.
     Query {
         #[command(flatten)]
         site: SiteArg,
@@ -1016,44 +1017,101 @@ pub enum SearchCmd {
         content_type: Option<String>,
         #[arg(long, default_value_t = 10)]
         limit: i64,
+        /// Only results with this facet value, as `name=value` (one per
+        /// facet).
+        #[arg(long = "filter", value_name = "NAME=VALUE")]
+        filters: Vec<String>,
+        /// Search as a page in this language does (a multilingual site).
+        #[arg(long)]
+        locale: Option<String>,
     },
 }
 
 #[cfg(feature = "search")]
 pub fn search_cmd(cmd: SearchCmd) -> Result<()> {
-    let (site, query) = match &cmd {
-        SearchCmd::Reindex { site } => (site.site.clone(), None),
-        SearchCmd::Query {
-            site,
-            query,
-            content_type,
-            limit,
-        } => (
-            site.site.clone(),
-            Some((query.clone(), content_type.clone(), *limit)),
-        ),
+    let site = match &cmd {
+        SearchCmd::Reindex { site } | SearchCmd::Query { site, .. } => site.site.clone(),
     };
     let (cfg, _) = builder::load_config(&site)?;
     let conn = connect(&site)?;
     let app = conn.app()?;
     let idx = crate::wiring::search_index(&cfg, &conn.db, &app.content)?;
-    match query {
-        None => {
+    match cmd {
+        SearchCmd::Reindex { .. } => {
             let n = conn.rt.block_on(idx.reindex_all())?;
             println!("Search index: {n} document(s).");
         }
-        Some((q, ty, limit)) => {
-            let r = conn.rt.block_on(idx.search(&q, ty.as_deref(), limit, 1))?;
+        SearchCmd::Query {
+            query,
+            content_type,
+            limit,
+            filters,
+            locale,
+            ..
+        } => {
+            let filters = filters
+                .iter()
+                .map(|f| match f.split_once('=') {
+                    Some((n, v)) if idx.config().facets.iter().any(|x| x == n) => {
+                        Ok((n.to_string(), v.to_string()))
+                    }
+                    _ => bail!("--filter {f}: give a facet of `[search] facets` as name=value"),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if let Some(l) = &locale
+                && idx.locales().is_none_or(|ls| ls.get(l).is_none())
+            {
+                bail!("--locale {l}: this site has no such language to search in");
+            }
+            let req = engine_search::Request {
+                q: &query,
+                type_name: content_type.as_deref(),
+                limit,
+                page: 1,
+                locale: locale.as_deref(),
+                filters: &filters,
+            };
+            let r = conn.rt.block_on(idx.find(&req))?;
+            let why = conn.rt.block_on(idx.why(&req, &r.hits))?;
             println!("{} result(s) for {:?}", r.total, r.query);
-            for h in r.hits {
+            if let Some(w) = why.first() {
+                println!("searched for: {}", w.query);
+            }
+            for h in &r.hits {
                 println!(
                     "{:>8.3}  {} #{}  {}  {}",
                     h.rank,
                     h.content_type,
                     h.id,
-                    h.url.unwrap_or_default(),
+                    h.url.as_deref().unwrap_or_default(),
                     h.title
                 );
+                if let Some(w) = why
+                    .iter()
+                    .find(|w| w.item_id == h.id && w.content_type == h.content_type)
+                {
+                    println!(
+                        "          words {:.3} (title alone {:.3}, text alone {:.3}) \
+                         x type {:.2} x newer {:.2}",
+                        w.words, w.title, w.body, w.type_boost, w.newer
+                    );
+                }
+            }
+            for f in &r.facets {
+                println!("{} ({}):", f.label, f.name);
+                for v in &f.values {
+                    println!(
+                        "{:>8}  {}{}{}",
+                        v.count,
+                        v.value,
+                        if v.label == v.value {
+                            String::new()
+                        } else {
+                            format!("  {}", v.label)
+                        },
+                        if v.selected { "  (chosen)" } else { "" }
+                    );
+                }
             }
         }
     }

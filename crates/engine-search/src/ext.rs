@@ -5,16 +5,16 @@ use std::sync::Arc;
 
 use engine_core::builder::SiteExtension;
 use include_dir::{Dir, include_dir};
-use minijinja::Error;
 use minijinja::value::{Kwargs, Value};
+use minijinja::{Error, context};
 
-use crate::{Results, SearchIndex};
+use crate::{Request, Results, SearchIndex};
 
 /// `search_box` and `search_results`.
 pub static COMPONENTS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/site-templates");
 
-/// Adds `search(q, type=none, limit=10, page=1)` (results with escaped,
-/// highlighted snippets) and `search_path()` (where the search page is).
+/// Adds `search(q, type=none, limit=10, page=1, filters=none)` (results
+/// with escaped, highlighted snippets, and facets) and `search_path()` (where the search page is).
 #[derive(Clone)]
 pub struct SearchExtension {
     index: SearchIndex,
@@ -37,7 +37,9 @@ impl SearchExtension {
         let ty: Option<String> = kwargs.get("type")?;
         let limit: Option<i64> = kwargs.get("limit")?;
         let page: Option<Value> = kwargs.get("page")?;
+        let filters: Option<Value> = kwargs.get("filters")?;
         kwargs.assert_all_used()?;
+        let filters = self.filters(filters.as_ref());
         let q = q.as_str().map(str::to_string).unwrap_or_default();
         // `page` usually comes from the query string, as text.
         let page = page
@@ -52,13 +54,14 @@ impl SearchExtension {
         let r: Results = engine_core::compartments::nested(
             engine_core::compartments::Compartment::Search,
             || {
-                self.rt.block_on(self.index.search_in(
-                    &q,
-                    ty.as_deref(),
-                    limit.unwrap_or(10),
+                self.rt.block_on(self.index.find(&Request {
+                    q: &q,
+                    type_name: ty.as_deref(),
+                    limit: limit.unwrap_or(10),
                     page,
-                    locale.as_deref(),
-                ))
+                    locale: locale.as_deref(),
+                    filters: &filters,
+                }))
             },
         )
         .map_err(|e| engine_core::templates::fn_error_in("search()", e))?;
@@ -78,7 +81,32 @@ impl SearchExtension {
                 Value::from(m)
             })
             .collect();
+        // The links keep the query and the other facets' choices; they are
+        // relative to the page, so its language stays too.
+        let facets: Vec<Value> = r
+            .facets
+            .iter()
+            .map(|f| {
+                let values: Vec<Value> = f
+                    .values
+                    .iter()
+                    .map(|v| {
+                        context! {
+                            value => v.value, label => Value::from_safe_string(breakable(&v.label)), count => v.count,
+                            selected => v.selected,
+                            href => address(&r, Some((&f.name, Some(&v.value)))),
+                        }
+                    })
+                    .collect();
+                context! {
+                    name => f.name, label => f.label, selected => f.selected, values => values,
+                    clear_href => address(&r, Some((&f.name, None))),
+                }
+            })
+            .collect();
         let mut out = BTreeMap::new();
+        out.insert("facets", Value::from(facets));
+        out.insert("href", Value::from(address(&r, None)));
         out.insert("query", Value::from(r.query));
         out.insert("hits", Value::from(hits));
         out.insert("total", Value::from(r.total));
@@ -86,6 +114,64 @@ impl SearchExtension {
         out.insert("pages", Value::from(r.pages));
         Ok(Value::from(out))
     }
+}
+
+impl SearchExtension {
+    /// The arguments that name a facet (`filters=request.args`).
+    fn filters(&self, args: Option<&Value>) -> Vec<(String, String)> {
+        let Some(args) = args else {
+            return Vec::new();
+        };
+        self.index
+            .config()
+            .facets
+            .iter()
+            .filter_map(|name| {
+                let v = args.get_attr(name).ok()?;
+                Some((name.clone(), v.as_str()?.to_string()))
+            })
+            .collect()
+    }
+}
+
+fn encoded(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// A label, escaped, with places to break words too long for a phone's
+/// width (a component carries no styles of its own).
+fn breakable(s: &str) -> String {
+    const RUN: usize = 20;
+    let mut out = String::with_capacity(s.len());
+    let mut run = 0;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            run = 0;
+        } else if run == RUN {
+            out.push_str("<wbr>");
+            run = 1;
+        } else {
+            run += 1;
+        }
+        // Only escapes: the label has no highlight marks.
+        out.push_str(&crate::highlight(c.encode_utf8(&mut [0; 4])));
+    }
+    out
+}
+
+/// `?q=...` with the chosen facet values, one of them changed or dropped.
+fn address(r: &Results, change: Option<(&str, Option<&str>)>) -> String {
+    let mut out = format!("?q={}", encoded(&r.query));
+    for f in &r.facets {
+        let v = match change {
+            Some((name, v)) if name == f.name => v,
+            _ => f.selected.as_deref(),
+        };
+        if let Some(v) = v {
+            out.push_str(&format!("&{}={}", f.name, encoded(v)));
+        }
+    }
+    out
 }
 
 impl SiteExtension for SearchExtension {
@@ -115,5 +201,19 @@ impl SiteExtension for SearchExtension {
 
     fn template_dirs(&self) -> Vec<&'static Dir<'static>> {
         vec![&COMPONENTS]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breakable;
+
+    #[test]
+    fn long_words_can_break_and_labels_are_escaped() {
+        assert_eq!(breakable("Gates & <b>"), "Gates &amp; &lt;b&gt;");
+        let long = "x".repeat(41);
+        let x = "x".repeat(20);
+        assert_eq!(breakable(&long), format!("{x}<wbr>{x}<wbr>x"));
+        assert_eq!(breakable(&format!("{x} {x}")), format!("{x} {x}"));
     }
 }

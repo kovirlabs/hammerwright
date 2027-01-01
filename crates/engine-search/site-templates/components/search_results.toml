@@ -1,8 +1,8 @@
 label = "Search results"
-version = "1.0.0"
+version = "1.1.0"
 group = "listings"
 features = ["search"]
-description = "Results for ?q= with highlighted extracts and page links."
+description = "Results for ?q= with highlighted extracts, links to filter by facets, and page links."
 reads = ["request"]
 
 [[args]]

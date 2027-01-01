@@ -50,6 +50,7 @@ fn site(dir: &Path) -> PathBuf {
     copy_dir(&example(), &site);
     let toml = std::fs::read_to_string(site.join("site.toml")).unwrap();
     let toml = toml.replace("max_mb = 10", "max_mb = 1");
+    let toml = toml.replace("[search]\n", "[search]\nfacets = [\"topics\"]\n");
     let toml = format!(
         "{toml}\n[api]\nrequests_per_minute = 40\n\n[[routes]]\npath = \"/apply/\"\n\
          template = \"apply.html\"\nmode = \"request\"\ntitle = \"Apply\"\n"
@@ -296,6 +297,44 @@ fn run(db: &str, site: &Path, tdb: engine_db::Db) {
         r.body
     );
     assert!(r.body.contains("<mark>"), "{}", r.body);
+    // Filtered by a facet: links keep the query, on the page's own path.
+    assert!(
+        r.body.contains("href=\"?q=iron&amp;topics=materials\""),
+        "{}",
+        r.body
+    );
+    let r = anon.get("/search/?q=iron&topics=materials&nope=x");
+    assert_eq!(r.status, 200);
+    assert!(
+        r.body
+            .contains("href=\"?q=iron&amp;topics=materials\" aria-current=\"true\""),
+        "{}",
+        r.body
+    );
+    let r = anon.get("/search/?q=iron&topics=%27%3B%20DROP%20TABLE%20x%00");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains("DROP"), "{}", r.body);
+    let out = engine(
+        db,
+        &[
+            "search",
+            "query",
+            "--site",
+            s,
+            "iron",
+            "--filter",
+            "topics=materials",
+        ],
+        None,
+    );
+    for want in [
+        "searched for: 'iron'",
+        "x type 1.00 x newer 1.00",
+        "(topics):",
+        "(chosen)",
+    ] {
+        assert!(out.contains(want), "{want}\n{out}");
+    }
     let r = anon.get("/search/?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
     assert_eq!(r.status, 200);
     assert!(!r.body.contains("<script>alert(1)"), "the query is escaped");

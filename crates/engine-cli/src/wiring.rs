@@ -99,11 +99,7 @@ pub fn search_index(
     content: &engine_content::ContentSite,
 ) -> Result<engine_search::SearchIndex> {
     let sc = engine_search::SearchConfig::from_site(cfg.search.as_ref())?;
-    Ok(engine_search::SearchIndex::new(
-        db.clone(),
-        content.clone(),
-        sc,
-    ))
+    engine_search::SearchIndex::new(db.clone(), content.clone(), sc)
 }
 
 /// Extensions that need the content site itself (`search`).

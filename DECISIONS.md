@@ -9898,3 +9898,38 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
   read; one approved at another version meanwhile fails the release, which
   can be published again. Its drafts' titles, findings and preview are
   shown to admins and to accounts that may view the types in it.
+
+## v0.1.4 search at scale: facets, synonyms, relevance (2027-01-01)
+
+### One extended statement beside the plain ones
+
+- **Decision:** facets, synonyms and relevance share one statement
+  (`PAGE_TUNED`), run only when a site has facets or relevance settings or
+  a synonym applies to the query. Everyone else runs the earlier statements
+  unchanged. It returns the page, the total and the facets in one round
+  trip, with the total and facets also when the page has no hits.
+- **Why:** the extended statement costs about 1 ms more on a selective
+  search (timings in the docs, "Search"); sites that use none of it should
+  not pay. A test holds both to the same order, page by page.
+
+### Facet values live in the index row
+
+- **Decision:** `engine_search.facets` is a `text[]` of `name:value`, NULL
+  for none, with a partial GIN index. Term names are read from
+  `engine_terms` at query time, so a renamed term needs no reindex.
+- **Decision:** one value per facet; a facet's counts ignore its own choice.
+- **Decision:** a term counts as known only when a published document has
+  it, so an address cannot be used to ask whether a draft's topic exists.
+- **Decision:** changing the facet list needs `engine search reindex`, and
+  the migration does not empty the index (expand-only). **Rejected:**
+  indexing every vocabulary and choice field just in case.
+
+### Synonyms widen the query, in the engine
+
+- **Decision:** the engine reads the query as `websearch_to_tsquery` does and
+  writes `to_tsquery` text with every operand quoted; a test compares the
+  reading with PostgreSQL's. Quoted words and `-word` are not widened. A
+  query no synonym applies to is not rewritten.
+- **Rejected:** a PostgreSQL synonym dictionary (files on the database
+  server, and a reindex per change); `ts_rewrite` (it also widens phrases
+  and exclusions).

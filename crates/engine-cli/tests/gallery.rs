@@ -78,7 +78,17 @@ fn add_sample_functions(env: &mut minijinja::Environment<'static>) {
                 published_at => "2026-11-20T09:00:00Z",
             },
         ];
-        context! { query => q, total => 1, page => 1, pages => 1, hits => hits }
+        let facets = vec![context! {
+            name => "topics", label => "Topics", clear_href => "?q=iron",
+            values => vec![
+                context! { value => "craft", label => "Craft", count => 1, href => "?q=iron&topics=craft" },
+                context! { value => "history", label => "History", count => 1, href => "?q=iron&topics=history" },
+            ],
+        }];
+        context! {
+            query => q, total => 1, page => 1, pages => 1, hits => hits, facets => facets,
+            href => "?q=iron",
+        }
     });
 }
 

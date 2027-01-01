@@ -101,6 +101,120 @@ async fn every_statement_prepares_against_the_real_schema() {
     t.cleanup().await;
 }
 
+/// What a page of results costs on 10,000 documents (docs: "Search"): the
+/// plain statement, which a site without facets, synonyms or relevance
+/// settings runs, and the extended one. Prints the medians; asserts only
+/// what does not depend on the machine: a selective search reads the GIN
+/// index, and the filter's look-up its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_results_uses_the_indexes() {
+    let Some(t) = TestDb::create("query_search_cost").await else {
+        return;
+    };
+    migrate::apply(&t.db, &all_migrations()).await.unwrap();
+    // One in 100 documents has `rare`, all have `iron`; 200 more words.
+    for sql in [
+        "INSERT INTO engine_terms (vocabulary, slug, name)
+         SELECT 'topics', 'topic-' || i, 'Topic ' || i FROM generate_series(0, 39) i",
+        "INSERT INTO engine_search (content_type, item_id, title, body, published_at, facets)
+         SELECT 'post', i, 'Iron note ' || i,
+             (SELECT string_agg('word' || (i * 7 + w * 13) % 5000, ' ')
+                FROM generate_series(1, 200) w) || CASE WHEN i % 100 = 0 THEN ' rare' ELSE '' END,
+             now() - make_interval(hours => i),
+             ARRAY['topics:topic-' || i % 40, 'topics:topic-' || i % 7, 'level:' || i % 3]
+         FROM generate_series(1, 10000) i",
+        "VACUUM ANALYZE engine_search",
+    ] {
+        engine_db::query(sql).execute(&t.db).await.unwrap();
+    }
+    // One transaction: prepared statements belong to a connection.
+    let mut tx = t.db.begin().await.unwrap();
+    let tuned = |q: &str, facets: bool, filter: &str| {
+        let (f, v) = if facets {
+            ("'{topics,level}'", "'{topics}'")
+        } else {
+            ("'{}'", "'{}'")
+        };
+        format!(
+            "'english', '{q}', NULL, 10, 0, NULL, NULL, false, '{{0.1,0.2,0.4,1}}', '{{}}', '{{}}', \
+             0, 180, {f}, {v}, '{{}}', '{filter}', 30"
+        )
+    };
+    for (name, sql) in [
+        ("plain", engine_search::sql::PAGE.text),
+        ("tuned", engine_search::sql::PAGE_TUNED.text),
+    ] {
+        engine_db::query(format!("PREPARE {name} AS {sql}"))
+            .execute(&mut tx)
+            .await
+            .unwrap();
+    }
+    for (label, call) in [
+        (
+            "plain, 100 matches",
+            "plain('english', 'rare', NULL, 10, 0)".to_string(),
+        ),
+        (
+            "extended, no facets, 100",
+            format!("tuned({})", tuned("rare", false, "{}")),
+        ),
+        (
+            "two facets, 100",
+            format!("tuned({})", tuned("rare", true, "{}")),
+        ),
+        (
+            "two facets and a filter, 100",
+            format!("tuned({})", tuned("rare", true, "{topics:topic-3}")),
+        ),
+        (
+            "plain, 10000 matches",
+            "plain('english', 'iron', NULL, 10, 0)".to_string(),
+        ),
+        (
+            "extended, no facets, 10000",
+            format!("tuned({})", tuned("iron", false, "{}")),
+        ),
+        (
+            "two facets, 10000",
+            format!("tuned({})", tuned("iron", true, "{}")),
+        ),
+        (
+            "two facets and a filter, 10000",
+            format!("tuned({})", tuned("iron", true, "{topics:topic-3}")),
+        ),
+    ] {
+        let mut ms = Vec::new();
+        let mut plan = Vec::new();
+        for _ in 0..7 {
+            plan = engine_db::query(format!("EXPLAIN (ANALYZE, TIMING OFF) EXECUTE {call}"))
+                .scalars::<String>(&mut tx)
+                .await
+                .unwrap();
+            ms.push(
+                plan.iter()
+                    .find_map(|l| {
+                        l.strip_prefix("Execution Time: ")?
+                            .strip_suffix(" ms")?
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .unwrap(),
+            );
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!("search page: {label}: {:.1} ms", ms[ms.len() / 2]);
+        let plan = plan.join("\n");
+        if call.contains("'rare'") {
+            assert!(plan.contains("engine_search_tsv"), "{label}\n{plan}");
+        }
+        if label.contains("a filter") {
+            assert!(plan.contains("engine_search_facets"), "{label}\n{plan}");
+        }
+    }
+    drop(tx);
+    t.cleanup().await;
+}
+
 /// No statement is left in SQLite's dialect (removed in 0.8: one SQL text
 /// per statement, PostgreSQL's), and every name says where it lives.
 #[test]

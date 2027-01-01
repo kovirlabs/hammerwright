@@ -6,6 +6,25 @@ All notable changes to Hammerwright are listed here. The format follows
 break things; breaking changes are called out). The reasons behind each
 change are in [DECISIONS.md](DECISIONS.md).
 
+## [Unreleased] - v0.1.4 search at scale
+
+### Added
+- **Search facets, synonyms and relevance settings** (docs: "Search").
+  `[search] facets` names vocabularies and choice fields; `search_results`
+  links to filter by them, with counts, without JavaScript.
+  `[search.synonyms]` lists synonyms per language, applied to the query, so a
+  change needs no reindex. `[search.relevance]` sets the weight of title
+  and text, a factor per content type and a preference for newer items. A
+  site that sets none of these runs the same search statements as before.
+  `engine search query` shows the facets and why each result ranks where it
+  does, and takes `--filter` and `--locale`. Migration `search/0005_facets`
+  (adds a column and a partial index; has a down step). After setting
+  `facets`, run `engine search reindex`.
+
+### Changed
+- `engine_search::SearchIndex::new` returns a `Result`: it refuses settings
+  that name a type, facet or language the site does not have.
+
 ## [Unreleased] - v0.1.2 editorial at scale
 
 ### Security

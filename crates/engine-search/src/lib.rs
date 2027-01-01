@@ -13,17 +13,27 @@
 //! that drives publishing; `engine build` and `engine search reindex`
 //! rebuild it whole.
 //!
-//! Templates get `search(q, type=none, limit=10, page=1)` and the
+//! `[search]` can name facets to filter by (`facets`), synonyms applied to
+//! the query (`synonyms`) and what makes a result rank higher
+//! ([`Relevance`]). A site that sets none of them runs the same statements
+//! as one from before they existed.
+//!
+//! Templates get `search(q, type=none, limit=10, page=1, filters=none)` and the
 //! components `search_box` and `search_results`, which work without
 //! JavaScript on a `request` route (`/search/?q=...`). Static sites use
 //! Pagefind instead (`[search] pagefind = true`, run by `engine build`; see
 //! the docs).
 
 pub mod ext;
+pub mod facets;
 pub mod snippet;
 pub mod sql;
+pub mod synonyms;
 
-use anyhow::Result;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
 use engine_content::ContentSite;
 use engine_content::store::{Item, ListQuery, Status};
 use engine_content::types::{FieldKind, TypeDef};
@@ -31,6 +41,7 @@ use engine_db::{Db, Migration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub use ext::SearchExtension;
+pub use facets::{Facet, FacetValue};
 
 /// The `search` feature's schema.
 pub fn migrations() -> Vec<Migration> {
@@ -50,6 +61,10 @@ pub fn migrations() -> Vec<Migration> {
         Migration::new(
             "search/0004_locale",
             include_str!("../migrations/postgres/0004_locale.sql"),
+        ),
+        Migration::new(
+            "search/0005_facets",
+            include_str!("../migrations/postgres/0005_facets.sql"),
         ),
     ]
 }
@@ -82,7 +97,93 @@ pub struct SearchConfig {
     /// (`pl = "simple"`), when not the one the engine picks
     /// ([`config_for`]).
     #[serde(default)]
-    pub languages: std::collections::BTreeMap<String, String>,
+    pub languages: BTreeMap<String, String>,
+    /// What visitors can filter the results by: names of vocabularies and
+    /// of choice (`select`) fields, at most [`facets::MAX_FACETS`].
+    #[serde(default)]
+    pub facets: Vec<String>,
+    /// Synonyms by language (`en = ["sofa, couch", "laptop => notebook"]`;
+    /// see [`synonyms`]).
+    #[serde(default)]
+    pub synonyms: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub relevance: Relevance,
+}
+
+/// `[search.relevance]`: what makes a result rank higher. The defaults are
+/// `ts_rank`'s own weights and nothing else.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Relevance {
+    /// Weight of a match in the title and in the text, 0 to 1.
+    pub title: f64,
+    pub body: f64,
+    /// The rank of a type's items is multiplied by this (0.1 to 10).
+    pub types: BTreeMap<String, f64>,
+    /// How much a brand new item gains: 0 (off) to 10; 1 doubles its rank.
+    pub newer: f64,
+    /// Days after which that gain has halved.
+    pub newer_half_life: i64,
+}
+
+impl Default for Relevance {
+    fn default() -> Self {
+        Relevance {
+            title: 1.0,
+            body: 0.4,
+            types: BTreeMap::new(),
+            newer: 0.0,
+            newer_half_life: 180,
+        }
+    }
+}
+
+impl Relevance {
+    fn check(&self) -> Result<()> {
+        // `contains` is false for NaN too.
+        if !(0.0..=1.0).contains(&self.title)
+            || !(0.0..=1.0).contains(&self.body)
+            || self.title + self.body == 0.0
+        {
+            bail!("[search.relevance] title and body are weights from 0 to 1, not both 0");
+        }
+        if let Some((t, _)) = self.types.iter().find(|(_, f)| !(0.1..=10.0).contains(*f)) {
+            bail!("[search.relevance] types: the factor of `{t}` must be from 0.1 to 10");
+        }
+        if !(0.0..=10.0).contains(&self.newer) {
+            bail!("[search.relevance] newer must be from 0 (off) to 10");
+        }
+        if !(1..=36500).contains(&self.newer_half_life) {
+            bail!("[search.relevance] newer_half_life must be from 1 to 36500 days");
+        }
+        Ok(())
+    }
+
+    /// Whether ranking is anything but PostgreSQL's default.
+    fn is_set(&self) -> bool {
+        let d = Relevance::default();
+        (self.title, self.body, self.newer) != (d.title, d.body, d.newer)
+            || self.types.values().any(|f| *f != 1.0)
+    }
+
+    /// `ts_rank`'s weights for D, C, B and A (B is the text, A the title;
+    /// the index uses no others).
+    fn weights(&self) -> Vec<String> {
+        vec![
+            "0.1".into(),
+            "0.2".into(),
+            self.body.to_string(),
+            self.title.to_string(),
+        ]
+    }
+
+    /// The boosted types and their factors, as two arrays.
+    fn boosts(&self) -> (Vec<String>, Vec<String>) {
+        self.types
+            .iter()
+            .map(|(t, f)| (t.clone(), f.to_string()))
+            .unzip()
+    }
 }
 
 /// PostgreSQL's text search configuration for a language, where it ships
@@ -155,6 +256,8 @@ impl SearchConfig {
         {
             anyhow::bail!("[search] path must be a path on this site, like `/search/`");
         }
+        cfg.relevance.check()?;
+        synonyms::check(&cfg.synonyms).map_err(|e| anyhow::anyhow!("[search.synonyms]: {e}"))?;
         Ok(cfg)
     }
 }
@@ -181,6 +284,42 @@ pub struct Results {
     pub total: i64,
     pub page: i64,
     pub pages: i64,
+    /// The configured facets that have values for this query.
+    pub facets: Vec<Facet>,
+}
+
+/// A search.
+#[derive(Debug, Clone, Default)]
+pub struct Request<'a> {
+    /// What the visitor typed.
+    pub q: &'a str,
+    /// Only this content type.
+    pub type_name: Option<&'a str>,
+    pub limit: i64,
+    /// From 1.
+    pub page: i64,
+    /// The page's language (a multilingual site).
+    pub locale: Option<&'a str>,
+    /// Names and values from the address. Those that are no configured
+    /// facet, or no value of it, are ignored.
+    pub filters: &'a [(String, String)],
+}
+
+/// Why a hit ranks where it does ([`SearchIndex::why`]): its rank is
+/// `words * type_boost * newer`.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Why {
+    pub content_type: String,
+    pub item_id: i64,
+    /// `ts_rank` of the document; `title` and `body` are what each alone
+    /// would give.
+    pub words: f64,
+    pub title: f64,
+    pub body: f64,
+    pub type_boost: f64,
+    pub newer: f64,
+    /// The query as PostgreSQL ran it, synonyms included.
+    pub query: String,
 }
 
 /// A row of `sql::PAGE`: `snippet` is the document's text (or, with
@@ -198,6 +337,23 @@ struct HitRow {
     lexemes: String,
 }
 
+type FacetRow = (String, String, String, i64, bool);
+
+/// A row of `sql::PAGE_TUNED`: no hit on a page without any.
+#[derive(sqlx::FromRow)]
+struct TunedRow {
+    total: i64,
+    lexemes: Option<String>,
+    facets: Option<sqlx::types::Json<Vec<FacetRow>>>,
+    content_type: Option<String>,
+    item_id: Option<i64>,
+    title: Option<String>,
+    path: Option<String>,
+    published_at: Option<Timestamp>,
+    rank: Option<f64>,
+    snippet: Option<String>,
+}
+
 /// The index of one site.
 #[derive(Clone)]
 pub struct SearchIndex {
@@ -206,21 +362,44 @@ pub struct SearchIndex {
     cfg: SearchConfig,
     /// The site's languages, when it has more than one.
     locales: Option<std::sync::Arc<engine_core::i18n::Locales>>,
+    facets: Arc<[facets::FacetDef]>,
+    /// By language; on a site with one language, its own.
+    synonyms: Arc<HashMap<String, synonyms::Synonyms>>,
     /// The text search configurations this PostgreSQL server has (read
     /// once, by the first rebuild).
     installed: std::sync::Arc<std::sync::OnceLock<std::collections::HashSet<String>>>,
 }
 
 impl SearchIndex {
-    pub fn new(db: Db, site: ContentSite, cfg: SearchConfig) -> Self {
-        let locales = Some(site.registry().locales()).filter(|l| l.is_multilingual());
-        SearchIndex {
+    /// Fails when the settings name a type, facet or language the site
+    /// does not have.
+    pub fn new(db: Db, site: ContentSite, cfg: SearchConfig) -> Result<Self> {
+        let reg = site.registry();
+        let all = reg.locales();
+        let facets = facets::resolve(&cfg.facets, reg, &cfg.exclude)?.into();
+        if let Some(t) = cfg.relevance.types.keys().find(|t| reg.get(t).is_none()) {
+            bail!("[search.relevance] types: no content type `{t}`");
+        }
+        if let Some(l) = cfg.synonyms.keys().find(|l| all.get(l).is_none()) {
+            bail!("[search.synonyms]: `{l}` is not a language of this site");
+        }
+        let locales = Some(all).filter(|l| l.is_multilingual());
+        let mut index = SearchIndex {
             db,
             site,
             cfg,
             locales,
+            facets,
+            synonyms: Default::default(),
             installed: Default::default(),
+        };
+        let mut lists = HashMap::new();
+        for (l, list) in &index.cfg.synonyms {
+            let language = snippet::Language::for_config(&index.config_of(Some(l)));
+            lists.insert(l.clone(), synonyms::Synonyms::new(language, list)?);
         }
+        index.synonyms = Arc::new(lists);
+        Ok(index)
     }
 
     /// The text search configuration of a language: `[search] languages`,
@@ -334,6 +513,7 @@ impl SearchIndex {
             .bind(item.published_at.as_deref().and_then(Timestamp::parse))
             .bind(Timestamp::now())
             .bind(locale)
+            .bind(facets::of_item(&self.facets, t, item))
             .execute(&mut *tx)
             .await?;
         Ok(())
@@ -389,6 +569,7 @@ impl SearchIndex {
         let mut bodies = Vec::with_capacity(docs.len());
         let mut paths = Vec::with_capacity(docs.len());
         let mut dates = Vec::with_capacity(docs.len());
+        let mut facets = Vec::with_capacity(docs.len());
         for (t, item) in docs {
             let doc = document(t, item);
             let locale = self.doc_locale(item);
@@ -400,6 +581,7 @@ impl SearchIndex {
                 ),
             );
             locales.push(locale.unwrap_or_default());
+            facets.push(facets::of_item(&self.facets, t, item));
             types.push(t.name.clone());
             ids.push(item.id);
             titles.push(doc.title);
@@ -430,6 +612,7 @@ impl SearchIndex {
             .bind(dates)
             .bind(Timestamp::now())
             .bind(locales)
+            .bind(facets)
             .execute(&mut tx)
             .await?;
         tx.commit().await?;
@@ -474,10 +657,24 @@ impl SearchIndex {
         page: i64,
         locale: Option<&str>,
     ) -> Result<Results> {
-        let locale = locale.filter(|_| self.locales.is_some());
-        let query = visitor_query(q);
-        let limit = limit.clamp(1, 100);
-        let page = page.max(1);
+        self.find(&Request {
+            q,
+            type_name,
+            limit,
+            page,
+            locale,
+            filters: &[],
+        })
+        .await
+    }
+
+    /// Search, with the filters of an address.
+    pub async fn find(&self, r: &Request<'_>) -> Result<Results> {
+        let locale = r.locale.filter(|_| self.locales.is_some());
+        let query = visitor_query(r.q);
+        let limit = r.limit.clamp(1, 100);
+        // An offset must fit: no site has this many pages.
+        let page = r.page.clamp(1, 1_000_000_000);
         if query.is_empty() {
             return Ok(Results {
                 query,
@@ -485,9 +682,24 @@ impl SearchIndex {
                 total: 0,
                 page: 1,
                 pages: 0,
+                facets: Vec::new(),
             });
         }
-        let (total, hits) = self.page(&query, type_name, limit, page, locale).await?;
+        let expanded = self.expand(&query, locale);
+        let (total, hits, facets) =
+            if expanded.is_some() || !self.facets.is_empty() || self.cfg.relevance.is_set() {
+                let r = Request {
+                    q: &query,
+                    limit,
+                    page,
+                    locale,
+                    ..r.clone()
+                };
+                self.page_tuned(&r, expanded).await?
+            } else {
+                let (total, hits) = self.page(&query, r.type_name, limit, page, locale).await?;
+                (total, hits, Vec::new())
+            };
         engine_core::tags::record(engine_core::tags::CacheTag::collection("search"));
         Ok(Results {
             query,
@@ -495,7 +707,121 @@ impl SearchIndex {
             total,
             page,
             pages: (total + limit - 1) / limit,
+            facets,
         })
+    }
+
+    /// The query with the language's synonyms, when one applies.
+    fn expand(&self, query: &str, locale: Option<&str>) -> Option<String> {
+        if self.synonyms.is_empty() {
+            return None;
+        }
+        let tag = match locale {
+            Some(l) => l.to_string(),
+            None => self.site.registry().locales().default().tag.to_string(),
+        };
+        self.synonyms.get(&tag)?.expand(query)
+    }
+
+    /// One page with facets, relevance settings and synonyms, in one
+    /// statement (`sql::PAGE_TUNED`). `r` is already cleaned.
+    async fn page_tuned(
+        &self,
+        r: &Request<'_>,
+        expanded: Option<String>,
+    ) -> Result<(i64, Vec<Hit>, Vec<Facet>)> {
+        let lang = self.config_of(r.locale);
+        let language = snippet::Language::for_config(&lang);
+        let rel = &self.cfg.relevance;
+        let (types, factors) = rel.boosts();
+        let (choices, terms) = facets::filters(&self.facets, r.filters);
+        let names = |vocabularies: bool| -> Vec<String> {
+            self.facets
+                .iter()
+                .filter(|f| !vocabularies || f.options.is_none())
+                .map(|f| f.name.clone())
+                .collect()
+        };
+        let rows: Vec<TunedRow> = sql::PAGE_TUNED
+            .bind(lang.as_str())
+            .bind(r.q)
+            .bind(r.type_name)
+            .bind(r.limit)
+            .bind((r.page - 1) * r.limit)
+            .bind(r.locale)
+            .bind(expanded)
+            .bind(language.is_none())
+            .bind(rel.weights())
+            .bind(types)
+            .bind(factors)
+            .bind(rel.newer)
+            .bind(rel.newer_half_life as f64)
+            .bind(names(false))
+            .bind(names(true))
+            .bind(choices)
+            .bind(terms)
+            .bind(facets::MAX_VALUES)
+            .fetch_all(&self.db)
+            .await?;
+        let mut rows = rows.into_iter().peekable();
+        let (mut total, mut facets, mut cut) = (0, Vec::new(), None);
+        if let Some(first) = rows.peek_mut() {
+            total = first.total;
+            let values = first.facets.take().map(|j| j.0).unwrap_or_default();
+            facets = facets::of_results(&self.facets, values);
+            let lexemes = first.lexemes.take().unwrap_or_default();
+            cut = language.map(|l| snippet::Snippets::new(l, snippet::query_lexemes(&lexemes)));
+        }
+        let hits = rows
+            .filter_map(|r| {
+                let (content_type, id) = (r.content_type?, r.item_id?);
+                let text = r.snippet.as_deref().unwrap_or("");
+                Some(Hit {
+                    content_type,
+                    id,
+                    title: r.title.unwrap_or_default(),
+                    url: r.path,
+                    published_at: r.published_at.map(|t| t.iso()),
+                    snippet: match &mut cut {
+                        Some(c) => highlight(&c.cut(text)),
+                        None => highlight(text),
+                    },
+                    rank: r.rank.unwrap_or_default(),
+                })
+            })
+            .collect();
+        Ok((total, hits, facets))
+    }
+
+    /// Why `hits` of a search rank where they do, in their order (the
+    /// command line; a page of results never asks).
+    pub async fn why(&self, r: &Request<'_>, hits: &[Hit]) -> Result<Vec<Why>> {
+        let locale = r.locale.filter(|_| self.locales.is_some());
+        let query = visitor_query(r.q);
+        let rel = &self.cfg.relevance;
+        let (types, factors) = rel.boosts();
+        let mut rows: Vec<Why> = sql::WHY
+            .bind(self.config_of(locale))
+            .bind(query.as_str())
+            .bind(
+                hits.iter()
+                    .map(|h| h.content_type.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(hits.iter().map(|h| h.id).collect::<Vec<_>>())
+            .bind(rel.weights())
+            .bind(types)
+            .bind(factors)
+            .bind(rel.newer)
+            .bind(rel.newer_half_life as f64)
+            .bind(self.expand(&query, locale))
+            .fetch_all(&self.db)
+            .await?;
+        rows.sort_by_key(|w| {
+            hits.iter()
+                .position(|h| h.id == w.item_id && h.content_type == w.content_type)
+        });
+        Ok(rows)
     }
 
     /// One page of results in one statement (see `sql::PAGE`), with the
@@ -754,6 +1080,26 @@ mod tests {
             markdown_text("# Title\n\nSome *emphasis* and <script>x</script> [a link](http://x).");
         assert!(t.contains("Title") && t.contains("emphasis") && t.contains("a link"));
         assert!(!t.contains('*') && !t.contains("http://x"));
+    }
+
+    #[test]
+    fn relevance_and_synonym_settings_are_checked() {
+        let cfg = |s: &str| SearchConfig::from_site(Some(&toml::from_str(s).unwrap()));
+        let c = cfg("[relevance]\nnewer_half_life = 30\n[relevance.types]\npost = 1.0").unwrap();
+        assert!(!c.relevance.is_set(), "nothing that changes the order");
+        assert!(cfg("[relevance]\ntitle = 0.5").unwrap().relevance.is_set());
+        for bad in [
+            "[relevance]\ntitle = 1.5",
+            "[relevance]\ntitle = nan",
+            "[relevance]\ntitle = 0.0\nbody = 0.0",
+            "[relevance]\nnewer = -1.0",
+            "[relevance]\nnewer_half_life = 0",
+            "[relevance.types]\npost = 0.0",
+            "[relevance]\ntitel = 1.0",
+            "[synonyms]\nen = [\"alone\"]",
+        ] {
+            assert!(cfg(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
