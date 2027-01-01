@@ -61,7 +61,13 @@ fn token(db: &str) -> String {
         let id = account_id(db, SITE_KEY, ED);
         let scope = engine_api::tokens::Scope::parse("write").unwrap();
         let t = engine_api::TokenStore::new(d.clone())
-            .create(id, "floor", &[scope], None)
+            .create(
+                id,
+                "floor",
+                &[scope],
+                None,
+                &engine_lifecycle::Actor::system("test"),
+            )
             .await
             .unwrap();
         d.close().await;

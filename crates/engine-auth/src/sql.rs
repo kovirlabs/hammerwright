@@ -65,9 +65,11 @@ engine_db::statements! {
         JOIN engine_index_keys k ON k.id = n.index_key ORDER BY n.index_key
         ON CONFLICT DO NOTHING RETURNING index_key";
     DELETE_USER_INDEX = "DELETE FROM engine_user_index WHERE user_id = $1";
+    // Returns whether it was active before.
     UPDATE_USER = "UPDATE engine_users SET active = COALESCE($3, active),
             version = version + 1, updated_at = $4
-        WHERE id = $1 AND version = $2 RETURNING version";
+        WHERE id = $1 AND version = $2
+        RETURNING (SELECT was.active FROM engine_users was WHERE was.id = $1)";
     SET_PERSON = "UPDATE engine_users SET email = $2, name = $3, email_sealed = $4,
             name_sealed = $5
         WHERE id = $1";
@@ -118,7 +120,8 @@ engine_db::statements! {
     TOTP_SECRETS = "SELECT id, totp_secret FROM engine_users WHERE totp_secret IS NOT NULL";
     SEAL_TOTP = "UPDATE engine_users SET totp_secret = $2 WHERE id = $1 AND totp_secret = $3";
     DISABLE_TOTP = "UPDATE engine_users SET totp_secret = NULL, totp_last_step = NULL,
-            version = version + 1, updated_at = $2 WHERE id = $1";
+            version = version + 1, updated_at = $2
+        WHERE id = $1 AND totp_secret IS NOT NULL";
 
     // ----- sessions ------------------------------------------------------------------
     INSERT_SESSION = "INSERT INTO engine_sessions

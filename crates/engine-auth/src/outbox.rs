@@ -16,7 +16,8 @@
 use anyhow::Context;
 use engine_db::{Timestamp, Tx};
 use engine_lifecycle::audit::Queued;
-use serde_json::Value as Json;
+use engine_lifecycle::{Actor, ActorKind};
+use serde_json::{Map, Value as Json};
 
 use crate::{Auth, sql};
 
@@ -30,6 +31,26 @@ pub async fn audit(tx: &mut Tx, entry: &Queued) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     Ok(())
+}
+
+/// The audit entry of a change to account `user_id`: its object is always
+/// the account, so an erasure finds every row about the person. `changes`
+/// never holds an address, a name or what somebody called a passkey or a
+/// token (those are the person's), nor a secret, a code or a key.
+pub fn account_entry(
+    actor: &Actor,
+    action: &str,
+    user_id: i64,
+    changes: Map<String, Json>,
+    note: Option<&str>,
+) -> Queued {
+    Queued::operator(actor, action, "user", &user_id.to_string(), changes, note)
+}
+
+/// Whoever changes their own account on its pages (or with a link sent to
+/// it), for the audit log.
+pub(crate) fn own_actor(user: &crate::User) -> Actor {
+    Actor::new(ActorKind::App, Some(user.email.clone()))
 }
 
 /// A row of `engine_outbox` as read.

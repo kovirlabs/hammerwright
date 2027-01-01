@@ -43,7 +43,7 @@ async fn user(auth: &Auth, name: &str, role: &str) -> User {
         .into_iter()
         .collect();
     let email = format!("{name}@example.org");
-    auth.create_user(&email, "", Some(PW), &roles)
+    auth.create_user(&email, "", Some(PW), &roles, &Actor::system("test"))
         .await
         .unwrap()
 }
@@ -55,7 +55,7 @@ async fn again(auth: &Auth, u: &User) -> User {
 async fn key(auth: &Auth, u: &User) -> SoftKey {
     let mut k = SoftKey::new();
     let opts = auth.passkey_creation_options(u).await.unwrap();
-    auth.add_passkey(u, &k.create(&opts, ORIGIN), "")
+    auth.add_passkey(u, &k.create(&opts, ORIGIN), "", &Actor::system("test"))
         .await
         .unwrap();
     k
@@ -129,7 +129,11 @@ async fn each_role_with_each_way_to_sign_in() {
         let coded = user(&auth, &format!("coded{role}"), role).await;
         let secret = totp::new_secret();
         let code = totp::code_at(&secret, totp::current_step()).unwrap();
-        assert!(auth.enable_totp(coded.id, &secret, &code).await.unwrap());
+        assert!(
+            auth.enable_totp(coded.id, &secret, &code, &Actor::system("test"))
+                .await
+                .unwrap()
+        );
         let coded = again(&auth, &coded).await;
 
         // Off: as before.
@@ -287,7 +291,11 @@ async fn the_half_session_adds_the_first_factor() {
     assert!(auth.may_enrol_totp(&s).await.unwrap());
     let secret = totp::new_secret();
     let code = totp::code_at(&secret, totp::current_step()).unwrap();
-    assert!(auth.enable_totp_in(&s, &secret, &code).await.unwrap());
+    assert!(
+        auth.enable_totp_in(&s, &secret, &code, &Actor::system("test"))
+            .await
+            .unwrap()
+    );
     // Another of its sessions owes the code before anything else.
     let old = auth
         .start_session(ann.id, Stage::Full, SignedBy::Password, None, "test")
@@ -435,7 +443,10 @@ async fn who_may_change_what_and_the_last_administrator_stays() {
     exec_sql(t.users(), stale).await.unwrap();
     let old = auth.session(&root_token).await.unwrap().unwrap();
     assert!(refused(set(&old, "editor", required()).await, "credential"));
-    let codes = auth.new_recovery_codes(root.id).await.unwrap();
+    let codes = auth
+        .new_recovery_codes(root.id, &Actor::system("test"))
+        .await
+        .unwrap();
     assert!(
         auth.recheck(&old, Proof::Code(&codes[0]), None)
             .await

@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_auth::{Auth, AuthConfig, AuthError, LogNotifier, UserChanges};
 use engine_core::builder;
+use engine_lifecycle::Actor;
 
 use crate::SiteArg;
 use crate::db::connect;
@@ -233,7 +234,13 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 None
             };
             let u = rt
-                .block_on(auth.create_user(&email, &name, password.as_deref(), &roles))
+                .block_on(auth.create_user(
+                    &email,
+                    &name,
+                    password.as_deref(),
+                    &roles,
+                    &Actor::cli(None),
+                ))
                 .map_err(show)?;
             println!(
                 "Created account #{} {}{}",
@@ -314,7 +321,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 ..Default::default()
             };
             let u = rt
-                .block_on(auth.update_user(u.id, u.version, &ch))
+                .block_on(auth.update_user(u.id, u.version, &ch, None, &Actor::cli(None)))
                 .map_err(show)?;
             println!(
                 "Saved {}: {}, roles: {}",
@@ -353,11 +360,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 );
             }
             let code = rt
-                .block_on(auth.issue_host_code(
-                    &u,
-                    request.user_id,
-                    &engine_lifecycle::Actor::cli(None),
-                ))
+                .block_on(auth.issue_host_code(&u, request.user_id, &Actor::cli(None)))
                 .map_err(show)?;
             let list = |r: &[String]| {
                 if r.is_empty() {
@@ -380,7 +383,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
             let u = rt
                 .block_on(auth.user_by_email(&email))?
                 .with_context(|| format!("no account {email}"))?;
-            rt.block_on(auth.disable_totp(u.id))?;
+            rt.block_on(auth.disable_totp(u.id, &Actor::cli(None)))?;
             println!("Two-factor sign-in is off for {}.", u.email);
         }
         UserCmd::Passwords {
@@ -396,7 +399,7 @@ pub fn user_cmd(cmd: UserCmd) -> Result<()> {
                 println!("{}", engine_auth::policy::DISCLOSURE);
                 bail!("to turn passwords on, read the above and run again with --accept-risk");
             }
-            rt.block_on(auth.set_passwords(on, accept_risk, &engine_lifecycle::Actor::cli(None)))
+            rt.block_on(auth.set_passwords(on, accept_risk, &Actor::cli(None)))
                 .map_err(show)?;
             println!(
                 "Passwords are now {state} (recorded in the audit log). Administrators never \

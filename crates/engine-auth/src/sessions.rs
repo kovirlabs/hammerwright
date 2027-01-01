@@ -20,6 +20,7 @@ use engine_lifecycle::userkeys;
 use serde::Serialize;
 
 use crate::accounts::{SignedBy, Stage, User};
+use crate::outbox::own_actor;
 use crate::{Access, Auth, AuthError, Passkey, Session, sql};
 
 /// What a role asks of its accounts' sign-ins and sessions. `None` is the
@@ -182,7 +183,8 @@ impl Auth {
         if !s.may_enrol() {
             return Err(AuthError::NotFound);
         }
-        self.add_passkey(&s.user, credential, name).await
+        self.add_passkey(&s.user, credential, name, &own_actor(&s.user))
+            .await
     }
 
     /// Whether `s` may set up TOTP as its second factor instead: it began
@@ -202,8 +204,9 @@ impl Auth {
         s: &Session,
         secret_b32: &str,
         code: &str,
+        actor: &engine_lifecycle::Actor,
     ) -> anyhow::Result<bool> {
-        let on = self.enable_totp(s.user.id, secret_b32, code).await?;
+        let on = self.enable_totp(s.user.id, secret_b32, code, actor).await?;
         if on {
             sql::SESSION_TOTP
                 .bind(s.token_hash.clone())

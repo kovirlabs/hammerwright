@@ -670,6 +670,7 @@ async fn contrib_set_and_seo() {
             "test",
             &[engine_api::tokens::Scope::parse("write").unwrap()],
             None,
+            &engine_lifecycle::Actor::system("test"),
         )
         .await
         .unwrap();
@@ -801,6 +802,7 @@ async fn contrib_set_and_seo() {
             "p",
             &[engine_api::tokens::Scope::parse("read").unwrap()],
             None,
+            &engine_lifecycle::Actor::system("test"),
         )
         .await
         .unwrap();

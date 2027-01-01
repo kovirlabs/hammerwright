@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use engine_api::{Scope, TokenStore};
+use engine_lifecycle::Actor;
 
 use crate::SiteArg;
 use crate::db::connect;
@@ -72,10 +73,15 @@ pub fn api_cmd(cmd: ApiCmd) -> Result<()> {
                     .collect::<Result<_>>()?
             };
             let store = TokenStore::new(c.pools.users().clone());
-            let n = match c.rt.block_on(store.create(user.id, &name, &scopes, days)) {
-                Ok(n) => n,
-                Err(e) => bail!("{e}"),
-            };
+            let n =
+                match c
+                    .rt
+                    .block_on(store.create(user.id, &name, &scopes, days, &Actor::cli(None)))
+                {
+                    Ok(n) => n,
+                    Err(e) => bail!("{e}"),
+                };
+            c.rt.block_on(auth.relay_now());
             eprintln!(
                 "Token #{} \"{}\" for {} ({}). It is shown only now:",
                 n.token.id,
@@ -117,7 +123,9 @@ pub fn api_cmd(cmd: ApiCmd) -> Result<()> {
             let c = connect(&site.site)?;
             c.ensure_migrated()?;
             let store = TokenStore::new(c.pools.users().clone());
-            if c.rt.block_on(store.revoke(id))? {
+            if c.rt.block_on(store.revoke(id, &Actor::cli(None)))? {
+                let auth = crate::user::auth_for(&site.site, &c.pools)?;
+                c.rt.block_on(auth.relay_now());
                 println!("Revoked token #{id}.");
             } else {
                 bail!("no active token #{id}");

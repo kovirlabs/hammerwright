@@ -13,10 +13,12 @@
 //!   signs in.
 
 use engine_db::Timestamp;
+use engine_lifecycle::Actor;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::accounts::{FAILURE, LoginResult, Session, Stage, User, WINDOW_MINUTES};
+use crate::outbox::{self, account_entry, own_actor};
 use crate::webauthn::{self, ClientData, Credential, NewCredential, RelyingParty};
 use crate::{Auth, AuthError, Proof, secret, sql};
 
@@ -209,12 +211,14 @@ impl Auth {
         user: &User,
         cred: NewCredential,
         name: &str,
+        actor: &Actor,
     ) -> Result<Passkey, AuthError> {
         let mut name: String = name.trim().chars().take(NAME_CHARS).collect();
         if name.is_empty() {
             name = format!("Passkey {}", user.passkeys + 1);
         }
         let now = Timestamp::now();
+        let mut tx = self.db().begin().await?;
         let id: Option<(i64,)> = sql::INSERT_PASSKEY
             .bind(user.id)
             .bind(&cred.id)
@@ -225,11 +229,15 @@ impl Auth {
             .bind(&cred.aaguid[..])
             .bind(&name)
             .bind(now)
-            .fetch_optional(self.db())
+            .fetch_optional(&mut tx)
             .await?;
         let Some((id,)) = id else {
             return Err(bad("This passkey is already registered."));
         };
+        let e = account_entry(actor, "add_passkey", user.id, passkey(id), None);
+        outbox::audit(&mut tx, &e).await?;
+        tx.commit().await?;
+        self.relay_now().await;
         Ok(Passkey {
             id,
             name,
@@ -240,15 +248,16 @@ impl Auth {
     }
 
     /// Register the passkey `credential` (the page's JSON answer to
-    /// [`Self::passkey_creation_options`]) for `user`.
+    /// [`Self::passkey_creation_options`]) for `user`. Audited.
     pub async fn add_passkey(
         &self,
         user: &User,
         credential: &str,
         name: &str,
+        actor: &Actor,
     ) -> Result<Passkey, AuthError> {
         let cred = self.verify_new_passkey(user, credential).await?;
-        let key = self.store_passkey(user, cred, name).await?;
+        let key = self.store_passkey(user, cred, name, actor).await?;
         self.security_alert_logged(
             user,
             "passkey_added",
@@ -275,12 +284,13 @@ impl Auth {
 
     /// Remove one of `user`'s passkeys. Refused when it would leave fewer
     /// than `[auth] admin_passkeys` (administrators) or none at all for an
-    /// account without a password: add the replacement first.
+    /// account without a password: add the replacement first. Audited.
     pub async fn remove_passkey(
         &self,
         user: &User,
         is_admin: bool,
         passkey_id: i64,
+        actor: &Actor,
     ) -> Result<(), AuthError> {
         let floor = if self.has_password(user.id).await? {
             0
@@ -292,17 +302,23 @@ impl Auth {
         let required = self.passkeys_required(is_admin);
         let backup = i64::from(required > 0 && user.backup_codes == 0);
         let keep = (required + backup).max(floor);
+        let mut tx = self.db().begin().await?;
         let n = sql::DELETE_PASSKEY
             .bind(passkey_id)
             .bind(user.id)
             .bind(keep)
-            .execute(self.db())
+            .execute(&mut tx)
             .await?;
         if n == 1 {
+            let e = account_entry(actor, "remove_passkey", user.id, passkey(passkey_id), None);
+            outbox::audit(&mut tx, &e).await?;
+            tx.commit().await?;
+            self.relay_now().await;
             self.security_alert_logged(user, "passkey_removed", serde_json::json!({}))
                 .await;
             return Ok(());
         }
+        drop(tx);
         if self
             .passkeys(user.id)
             .await?
@@ -528,8 +544,12 @@ impl Auth {
     /// new set waits beside it and the old one keeps signing in, until
     /// [`Self::confirm_recovery_code`] takes one of the new codes: so a
     /// new set never leaves an administrator without a backup (D008).
-    /// A newer unconfirmed set replaces a waiting one.
-    pub async fn new_recovery_codes(&self, user_id: i64) -> anyhow::Result<Vec<String>> {
+    /// A newer unconfirmed set replaces a waiting one. Audited.
+    pub async fn new_recovery_codes(
+        &self,
+        user_id: i64,
+        actor: &Actor,
+    ) -> anyhow::Result<Vec<String>> {
         let codes: Vec<String> = (0..RECOVERY_CODES).map(|_| new_code()).collect();
         let now = Timestamp::now();
         let mut tx = self.db().begin().await?;
@@ -557,7 +577,10 @@ impl Auth {
                 .execute(&mut tx)
                 .await?;
         }
+        let e = account_entry(actor, "new_recovery_codes", user_id, Map::new(), None);
+        outbox::audit(&mut tx, &e).await?;
         tx.commit().await?;
+        self.relay_now().await;
         if let Some(user) = self.user(user_id).await? {
             self.security_alert_logged(&user, "recovery_codes_new", serde_json::json!({}))
                 .await;
@@ -745,13 +768,20 @@ impl Auth {
         if claimed != 1 {
             return Err(AuthError::NotFound);
         }
-        let key = self.store_passkey(&user, cred, name).await?;
+        let key = self
+            .store_passkey(&user, cred, name, &own_actor(&user))
+            .await?;
         if !user.email_verified {
             self.mark_verified(user.id).await?;
         }
         let user = self.user(user.id).await?.ok_or(AuthError::NotFound)?;
         Ok((user, key))
     }
+}
+
+/// What an audit entry says of a passkey: its id. Its name is the owner's.
+fn passkey(id: i64) -> Map<String, Value> {
+    Map::from_iter([("passkey".to_string(), id.into())])
 }
 
 /// A code people type: 80 random bits as `ABCD-EFGH-IJKL-MNOP`.

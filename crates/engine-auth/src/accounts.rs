@@ -2,12 +2,15 @@
 
 use anyhow::Context;
 use engine_db::{Timestamp, Tx};
-use engine_lifecycle::userkeys;
+use engine_lifecycle::audit::Queued;
+use engine_lifecycle::{Actor, userkeys};
 use serde::Serialize;
+use serde_json::{Map, Value as Json, json};
 
 use crate::sql;
 
 use crate::access::Access;
+use crate::outbox::{self, account_entry, own_actor};
 use crate::sealing::StoredPerson;
 use crate::signin::LimitKey;
 use crate::{Auth, AuthError, normalize_email, password, secret, totp, valid_email};
@@ -471,15 +474,16 @@ impl Auth {
     }
 
     /// Create an account. Without a password it gets an unusable one, and
-    /// its owner sets one through a reset link.
+    /// its owner sets one through a reset link. Audited.
     pub async fn create_user(
         &self,
         email: &str,
         name: &str,
         password: Option<&str>,
         roles: &[String],
+        actor: &Actor,
     ) -> Result<User, AuthError> {
-        self.create_account(email, name, password, roles, true)
+        self.create_account(email, name, password, roles, true, actor)
             .await
     }
 
@@ -492,9 +496,10 @@ impl Auth {
         password: Option<&str>,
         roles: &[String],
         verified: bool,
+        actor: &Actor,
     ) -> Result<User, AuthError> {
         let new = self.check_account(email, name, password, roles).await?;
-        self.insert_account(new, roles, verified)
+        self.insert_account(new, roles, verified, actor)
             .await?
             .ok_or_else(|| AuthError::invalid("email", "is already used by another account"))
     }
@@ -550,11 +555,17 @@ impl Auth {
         new: NewAccount,
         roles: &[String],
         verified: bool,
+        actor: &Actor,
     ) -> Result<Option<User>, AuthError> {
-        let Some((tx, id, _)) = self.begin_account(new, roles, verified, "").await? else {
+        let Some((mut tx, id, _)) = self.begin_account(new, roles, verified, "").await? else {
             return Ok(None);
         };
+        let mut what = Map::new();
+        what.insert("active".into(), json!(true));
+        what.insert("roles".into(), json!(roles));
+        outbox::audit(&mut tx, &account_entry(actor, "create", id, what, None)).await?;
         tx.commit().await?;
+        self.relay_now().await;
         Ok(Some(self.user(id).await?.ok_or(AuthError::NotFound)?))
     }
 
@@ -681,7 +692,7 @@ impl Auth {
             return Ok(Registered::Confirm(email));
         }
         let user = self
-            .create_account(email, name, password, &roles, true)
+            .create_account(email, name, password, &roles, true, &registration())
             .await?;
         if let Err(e) = self.send_welcome(&user, None).await {
             eprintln!("auth: could not send the welcome message: {e:#}");
@@ -700,7 +711,7 @@ impl Auth {
     ) -> anyhow::Result<()> {
         let email = new.email.clone();
         let made = self
-            .insert_account(new, roles, false)
+            .insert_account(new, roles, false, &registration())
             .await
             .map_err(AuthError::into_anyhow)?;
         if let Some(user) = made {
@@ -779,14 +790,23 @@ impl Auth {
     }
 
     /// Change an account the caller read at `expected_version`. Refuses to
-    /// leave the site without an active administrator.
+    /// leave the site without an active administrator, and to let an account
+    /// change its own roles: `by` is the one acting (`None`: the host's
+    /// shell). Audited, when something changed.
     pub async fn update_user(
         &self,
         id: i64,
         expected_version: i32,
         ch: &UserChanges,
+        by: Option<&Access>,
+        actor: &Actor,
     ) -> Result<User, AuthError> {
-        let mut tx = self.begin_update(id, expected_version, ch).await?;
+        let (mut tx, changed) = self.begin_update(id, expected_version, ch).await?;
+        // Giving oneself another ordinary role needs somebody else; a
+        // privileged one has its request (`request_role_change`).
+        if changed.contains_key("roles") && by.is_some_and(|a| a.user_id == Some(id)) {
+            return Err(AuthError::invalid("own_role", OWN_ROLE_CHANGE));
+        }
         // A block made here is not a SCIM client's to lift.
         #[cfg(feature = "roles")]
         if ch.active == Some(true) {
@@ -812,18 +832,24 @@ impl Auth {
                 "would leave the site without an active administrator",
             ));
         }
+        if !changed.is_empty() {
+            let e = account_entry(actor, "update", id, changed, None);
+            outbox::audit(&mut tx, &e).await?;
+        }
         tx.commit().await?;
+        self.relay_now().await;
         self.user(id).await?.ok_or(AuthError::NotFound)
     }
 
     /// The change of [`Self::update_user`] in a transaction that still has
-    /// to be checked and committed. It holds the account's row.
+    /// to be checked, audited and committed. It holds the account's row.
+    /// Also what really changed, as an audit entry says it.
     pub(crate) async fn begin_update(
         &self,
         id: i64,
         expected_version: i32,
         ch: &UserChanges,
-    ) -> Result<Tx, AuthError> {
+    ) -> Result<(Tx, Map<String, Json>), AuthError> {
         let mut errs = Vec::new();
         let email = ch.email.as_deref().map(normalize_email);
         if let Some(e) = &email
@@ -848,6 +874,7 @@ impl Auth {
         let taken = || AuthError::invalid("email", "is already used by another account");
         // The address and the name are sealed together, so a change of one
         // needs the other as it is; `expected_version` says it still is.
+        let mut changed = Map::new();
         let person = if email.is_some() || name.is_some() {
             let now = self.user(id).await?.ok_or(AuthError::NotFound)?;
             let e = match email {
@@ -858,6 +885,13 @@ impl Auth {
                 now.address()?;
             }
             let n = name.unwrap_or_else(|| now.name.clone());
+            // Sealed fields: that they changed, not from what to what.
+            if e != now.email {
+                changed.insert("email".into(), json!("changed"));
+            }
+            if n != now.name {
+                changed.insert("name".into(), json!("changed"));
+            }
             (e != now.email || n != now.name).then_some((e, n))
         } else {
             None
@@ -884,14 +918,14 @@ impl Auth {
             index = self.index().await?;
             tx = self.db().begin().await?;
         }
-        let updated: Option<i32> = sql::UPDATE_USER
+        let was_active: Option<bool> = sql::UPDATE_USER
             .bind(id)
             .bind(expected_version)
             .bind(ch.active)
             .bind(Timestamp::now())
             .scalar_opt(&mut tx)
             .await?;
-        if updated.is_none() {
+        let Some(was_active) = was_active else {
             let current: Option<i32> = sql::USER_VERSION.bind(id).scalar_opt(&mut tx).await?;
             return Err(match current {
                 Some(current) => AuthError::Conflict {
@@ -900,6 +934,9 @@ impl Auth {
                 },
                 None => AuthError::NotFound,
             });
+        };
+        if let Some(a) = ch.active.filter(|a| *a != was_active) {
+            changed.insert("active".into(), json!({ "from": was_active, "to": a }));
         }
         // After the account's row is locked, so its index rows change in turn.
         if let Some((e, n)) = &person {
@@ -925,13 +962,17 @@ impl Auth {
         }
         #[cfg(feature = "roles")]
         if let Some(roles) = &ch.roles {
-            crate::roles::set_user_roles(&mut tx, id, roles).await?;
+            let before = crate::roles::user_roles(&mut tx, id).await?;
+            let after = crate::roles::set_user_roles(&mut tx, id, roles).await?;
+            if before != after {
+                changed.insert("roles".into(), json!({ "from": before, "to": after }));
+            }
         }
         if ch.active == Some(false) {
             sql::DELETE_SESSIONS_OF.bind(id).execute(&mut tx).await?;
             crate::tokens::revoke(&mut tx, id, crate::tokens::Held::Everything).await?;
         }
-        Ok(tx)
+        Ok((tx, changed))
     }
 
     /// Why `password` is refused as a new password for `email`, if it is:
@@ -956,12 +997,26 @@ impl Auth {
     }
 
     /// Set a new password (policy checked) and sign the account out
-    /// everywhere except `keep_session`.
+    /// everywhere except `keep_session`. Audited.
     pub async fn set_password(
         &self,
         id: i64,
         new_password: &str,
         keep_session: Option<&Session>,
+        actor: &Actor,
+    ) -> Result<(), AuthError> {
+        let e = account_entry(actor, "set_password", id, Map::new(), None);
+        self.store_password(id, new_password, keep_session, &e)
+            .await
+    }
+
+    /// [`Self::set_password`], with the audit entry that says how.
+    async fn store_password(
+        &self,
+        id: i64,
+        new_password: &str,
+        keep_session: Option<&Session>,
+        entry: &Queued,
     ) -> Result<(), AuthError> {
         let user = self.user(id).await?.ok_or(AuthError::NotFound)?;
         if !self.may_use_password(&user).await? {
@@ -991,7 +1046,9 @@ impl Auth {
             .execute(&mut tx)
             .await?;
         sql::VOID_RESETS.bind(id).bind(now).execute(&mut tx).await?;
+        outbox::audit(&mut tx, entry).await?;
         tx.commit().await?;
+        self.relay_now().await;
         Ok(())
     }
 
@@ -1253,6 +1310,7 @@ impl Auth {
         user_id: i64,
         secret_b32: &str,
         code: &str,
+        actor: &Actor,
     ) -> anyhow::Result<bool> {
         // TOTP follows the password policy and is never for privileged
         // accounts (D012); the pages hide the form, this is the backstop.
@@ -1275,13 +1333,18 @@ impl Auth {
             return Ok(false);
         };
         let sealed = key.seal(user_id, secret_b32)?;
+        let mut tx = self.db().begin().await?;
         sql::ENABLE_TOTP
             .bind(user_id)
             .bind(sealed)
             .bind(step as i64)
             .bind(Timestamp::now())
-            .execute(self.db())
+            .execute(&mut tx)
             .await?;
+        let e = account_entry(actor, "totp_on", user_id, Map::new(), None);
+        outbox::audit(&mut tx, &e).await?;
+        tx.commit().await?;
+        self.relay_now().await;
         Ok(true)
     }
 
@@ -1321,12 +1384,21 @@ impl Auth {
         Ok(n)
     }
 
-    pub async fn disable_totp(&self, user_id: i64) -> anyhow::Result<()> {
-        sql::DISABLE_TOTP
+    /// Turn two-factor sign-in off. Audited, if it was on.
+    pub async fn disable_totp(&self, user_id: i64, actor: &Actor) -> anyhow::Result<()> {
+        let mut tx = self.db().begin().await?;
+        let off = sql::DISABLE_TOTP
             .bind(user_id)
             .bind(Timestamp::now())
-            .execute(self.db())
+            .execute(&mut tx)
             .await?;
+        if off == 0 {
+            return Ok(());
+        }
+        let e = account_entry(actor, "totp_off", user_id, Map::new(), None);
+        outbox::audit(&mut tx, &e).await?;
+        tx.commit().await?;
+        self.relay_now().await;
         Ok(())
     }
 
@@ -1604,7 +1676,14 @@ impl Auth {
         if claimed != 1 {
             return Err(AuthError::invalid("token", "is invalid, used or expired"));
         }
-        self.set_password(user.id, new_password, None).await?;
+        let e = account_entry(
+            &own_actor(&user),
+            "reset_password",
+            user.id,
+            Map::new(),
+            Some("with a reset link"),
+        );
+        self.store_password(user.id, new_password, None, &e).await?;
         sql::CLEAR_EVENTS
             .bind(FAILURE)
             .bind(self.account_key(user.address()?).await?.all())
@@ -1690,6 +1769,15 @@ impl Auth {
         Ok(())
     }
 }
+
+/// Who makes an account when somebody signs up.
+fn registration() -> Actor {
+    Actor::system("registration")
+}
+
+/// Why [`Auth::update_user`] refused a change of one's own roles: a message
+/// of the catalogue.
+pub const OWN_ROLE_CHANGE: &str = "account-own-role-refused";
 
 /// How long an email verification link works.
 pub const VERIFY_HOURS: i64 = 48;

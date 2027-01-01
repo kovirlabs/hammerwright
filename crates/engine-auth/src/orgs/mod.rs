@@ -803,8 +803,9 @@ impl Auth {
             .await?
             .ok_or_else(|| AuthError::invalid("token", "is unknown, used or expired"))?;
         let roles = self.config().default_roles.clone();
+        let by = engine_lifecycle::Actor::system("invitation");
         let user = self
-            .create_account(&offer.email, name, Some(password), &roles, true)
+            .create_account(&offer.email, name, Some(password), &roles, true, &by)
             .await?;
         let org = self.accept_invitation(token, &user).await?;
         Ok((user, org))

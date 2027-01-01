@@ -28,7 +28,12 @@ async fn setup(name: &str, admin_passkeys: i64) -> Option<(TestDb, Auth, Arc<Mem
 async fn add_key(auth: &Auth, user: &User) -> (User, i64) {
     let opts = auth.passkey_creation_options(user).await.unwrap();
     let k = auth
-        .add_passkey(user, &SoftKey::new().create(&opts, ORIGIN), "")
+        .add_passkey(
+            user,
+            &SoftKey::new().create(&opts, ORIGIN),
+            "",
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     (fresh(auth, user).await, k.id)
@@ -52,7 +57,13 @@ async fn backup_by_passkeys_and_confirmed_codes() {
     assert_eq!(auth.passkeys_required(false), 0);
     assert!(auth.backup_step_on());
     let ada = auth
-        .create_user("ada@example.org", "", None, &[])
+        .create_user(
+            "ada@example.org",
+            "",
+            None,
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     // No passkey: the passkey rule stops them first, not the backup.
@@ -67,7 +78,10 @@ async fn backup_by_passkeys_and_confirmed_codes() {
     assert!(!auth.backup_step_due(&ada, false));
 
     // A first set is live at once but not a backup until confirmed.
-    let codes = auth.new_recovery_codes(ada.id).await.unwrap();
+    let codes = auth
+        .new_recovery_codes(ada.id, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
     let ada = fresh(&auth, &ada).await;
     assert_eq!(ada.backup_codes, 0);
     assert!(auth.backup_step_due(&ada, true));
@@ -80,7 +94,13 @@ async fn backup_by_passkeys_and_confirmed_codes() {
             .unwrap()
     );
     let bob = auth
-        .create_user("bob@example.org", "", None, &[])
+        .create_user(
+            "bob@example.org",
+            "",
+            None,
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     assert!(!auth.confirm_recovery_code(bob.id, &codes[3]).await.unwrap());
@@ -95,7 +115,10 @@ async fn backup_by_passkeys_and_confirmed_codes() {
 
     // A new set waits: the old codes still sign in and stay the backup;
     // an old code does not confirm the new set.
-    let new = auth.new_recovery_codes(ada.id).await.unwrap();
+    let new = auth
+        .new_recovery_codes(ada.id, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
     assert!(auth.recovery_codes_pending(ada.id).await.unwrap());
     let ada = fresh(&auth, &ada).await;
     assert_eq!(ada.backup_codes, 10);
@@ -113,7 +136,10 @@ async fn backup_by_passkeys_and_confirmed_codes() {
     ));
     assert!(!auth.confirm_recovery_code(ada.id, &codes[1]).await.unwrap());
     // A newer set replaces the waiting one.
-    let newer = auth.new_recovery_codes(ada.id).await.unwrap();
+    let newer = auth
+        .new_recovery_codes(ada.id, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
     assert!(!auth.confirm_recovery_code(ada.id, &new[0]).await.unwrap());
     assert!(auth.confirm_recovery_code(ada.id, &newer[0]).await.unwrap());
     assert!(!auth.recovery_codes_pending(ada.id).await.unwrap());
@@ -129,9 +155,14 @@ async fn backup_by_passkeys_and_confirmed_codes() {
     // Removal: with confirmed codes, one passkey may go down to the one
     // the rule asks for; without, the extra passkey is the backup.
     let (ada, k2) = add_key(&auth, &ada).await;
-    auth.remove_passkey(&ada, true, k1).await.unwrap();
+    auth.remove_passkey(&ada, true, k1, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
     let ada = fresh(&auth, &ada).await;
-    refused(auth.remove_passkey(&ada, true, k2).await);
+    refused(
+        auth.remove_passkey(&ada, true, k2, &engine_lifecycle::Actor::system("test"))
+            .await,
+    );
     // Using up every confirmed code loses the backup.
     for c in &newer {
         auth.recovery_login("ada@example.org", c, None)
@@ -144,10 +175,18 @@ async fn backup_by_passkeys_and_confirmed_codes() {
     // A second passkey is a backup too, and then it cannot be removed.
     let (ada, k3) = add_key(&auth, &ada).await;
     assert!(auth.backup_confirmed(&ada, true));
-    refused(auth.remove_passkey(&ada, true, k3).await);
-    refused(auth.remove_passkey(&ada, true, k2).await);
+    refused(
+        auth.remove_passkey(&ada, true, k3, &engine_lifecycle::Actor::system("test"))
+            .await,
+    );
+    refused(
+        auth.remove_passkey(&ada, true, k2, &engine_lifecycle::Actor::system("test"))
+            .await,
+    );
     // Not an administrator: down to one passkey (no password).
-    auth.remove_passkey(&ada, false, k3).await.unwrap();
+    auth.remove_passkey(&ada, false, k3, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
 
     drop(auth);
     t.cleanup().await;
@@ -159,7 +198,13 @@ async fn backup_rule_off_and_raised() {
         return;
     };
     let ada = auth
-        .create_user("ada@example.org", "", None, &[])
+        .create_user(
+            "ada@example.org",
+            "",
+            None,
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     let (ada, _) = add_key(&auth, &ada).await;
@@ -174,7 +219,13 @@ async fn backup_rule_off_and_raised() {
         return;
     };
     let ada = auth
-        .create_user("ada@example.org", "", None, &[])
+        .create_user(
+            "ada@example.org",
+            "",
+            None,
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     let (ada, _) = add_key(&auth, &ada).await;
@@ -226,7 +277,16 @@ async fn emailed_code_by_role_and_passkeys() {
             } else {
                 vec![role.into()]
             };
-            let user = auth.create_user(email, "", None, &roles).await.unwrap();
+            let user = auth
+                .create_user(
+                    email,
+                    "",
+                    None,
+                    &roles,
+                    &engine_lifecycle::Actor::system("test"),
+                )
+                .await
+                .unwrap();
             let access = auth.access(&user).await.unwrap();
             assert_eq!(access.is_privileged(), admin, "{role}");
             let ask = |n: &str| {
@@ -284,7 +344,13 @@ async fn emailed_code_refused_without_roles() {
         return;
     };
     let user = auth
-        .create_user("ada@example.org", "", None, &[])
+        .create_user(
+            "ada@example.org",
+            "",
+            None,
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     assert!(auth.email_code_refused(&user).await.unwrap());

@@ -126,10 +126,19 @@ pub(crate) async fn create(
         },
     };
     match store
-        .create(s.user.id, form.get("name").unwrap_or(""), &scopes, days)
+        .create(
+            s.user.id,
+            form.get("name").unwrap_or(""),
+            &scopes,
+            days,
+            &Admin::actor(&s, &headers),
+        )
         .await
     {
-        Ok(n) => page(&a, &s, StatusCode::CREATED, Some((n.token, n.secret)), None).await,
+        Ok(n) => {
+            a.auth().relay_now().await;
+            page(&a, &s, StatusCode::CREATED, Some((n.token, n.secret)), None).await
+        }
         Err(msg) => page(&a, &s, StatusCode::UNPROCESSABLE_ENTITY, None, Some(msg)).await,
     }
 }
@@ -156,8 +165,11 @@ pub(crate) async fn revoke(
     if t.user_id != s.user.id && !s.access.is_admin() {
         return a.forbidden(&s, "revoke other people's tokens");
     }
-    match store.revoke(id).await {
-        Ok(_) => see_other("/admin/api-tokens/?notice=token-revoked"),
+    match store.revoke(id, &Admin::actor(&s, &headers)).await {
+        Ok(_) => {
+            a.auth().relay_now().await;
+            see_other("/admin/api-tokens/?notice=token-revoked")
+        }
         Err(e) => a.error(&s, e),
     }
 }

@@ -59,16 +59,28 @@ async fn passwords_are_off_until_acknowledged_and_never_for_admins() {
         Arc::new(MemoryNotifier::default()),
     );
     let admin = auth
-        .create_user("admin@example.org", "Admin", Some(PW), &["admin".into()])
+        .create_user(
+            "admin@example.org",
+            "Admin",
+            Some(PW),
+            &["admin".into()],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     let ed = auth
-        .create_user("ed@example.org", "Ed", Some(PW), &["editor".into()])
+        .create_user(
+            "ed@example.org",
+            "Ed",
+            Some(PW),
+            &["editor".into()],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     // Breached passwords are refused wherever one is set.
     assert!(matches!(
-        auth.create_user("x@example.org", "X", Some(BREACHED), &[]).await,
+        auth.create_user("x@example.org", "X", Some(BREACHED), &[], &Actor::system("test")).await,
         Err(AuthError::Invalid(e)) if e[0].1.contains("breaches")
     ));
 
@@ -80,7 +92,7 @@ async fn passwords_are_off_until_acknowledged_and_never_for_admins() {
         LoginResult::Invalid
     ));
     assert!(
-        auth.set_password(ed.id, "another long password", None)
+        auth.set_password(ed.id, "another long password", None, &Actor::system("test"))
             .await
             .is_err()
     );
@@ -139,15 +151,20 @@ async fn passwords_are_off_until_acknowledged_and_never_for_admins() {
         LoginResult::Invalid
     ));
     assert!(
-        auth.set_password(admin.id, "another long password", None)
-            .await
-            .is_err()
+        auth.set_password(
+            admin.id,
+            "another long password",
+            None,
+            &Actor::system("test")
+        )
+        .await
+        .is_err()
     );
     assert!(matches!(
-        auth.set_password(ed.id, BREACHED, None).await,
+        auth.set_password(ed.id, BREACHED, None, &Actor::system("test")).await,
         Err(AuthError::Invalid(e)) if e[0].1.contains("breaches")
     ));
-    auth.set_password(ed.id, "another long password", None)
+    auth.set_password(ed.id, "another long password", None, &Actor::system("test"))
         .await
         .unwrap();
     assert!(matches!(
@@ -225,12 +242,18 @@ async fn turning_passwords_on_takes_the_ceremony_and_the_host_wins() {
     };
     let auth = make(false);
     let admin = auth
-        .create_user("admin@example.org", "Admin", None, &["admin".into()])
+        .create_user(
+            "admin@example.org",
+            "Admin",
+            None,
+            &["admin".into()],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     let mut k = SoftKey::new();
     let opts = auth.passkey_creation_options(&admin).await.unwrap();
-    auth.add_passkey(&admin, &k.create(&opts, ORIGIN), "")
+    auth.add_passkey(&admin, &k.create(&opts, ORIGIN), "", &Actor::system("test"))
         .await
         .unwrap();
     let admin = auth.user(admin.id).await.unwrap().unwrap();
@@ -307,14 +330,20 @@ async fn turning_passwords_on_takes_the_ceremony_and_the_host_wins() {
     // Privileged roles: never a password or TOTP, whatever the policy.
     auth.set_passwords(true, true, &actor).await.unwrap();
     let ed = auth
-        .create_user("ed@example.org", "Ed", Some(PW), &["editor".into()])
+        .create_user(
+            "ed@example.org",
+            "Ed",
+            Some(PW),
+            &["editor".into()],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     assert!(auth.may_use_totp(&ed).await.unwrap());
     for role in ["super_admin", "admin", "developer"] {
         let email = format!("{role}-pw@example.org");
         let u = auth
-            .create_user(&email, "", Some(PW), &[role.into()])
+            .create_user(&email, "", Some(PW), &[role.into()], &Actor::system("test"))
             .await
             .unwrap();
         assert!(

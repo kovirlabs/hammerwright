@@ -189,9 +189,14 @@ impl Auth {
         }
         let roles = self.config().default_roles.clone();
         let name = claims.name.clone().unwrap_or_default();
+        let by = format!("{}:{}", provider.protocol, provider.name);
+        let by = engine_lifecycle::Actor::system(&by);
         // No password: the account signs in through the provider (or sets
         // one with a reset link sent to its verified address).
-        let user = match self.create_account(&email, &name, None, &roles, true).await {
+        let user = match self
+            .create_account(&email, &name, None, &roles, true, &by)
+            .await
+        {
             Ok(u) => u,
             // Made by someone else in the meantime: same rule as above.
             Err(AuthError::Invalid(e)) if e.iter().any(|(f, _)| f == "email") => {

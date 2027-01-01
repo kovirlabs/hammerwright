@@ -2024,6 +2024,11 @@ admin-security-registration-on = Apps may now register themselves. The change is
 admin-security-registration-off = Apps can no longer register themselves. Those already here stay. The change is in the audit log.
 oauth-too-many-apps = There are 200 apps already. Remove one first.
 
+## Roles: what nobody does for themselves
+
+account-own-role-refused = Nobody can change their own role. Ask another administrator.
+role-you-hold-refused = The rights and limits of a role you hold can only be changed by somebody else, or by a super-admin. Ask another administrator.
+
 ## Privacy: export and erasure
 
 privacy-title = Your data

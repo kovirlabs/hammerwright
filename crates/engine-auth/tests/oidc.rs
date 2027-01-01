@@ -77,11 +77,18 @@ async fn identities_never_take_over_accounts() {
             "Admin",
             Some("admin password, long"),
             &["admin".into()],
+            &engine_lifecycle::Actor::system("test"),
         )
         .await
         .unwrap();
     let bob = auth
-        .create_user("bob@example.org", "Bob", Some("bob's password, long"), &[])
+        .create_user(
+            "bob@example.org",
+            "Bob",
+            Some("bob's password, long"),
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     let ip = Some("192.0.2.1");
@@ -244,6 +251,8 @@ async fn identities_never_take_over_accounts() {
             active: Some(false),
             ..Default::default()
         },
+        None,
+        &engine_lifecycle::Actor::system("test"),
     )
     .await
     .unwrap();

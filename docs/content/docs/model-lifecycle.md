@@ -326,6 +326,13 @@ time, and the fields that changed with their old and new values. Secrets are
 recorded as changed, with `[redacted]` for both values; long values are cut
 at 2,000 characters (the revision keeps the whole item).
 
+Changes to accounts have the type `user` and the account's number as id. Their
+actions are `create`, `update`, `set_password`, `reset_password`, `totp_on`,
+`totp_off`, `add_passkey`, `remove_passkey`, `new_recovery_codes`,
+`create_api_token`, `revoke_api_token` and `end_sessions`. Addresses and names
+are recorded as `changed`, without the values. Somebody's change on their own
+account pages comes from `app`. Sign-ins are not recorded.
+
 The table is append-only: a trigger refuses updates and deletes, except the
 retention prune.
 

@@ -790,7 +790,16 @@ async fn accounts_and_their_sessions() {
     // Blocked: apps and API tokens end, and stay ended.
     let api = engine_api::TokenStore::new(f.app.users_db().clone());
     let read = [engine_api::Scope::parse("read").unwrap()];
-    let hers = api.create(f.ada_id, "hers", &read, None).await.unwrap();
+    let hers = api
+        .create(
+            f.ada_id,
+            "hers",
+            &read,
+            None,
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await
+        .unwrap();
     assert_eq!(f.api(&hers.secret).await, 200);
     let (access, renew) = f.tokens(&app, &[]).await;
     let code = f.code(&app, &[]).await;
@@ -801,7 +810,15 @@ async fn accounts_and_their_sessions() {
             active: Some(on),
             ..Default::default()
         };
-        auth.update_user(f.ada_id, v, &ch).await.unwrap();
+        auth.update_user(
+            f.ada_id,
+            v,
+            &ch,
+            None,
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await
+        .unwrap();
     };
     set(false).await;
     for on in [false, true] {
@@ -816,7 +833,16 @@ async fn accounts_and_their_sessions() {
 
     // An administrator ends her sessions, with or without one open: the apps
     // go too, the API tokens stay.
-    let hers = api.create(f.ada_id, "hers", &read, None).await.unwrap();
+    let hers = api
+        .create(
+            f.ada_id,
+            "hers",
+            &read,
+            None,
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await
+        .unwrap();
     let end = async || {
         let page = f.boss.get(&format!("/admin/users/{}/", f.ada_id)).await;
         let form = [("_csrf", &*csrf(&page)), ("end", "all")];

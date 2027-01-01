@@ -404,6 +404,7 @@ async fn without_the_users_database_pages_serve_and_sign_in_refuses() {
             "outage",
             &[engine_api::tokens::Scope::parse("write").unwrap()],
             None,
+            &engine_lifecycle::Actor::system("test"),
         )
         .await
         .unwrap()

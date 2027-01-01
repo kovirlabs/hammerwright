@@ -271,7 +271,11 @@ pub(crate) async fn create_user(
         Ok(false) => (roles, None),
         Err(e) => return a.error(&s, e),
     };
-    match a.auth().create_user(&email, &name, password, &roles).await {
+    match a
+        .auth()
+        .create_user(&email, &name, password, &roles, &Admin::actor(&s, &headers))
+        .await
+    {
         Ok(u) => {
             #[cfg(feature = "roles")]
             if let Some(p) = privileged {
@@ -392,7 +396,7 @@ pub(crate) async fn save_user(
         active: Some(form.all("active").contains(&"true")),
         roles,
     };
-    match a.auth().update_user(id, version, &ch).await {
+    match a.auth().update_user(id, version, &ch, Some(&s.access), &Admin::actor(&s, &headers)).await {
         #[cfg(feature = "roles")]
         Ok(_) if privileged.is_some() => {
             let new = privileged.unwrap_or_default();
@@ -532,7 +536,7 @@ pub(crate) async fn user_totp_off(
         Ok(None) => return a.not_found(&s),
         Err(e) => return a.error(&s, e),
     }
-    if let Err(e) = a.auth().disable_totp(id).await {
+    if let Err(e) = a.auth().disable_totp(id, &Admin::actor(&s, &headers)).await {
         return a.error(&s, e);
     }
     see_other(&format!("/admin/users/{id}/?notice=totp-off"))
@@ -627,7 +631,11 @@ pub(crate) async fn change_password(
         )
         .await;
     }
-    match a.auth().set_password(s.user.id, new, Some(&s)).await {
+    match a
+        .auth()
+        .set_password(s.user.id, new, Some(&s), &Admin::actor(&s, &headers))
+        .await
+    {
         Ok(()) => see_other("/admin/profile/?notice=password"),
         Err(AuthError::Invalid(errs)) => {
             profile_page(
@@ -672,7 +680,12 @@ pub(crate) async fn enable_totp(
     }
     match a
         .auth()
-        .enable_totp_in(&s, secret, form.get("code").unwrap_or(""))
+        .enable_totp_in(
+            &s,
+            secret,
+            form.get("code").unwrap_or(""),
+            &Admin::actor(&s, &headers),
+        )
         .await
     {
         Ok(true) => see_other("/admin/profile/?notice=totp-on"),
@@ -709,7 +722,11 @@ pub(crate) async fn disable_totp(
         }
         Err(e) => return a.error(&s, e),
     }
-    match a.auth().disable_totp(s.user.id).await {
+    match a
+        .auth()
+        .disable_totp(s.user.id, &Admin::actor(&s, &headers))
+        .await
+    {
         Ok(()) => see_other("/admin/profile/?notice=totp-off"),
         Err(e) => a.error(&s, e),
     }

@@ -27,7 +27,7 @@ them yourself.
 | Single sign-on? | [OpenID Connect](/docs/oidc/) in a build with `oidc`, [SAML 2.0](/docs/saml/) in one with `saml`. [SCIM 2.0](/docs/provisioning/) makes and blocks accounts, off by default |
 | Encrypted in transit? | Yes from the browser to the front door, with the shipped Caddy files. Connections behind it are [the operator's to secure](#encryption-in-transit) |
 | Encrypted at rest? | Partly. Accounts' names and addresses, credentials and two-factor secrets are, once the site has a key; backups are if you turn it on. Content, form submissions and uploads are [not encrypted by the product](#encryption-at-rest) |
-| Audit log? | Yes, for content, roles, privacy requests and operations, with an export to a SIEM. Sign-ins and several account changes are [not in it](#logging-and-audit) |
+| Audit log? | Yes, for content, roles, privacy requests and operations, with an export to a SIEM. Sign-ins are [not in it](#logging-and-audit) |
 | Tested backups? | Yes, with point-in-time restore, encrypted if you turn it on. Copies elsewhere are the operator's |
 | Retention and legal hold? | Yes, for [form submissions and content](/docs/retention/). Not for [every store](/docs/retention/#what-has-no-rule-yet) |
 | Software bill of materials? | One for each release binary, in CycloneDX. [No release has been published yet](#supply-chain) |
@@ -344,13 +344,19 @@ encrypted backup, which restores).
 - The [audit log](/docs/model-lifecycle/#the-audit-log) records who made a
   change, when, from where, and the old and new values, in the same
   transaction as the change. Secrets are shown as `[redacted]`.
-- It covers content, app models, redirects, item permissions, privileged
-  role changes, the rights and limits of roles, sign-in and session rules,
+- It covers content, app models, redirects, item permissions, role changes,
+  the rights and limits of roles, sign-in and session rules,
   accounts and groups changed over SCIM, apps that get access over OAuth,
   someone else's sessions being ended, retention rules and what they deleted,
   legal holds, withdrawn consents, exports and erasures of a person's data,
   changes of encryption keys, the password policy, feature flags, maintenance
   actions, control-room levers and compartment states.
+- For accounts it covers: made, blocked, unblocked, renamed or given another
+  address or role; passkeys added and removed; recovery codes made; two-factor
+  codes turned on or off; a password set or reset; API tokens made and
+  revoked. An entry says that an address or a name changed, not what it was or
+  is. It never holds a password, code, token or key, nor what somebody called
+  a passkey or a token.
 - A database trigger refuses to change or delete entries, except the
   retention prune (365 days by default).
 - Administrators are alerted to break-glass use, passwords being turned on,
@@ -371,11 +377,13 @@ encrypted backup, which restores).
 
 **What is not provided**
 
-- The audit log does **not** record sign-ins, failed sign-ins, accounts
-  being made or blocked in the admin or on the command line, an account being
-  given another ordinary role there, passkey changes, API tokens being made or
-  revoked, or credential changes. Sign-in holds go to the server log, and
-  passkey changes are emailed to the owner.
+- The audit log does **not** record sign-ins or failed sign-ins, nor that a
+  setup or reset link was made (only its use). Sign-in holds go to the server
+  log.
+- Someone whose role manages accounts can't change their own role, but can
+  give another account any role that isn't privileged, also one with more
+  rights than theirs. Each step is in the audit log. Give that right only to
+  people you would trust with every ordinary role.
 - It resists accidents, not a taken-over engine: the engine's own database
   login can run the prune. Copy entries elsewhere if you need proof against
   that ([the export](/docs/model-lifecycle/#exporting-to-a-siem)).
@@ -387,7 +395,9 @@ encrypted backup, which restores).
 [`export.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-lifecycle/tests/export.rs)
 and
 [`audit_export.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/audit_export.rs)
-(the export skips no entry, and retention waits for it)
+(the export skips no entry, and retention waits for it),
+[`account_audit.rs`](https://github.com/kovirlabs/hammerwright/blob/main/crates/engine-cli/tests/account_audit.rs)
+(one entry for each change of an account, without addresses or secrets)
 and
 [`check-control-room.sh`](https://github.com/kovirlabs/hammerwright/blob/main/scripts/check-control-room.sh)
 (a lever pulled while the database is down still reaches the log).

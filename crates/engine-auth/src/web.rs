@@ -1723,7 +1723,7 @@ async fn privacy_withdraw(
 }
 
 fn own_actor(s: &crate::Session) -> engine_lifecycle::Actor {
-    engine_lifecycle::Actor::new(engine_lifecycle::ActorKind::App, Some(s.user.email.clone()))
+    crate::outbox::own_actor(&s.user)
 }
 
 /// `GET /account/privacy/<id>/download/`: an export the account asked for.
@@ -1856,7 +1856,13 @@ async fn profile_post(
             };
             match web
                 .auth
-                .update_user(s.user.id, s.user.version, &changes)
+                .update_user(
+                    s.user.id,
+                    s.user.version,
+                    &changes,
+                    Some(&s.access),
+                    &own_actor(&s),
+                )
                 .await
             {
                 Ok(_) => back("name"),
@@ -1920,7 +1926,11 @@ async fn profile_post(
                 )
                 .await;
             }
-            match web.auth.set_password(s.user.id, new, Some(&s)).await {
+            match web
+                .auth
+                .set_password(s.user.id, new, Some(&s), &own_actor(&s))
+                .await
+            {
                 Ok(()) => back("password"),
                 Err(AuthError::Invalid(errs)) => {
                     profile_view(
@@ -1968,7 +1978,7 @@ async fn profile_post(
             }
             match web
                 .auth
-                .enable_totp_in(&s, secret, form.get("code").unwrap_or(""))
+                .enable_totp_in(&s, secret, form.get("code").unwrap_or(""), &own_actor(&s))
                 .await
             {
                 Ok(true) => back("totp-on"),
@@ -2006,7 +2016,7 @@ async fn profile_post(
                 }
                 Err(e) => return server_error(&web, e),
             }
-            match web.auth.disable_totp(s.user.id).await {
+            match web.auth.disable_totp(s.user.id, &own_actor(&s)).await {
                 Ok(()) => back("totp-off"),
                 Err(e) => server_error(&web, e),
             }

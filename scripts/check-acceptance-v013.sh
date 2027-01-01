@@ -28,7 +28,9 @@
 #  sealed        sealed account fields and changing the keys (engine-cli
 #                `keys`, engine-auth `user_keys`, `sealed_accounts`).
 #  audit         the audit export as JSON Lines, CEF and signed pushes
-#                (engine-cli `audit_export`, engine-lifecycle `export`).
+#                (engine-cli `audit_export`, engine-lifecycle `export`), and
+#                one entry for each change of an account, with one and with two
+#                databases (engine-cli `account_audit`).
 #  retention     retention rules, legal holds and the archive (engine-cli
 #                and engine-content `archive`, engine-forms `retention`).
 #  privacy       export and erasure, consent records, declared regions
@@ -180,6 +182,11 @@ step_sealed() {
 }
 step_audit() {
   test_bin engine-cli audit_export
+  test_bin engine-cli account_audit
+  (
+    export ENGINE_TEST_USERS_DATABASE=1
+    test_bin engine-cli account_audit
+  )
   test_bin engine-lifecycle export
   test_lib engine-lifecycle export::
 }

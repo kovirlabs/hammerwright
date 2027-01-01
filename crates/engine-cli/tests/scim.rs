@@ -68,7 +68,16 @@ fn api_token(db: &str, user: i64) -> String {
         let d = engine_db::Db::connect(&c).await.unwrap();
         let read = [engine_api::Scope::parse("read").unwrap()];
         let t = engine_api::TokenStore::new(d.clone());
-        let t = t.create(user, "hers", &read, None).await.unwrap();
+        let t = t
+            .create(
+                user,
+                "hers",
+                &read,
+                None,
+                &engine_lifecycle::Actor::system("test"),
+            )
+            .await
+            .unwrap();
         d.close().await;
         t.secret
     };

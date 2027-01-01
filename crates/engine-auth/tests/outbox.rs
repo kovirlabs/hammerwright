@@ -148,9 +148,17 @@ async fn a_deleted_account_or_role_is_cleaned_up_in_the_site() {
     let auth = auth(t.pools.clone());
     let roles = ["editor".to_string()];
     let ann = auth
-        .create_user("ann@example.org", "Ann", None, &roles)
+        .create_user(
+            "ann@example.org",
+            "Ann",
+            None,
+            &roles,
+            &Actor::system("test"),
+        )
         .await;
-    let bob = auth.create_user("bob@example.org", "", None, &roles).await;
+    let bob = auth
+        .create_user("bob@example.org", "", None, &roles, &Actor::system("test"))
+        .await;
     let (ann, bob) = (ann.unwrap().id, bob.unwrap().id);
     exec_sql(
         &t.owners.site,

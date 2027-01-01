@@ -30,6 +30,13 @@ change are in [DECISIONS.md](DECISIONS.md).
 - Deleting a role writes an audit entry with the label and rights it had.
 - An account can no longer change the rights or limits of a role it holds,
   unless it is a super-admin.
+- Nobody can change their own role under *Accounts*; somebody else has to.
+  Requests for privileged roles work as before.
+- The audit log records accounts being made, blocked, unblocked, renamed or
+  given another address or role, passkeys added and removed, recovery codes
+  made, two-factor codes turned on or off, passwords set or reset, and API
+  tokens made and revoked. Addresses and names are recorded only as changed.
+  In code, the `Auth` and `TokenStore` methods for these take the `Actor`.
 - **`saml` feature: sign in with a SAML 2.0 identity provider** (docs:
   "Single sign-on (SAML)"). `[[auth.saml]]` takes the provider's entity id,
   sign-on address and signing certificates (several while it changes its key).

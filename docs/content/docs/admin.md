@@ -331,7 +331,8 @@ below it (an editor can do what a contributor can); that is still one role.
 
 Who may manage accounts can also change roles below administrator, but not the
 rights and limits of the role they hold themselves: another administrator, or a
-super-admin, does that. Making, changing and deleting a role is in the
+super-admin, does that. Nor can anybody give their own account another role
+under **Accounts**; somebody else does. Making, changing and deleting a role is in the
 [audit log](/docs/model-lifecycle/#the-audit-log).
 
 | Role | Can |
@@ -380,7 +381,9 @@ moved inside.
 
 Two site-wide rights reach past the limits: renaming terms can change which
 items a `term:` section covers, and managing accounts and roles includes
-changing the limits. Leave both off for a role you mean to confine.
+changing the limits. Leave both off for a role you mean to confine. Somebody
+who manages accounts can't change their own role, but can give another account
+any role that isn't privileged.
 
 A change reaches people who are signed in at their next request and is in the
 audit log with the old and new rights. In a
@@ -537,7 +540,8 @@ Both need a fresh passkey check. See [privacy](/docs/privacy/).
 Administrators get the **Audit log**: every change to content and to the
 site's own records, who made it and from where (the admin, the API, the
 console, the site's code, a job), the fields it changed (secrets as
-`[redacted]`), filtered by person, origin, action, type, id, request and
+`[redacted]`), and every change to an account, its credentials and its API
+tokens, filtered by person, origin, action, type, id, request and
 dates. With `jobs`, **Webhooks** lists the deliveries of outbound webhooks
 with their status, attempts and last answer. See
 [Model lifecycle](/docs/model-lifecycle/).
@@ -546,7 +550,7 @@ with their status, attempts and last answer. See
 
 With `api`, **API tokens** lists your tokens (administrators: everyone's),
 makes new ones (name, scopes, lifetime; the token is shown once) and revokes
-them. See [the JSON API](/docs/api/).
+them. Making and revoking one is in the audit log. See [the JSON API](/docs/api/).
 
 ## Pages for signed-in people
 

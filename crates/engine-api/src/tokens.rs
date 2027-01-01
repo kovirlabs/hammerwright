@@ -1,9 +1,12 @@
 //! API tokens.
 
 use base64::Engine as _;
+use engine_auth::outbox::{account_entry, audit};
 use engine_auth::{Access, Action};
 use engine_db::{Db, Timestamp};
+use engine_lifecycle::Actor;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use crate::sql;
@@ -155,6 +158,17 @@ pub fn looks_like_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// What an audit entry says of token `id`: that and `more`, never any part
+/// of the secret, nor its name, which is the owner's.
+fn about(id: i64, more: Json) -> Map<String, Json> {
+    let mut what = match more {
+        Json::Object(m) => m,
+        _ => Map::new(),
+    };
+    what.insert("token".into(), id.into());
+    what
+}
+
 #[derive(Clone, Debug)]
 pub struct TokenStore {
     db: Db,
@@ -166,13 +180,15 @@ impl TokenStore {
     }
 
     /// Make a token for `user_id`. `days`: lifetime (`None`: until
-    /// revoked).
+    /// revoked). Audited; the caller relays the entry
+    /// (`engine_auth::Auth::relay_now`).
     pub async fn create(
         &self,
         user_id: i64,
         name: &str,
         scopes: &[Scope],
         days: Option<u32>,
+        actor: &Actor,
     ) -> Result<NewToken, String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
@@ -191,6 +207,7 @@ impl TokenStore {
         );
         let prefix: String = secret.chars().take(10).collect();
         let now = Timestamp::now();
+        let mut tx = self.db.begin().await.map_err(|e| e.to_string())?;
         let id: i64 = sql::INSERT
             .bind(user_id)
             .bind(name)
@@ -199,9 +216,13 @@ impl TokenStore {
             .bind(serde_json::to_value(scopes).map_err(|e| e.to_string())?)
             .bind(now)
             .bind(days.map(|d| now.plus_seconds(i64::from(d) * 86_400)))
-            .scalar(&self.db)
+            .scalar(&mut tx)
             .await
             .map_err(|e| e.to_string())?;
+        let what = about(id, json!({ "scopes": scopes, "days": days }));
+        let e = account_entry(actor, "create_api_token", user_id, what, None);
+        audit(&mut tx, &e).await.map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
         let token = self
             .get(id)
             .await
@@ -261,13 +282,22 @@ impl TokenStore {
     }
 
     /// Revoke a token. `false` if it was already revoked or does not exist.
-    pub async fn revoke(&self, id: i64) -> anyhow::Result<bool> {
-        Ok(sql::REVOKE
+    /// Audited; the caller relays the entry.
+    pub async fn revoke(&self, id: i64, actor: &Actor) -> anyhow::Result<bool> {
+        let mut tx = self.db.begin().await?;
+        let owner: Option<i64> = sql::REVOKE
             .bind(id)
             .bind(Timestamp::now())
-            .execute(&self.db)
-            .await?
-            == 1)
+            .scalar_opt(&mut tx)
+            .await?;
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
+        let what = about(id, json!({}));
+        let e = account_entry(actor, "revoke_api_token", owner, what, None);
+        audit(&mut tx, &e).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 }
 

@@ -102,6 +102,7 @@ async fn account(app: &TestApp, role: &str) -> (Client, String, engine_auth::Use
             "test",
             &[engine_api::tokens::Scope::parse("write").unwrap()],
             None,
+            &Actor::system("test"),
         )
         .await
         .unwrap();

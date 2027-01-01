@@ -247,7 +247,11 @@ async fn enrol_post(
             if crate::secret::base32_decode(secret).is_none_or(|k| k.len() < 16) {
                 return step_view(web, s, refused, next, Some("totp-wrong")).await;
             }
-            match web.auth.enable_totp_in(s, secret, get("code")).await {
+            match web
+                .auth
+                .enable_totp_in(s, secret, get("code"), &crate::outbox::own_actor(&s.user))
+                .await
+            {
                 Ok(true) => {}
                 Ok(false) => return step_view(web, s, refused, next, Some("totp-wrong")).await,
                 Err(e) => return server_error(web, e),

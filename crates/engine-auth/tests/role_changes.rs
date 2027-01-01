@@ -31,13 +31,15 @@ async fn setup(name: &str) -> Option<(TestDb, Auth)> {
 
 async fn user(auth: &Auth, email: &str, roles: &[&str]) -> User {
     let roles: Vec<String> = roles.iter().map(|r| r.to_string()).collect();
-    auth.create_user(email, "", None, &roles).await.unwrap()
+    auth.create_user(email, "", None, &roles, &Actor::system("test"))
+        .await
+        .unwrap()
 }
 
 async fn key(auth: &Auth, u: &User) -> SoftKey {
     let mut k = SoftKey::new();
     let opts = auth.passkey_creation_options(u).await.unwrap();
-    auth.add_passkey(u, &k.create(&opts, ORIGIN), "")
+    auth.add_passkey(u, &k.create(&opts, ORIGIN), "", &Actor::system("test"))
         .await
         .unwrap();
     k
@@ -240,7 +242,10 @@ async fn rechecks_and_publish_policy() {
         .unwrap();
     assert_eq!(auth.publish_recheck_minutes().await.unwrap(), 15);
     // A recovery code re-checks once; a wrong one never.
-    let codes = auth.new_recovery_codes(ed.id).await.unwrap();
+    let codes = auth
+        .new_recovery_codes(ed.id, &Actor::system("test"))
+        .await
+        .unwrap();
     assert!(!auth.recheck(&s, Proof::Code("nope"), None).await.unwrap());
     assert!(
         auth.recheck(&s, Proof::Code(&codes[0]), None)
@@ -283,6 +288,7 @@ async fn one_role_per_account() {
                     "",
                     None,
                     &[a.to_string(), b.to_string()],
+                    &Actor::system("test"),
                 )
                 .await;
             match r {
@@ -578,7 +584,10 @@ async fn host_code_needs_a_passkey_and_a_single_administrator() {
     let code = auth.issue_host_code(&sup, ed.id, &cli).await.unwrap().code;
 
     // After a recovery code (or a bare sign-in) it is refused, unused.
-    let codes = auth.new_recovery_codes(sup.id).await.unwrap();
+    let codes = auth
+        .new_recovery_codes(sup.id, &Actor::system("test"))
+        .await
+        .unwrap();
     assert!(
         auth.recheck(&s, Proof::Code(&codes[0]), None)
             .await
@@ -714,7 +723,10 @@ async fn a_privileged_role_needs_a_session_begun_with_a_passkey() {
     };
     let answer = assert_with(&auth, &ed, &mut ed_key).await;
     recheck(&other, Proof::Passkey(&answer)).await;
-    let codes = auth.new_recovery_codes(ed.id).await.unwrap();
+    let codes = auth
+        .new_recovery_codes(ed.id, &Actor::system("test"))
+        .await
+        .unwrap();
     recheck(&other, Proof::Code(&codes[0])).await;
     let later = start(Stage::Full, SignedBy::Other).await;
     let answer = assert_with(&auth, &ed, &mut ed_key).await;
@@ -780,7 +792,10 @@ const PW: &str = "a long enough password 1";
 /// still has to choose one.
 async fn undecided<const N: usize>(t: &TestDb, auth: &Auth, email: &str, roles: [&str; N]) -> User {
     let first = [roles[0].to_string()];
-    let u = auth.create_user(email, "", Some(PW), &first).await.unwrap();
+    let u = auth
+        .create_user(email, "", Some(PW), &first, &Actor::system("test"))
+        .await
+        .unwrap();
     for role in &roles[1..] {
         let q = format!(
             "INSERT INTO engine_user_roles (user_id, role) VALUES ({}, '{role}')",
@@ -1043,7 +1058,7 @@ async fn own_role_is_not_changed_and_deleting_one_is_audited() {
         .update_role("people", 1, "Label", &more, &own, &actor(&ann))
         .await;
     assert!(
-        matches!(&r, Err(AuthError::Invalid(e)) if e[0].0 == "grants"),
+        matches!(&r, Err(AuthError::Invalid(e)) if e[0].0 == "own_role"),
         "{r:?}"
     );
     let now = auth.role("people").await.unwrap().unwrap();

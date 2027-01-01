@@ -65,6 +65,7 @@ impl Fixture {
                 "split",
                 &[engine_api::tokens::Scope::parse("write").unwrap()],
                 None,
+                &engine_lifecycle::Actor::system("test"),
             )
             .await
             .unwrap()

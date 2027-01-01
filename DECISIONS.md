@@ -11079,3 +11079,45 @@ Spec v1.3, "Data protection", the backups part. Guide:
   before had started (the visual editor's scripts). `f76d3a7` opens an empty
   page first. What was left was a page reached by pressing a button: now only
   requests since the page's own navigation count. The limit is unchanged.
+
+## v0.1.3 before the review gate (2027-01-01)
+
+### Nobody changes their own role, and account changes are audited
+
+- **Context:** an account whose role manages accounts could save itself another
+  ordinary role on its own page, also one it had just made. And changes of
+  accounts, credentials and API tokens left nothing in the audit log.
+- **Decision, own role:** `Auth::update_user` takes the acting account's rights
+  (`None`: the host's shell) and refuses a change of its own roles, in the
+  transaction, by what really changed. The rest of the form still saves with
+  the role as it is. The admin is the only caller that gives roles for an
+  account; the JSON API has no accounts. The request for a privileged role
+  (R15) and the one choice on upgrade (D039) stay as they are: both have
+  checks of their own.
+- **Not closed, the detour over another account:** such an account can still
+  make a second account, or change another one, with any ordinary role. The rule
+  "a role you hold" doesn't fit: it stops a change of what one's own role
+  allows, and the role given here is another. Allowing only rights one has
+  oneself would stop a role that manages accounts and nothing else from making
+  an editor, which is what it is for. The same account may change other roles'
+  rights too. So the right to manage accounts counts as every ordinary role
+  (the docs say so), privileged roles stay out of its reach, and each step is
+  now in the audit log with who did it.
+- **Decision, audit:** the entry is queued in the change's own transaction
+  (`outbox::audit`), so it exists exactly when the change does, with one
+  database or two. Methods that change an account take the `Actor`; there is no
+  way to call them without one. A save that changes nothing writes nothing.
+- **Every account made is recorded**, also by registration, an invitation or a
+  sign-in provider (actor `system`), not only in the admin and the command line:
+  they share one function, and a list with gaps would mislead.
+- **One object type, `user`, with the account's number,** also for passkeys and
+  tokens. The erasure check finds rows about a person by exactly that.
+- **No personal values in the changes:** address and name are `changed`, as for
+  SCIM. What somebody called a passkey or token is theirs too, so the entry has
+  only its number. The actor is an address, as everywhere in the log;
+  `privacy.md` says that it stays until retention removes it.
+- **Blocking an account revokes its tokens** without an entry for each: the
+  entry of the block stands for them. The control room's "revoke all" has its
+  own.
+- **Refusals in the catalogue:** `account-own-role-refused` and
+  `role-you-hold-refused`, as whole sentences under the field `own_role`.

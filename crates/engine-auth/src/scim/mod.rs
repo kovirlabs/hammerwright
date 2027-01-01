@@ -580,7 +580,7 @@ impl Auth {
             roles: None,
         };
         let mut tx = match self.begin_update(id, u.version, &ch).await {
-            Ok(tx) => tx,
+            Ok((tx, _)) => tx,
             Err(AuthError::Conflict { .. }) => return Ok(false),
             Err(e) => return Err(e.into()),
         };

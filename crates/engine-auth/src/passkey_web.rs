@@ -20,6 +20,7 @@ use super::{
 };
 use crate::AuthError;
 use crate::accounts::{LoginResult, SignedBy, Stage, User};
+use crate::outbox::own_actor;
 
 /// The script, served as `/_engine/ui/passkey.mjs` (loaded only by the
 /// pages that use it).
@@ -299,6 +300,7 @@ async fn passkeys_post(
                     &s.user,
                     form.get("credential").unwrap_or(""),
                     form.get("name").unwrap_or(""),
+                    &own_actor(&s.user),
                 )
                 .await;
             let next = form.get("next").filter(|n| !n.is_empty());
@@ -315,7 +317,7 @@ async fn passkeys_post(
         Some("remove") => {
             let id = form.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
             web.auth
-                .remove_passkey(&s.user, s.access.is_admin(), id)
+                .remove_passkey(&s.user, s.access.is_admin(), id, &own_actor(&s.user))
                 .await
                 .map(|()| "removed")
         }
@@ -357,7 +359,11 @@ fn credential_recheck(s: &crate::Session, action: Option<&str>, next: &str) -> O
 /// A new recovery code set, shown once, with the form that confirms it
 /// by one code typed back (D008); `next` follows the confirmation.
 async fn codes_page(web: &Web, s: &crate::Session, next: &str) -> Response {
-    let codes = match web.auth.new_recovery_codes(s.user.id).await {
+    let codes = match web
+        .auth
+        .new_recovery_codes(s.user.id, &own_actor(&s.user))
+        .await
+    {
         Ok(c) => c,
         Err(e) => return server_error(web, e),
     };
@@ -466,6 +472,7 @@ async fn backup_post(
                     &s.user,
                     form.get("credential").unwrap_or(""),
                     form.get("name").unwrap_or(""),
+                    &own_actor(&s.user),
                 )
                 .await;
             match added {

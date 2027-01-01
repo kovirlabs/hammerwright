@@ -49,7 +49,7 @@ fn config(more: &str) -> AuthConfig {
 async fn checked(auth: &Auth, u: &User) -> Session {
     let mut k = SoftKey::new();
     let opts = auth.passkey_creation_options(u).await.unwrap();
-    auth.add_passkey(u, &k.create(&opts, ORIGIN), "")
+    auth.add_passkey(u, &k.create(&opts, ORIGIN), "", &Actor::system("test"))
         .await
         .unwrap();
     let by = engine_auth::SignedBy::Passkey;
@@ -82,7 +82,13 @@ async fn setup(name: &str, more: &str) -> Option<Site> {
     );
     let roles = ["super_admin".to_string()];
     let boss = auth
-        .create_user("boss@example.org", "Boss", None, &roles)
+        .create_user(
+            "boss@example.org",
+            "Boss",
+            None,
+            &roles,
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     let admin = checked(&auth, &boss).await;
@@ -174,7 +180,10 @@ impl Site {
             roles: Some(vec![role.into()]),
             ..UserChanges::default()
         };
-        self.auth.update_user(u.id, u.version, &ch).await.unwrap();
+        self.auth
+            .update_user(u.id, u.version, &ch, None, &Actor::system("test"))
+            .await
+            .unwrap();
     }
 
     async fn audited(&self, action: &str, note: &str) -> i64 {
@@ -313,7 +322,7 @@ async fn as_okta_sends_it() {
         ..UserChanges::default()
     };
     s.auth
-        .update_user(u.id, u.version, &block(false))
+        .update_user(u.id, u.version, &block(false), None, &Actor::system("test"))
         .await
         .unwrap();
     let v = s.ok("PATCH", &format!("/Users/{id}"), on).await;
@@ -380,7 +389,13 @@ async fn accounts_of_others_are_out_of_reach() {
     let roles = ["editor".to_string()];
     let own = s
         .auth
-        .create_user("eve@example.org", "Eve", None, &roles)
+        .create_user(
+            "eve@example.org",
+            "Eve",
+            None,
+            &roles,
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     let find = s.get("/Users?filter=userName%20eq%20%22eve%40example.org%22");
@@ -676,7 +691,10 @@ async fn at_the_same_time() {
                 roles: Some(vec!["admin".into()]),
                 ..UserChanges::default()
             };
-            s1.auth.update_user(u.id, u.version, &ch).await.is_ok()
+            s1.auth
+                .update_user(u.id, u.version, &ch, None, &Actor::system("test"))
+                .await
+                .is_ok()
         });
         let blocked = s.call("PATCH", &format!("/Users/{id}"), off).await.0;
         let given = give.await.unwrap();
@@ -732,14 +750,20 @@ async fn groups_of_a_sign_in_provider() {
     assert_eq!(sign_in("ada", None).await.roles, ["contributor"]);
     assert_eq!(sign_in("ada", Some(&[])).await.roles, ["member"]);
     let by_corp = "SELECT count(*) FROM engine_audit WHERE actor = 'oidc:corp'";
-    assert_eq!(query_i64(s.auth.site(), by_corp).await.unwrap(), 3);
+    // The account made, then three changes of its role.
+    assert_eq!(query_i64(s.auth.site(), by_corp).await.unwrap(), 4);
 
     // Unlinked: what the provider gave is gone.
     sign_in("ada", Some(&["writers"])).await;
     let by = Actor::system("test");
     s.auth.set_passwords(true, true, &by).await.unwrap();
     s.auth
-        .set_password(u.id, "a password long enough 1", None)
+        .set_password(
+            u.id,
+            "a password long enough 1",
+            None,
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     let done = s.auth.provider_unlink(u.id, CORP).await.unwrap();

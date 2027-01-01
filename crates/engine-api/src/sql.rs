@@ -17,7 +17,8 @@ engine_db::statements! {
     GET = "SELECT id, user_id, name, prefix, scopes, created_at, expires_at, last_used_at,
             revoked_at
         FROM engine_api_tokens WHERE id = $1";
-    REVOKE = "UPDATE engine_api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL";
+    REVOKE = "UPDATE engine_api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL
+        RETURNING user_id";
     REVOKE_ALL = "UPDATE engine_api_tokens SET revoked_at = $1 WHERE revoked_at IS NULL";
     TOUCH = "UPDATE engine_api_tokens SET last_used_at = $2
         WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < $3)";

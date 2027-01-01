@@ -59,6 +59,7 @@ async fn emailed_codes_throttles_and_holds() {
             "Ada",
             Some("a long enough password"),
             &[],
+            &engine_lifecycle::Actor::system("test"),
         )
         .await
         .unwrap();
@@ -308,9 +309,15 @@ async fn emailed_code_tries_cannot_be_raced_past_the_limit() {
         ..Default::default()
     };
     let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
-    auth.create_user("grace@example.org", "Grace", None, &[])
-        .await
-        .unwrap();
+    auth.create_user(
+        "grace@example.org",
+        "Grace",
+        None,
+        &[],
+        &engine_lifecycle::Actor::system("test"),
+    )
+    .await
+    .unwrap();
     let b = browser();
     auth.request_email_signin("grace@example.org", &b, Some("192.0.2.9"))
         .await
@@ -355,9 +362,15 @@ async fn a_newer_request_in_the_same_browser_is_not_armed_by_an_older_one() {
         ..Default::default()
     };
     let auth = Auth::new(app.clone(), cfg, "Test", ORIGIN, mail.clone());
-    auth.create_user("hedy@example.org", "Hedy", None, &[])
-        .await
-        .unwrap();
+    auth.create_user(
+        "hedy@example.org",
+        "Hedy",
+        None,
+        &[],
+        &engine_lifecycle::Actor::system("test"),
+    )
+    .await
+    .unwrap();
     let (b, ip) = (browser(), Some("192.0.2.20"));
     auth.request_email_signin("hedy@example.org", &b, ip)
         .await

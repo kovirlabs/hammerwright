@@ -68,11 +68,13 @@ pub(crate) async fn user_roles(ex: impl Exec, user_id: i64) -> Result<Vec<String
     Ok(sql::USER_ROLES.bind(user_id).scalars(ex).await?)
 }
 
+/// Give `user_id` these roles and no others. Returns them as
+/// [`user_roles`] now would.
 pub(crate) async fn set_user_roles(
     tx: &mut Tx,
     user_id: i64,
     roles: &[String],
-) -> Result<(), AuthError> {
+) -> Result<Vec<String>, AuthError> {
     let mut names: Vec<String> = roles.to_vec();
     names.sort();
     names.dedup();
@@ -87,10 +89,10 @@ pub(crate) async fn set_user_roles(
         .await?;
     sql::INSERT_USER_ROLES
         .bind(user_id)
-        .bind(names)
+        .bind(names.as_slice())
         .execute(&mut *tx)
         .await?;
-    Ok(())
+    Ok(names)
 }
 
 /// Refusal for a set of more than one role (D039).
@@ -345,7 +347,7 @@ impl Auth {
         // `before` is the version the update below asks for, so the
         // comparison holds for what is replaced.
         if before.is_some() && was != g && !by.is_super_admin() && by.holds(name) {
-            return Err(AuthError::invalid("grants", OWN_ROLE));
+            return Err(AuthError::invalid("own_role", OWN_ROLE));
         }
         let mut tx = self.db().begin().await?;
         let updated: Option<i32> = sql::UPDATE_ROLE
@@ -461,9 +463,9 @@ pub struct RoleRequest {
 /// The roles an account may choose on upgrade (R14).
 pub const UPGRADE_CHOICES: [&str; 4] = ["super_admin", "admin", "developer", "editor"];
 
-/// Why [`Auth::update_role`] refused a change of one's own role.
-const OWN_ROLE: &str = "of a role you hold can only be changed by somebody else, or by a \
-     super-admin: ask another administrator";
+/// Why [`Auth::update_role`] refused a change of one's own role: a message
+/// of the catalogue.
+pub const OWN_ROLE: &str = "role-you-hold-refused";
 
 /// The audit row of a role made, changed or deleted: its label and rights
 /// (with their limits), before and after, as far as they differ.

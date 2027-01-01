@@ -97,10 +97,16 @@ impl Site {
         };
         let auth = auth(&app);
         let who = async |email: &str, role: &str| {
-            auth.create_user(email, "Name", None, &[role.to_string()])
-                .await
-                .unwrap()
-                .id
+            auth.create_user(
+                email,
+                "Name",
+                None,
+                &[role.to_string()],
+                &Actor::system("test"),
+            )
+            .await
+            .unwrap()
+            .id
         };
         let root = who("root@example.org", "super_admin").await;
         let ada = who(ADA, "editor").await;
@@ -595,9 +601,12 @@ async fn a_restores_erasures_are_done_again() {
     // somebody who came after the restore, the guest wrote again.
     exec(site, "DELETE FROM engine_erased").await;
     let role = ["editor".to_string()];
-    let back = s.auth.create_user(ADA, "", None, &role);
+    let actor = Actor::system("test");
+    let back = s.auth.create_user(ADA, "", None, &role, &actor);
     let back = back.await.unwrap().id;
-    let new = s.auth.create_user("new@example.org", "", None, &role);
+    let new = s
+        .auth
+        .create_user("new@example.org", "", None, &role, &actor);
     let new = new.await.unwrap().id;
     for sql in [
         format!("UPDATE engine_users SET created_at = now() - interval '1 day' WHERE id = {back}"),

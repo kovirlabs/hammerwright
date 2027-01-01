@@ -39,9 +39,15 @@ fn token(mail: &MemoryNotifier, to: &str) -> String {
 }
 
 async fn user(auth: &Auth, email: &str) -> User {
-    auth.create_user(email, "", Some("a long enough password"), &[])
-        .await
-        .unwrap()
+    auth.create_user(
+        email,
+        "",
+        Some("a long enough password"),
+        &[],
+        &engine_lifecycle::Actor::system("test"),
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -310,7 +316,13 @@ async fn staff_only_creation_and_the_per_account_limit() {
         Arc::new(MemoryNotifier::default()),
     );
     let staff = auth
-        .create_user("staff@example.org", "", None, &["admin".into()])
+        .create_user(
+            "staff@example.org",
+            "",
+            None,
+            &["admin".into()],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     let visitor = user(&auth, "visitor@example.org").await;

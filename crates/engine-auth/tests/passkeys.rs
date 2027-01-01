@@ -31,7 +31,13 @@ async fn passkeys_recovery_codes_and_setup_links() {
 
     // The first administrator: created without a password, set up by link.
     let ada = auth
-        .create_user("ada@example.org", "Ada", None, &[])
+        .create_user(
+            "ada@example.org",
+            "Ada",
+            None,
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     let link = auth.setup_link(ada.id).await.unwrap();
@@ -55,7 +61,15 @@ async fn passkeys_recovery_codes_and_setup_links() {
         auth.finish_setup(&token, &answer, "again").await,
         Err(AuthError::NotFound)
     ));
-    refused(auth.add_passkey(&ada, &answer, "again").await);
+    refused(
+        auth.add_passkey(
+            &ada,
+            &answer,
+            "again",
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await,
+    );
 
     // Sign in with it; the answer cannot be replayed.
     let opts = auth.passkey_request_options().await.unwrap();
@@ -102,13 +116,23 @@ async fn passkeys_recovery_codes_and_setup_links() {
         1
     );
     refused(
-        auth.add_passkey(&ada, &phone.create(&opts, ORIGIN), "")
-            .await,
+        auth.add_passkey(
+            &ada,
+            &phone.create(&opts, ORIGIN),
+            "",
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await,
     );
     let opts = auth.passkey_creation_options(&ada).await.unwrap();
     let mut laptop = SoftKey::new();
     let k2 = auth
-        .add_passkey(&ada, &laptop.create(&opts, ORIGIN), "")
+        .add_passkey(
+            &ada,
+            &laptop.create(&opts, ORIGIN),
+            "",
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     assert_eq!(k2.name, "Passkey 2");
@@ -120,32 +144,70 @@ async fn passkeys_recovery_codes_and_setup_links() {
     // Removal keeps the floor: one and the backup passkey for an
     // administrator without confirmed recovery codes, one for an account
     // without a password; another account's key is not found.
-    refused(auth.remove_passkey(&ada, true, k2.id).await);
-    auth.remove_passkey(&ada, false, k2.id).await.unwrap();
-    refused(auth.remove_passkey(&ada, false, keys[0].id).await);
+    refused(
+        auth.remove_passkey(&ada, true, k2.id, &engine_lifecycle::Actor::system("test"))
+            .await,
+    );
+    auth.remove_passkey(&ada, false, k2.id, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
+    refused(
+        auth.remove_passkey(
+            &ada,
+            false,
+            keys[0].id,
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await,
+    );
     let bob = auth
-        .create_user("bob@example.org", "", Some("a long enough password"), &[])
+        .create_user(
+            "bob@example.org",
+            "",
+            Some("a long enough password"),
+            &[],
+            &engine_lifecycle::Actor::system("test"),
+        )
         .await
         .unwrap();
     assert!(matches!(
-        auth.remove_passkey(&bob, false, keys[0].id).await,
+        auth.remove_passkey(
+            &bob,
+            false,
+            keys[0].id,
+            &engine_lifecycle::Actor::system("test")
+        )
+        .await,
         Err(AuthError::NotFound)
     ));
     // A passkey registered to one account cannot join another.
     let opts = auth.passkey_creation_options(&bob).await.unwrap();
     refused(
-        auth.add_passkey(&bob, &phone.create(&opts, ORIGIN), "")
-            .await,
+        auth.add_passkey(
+            &bob,
+            &phone.create(&opts, ORIGIN),
+            "",
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await,
     );
     // A challenge issued to one account does not enrol another.
     let opts = auth.passkey_creation_options(&ada).await.unwrap();
     refused(
-        auth.add_passkey(&bob, &laptop.create(&opts, ORIGIN), "")
-            .await,
+        auth.add_passkey(
+            &bob,
+            &laptop.create(&opts, ORIGIN),
+            "",
+            &engine_lifecycle::Actor::system("test"),
+        )
+        .await,
     );
 
     // Recovery codes: ten, single use, loose about case and dashes.
-    let codes = auth.new_recovery_codes(ada.id).await.unwrap();
+    let codes = auth
+        .new_recovery_codes(ada.id, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
     assert_eq!(codes.len(), 10);
     assert_eq!(auth.recovery_codes_left(ada.id).await.unwrap(), 10);
     let loose = codes[0].to_lowercase().replace('-', " ");
@@ -169,7 +231,10 @@ async fn passkeys_recovery_codes_and_setup_links() {
     );
     assert_eq!(auth.recovery_codes_left(ada.id).await.unwrap(), 9);
     // New codes replace the old ones once one is typed back.
-    let new = auth.new_recovery_codes(ada.id).await.unwrap();
+    let new = auth
+        .new_recovery_codes(ada.id, &engine_lifecycle::Actor::system("test"))
+        .await
+        .unwrap();
     assert!(auth.confirm_recovery_code(ada.id, &new[0]).await.unwrap());
     assert_eq!(
         auth.recovery_login("ada@example.org", &codes[1], None)

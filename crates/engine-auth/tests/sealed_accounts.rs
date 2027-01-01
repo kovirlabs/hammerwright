@@ -100,7 +100,13 @@ fn silent(_: Step) -> anyhow::Result<()> {
 async fn old_site(t: &SplitDb, n: i64) {
     let old = node(&t.pools, None);
     let ann = old
-        .create_user("ann@example.org", "Ann Smith", Some(PASSWORD), &[])
+        .create_user(
+            "ann@example.org",
+            "Ann Smith",
+            Some(PASSWORD),
+            &[],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     let org = old.create_organisation(&ann, "Forge").await.unwrap();
@@ -125,7 +131,13 @@ async fn every_way_in_and_nothing_to_read_in_the_database() {
     };
     let (a, mail) = node_with(&t.pools, Some(SiteKey::from_text(KEY).unwrap()));
     let ann = a
-        .create_user(" Ann@Example.org", "Ann Smith", Some(PASSWORD), &[])
+        .create_user(
+            " Ann@Example.org",
+            "Ann Smith",
+            Some(PASSWORD),
+            &[],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -143,7 +155,10 @@ async fn every_way_in_and_nothing_to_read_in_the_database() {
         );
     }
     // A recovery code.
-    let codes = a.new_recovery_codes(ann.id).await.unwrap();
+    let codes = a
+        .new_recovery_codes(ann.id, &Actor::system("test"))
+        .await
+        .unwrap();
     assert!(a.confirm_recovery_code(ann.id, &codes[0]).await.unwrap());
     for (who, there) in [("bob@example.org", false), ("ann@example.org", true)] {
         let r = b.recovery_login(who, &codes[0], None).await.unwrap();
@@ -220,7 +235,13 @@ async fn every_way_in_and_nothing_to_read_in_the_database() {
     // second one, and accepted by that account only.
     let org = a.create_organisation(&ann, "Forge").await.unwrap();
     let max = a
-        .create_user("max@example.org", "Max Jones", None, &[])
+        .create_user(
+            "max@example.org",
+            "Max Jones",
+            None,
+            &[],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     for _ in 0..2 {
@@ -268,11 +289,23 @@ async fn every_way_in_and_nothing_to_read_in_the_database() {
     .unwrap();
     let max = b.user(max.id).await.unwrap().unwrap();
     let e = b
-        .update_user(max.id, max.version, &to("ann@example.org"))
+        .update_user(
+            max.id,
+            max.version,
+            &to("ann@example.org"),
+            None,
+            &Actor::system("test"),
+        )
         .await;
     assert!(matches!(e, Err(AuthError::Invalid(_))));
     let max = b
-        .update_user(max.id, max.version, &to("maxine@example.org"))
+        .update_user(
+            max.id,
+            max.version,
+            &to("maxine@example.org"),
+            None,
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -280,7 +313,7 @@ async fn every_way_in_and_nothing_to_read_in_the_database() {
         ("maxine@example.org", "Max Jones")
     );
     assert!(a.user_by_email("max@example.org").await.unwrap().is_none());
-    a.create_user("max@example.org", "", None, &[])
+    a.create_user("max@example.org", "", None, &[], &Actor::system("test"))
         .await
         .unwrap();
     // The list is by age, a page at a time.
@@ -322,7 +355,10 @@ async fn one_account_per_address_however_many_register_at_once() {
         let tasks: Vec<_> = (0..8)
             .map(|i| {
                 let n = nodes[i % 2].clone();
-                tokio::spawn(async move { n.create_user(email, "", None, &[]).await })
+                tokio::spawn(async move {
+                    n.create_user(email, "", None, &[], &Actor::system("test"))
+                        .await
+                })
             })
             .collect();
         let mut made = 0;
@@ -337,7 +373,7 @@ async fn one_account_per_address_however_many_register_at_once() {
     };
     // Before the move, with a node of the release before among them.
     plain
-        .create_user("first@example.org", "", None, &[])
+        .create_user("first@example.org", "", None, &[], &Actor::system("test"))
         .await
         .unwrap();
     race([&a, &plain], "mixed@example.org").await;
@@ -350,7 +386,9 @@ async fn one_account_per_address_however_many_register_at_once() {
     assert_eq!(count(db, "SELECT count(*) FROM engine_users").await, 3);
     assert_eq!(count(db, "SELECT count(*) FROM engine_user_index").await, 3);
     // A key-less node is told, not given a second kind of account.
-    let e = plain.create_user("x@example.org", "", None, &[]).await;
+    let e = plain
+        .create_user("x@example.org", "", None, &[], &Actor::system("test"))
+        .await;
     assert!(e.is_err());
     assert!(plain.check_sealing().await.is_err());
     b.check_sealing().await.unwrap();
@@ -547,13 +585,17 @@ async fn a_new_index_key_while_nodes_run() {
             while !stop.load(Ordering::Relaxed) {
                 n += 1;
                 let email = format!("new{n}@example.org");
-                b.create_user(&email, "", None, &[]).await.unwrap();
+                b.create_user(&email, "", None, &[], &Actor::system("test"))
+                    .await
+                    .unwrap();
                 assert!(b.user_by_email(&email).await.unwrap().is_some(), "{email}");
                 assert!(
                     b.user_by_email("ann@example.org").await.unwrap().is_some(),
                     "round {n}"
                 );
-                let e = b.create_user("ann@example.org", "", None, &[]).await;
+                let e = b
+                    .create_user("ann@example.org", "", None, &[], &Actor::system("test"))
+                    .await;
                 assert!(matches!(e, Err(AuthError::Invalid(_))), "round {n}");
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -608,7 +650,13 @@ async fn an_address_that_does_not_open_keeps_nobody_out() {
     };
     let a = node(&t.pools, Some(KEY));
     let ann = a
-        .create_user("ann@example.org", "Ann Smith", Some(PASSWORD), &[])
+        .create_user(
+            "ann@example.org",
+            "Ann Smith",
+            Some(PASSWORD),
+            &[],
+            &Actor::system("test"),
+        )
         .await
         .unwrap();
     // As when the key service is away: the data key can't be had.
@@ -636,7 +684,11 @@ async fn an_address_that_does_not_open_keeps_nobody_out() {
         name: Some("Ann".into()),
         ..Default::default()
     };
-    assert!(a.update_user(u.id, u.version, &ch).await.is_err());
+    assert!(
+        a.update_user(u.id, u.version, &ch, None, &Actor::system("test"))
+            .await
+            .is_err()
+    );
     assert_eq!(signs_in(&a, "ann@example.org").await, Some(ann.id));
     t.cleanup().await;
 }

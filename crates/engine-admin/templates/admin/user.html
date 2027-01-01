@@ -31,6 +31,7 @@
 {% if roles_feature %}
 <fieldset>
 <legend>{{ t("admin-roles") }}</legend>
+{% if errors.own_role %}<p role="alert"><strong>{{ t(errors.own_role) }}</strong></p>{% endif %}
 {% if errors.roles %}<p role="alert"><strong>Roles {{ errors.roles }}.</strong></p>{% endif %}
 <p>{{ t("admin-one-role-per-account") }}</p>
 <p>

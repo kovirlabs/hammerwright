@@ -114,9 +114,14 @@ fn softkey_cmd(site: &Path, cmd: SoftkeyCmd) -> Result<()> {
                 let opts = auth.passkey_creation_options(&user).await?;
                 let mut key = SoftKey::new();
                 let answer = key.create(&opts, &origin);
-                auth.add_passkey(&user, &answer, "Software passkey (check)")
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                auth.add_passkey(
+                    &user,
+                    &answer,
+                    "Software passkey (check)",
+                    &engine_lifecycle::Actor::cli(None),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 anyhow::Ok(key)
             })?;
             write(&file, &key, &origin)

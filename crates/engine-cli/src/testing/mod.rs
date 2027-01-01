@@ -425,11 +425,7 @@ impl TestApp {
         self.s
             .cx
             .auth()
-            .set_passwords(
-                true,
-                true,
-                &engine_lifecycle::Actor::cli(Some("engine test".into())),
-            )
+            .set_passwords(true, true, &tester())
             .await
             .expect("turning passwords on");
     }
@@ -443,7 +439,7 @@ impl TestApp {
             .s
             .cx
             .auth()
-            .create_user(email, "Test User", Some(PASSWORD), &roles)
+            .create_user(email, "Test User", Some(PASSWORD), &roles, &tester())
             .await
             .unwrap_or_else(|e| panic!("creating {email}: {e}"));
         let (user, mut keys) = enrol_passkeys(self.s.cx.auth(), user, 1).await;
@@ -769,7 +765,13 @@ impl Client {
             .s
             .cx
             .auth()
-            .create_user(&email, &format!("User {n}"), Some(PASSWORD), &roles_v)
+            .create_user(
+                &email,
+                &format!("User {n}"),
+                Some(PASSWORD),
+                &roles_v,
+                &tester(),
+            )
             .await
             .unwrap_or_else(|e| panic!("creating {email}: {e}"));
         // Passwords are off by default (and never for administrators):
@@ -1789,6 +1791,12 @@ async fn content_item(
     Ok(serde_json::to_value(item)?)
 }
 
+/// Who the audit log says made the test's accounts.
+#[cfg(feature = "auth")]
+fn tester() -> engine_lifecycle::Actor {
+    engine_lifecycle::Actor::cli(Some("engine test".into()))
+}
+
 /// Register the software passkeys `[auth] admin_passkeys` asks of
 /// `user` (none unless they are an administrator), and at least `min`,
 /// then confirm a recovery code set when the backup step is due (D008),
@@ -1813,7 +1821,7 @@ async fn enrol_passkeys(
         let opts = auth.passkey_creation_options(&user).await.expect("options");
         let mut key = engine_auth::webauthn::softkey::SoftKey::new();
         let answer = key.create(&opts, &origin);
-        auth.add_passkey(&user, &answer, "Test passkey")
+        auth.add_passkey(&user, &answer, "Test passkey", &tester())
             .await
             .unwrap_or_else(|e| panic!("passkey for {}: {e}", user.email));
         keys.push(key);
@@ -1822,7 +1830,10 @@ async fn enrol_passkeys(
     if !auth.backup_step_due(&user, access.is_admin()) {
         return (user, keys);
     }
-    let codes = auth.new_recovery_codes(user.id).await.expect("codes");
+    let codes = auth
+        .new_recovery_codes(user.id, &tester())
+        .await
+        .expect("codes");
     assert!(
         auth.confirm_recovery_code(user.id, &codes[0])
             .await
