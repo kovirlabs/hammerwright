@@ -769,7 +769,9 @@ async fn a_page_rendered_before_its_batch_is_in_the_sitemap() {
     };
     let fx = fixture(&t).await;
     let cms = fx.cms.clone();
-    blocking(move || cms.build(&BuildOptions::default())).await.unwrap();
+    blocking(move || cms.build(&BuildOptions::default()))
+        .await
+        .unwrap();
     let cms = fx.cms.clone();
     let p = Arc::new(blocking(move || cms.publisher()).await.unwrap());
     let save = async |title: &str| {
