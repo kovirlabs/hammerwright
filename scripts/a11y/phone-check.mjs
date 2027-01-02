@@ -14,7 +14,7 @@
 //   node phone-check.mjs --base http://localhost:PORT --out DIR
 //        --admin EMAIL --admin-link URL --admin-paths FILE
 //        --editor EMAIL --editor-link URL --editor-paths FILE
-//        --public-paths FILE [--crawl /admin/] [--max 80] [--slow-runs 3]
+//        --public-paths FILE [--site-paths FILE] [--crawl /admin/] [--max 80] [--slow-runs 3]
 //   node phone-check.mjs --room --base http://localhost:PORT --out DIR
 //        --operator-link URL --operator-paths FILE --public-paths FILE
 //        --room-site NAME [--slow-runs 3]
@@ -23,6 +23,11 @@
 // content rights, R14), an editor and someone signed out. The first two
 // sign in with a passkey through their setup link (passkey.mjs), so the
 // base is http://localhost:PORT, and their pages are crawled from `--crawl`.
+//
+// `--site-paths` are the site's own pages for visitors: they answer, nothing
+// is wider than the screen and the size limits hold. Their theme and language
+// are the site's, so the admin's tap size and languages are not asked of them
+// (check-a11y.sh holds their targets to WCAG's 24 px).
 //
 // A paths line `PATH >> SELECTOR` opens PATH, clicks SELECTOR (a submit
 // button) and checks the page that leads to: a page only a POST shows,
@@ -107,7 +112,8 @@ const problem = (text) => {
 };
 
 const visitors = [];
-for (const name of room ? ["public", "operator"] : ["public", "admin", "editor"]) {
+const site = opt("--site-paths") ? ["site"] : [];
+for (const name of room ? ["public", "operator"] : ["public", ...site, "admin", "editor"]) {
   const paths = readFileSync(opt(`--${name}-paths`), "utf8").split("\n").filter(Boolean);
   const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, deviceScaleFactor: 1 });
   const login = opt(`--${name}`);
@@ -205,7 +211,8 @@ const pages = [];
 const budget = (path) => PAGE_LIMITS.find((l) => l.page.test(path)) ?? SIZE_LIMIT;
 for (const visitor of visitors) {
   const { page } = visitor;
-  for (const { lang, dir, forced } of room ? ROOM_LANGUAGES : LANGUAGES) {
+  const own = visitor.name === "site";
+  for (const { lang, dir, forced } of room ? ROOM_LANGUAGES : own ? LANGUAGES.slice(0, 1) : LANGUAGES) {
     if (!room) await page.goto(new URL(`/_engine/lang/?set=${lang}&next=/account/login/`, base).href);
     for (const path of visitor.paths) {
     for (const width of [390, 360]) {
@@ -264,11 +271,11 @@ for (const visitor of visitors) {
       });
       const at = `${visitor.name} ${path} ${width} ${lang}`;
       if (status >= 400 && visitor.listed.has(path)) problem(`${at}: answered ${status}`);
-      if (found.lang !== lang || (found.dir || "ltr") !== dir) {
+      if (!own && (found.lang !== lang || (found.dir || "ltr") !== dir)) {
         problem(`${at}: expected ${lang} ${dir}, got lang="${found.lang}" dir="${found.dir}"`);
       }
       if (found.sideways) problem(`${at}: sideways scroll`);
-      if (found.small.length) problem(`${at}: ${found.small.length} small: ${found.small.slice(0, 4).join("; ")}`);
+      if (!own && found.small.length) problem(`${at}: ${found.small.length} small: ${found.small.slice(0, 4).join("; ")}`);
       if (found.bar) problem(`${at}: ${found.bar}`);
       const limit = budget(path);
       if (size.kb > limit.kb) problem(`${at}: ${size.kb} KB transferred, over ${limit.kb}`);
@@ -333,6 +340,6 @@ for (const [what, list] of [["general budget", general], ["own limit", measured.
   const [a, b] = [largest("kb", list), largest("js_kb", list)];
   console.log(`largest (${what}): ${a.path} ${a.kb} KB; most JavaScript: ${b.path} ${b.js_kb} KB`);
 }
-console.log(`phone-check: ${pages.length} views of ${pages.length / 4} pages, ${problems.length} problems, screenshots in ${out}`);
+console.log(`phone-check: ${pages.length} views of ${new Set(pages.map((p) => `${p.visitor} ${p.path}`)).size} pages, ${problems.length} problems, screenshots in ${out}`);
 await browser.close();
 process.exit(problems.length ? 1 : 0);

@@ -9976,3 +9976,24 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
   no hits, and is shown only when it has some. A word some document has (by
   its stem) is never replaced: then the other words or the filters are why
   nothing was found.
+- **Memory (D024, 6,144 KiB):** the words stay in PostgreSQL. Idle anonymous
+  memory of the static musl binary, `scripts/check-memory.sh`, the commit
+  before (7b53be3) beside this one:
+
+  | | before | this, example without `facets` | this, example as it is |
+  | --- | --- | --- | --- |
+  | factory host, 24 CPUs, five runs | 6,040-6,388, mean 6,186 | 6,044-6,308, mean 6,182 | 6,100-6,484, mean 6,276 |
+  | the same held to four CPUs, three runs | 5,412-5,696 | not run | 5,416-5,600 |
+
+  So typo tolerance adds nothing measurable, and the facets now in the
+  example about 90 KiB. On 24 CPUs the limit was already passed in three of
+  five runs before this change; on four there are about 500 KiB left. The
+  limit is not changed here.
+
+### The phone check opens a site's own pages (2027-01-02)
+
+- **Decision:** `phone-check.mjs --site-paths` takes pages for visitors
+  (cms-site's search results): they must answer, fit the width and keep the
+  size limits. The admin's 44 px tap targets and its languages are not asked
+  of them, since theme and language are the site's; `check-a11y.sh` covers
+  their targets with axe's rule.
