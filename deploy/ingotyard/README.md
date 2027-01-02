@@ -191,10 +191,10 @@ authority instead (its root is
 
 ## A test VM on Proxmox VE (OpenTofu)
 
-`tofu/proxmox/` makes an Ubuntu 26.04 VM on a Proxmox VE server for this
-role (a login user with your SSH key, the guest agent, your sizes and
+`tofu/proxmox/` makes a VM on a Proxmox VE server for this role, with
+Debian 13 (the default), Rocky Linux 10 or Ubuntu 26.04 (a login user with your SSH key, the guest agent, your sizes and
 network) and prints an inventory for `site.yml`. Its README is a runbook
-from a locally built release archive to the first administrator's setup
+with every step from a locally built release archive to the first administrator's setup
 link: [`tofu/proxmox/README.md`](tofu/proxmox/README.md).
 
 ## With cloud-init on a new server
@@ -204,7 +204,9 @@ release, its checksum and the sites) and `INGOTYARD_REF` (the Hammerwright
 release whose role to use), and give the file as the server's user data. On
 the first boot it installs `ca-certificates` and `git` (and `python3-venv` on
 Ubuntu and Debian), ansible-core 2.21.2 in `/opt/ingotyard/venv`, fetches this repository at `INGOTYARD_REF` and runs
-the role on the server itself (`/usr/local/sbin/ingotyard-apply`). The file
+the role on the server itself (`/usr/local/sbin/ingotyard-apply`), as the
+unit `ingotyard-apply`: `journalctl -u ingotyard-apply` shows how it went, and
+`cloud-init status` reports an error if it failed. The file
 holds no secrets and must never be given any: on most clouds every process
 on the server can read its user data. To change the sites later, edit
 `/etc/ingotyard/inventory.yml` on the server and run
@@ -261,23 +263,40 @@ the user data's `ingotyard-apply` with two sites, and checks that:
   owns Caddy, and the SELinux rules above are in the machine's policy.
 
 `scripts/check-ingotyard-tofu.sh` (CI job `ingotyard-tofu`) checks the
-Proxmox VE configuration with a mocked provider.
+Proxmox VE configuration with a mocked provider, for all three systems.
+
+`scripts/check-ingotyard-vm.sh [debian|rocky]` is **run by hand, not by CI**:
+it needs `/dev/kvm` to finish in minutes, which the CI runner isn't known to
+have. Without it QEMU emulates the processor, and the check says so and
+waits up to two hours. Run it before a release and after changing the
+cloud-init file, the role or a pinned image. It boots the cloud image pinned
+in `tofu/proxmox/images.json` in QEMU, with the cloud-init file on a NoCloud
+seed and only the release archive and the role's source replaced by local
+ones, and checks that:
+
+- cloud-init runs the role to the end without an error or a warning;
+- the site answers through Caddy from outside the guest, before and after the
+  guest restarts, and the setup-link command above prints a link;
+- after the restart the site runs in the sites' slice with its limits, the
+  supervisor runs and its polkit rule works, and none of their units has failed;
+- on Rocky Linux, SELinux is enforcing, Caddy runs confined (`httpd_t`) and
+  `ausearch -m AVC` finds no denial since the first boot;
+- with `tofu` installed, a second guest takes the user data and a static
+  address from `tofu/proxmox/`, and its guest agent hands over cloud-init's
+  result, as `tofu apply` needs.
 
 ### Not tested
 
-A container can't show these, so they are not claimed:
+Not claimed:
 
-- SELinux enforcing, on Rocky Linux: a container has no SELinux of its own.
-  The check reads the rules from the policy, but nothing in it ran under
-  them, so a denial on a real server would not show. The check prints this
-  as skipped. On the first Rocky server, look for denials with
-  `sudo ausearch -m AVC -ts boot`;
-- a real first boot from a cloud image, on any system: the check runs the
-  script the user data installs, not cloud-init's own boot stages (package
-  installation, `write_files`, `runcmd`), and doesn't restart the machine;
+- a first boot of Ubuntu's cloud image with the cloud-init file, and
+  anything on a real Proxmox VE server;
+- `firewalld` beside SELinux on a Rocky server: Rocky's cloud image has no
+  firewalld, and the container that has it has no SELinux;
 - ARM64: the check runs on x86-64. Caddy's repository and its release have
   the pinned version for ARM64;
-- pressure readings on Rocky's own kernel: a container uses its host's;
+- the supervisor acting on pressure on Rocky's own kernel, which needs
+  `psi=1`: the first-boot check runs without it, as Rocky ships;
 - memory limits on small hardware: the check reads that the slice's limits
   are set, not how a machine with little memory behaves at them
   (`scripts/check-slice.sh` runs sites into them, on Ubuntu);

@@ -5,6 +5,10 @@
 
 node_name = "pve1"
 
+# The system: debian-13 (the default), rocky-10 or ubuntu-26.04. Keep
+# ubuntu-26.04 for a VM made when Ubuntu was the default (README.md).
+# os = "debian-13"
+
 # vm_name = "hammerwright-test"
 # vm_id   = 9100              # set it to scope the token to /vms/9100
 # pool_id = "hammerwright"    # or a pool, to scope the token to /pool/hammerwright
@@ -19,6 +23,8 @@ node_name = "pve1"
 
 # bridge  = "vmbr0"
 # vlan_id = 20
+
+# mac_address = "BC:24:11:12:34:56"   # for a DHCP reservation
 
 # DHCP (the default), or a static address:
 # ipv4_address = "192.0.2.50/24"

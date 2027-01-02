@@ -603,18 +603,21 @@ memory or CPUs: it refreshes the limits. `scripts/check-ingotyard.sh` runs it
 with two sites in an Ubuntu 26.04, a Debian 13 and a Rocky Linux 10
 container. On Rocky Linux the role also adds the SELinux labels that Caddy and
 the sites' ports need, leaving SELinux enforcing, and opens the web ports
-when firewalld is running; a container can't show SELinux enforcing, so that
-part is not tested yet. The role does not install the control room yet. See
+when firewalld is running. `scripts/check-ingotyard-vm.sh`, run by hand,
+boots the Debian 13 and Rocky Linux 10 cloud images in QEMU with the
+cloud-init file and restarts them; on Rocky Linux it runs with SELinux
+enforcing and finds no denials. The role does not install the control room yet. See
 `deploy/ingotyard/README.md`.
 
 To try it on a Proxmox VE server, `deploy/ingotyard/tofu/proxmox/` is an
-OpenTofu configuration that makes the server: one Ubuntu 26.04 VM from the
-cloud image (pinned by URL and SHA-256), with a login user for your SSH key
+OpenTofu configuration that makes the server: one VM from the cloud image of
+Debian 13 (the default), Rocky Linux 10 or Ubuntu 26.04 (pinned by URL and
+checksum), with a login user for your SSH key
 and the guest agent, sized and placed by variables, through the Proxmox API
 with an API token from the environment. It prints the VM's address and an
 Ansible inventory; you then run the role from your machine with a release
 archive built locally (`scripts/release.sh --dry-run`). Its README is the
-runbook, from the archive to the first administrator's setup link, with the
+runbook, listing every step from the archive to the first administrator's setup link, with the
 token's privileges. `scripts/check-ingotyard-tofu.sh` checks it with a
 mocked provider.
 

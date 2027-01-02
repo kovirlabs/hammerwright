@@ -1,7 +1,8 @@
 # A Hammerwright test host on Proxmox VE, with OpenTofu
 
 An OpenTofu configuration that makes one VM on a Proxmox VE server from the
-Ubuntu 26.04 LTS cloud image, ready for the Ingotyard role
+cloud image of Debian 13 (the default), Rocky Linux 10 or Ubuntu 26.04 LTS,
+ready for the Ingotyard role
 (`deploy/ingotyard/site.yml`): a login user with your SSH keys
 (passwordless sudo, no password at all), qemu-guest-agent, and the size,
 node, datastores, bridge, VLAN and address you choose. Its outputs are the
@@ -13,12 +14,57 @@ Licensed MIT OR Apache-2.0, like the rest of `deploy/ingotyard/`.
 - Provider: [`bpg/proxmox`](https://search.opentofu.org/provider/bpg/proxmox)
   0.125.2, pinned in `versions.tf`, checksums in `.terraform.lock.hcl`
   (Linux and macOS on x86-64 and ARM64, Windows on x86-64).
-- OpenTofu 1.8 or later; checked with 1.13.11.
+- OpenTofu 1.9 or later; checked with 1.13.11.
 - Proxmox VE 9 (8.4 works with the privilege change noted below; older
   versions lack the Import content type).
-- The image: `release-20261129` of Ubuntu 26.04 LTS for x86-64, pinned by
-  URL and SHA-256 in `variables.tf`. Proxmox downloads it itself and
+- The images, for x86-64: one dated build of each system, pinned in
+  `images.json` ("The images" below). Proxmox downloads it itself and
   refuses it if the checksum differs.
+
+## The images
+
+Set `os` in `terraform.tfvars`:
+
+| `os` | Build | Checksum from | CPU type |
+|---|---|---|---|
+| `debian-13` (default) | `20261231-2709`, "generic" | Debian's `SHA512SUMS` | `x86-64-v2-AES` |
+| `rocky-10` | 10.3, `20261112.0`, "GenericCloud-Base" | Rocky's `CHECKSUM` (SHA-256) | `x86-64-v3` |
+| `ubuntu-26.04` | `release-20261129` | Ubuntu's `SHA256SUMS` | `x86-64-v2-AES` |
+
+- **CPU type:** Rocky Linux 10 is built for x86-64-v3, so the node needs a
+  processor from about 2013 or later; a lower `cpu_type` is refused. Debian
+  and Ubuntu run on any x86-64 processor, and get Proxmox's default type.
+- **Rocky's image moves** to `https://dl.rockylinux.org/vault/rocky/10.3/`
+  when 10.4 is released, and the pinned address then answers 404. Use the
+  new address and the same checksum in `image_url` and `image_checksum`.
+- **Another build:** set `image_url` and `image_checksum` together (SHA-256
+  or SHA-512). They replace `image_sha256`, which is gone.
+- **On Rocky**, the guest agent may not read files, and SELinux refuses it
+  too, so the bootstrap could not see cloud-init finish. The user data
+  allows both until the VM's first restart, not for good; SELinux stays
+  enforcing.
+
+### If you already have an Ubuntu VM from this configuration
+
+The default used to be Ubuntu 26.04 and is now Debian 13. Before the next
+`tofu plan`, add this line to `terraform.tfvars`:
+
+```hcl
+os = "ubuntu-26.04"
+```
+
+The VM then stays as it is: same image, user data, network settings and CPU
+type (tested with a mocked provider, not on a real server). `tofu plan` may
+show the downloaded image under its new name in the
+state (`proxmox_download_file.image`), which moves nothing on the server.
+If you set `image_url` and `image_sha256` yourself, rename the second to
+`image_checksum`.
+
+Without the line, `tofu plan` wants to replace the downloaded Ubuntu image
+with Debian's. That does not turn the VM into Debian: its disk was made from
+the image once and keeps its system and data. But the next VM made from this
+folder, also with `-replace`, would be Debian. To move a site to Debian, make a second VM (its own folder or workspace, and another `vm_name`)
+and restore a backup there.
 
 ## How it works
 
@@ -45,23 +91,23 @@ Two flows were possible:
   role takes a release archive from a path on your machine, so you build
   one from this checkout and hand it over. It also gives the clearest
   failures (Ansible's output on your terminal, not in the VM's
-  `/var/log/cloud-init-output.log`), and running the playbook again after
+  journal), and running the playbook again after
   a change is one command.
 - **(b) The VM's cloud-init runs the role itself**
   (`deploy/ingotyard/cloud-init/user-data.yml`). That file clones this
   repository at the tag `v0.1.0` and downloads the release archive from
   GitHub, neither of which exists yet, and it can't take an archive from
-  your machine. Once `v0.1.0` is released, (b) is a small change: give that
+  your machine. The file itself works: `scripts/check-ingotyard-vm.sh` boots
+  Debian 13 and Rocky Linux 10 with it, given a local archive and role. Once `v0.1.0` is released, (b) is a small change: give that
   file as `user_data` (plus the login user) and drop the Ansible step.
-  It is not done yet because it could not be run.
 
 ## What you need
 
 - On your machine: OpenTofu, ansible-core 2.21 (`pip install
   'ansible-core==2.21.2'`), an SSH key, and, to build the release archive,
   this repository's Rust toolchain (`rustup` reads `rust-toolchain.toml`)
-  and OpenSSH 8.1 or later. Build on Linux x86-64 with glibc 2.43 or older
-  (Ubuntu 26.04 or earlier): the engine must run on the VM's Ubuntu 26.04.
+  and OpenSSH 8.1 or later. The archive's engine is static, so it runs on all
+  three systems whatever you build it on.
 - On Proxmox, once:
   - the datastore for the image (`local` by default) allows the **Import**
     content type (Datacenter > Storage > Edit > Content), and the one for
@@ -101,7 +147,7 @@ token itself, never more than its user. What each part is for:
 
 `Sys.Modify` on the node is the broadest of these. To leave it out, upload
 the image once by hand (Datacenter > Storage > `local` > Import > Download
-from URL, with the URL and SHA-256 from `variables.tf`), set
+from URL, with the URL and checksum from `images.json`), set
 `image_file_id = "local:import/<file>.qcow2"`, and drop the `/nodes/...`
 grant and `Sys.Modify` from the role.
 
@@ -113,6 +159,26 @@ against a real server: if Proxmox refuses a call, its error names the
 missing privilege.
 
 ## Runbook: from a fresh checkout to a running site
+
+The whole way, as a list:
+
+1. On Proxmox, once: allow the Import and ISO content types on the datastores,
+   and make the API token ("What you need").
+2. Build the release archive and note its SHA-256 (step 1).
+3. Fill in `terraform.tfvars` (`node_name`, `os`, your public key) and export
+   the endpoint and token (step 2).
+4. `tofu init`, `tofu plan`, `tofu apply`; write `hosts.yml` from the output
+   and log in once to record the host key (step 2).
+5. Write `test-host.yml` (the archive, its SHA-256, the sites) and run the
+   playbook (step 3).
+6. Point the site's name at the VM and trust its certificate authority, or use
+   public DNS and certificates (step 4).
+7. Make the first administrator's setup link and open it (step 4).
+
+By hand that is two files to fill in, an API token and a checksum to carry
+over, and about a dozen commands. Once a release exists, steps 2, 4 (the
+inventory) and 5 can go: the VM's cloud-init can run the role itself (flow (b)
+above).
 
 Placeholders: the node `pve1`, the Proxmox address
 `pve.example.internal`, the site name `blog.hammerwright.test`. Replace
@@ -269,7 +335,8 @@ any Proxmox: `tofu fmt -check`, `tofu init -backend=false` against the lock
 file, `tofu validate`, and `tests/vm.tftest.hcl` with a mocked provider,
 which asserts the pinned image and checksum, the disk, sizes, network and
 guest agent, the cloud-init user and network data (DHCP and a static
-address on a VLAN), the address and inventory outputs, and the refusals.
+address on a VLAN) for all three systems, that an Ubuntu VM's stay as they
+were before `os` existed, the address and inventory outputs, and the refusals.
 
 Verified so far:
 
@@ -281,9 +348,14 @@ Verified so far:
   configuration renders are valid against cloud-init 26.2's schema
   (checked by hand with `cloud-init schema`; the CI check asserts their
   content instead);
+- this configuration's user data and a static address on Debian 13 and Rocky
+  Linux 10: `scripts/check-ingotyard-vm.sh`, run by hand, boots the pinned
+  images with them on the same virtual hardware and CPU type in QEMU, logs in
+  as `login_user`, and reads cloud-init's result through the guest agent as
+  the provider does;
 - step 3's commands parse (`ansible-playbook --syntax-check` with a
   `hosts.yml` and `test-host.yml` of this shape); the role itself is run
-  end to end by `scripts/check-ingotyard.sh` in an Ubuntu 26.04 container.
+  end to end by `scripts/check-ingotyard.sh` in a container of each system.
 
 Not verified, because it needs a real Proxmox VE server: `tofu apply`
 and `destroy`, the image download and import, the bootstrap through the

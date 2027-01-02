@@ -1,0 +1,14 @@
+{
+  "debian-13": {
+    "url": "https://cloud.debian.org/images/cloud/trixie/20261231-2709/debian-13-generic-amd64-20261231-2709.qcow2",
+    "checksum": "4fdebd4ab7a53cbda68137f4831551c8d64b0560ec406506bce3d4ecd515b75353ded910e9eb051144d2ef2b4e74d05221c2e6eb5c5b29dcdc9e30ffb88d9ab4"
+  },
+  "rocky-10": {
+    "url": "https://dl.rockylinux.org/pub/rocky/10.3/images/x86_64/Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2",
+    "checksum": "68eae06d402c8b19e7dca06e85bdc43a3476089afa3ee20d93d0d43cf9871e9e"
+  },
+  "ubuntu-26.04": {
+    "url": "https://cloud-images.ubuntu.com/releases/26.04/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img",
+    "checksum": "28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d"
+  }
+}

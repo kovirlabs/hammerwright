@@ -428,7 +428,7 @@ if [ "$DISTRO" = rocky ]; then
   ct grep -qx 'SELINUX=enforcing' /etc/selinux/config || fail "/etc/selinux/config no longer says enforcing"
   ! ct semanage export | grep '^permissive -a' >&2 || fail "a domain was made permissive"
   ok "the SELinux rules are in the policy: labels, the sites' ports, one boolean; the configured mode is still enforcing"
-  echo "skip - SELinux enforcing: a container has none of its own, so nothing here ran under these rules"
+  echo "skip - SELinux enforcing: a container has none of its own, so nothing here ran under these rules (scripts/check-ingotyard-vm.sh rocky does)"
 fi
 
 # A second run changes nothing and restarts nothing.

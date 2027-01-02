@@ -7,6 +7,17 @@ variable "node_name" {
   type        = string
 }
 
+variable "os" {
+  description = "The system: debian-13, rocky-10 or ubuntu-26.04. Set it to ubuntu-26.04 for a VM made before this variable existed (README.md)."
+  type        = string
+  default     = "debian-13"
+
+  validation {
+    condition     = contains(["debian-13", "rocky-10", "ubuntu-26.04"], var.os)
+    error_message = "os must be debian-13, rocky-10 or ubuntu-26.04."
+  }
+}
+
 variable "vm_name" {
   description = "The VM's name in Proxmox and its hostname."
   type        = string
@@ -47,9 +58,14 @@ variable "cores" {
 }
 
 variable "cpu_type" {
-  description = "The emulated CPU type (x86-64-v2-AES is Proxmox's default for new VMs; host is fastest but ties the VM to the node's CPU)."
+  description = "The emulated CPU type. Null takes the system's: x86-64-v2-AES (Proxmox's default for new VMs), or x86-64-v3 for Rocky Linux 10, which needs it (a node from about 2013 or later). host is fastest but ties the VM to the node's CPU."
   type        = string
-  default     = "x86-64-v2-AES"
+  default     = null
+
+  validation {
+    condition     = var.cpu_type == null || var.os != "rocky-10" || !can(regex("^(kvm|qemu|x86-64-v2)", var.cpu_type))
+    error_message = "Rocky Linux 10 needs an x86-64-v3 CPU: leave cpu_type unset, or use x86-64-v3, x86-64-v4 or host."
+  }
 }
 
 variable "memory_mib" {
@@ -92,40 +108,40 @@ variable "seed_datastore_id" {
   default     = "local"
 }
 
-# Ubuntu 26.04 LTS, pinned to one dated build by URL and SHA-256 (from that
-# build's SHA256SUMS on cloud-images.ubuntu.com). Proxmox downloads it and
-# refuses a file whose checksum differs. To move to a newer build, change
-# both together.
 variable "image_url" {
-  description = "The Ubuntu 26.04 LTS cloud image (x86-64), a dated build."
+  description = "Another cloud image of the system in os (x86-64, qcow2), a dated build. Null takes the one pinned in images.json."
   type        = string
-  default     = "https://cloud-images.ubuntu.com/releases/26.04/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img"
+  default     = null
 
   validation {
-    condition     = can(regex("^https://", var.image_url))
+    condition     = var.image_url == null || can(regex("^https://", var.image_url))
     error_message = "image_url must be an https:// URL."
   }
 }
 
-variable "image_sha256" {
-  description = "The image's SHA-256, from the same build's SHA256SUMS."
+variable "image_checksum" {
+  description = "image_url's checksum from its publisher's list: SHA-256 or SHA-512. Set the two together."
   type        = string
-  default     = "28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d"
+  default     = null
 
   validation {
-    condition     = can(regex("^[0-9a-f]{64}$", var.image_sha256))
-    error_message = "image_sha256 must be 64 lowercase hex digits."
+    condition     = var.image_checksum == null || can(regex("^([0-9a-f]{64}|[0-9a-f]{128})$", var.image_checksum))
+    error_message = "image_checksum must be 64 (SHA-256) or 128 (SHA-512) lowercase hex digits."
+  }
+  validation {
+    condition     = (var.image_checksum == null) == (var.image_url == null)
+    error_message = "Set image_url and image_checksum together, or neither."
   }
 }
 
 variable "image_file_id" {
-  description = "An Ubuntu 26.04 image already on the node, as <datastore>:import/<file>.qcow2, instead of downloading image_url (then the token needs no Sys.Modify on the node). Check its SHA-256 yourself."
+  description = "An image of the system in os already on the node, as <datastore>:import/<file>.qcow2, instead of downloading image_url (then the token needs no Sys.Modify on the node). Check its SHA-256 yourself."
   type        = string
   default     = null
 
   validation {
     condition     = var.image_file_id == null || can(regex("^[A-Za-z0-9_.-]+:import/[A-Za-z0-9_.-]+\\.qcow2$", var.image_file_id))
-    error_message = "image_file_id must look like local:import/ubuntu-26.04-server-cloudimg-amd64.qcow2."
+    error_message = "image_file_id must look like local:import/debian-13-generic-amd64.qcow2."
   }
 }
 
@@ -143,6 +159,17 @@ variable "vlan_id" {
   validation {
     condition     = var.vlan_id == null || (var.vlan_id >= 1 && var.vlan_id <= 4094)
     error_message = "vlan_id must be between 1 and 4094, or null."
+  }
+}
+
+variable "mac_address" {
+  description = "The VM's MAC address, e.g. for a DHCP reservation. Null lets Proxmox choose."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.mac_address == null || can(regex("^[0-9A-Fa-f][02468ACEace](:[0-9A-Fa-f]{2}){5}$", var.mac_address))
+    error_message = "mac_address must be a unicast address like BC:24:11:12:34:56."
   }
 }
 

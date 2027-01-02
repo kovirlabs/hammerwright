@@ -75,5 +75,9 @@ write_files:
       cd "$SRC/deploy/ingotyard"
       exec "$DIR/venv/bin/ansible-playbook" -i /etc/ingotyard/inventory.yml site.yml "$@"
 
+# In a unit of its own, not as cloud-init's child: on Rocky Linux SELinux
+# confines cloud-init, and what the role starts may not use cloud-init's
+# pipes. A failure still fails cloud-init. Its output:
+#   journalctl -u ingotyard-apply
 runcmd:
-  - [/usr/local/sbin/ingotyard-apply]
+  - [systemd-run, --wait, --quiet, --unit=ingotyard-apply, /usr/local/sbin/ingotyard-apply]

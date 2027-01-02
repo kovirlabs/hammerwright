@@ -9988,3 +9988,41 @@ Code: `vars/Rocky-10.yml`, `tasks/selinux.yml`, `files/selinux-rules.sh`,
   cgroup, and the kernel then refuses systemd the memory and CPU
   controllers: one Rocky run had no limits on the slice that way. The race
   was there on every system.
+
+### Ingotyard: first boots of the cloud images in QEMU (v0.1.4, 2027-01-02)
+Code: `scripts/check-ingotyard-vm.sh`, `deploy/ingotyard/tofu/proxmox/`.
+- **Debian 13 is the default `os`**; Ubuntu 26.04 and Rocky Linux 10 are the
+  other two. An existing Ubuntu VM needs `os = "ubuntu-26.04"`, and then its
+  image, user data and network settings are the same to the byte (a test
+  compares their hashes), since the provider refuses changed user data.
+- **The pins are in `images.json`**, read by OpenTofu and by the check, so
+  what is booted is what is pinned. Debian publishes SHA-512 only, so
+  `image_sha256` became `image_checksum`, and its length picks the algorithm.
+  Debian's "generic" image, not "genericcloud", whose smaller kernel leaves
+  out drivers for hardware that isn't a cloud's. Rocky's address changes to
+  its vault when 10.4 is out; the README says what to set.
+- **`cpu_type` follows the system:** x86-64-v3 for Rocky Linux 10, which is
+  built for it; Proxmox's default x86-64-v2-AES for the others. The check
+  gives QEMU those same CPU models, not the host's.
+- **Three things only Rocky needs**, all found by booting it: a `0.0.0.0/0`
+  route (its cloud-init refuses `default`); the interface by MAC address (it
+  ignored a match by driver and used DHCP, so a static address was silently
+  lost); and a guest agent that may read cloud-init's result. The provider's
+  documentation allows that reading for good; here it lasts until the first
+  restart (a drop-in in `/run`, `setsebool` without `-P`).
+- **No pipes over D-Bus.** cloud-init runs as `cloud_init_t`, and SELinux
+  refuses D-Bus its pipes, and refuses them from a service's shell too,
+  without logging it. So the role starts a first build without
+  `systemd-run --pipe`, and the user data runs the role as a unit of its own,
+  which also ended a denial of `groupadd` in a package's script. Rejected: a
+  policy rule that lets D-Bus and every confined tool read those pipes.
+- **QEMU in a container with user-mode networking:** nothing to install but
+  Docker, no root, bridge or host port, and removing the container removes
+  the guests. Its virtual hardware is that of `main.tf` (q35, the seed on
+  ide0, virtio-scsi).
+- **The release, its checksum and the role's source are replaced in the test's
+  copy of the user data only** (a CD with the archive and a git repository
+  tagged `v0.1.0`); a line that is no longer there stops the check.
+  `INGOTYARD_REF` and the example archive stay at v0.1.0 (D046).
+- **Not in host.yml:** it needs `/dev/kvm` to finish in minutes, and whether
+  the runner has it isn't known. It is a manual check, and the README says so.

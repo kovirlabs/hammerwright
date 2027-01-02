@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# OpenTofu 1.8 or later (mock providers in `tofu test`); checked with 1.13.11.
+# OpenTofu 1.9 or later (a validation that reads another variable); checked with 1.13.11.
 # The provider is pinned to one version; .terraform.lock.hcl holds its
 # checksums. Change both on purpose, after reading the provider's changelog.
 terraform {
-  required_version = ">= 1.8.0"
+  required_version = ">= 1.9.0"
 
   required_providers {
     proxmox = {

@@ -36,9 +36,20 @@ change are in [DECISIONS.md](DECISIONS.md).
   and Debian 13: Rocky's own PostgreSQL 18, Caddy 2.11.8 from its release
   file by checksum, SELinux labels for Caddy, the sites' folders and ports
   with SELinux left enforcing, and the web ports opened when firewalld is
-  running. Not tested yet: a server with SELinux enforcing, which a container
-  can't show. Rocky's kernel reports pressure to the supervisor only when it
+  running. Rocky's kernel reports pressure to the supervisor only when it
   boots with `psi=1`.
+- **Ingotyard: Debian and Rocky Linux VMs on Proxmox VE, and real first
+  boots** (v0.1.4; `deploy/ingotyard/`; docs: "Deployment"). The OpenTofu
+  configuration has an `os` variable: `debian-13`, `rocky-10` or
+  `ubuntu-26.04`, each with a dated image pinned by its publisher's checksum
+  and a CPU type that system runs on. **The default is now Debian 13, not
+  Ubuntu: for an existing Ubuntu VM, set `os = "ubuntu-26.04"` in
+  `terraform.tfvars` before the next plan**, and it stays as it is.
+  `image_sha256` is now `image_checksum`; `mac_address` is new; OpenTofu 1.9
+  or later. `scripts/check-ingotyard-vm.sh` boots the Debian or Rocky image in
+  QEMU with the cloud-init file, restarts it, and checks the site, the slice,
+  the supervisor and, on Rocky Linux, SELinux enforcing without denials. It is
+  run by hand, not by CI.
 - **Drafts over live pages** (D053; docs: "The admin", "Content
   releases"). A published item can hold one staged draft beside its live
   version: save it, then
@@ -246,6 +257,15 @@ change are in [DECISIONS.md](DECISIONS.md).
   a script posting the old form gets a 409.
 
 ### Fixed
+- **Ingotyard: cloud-init could not set up a site on Rocky Linux.** SELinux
+  refuses D-Bus the pipes that `systemd-run --pipe` passes on when a service
+  runs the role, so a site's first build failed. The build's output now goes
+  to the journal (shown if it fails), and the cloud-init file runs the role as
+  the unit `ingotyard-apply`.
+- `engine host slice` refuses a `[reserve] storage` that is too small or not a
+  size; before, the engine warned and used the default. The supervisor's
+  warning about missing pressure readings names `psi=1`, which Rocky's kernel
+  needs, as well as `psi=0`.
 - The broken-link check no longer reports a link to a path that has a
   redirect. A `410 Gone` path still counts as broken.
 - `engine-cli` builds again without warnings when `roles` is off.
