@@ -102,7 +102,8 @@ fn supervise() -> Result<()> {
         );
     let state = supervisor::state_path();
     println!(
-        "supervisor: watching {} every {} s; nominal CPUWeight={} IOWeight={}, {}% of {} MiB          protected, ceiling {} MiB, pressure {}% / {}%, quiet {} s",
+        "supervisor: watching {} every {} s; nominal CPUWeight={} IOWeight={}, {}% of {} MiB \
+         protected, ceiling {} MiB, pressure {}% / {}%, quiet {} s",
         slice.display(),
         settings.interval.as_secs(),
         settings.cpu_weight,
@@ -123,7 +124,8 @@ fn supervise() -> Result<()> {
     loop {
         if slice.is_dir() && !supervisor::has_psi(&slice) && !warned {
             eprintln!(
-                "supervisor: WARNING the kernel reports no pressure (PSI) for {}: boot without                  psi=0; nothing is tightened meanwhile",
+                "supervisor: WARNING the kernel reports no pressure (PSI) for {}: boot with psi=1, and \
+                 without psi=0; nothing is tightened meanwhile",
                 slice.display()
             );
             warned = true;

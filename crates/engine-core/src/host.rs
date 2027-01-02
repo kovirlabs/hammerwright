@@ -525,6 +525,10 @@ fn slice_plan_from(text: &str, host: Share) -> Result<SlicePlan> {
     if let Some(t) = set.tasks {
         reserve.tasks = t;
     }
+    // Not part of the plan, but checked with it: `engine host slice` is what
+    // accepts a new host file, and the engine only warns about a bad floor
+    // and uses the default.
+    storage_floor_from(text)?;
     let sites = sites_share(host, reserve)?;
     Ok(SlicePlan {
         host,
@@ -985,6 +989,8 @@ db_sleep_seconds = 120
             ("memory = \"1.5G\"", "expected a whole number"),
             ("memory = \"1073741824\"", "expected a whole number"),
             ("memory = \"99999999999999G\"", "expected a whole number"),
+            ("storage = \"1M\"", "below the minimum"),
+            ("storage = \"5%\"", "[reserve] storage"),
             ("swap = \"1G\"", "unknown field"),
         ] {
             let e = slice_plan_from(&format!("[reserve]\n{set}\n"), host).unwrap_err();
