@@ -289,7 +289,10 @@ ok "$OS booted from the image on $CPU_TYPE; $(vm uname -r)"
 rc=0
 ct timeout "$LIMIT" ssh -q -i /vm/key -p 2201 -o BatchMode=yes -o ServerAliveInterval=15 \
   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$LOGIN@127.0.0.1" \
-  sudo cloud-init status --wait --long </dev/null >"$WORK/status.log" 2>&1 || rc=$?
+  sudo cloud-init status --wait --long </dev/null >"$WORK/status.log" 2>&1 &
+# In the background: a shell acts on a signal only between commands, or
+# while it waits, and a cancelled run must not leave its guest running.
+wait $! || rc=$?
 if [ "$rc" != 0 ]; then
   cat "$WORK/status.log" >&2
   vm sudo journalctl --no-pager -o cat -n 40 -u ingotyard-apply 2>/dev/null | cut -c1-300 >&2 || true
