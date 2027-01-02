@@ -306,7 +306,7 @@ feature it needs). See [content types](/docs/content-types/),
 | `engine media list [--limit n]` | list the media library |
 | `engine media reindex` | read every content item again for [where files are used](/docs/media/#where-a-file-is-used); only needed after changing items directly in SQL |
 | `engine search reindex` | rebuild the full-text index from the published content |
-| `engine search query <words> [--type t] [--limit n]` | try a search |
+| `engine search query <words> [--type t] [--limit n] [--filter name=value]... [--locale l]` | try a search: the results and why each ranks where it does, the facets, and the [correction](/docs/search/#typos) when a typo was corrected. `--filter` chooses a value of a facet in `[search] facets` (one per facet), `--locale` searches as a page in that language does |
 | `engine api token create --email e --name n [--scope s]... [--days n]` | make an API token for an account (printed once) |
 | `engine api token list` / `revoke <number>` | list tokens (never their secrets) / revoke one |
 

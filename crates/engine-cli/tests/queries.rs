@@ -116,12 +116,12 @@ async fn a_page_of_results_uses_the_indexes() {
     for sql in [
         "INSERT INTO engine_terms (vocabulary, slug, name)
          SELECT 'topics', 'topic-' || i, 'Topic ' || i FROM generate_series(0, 39) i",
-        "INSERT INTO engine_search (content_type, item_id, title, body, published_at, facets)
+        "INSERT INTO engine_search (content_type, item_id, title, body, published_at, facets, typos)
          SELECT 'post', i, 'Iron note ' || i,
              (SELECT string_agg('word' || (i * 7 + w * 13) % 5000, ' ')
                 FROM generate_series(1, 200) w) || CASE WHEN i % 100 = 0 THEN ' rare' ELSE '' END,
              now() - make_interval(hours => i),
-             ARRAY['topics:topic-' || i % 40, 'topics:topic-' || i % 7, 'level:' || i % 3]
+             ARRAY['topics:topic-' || i % 40, 'topics:topic-' || i % 7, 'level:' || i % 3], false
          FROM generate_series(1, 10000) i",
         "VACUUM ANALYZE engine_search",
     ] {
@@ -209,6 +209,111 @@ async fn a_page_of_results_uses_the_indexes() {
         }
         if label.contains("a filter") {
             assert!(plan.contains("engine_search_facets"), "{label}\n{plan}");
+        }
+    }
+    drop(tx);
+    t.cleanup().await;
+}
+
+/// Typo tolerance (docs: "Search"): the statements of a search that has hits
+/// do not know the word list, and a look-up of near words in 50,000 reads its
+/// index. Prints the medians, and what keeping the words adds to writing
+/// 2,000 documents.
+#[tokio::test(flavor = "multi_thread")]
+async fn near_words_are_read_from_their_index() {
+    use engine_search::sql;
+    for s in [
+        &sql::PAGE,
+        &sql::PAGE_HEADLINE,
+        &sql::PAGE_LOCALE,
+        &sql::PAGE_HEADLINE_LOCALE,
+        &sql::PAGE_TUNED,
+        &sql::COUNT,
+        &sql::COUNT_LOCALE,
+    ] {
+        for word in ["engine_search_words", "engine_search_near", "typos"] {
+            assert!(!s.text.contains(word), "{} reads {word}", s.name);
+        }
+    }
+    let Some(t) = TestDb::create("query_search_typos").await else {
+        return;
+    };
+    migrate::apply(&t.db, &all_migrations()).await.unwrap();
+    // Word i of 50,000: seven letters from a hash, the same in every run.
+    let word = "translate(left(md5((i)::text), 7), '0123456789', 'ghijklmnop')";
+    let docs = |from: i32, typos: bool| {
+        format!(
+            "INSERT INTO engine_search (content_type, item_id, title, body, typos)
+             SELECT 'post', d, 'Iron note', (SELECT string_agg({word}, ' ')
+                 FROM (SELECT (d * 7919 + w * 104729) % 50000 AS i
+                     FROM generate_series(1, 200) w) x), {typos}
+             FROM generate_series({from}, {from} + 1999) d"
+        )
+    };
+    for (typos, from) in [(false, 1), (true, 2001)] {
+        let started = std::time::Instant::now();
+        engine_db::query(docs(from, typos))
+            .execute(&t.db)
+            .await
+            .unwrap();
+        eprintln!(
+            "search words: 2000 documents, kept: {typos}: {} ms",
+            started.elapsed().as_millis()
+        );
+    }
+    engine_db::query(format!(
+        "INSERT INTO engine_search_words SELECT '', {word}, 1 FROM generate_series(0, 49999) i
+         ON CONFLICT DO NOTHING"
+    ))
+    .execute(&t.db)
+    .await
+    .unwrap();
+    for table in ["engine_search", "engine_search_words"] {
+        engine_db::query(format!("VACUUM ANALYZE {table}"))
+            .execute(&t.db)
+            .await
+            .unwrap();
+    }
+    let mut tx = t.db.begin().await.unwrap();
+    for (name, sql) in [("plain", sql::PAGE.text), ("near", sql::NEAR.text)] {
+        engine_db::query(format!("PREPARE {name} AS {sql}"))
+            .execute(&mut tx)
+            .await
+            .unwrap();
+    }
+    for (label, call) in [
+        (
+            "a page without hits",
+            "plain('english', 'gardne', NULL, 10, 0)",
+        ),
+        (
+            "near words of one word",
+            "near('english', '{gardne}', NULL, 50)",
+        ),
+        (
+            "near words of five",
+            "near('english', '{gardne,wruoght,raillings,blaksmith,hamer}', NULL, 50)",
+        ),
+    ] {
+        let (mut ms, mut plan) = (Vec::new(), String::new());
+        for _ in 0..7 {
+            let lines = engine_db::query(format!("EXPLAIN (ANALYZE, TIMING OFF) EXECUTE {call}"))
+                .scalars::<String>(&mut tx)
+                .await
+                .unwrap();
+            plan = lines.join("\n");
+            let time = lines.iter().find_map(|l| {
+                l.strip_prefix("Execution Time: ")?
+                    .strip_suffix(" ms")?
+                    .parse::<f64>()
+                    .ok()
+            });
+            ms.push(time.unwrap());
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!("search typos: {label}: {:.2} ms", ms[ms.len() / 2]);
+        if label.starts_with("near") {
+            assert!(plan.contains("engine_search_words_near"), "{label}\n{plan}");
         }
     }
     drop(tx);

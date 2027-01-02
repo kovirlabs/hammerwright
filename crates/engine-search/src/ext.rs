@@ -13,7 +13,7 @@ use crate::{Request, Results, SearchIndex};
 /// `search_box` and `search_results`.
 pub static COMPONENTS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/site-templates");
 
-/// Adds `search(q, type=none, limit=10, page=1, filters=none)` (results
+/// Adds `search(q, type=none, limit=10, page=1, filters=none, exact=none)` (results
 /// with escaped, highlighted snippets, and facets) and `search_path()` (where the search page is).
 #[derive(Clone)]
 pub struct SearchExtension {
@@ -38,6 +38,10 @@ impl SearchExtension {
         let limit: Option<i64> = kwargs.get("limit")?;
         let page: Option<Value> = kwargs.get("page")?;
         let filters: Option<Value> = kwargs.get("filters")?;
+        // From the address, as text: anything there means yes.
+        let exact = kwargs
+            .get::<Option<Value>>("exact")?
+            .is_some_and(|v| v.is_true());
         kwargs.assert_all_used()?;
         let filters = self.filters(filters.as_ref());
         let q = q.as_str().map(str::to_string).unwrap_or_default();
@@ -61,6 +65,7 @@ impl SearchExtension {
                     page,
                     locale: locale.as_deref(),
                     filters: &filters,
+                    exact,
                 }))
             },
         )
@@ -94,19 +99,32 @@ impl SearchExtension {
                         context! {
                             value => v.value, label => Value::from_safe_string(breakable(&v.label)), count => v.count,
                             selected => v.selected,
-                            href => address(&r, Some((&f.name, Some(&v.value)))),
+                            href => address(&r, exact, Some((&f.name, Some(&v.value)))),
                         }
                     })
                     .collect();
                 context! {
                     name => f.name, label => f.label, selected => f.selected, values => values,
-                    clear_href => address(&r, Some((&f.name, None))),
+                    clear_href => address(&r, exact, Some((&f.name, None))),
                 }
             })
             .collect();
         let mut out = BTreeMap::new();
         out.insert("facets", Value::from(facets));
-        out.insert("href", Value::from(address(&r, None)));
+        out.insert("href", Value::from(address(&r, exact, None)));
+        // For showing: escaped, and a long word can break on a phone.
+        let shown = |s: &str| Value::from_safe_string(breakable(s));
+        out.insert("query_label", shown(&r.query));
+        if let Some(typed) = &r.typed {
+            out.insert("typed_label", shown(typed));
+            // Only the query changes: the filters chosen stay.
+            let typed = Results {
+                query: typed.clone(),
+                ..r.clone()
+            };
+            out.insert("exact_href", Value::from(address(&typed, true, None)));
+        }
+        out.insert("typed", Value::from(r.typed));
         out.insert("query", Value::from(r.query));
         out.insert("hits", Value::from(hits));
         out.insert("total", Value::from(r.total));
@@ -138,7 +156,7 @@ fn encoded(s: &str) -> String {
     percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
-/// A label, escaped, with places to break words too long for a phone's
+/// Text, escaped, with places to break words too long for a phone's
 /// width (a component carries no styles of its own).
 fn breakable(s: &str) -> String {
     const RUN: usize = 20;
@@ -160,8 +178,11 @@ fn breakable(s: &str) -> String {
 }
 
 /// `?q=...` with the chosen facet values, one of them changed or dropped.
-fn address(r: &Results, change: Option<(&str, Option<&str>)>) -> String {
+fn address(r: &Results, exact: bool, change: Option<(&str, Option<&str>)>) -> String {
     let mut out = format!("?q={}", encoded(&r.query));
+    if exact {
+        out.push_str("&exact=1");
+    }
     for f in &r.facets {
         let v = match change {
             Some((name, v)) if name == f.name => v,

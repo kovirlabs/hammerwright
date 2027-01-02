@@ -29,6 +29,7 @@ pub mod facets;
 pub mod snippet;
 pub mod sql;
 pub mod synonyms;
+pub mod typos;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -66,11 +67,18 @@ pub fn migrations() -> Vec<Migration> {
             "search/0005_facets",
             include_str!("../migrations/postgres/0005_facets.sql"),
         ),
+        Migration::new(
+            "search/0006_words",
+            include_str!("../migrations/postgres/0006_words.sql"),
+        ),
     ]
 }
 
 fn d_language() -> String {
     "english".into()
+}
+fn d_typos() -> bool {
+    true
 }
 fn d_path() -> String {
     "/search/".into()
@@ -108,6 +116,10 @@ pub struct SearchConfig {
     pub synonyms: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub relevance: Relevance,
+    /// Correct the words of a query that finds nothing (see [`typos`]).
+    /// Turning it on needs a reindex: no words are kept while it is off.
+    #[serde(default = "d_typos")]
+    pub typos: bool,
 }
 
 /// `[search.relevance]`: what makes a result rank higher. The defaults are
@@ -279,7 +291,11 @@ pub struct Hit {
 /// A page of results.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Results {
+    /// What was searched for: the query as typed, or corrected.
     pub query: String,
+    /// What the visitor typed, when that found nothing and `query` is a
+    /// correction of it.
+    pub typed: Option<String>,
     pub hits: Vec<Hit>,
     pub total: i64,
     pub page: i64,
@@ -303,6 +319,8 @@ pub struct Request<'a> {
     /// Names and values from the address. Those that are no configured
     /// facet, or no value of it, are ignored.
     pub filters: &'a [(String, String)],
+    /// Search for what was typed and nothing else: no typo is corrected.
+    pub exact: bool,
 }
 
 /// Why a hit ranks where it does ([`SearchIndex::why`]): its rank is
@@ -352,6 +370,12 @@ struct TunedRow {
     published_at: Option<Timestamp>,
     rank: Option<f64>,
     snippet: Option<String>,
+}
+
+/// The published words kept for typo tolerance, and the documents whose
+/// words are not (indexed before migration 0006, or with `typos` off).
+pub async fn words(db: &Db) -> Result<(i64, i64)> {
+    Ok(sql::WORDS.q().fetch_one(db).await?)
 }
 
 /// The index of one site.
@@ -467,6 +491,7 @@ impl SearchIndex {
             Some(item) => self.write(&t, &item).await,
             None => {
                 let mut tx = self.db.begin_relaxed().await?;
+                sql::LOCK_ONE.q().execute(&mut tx).await?;
                 sql::REMOVE
                     .bind(type_name)
                     .bind(id)
@@ -488,6 +513,7 @@ impl SearchIndex {
     /// "the stall that remained").
     async fn write(&self, t: &TypeDef, item: &Item) -> Result<()> {
         let mut tx = self.db.begin_relaxed().await?;
+        sql::LOCK_ONE.q().execute(&mut tx).await?;
         self.write_in(&mut tx, t, item).await?;
         tx.commit().await?;
         Ok(())
@@ -514,6 +540,7 @@ impl SearchIndex {
             .bind(Timestamp::now())
             .bind(locale)
             .bind(facets::of_item(&self.facets, t, item))
+            .bind(self.cfg.typos)
             .execute(&mut *tx)
             .await?;
         Ok(())
@@ -597,6 +624,7 @@ impl SearchIndex {
         }
         // Relaxed commit: see `write`.
         let mut tx = self.db.begin_relaxed().await?;
+        sql::LOCK_ALL.q().execute(&mut tx).await?;
         sql::PRUNE
             .bind(types.clone())
             .bind(ids.clone())
@@ -613,6 +641,7 @@ impl SearchIndex {
             .bind(Timestamp::now())
             .bind(locales)
             .bind(facets)
+            .bind(self.cfg.typos)
             .execute(&mut tx)
             .await?;
         tx.commit().await?;
@@ -664,20 +693,23 @@ impl SearchIndex {
             page,
             locale,
             filters: &[],
+            exact: false,
         })
         .await
     }
 
-    /// Search, with the filters of an address.
+    /// Search, with the filters of an address. When the query as typed
+    /// finds nothing, its misspelt words are corrected and it is run once
+    /// more (`[search] typos`); a query with hits costs nothing more.
     pub async fn find(&self, r: &Request<'_>) -> Result<Results> {
-        let locale = r.locale.filter(|_| self.locales.is_some());
-        let query = visitor_query(r.q);
+        let mut query = visitor_query(r.q);
         let limit = r.limit.clamp(1, 100);
         // An offset must fit: no site has this many pages.
         let page = r.page.clamp(1, 1_000_000_000);
         if query.is_empty() {
             return Ok(Results {
                 query,
+                typed: None,
                 hits: Vec::new(),
                 total: 0,
                 page: 1,
@@ -685,24 +717,30 @@ impl SearchIndex {
                 facets: Vec::new(),
             });
         }
-        let expanded = self.expand(&query, locale);
-        let (total, hits, facets) =
-            if expanded.is_some() || !self.facets.is_empty() || self.cfg.relevance.is_set() {
-                let r = Request {
-                    q: &query,
-                    limit,
-                    page,
-                    locale,
-                    ..r.clone()
-                };
-                self.page_tuned(&r, expanded).await?
-            } else {
-                let (total, hits) = self.page(&query, r.type_name, limit, page, locale).await?;
-                (total, hits, Vec::new())
-            };
+        let clean = Request {
+            limit,
+            page,
+            locale: r.locale.filter(|_| self.locales.is_some()),
+            ..r.clone()
+        };
+        let mut found = self.run(&query, &clean).await?;
+        let mut typed = None;
+        if found.0 == 0
+            && self.cfg.typos
+            && !r.exact
+            && let Some(better) = self.correct(&query, clean.locale).await?
+        {
+            let again = self.run(&better, &clean).await?;
+            if again.0 > 0 {
+                found = again;
+                typed = Some(std::mem::replace(&mut query, better));
+            }
+        }
         engine_core::tags::record(engine_core::tags::CacheTag::collection("search"));
+        let (total, hits, facets) = found;
         Ok(Results {
             query,
+            typed,
             hits,
             total,
             page,
@@ -711,16 +749,71 @@ impl SearchIndex {
         })
     }
 
-    /// The query with the language's synonyms, when one applies.
-    fn expand(&self, query: &str, locale: Option<&str>) -> Option<String> {
+    /// One page of a cleaned request, for this query.
+    async fn run(&self, query: &str, r: &Request<'_>) -> Result<(i64, Vec<Hit>, Vec<Facet>)> {
+        let expanded = self.expand(query, r.locale);
+        if expanded.is_some() || !self.facets.is_empty() || self.cfg.relevance.is_set() {
+            let r = Request {
+                q: query,
+                ..r.clone()
+            };
+            return self.page_tuned(&r, expanded).await;
+        }
+        let (total, hits) = self
+            .page(query, r.type_name, r.limit, r.page, r.locale)
+            .await?;
+        Ok((total, hits, Vec::new()))
+    }
+
+    /// The query with its unknown words replaced by the nearest published
+    /// ones; `None` when none has any.
+    async fn correct(&self, query: &str, locale: Option<&str>) -> Result<Option<String>> {
+        let synonyms = self.synonyms_of(locale);
+        let mut places = typos::words(query);
+        places.retain(|p| !synonyms.is_some_and(|s| s.knows(&query[p.clone()])));
+        if places.is_empty() {
+            return Ok(None);
+        }
+        let words: Vec<String> = places
+            .iter()
+            .map(|p| query[p.clone()].to_lowercase())
+            .collect();
+        let rows: Vec<(i64, String, i64)> = sql::NEAR
+            .bind(self.config_of(locale))
+            .bind(words)
+            .bind(locale)
+            .bind(typos::MAX_CANDIDATES)
+            .fetch_all(&self.db)
+            .await?;
+        let mut out = query.to_string();
+        // From the end, so the places before stay where they are.
+        for (i, p) in places.iter().enumerate().rev() {
+            let near = rows
+                .iter()
+                .filter(|(n, _, _)| *n == i as i64 + 1)
+                .map(|(_, word, docs)| (word.as_str(), *docs));
+            if let Some(word) = typos::best(&query[p.clone()], near) {
+                out.replace_range(p.clone(), word);
+            }
+        }
+        Ok((out != query).then_some(out))
+    }
+
+    fn synonyms_of(&self, locale: Option<&str>) -> Option<&synonyms::Synonyms> {
         if self.synonyms.is_empty() {
             return None;
         }
-        let tag = match locale {
-            Some(l) => l.to_string(),
-            None => self.site.registry().locales().default().tag.to_string(),
-        };
-        self.synonyms.get(&tag)?.expand(query)
+        match locale {
+            Some(l) => self.synonyms.get(l),
+            None => self
+                .synonyms
+                .get(&*self.site.registry().locales().default().tag),
+        }
+    }
+
+    /// The query with the language's synonyms, when one applies.
+    fn expand(&self, query: &str, locale: Option<&str>) -> Option<String> {
+        self.synonyms_of(locale)?.expand(query)
     }
 
     /// One page with facets, relevance settings and synonyms, in one

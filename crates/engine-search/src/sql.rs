@@ -4,13 +4,14 @@
 engine_db::statements! {
     UPSERT = "INSERT INTO engine_search
                 (content_type, item_id, title, body, path, published_at, updated_at, lang, locale,
-                 facets)
+                 facets, typos)
             VALUES ($2, $3, $4, $5, $6, $7, $8, $1::regconfig, $9,
-                    string_to_array(NULLIF($10, ''), chr(31)))
+                    string_to_array(NULLIF($10, ''), chr(31)), $11)
             ON CONFLICT (content_type, item_id) DO UPDATE SET
                 title = excluded.title, body = excluded.body, path = excluded.path,
                 published_at = excluded.published_at, updated_at = excluded.updated_at,
-                lang = excluded.lang, locale = excluded.locale, facets = excluded.facets";
+                lang = excluded.lang, locale = excluded.locale, facets = excluded.facets,
+                typos = excluded.typos";
     // A whole reindex: every document in one statement (parallel
     // arrays), and a row is written only when it differs from what the
     // index holds, so rebuilding a current index writes nothing.
@@ -18,10 +19,10 @@ engine_db::statements! {
     // ($1 and $9: arrays like the rest).
     BULK_UPSERT = "INSERT INTO engine_search
                 (content_type, item_id, title, body, path, published_at, updated_at, lang, locale,
-                 facets)
+                 facets, typos)
             SELECT t, i, ti, b, NULLIF(p, ''), CAST(NULLIF(pa, '') AS TIMESTAMPTZ),
                    CAST($8 AS TIMESTAMPTZ), CAST(l AS regconfig), NULLIF(lo, ''),
-                   string_to_array(NULLIF(fa, ''), chr(31))
+                   string_to_array(NULLIF(fa, ''), chr(31)), $11
             FROM unnest(CAST($2 AS TEXT[]), CAST($3 AS BIGINT[]), CAST($4 AS TEXT[]),
                         CAST($5 AS TEXT[]), CAST($6 AS TEXT[]), CAST($7 AS TEXT[]),
                         CAST($1 AS TEXT[]), CAST($9 AS TEXT[]),
@@ -30,12 +31,14 @@ engine_db::statements! {
             ON CONFLICT (content_type, item_id) DO UPDATE SET
                 title = excluded.title, body = excluded.body, path = excluded.path,
                 published_at = excluded.published_at, updated_at = excluded.updated_at,
-                lang = excluded.lang, locale = excluded.locale, facets = excluded.facets
+                lang = excluded.lang, locale = excluded.locale, facets = excluded.facets,
+                typos = excluded.typos
             WHERE (engine_search.title, engine_search.body, engine_search.path,
                    engine_search.published_at, engine_search.lang, engine_search.locale,
-                   engine_search.facets)
+                   engine_search.facets, engine_search.typos)
                 IS DISTINCT FROM (excluded.title, excluded.body, excluded.path,
-                   excluded.published_at, excluded.lang, excluded.locale, excluded.facets)";
+                   excluded.published_at, excluded.lang, excluded.locale, excluded.facets,
+                   excluded.typos)";
     // ...and the documents of items that are gone or no longer published.
     PRUNE = "DELETE FROM engine_search s WHERE NOT EXISTS (
                 SELECT 1 FROM unnest(CAST($1 AS TEXT[]), CAST($2 AS BIGINT[])) AS x(t, i)
@@ -211,5 +214,30 @@ engine_db::statements! {
                     ELSE to_tsquery($1::regconfig, $10) END AS q) q
             LEFT JOIN unnest($6::text[], $7::text[]::float8[]) b(name, factor)
                 ON b.name = s.content_type";
+    // Typo tolerance (`typos.rs`), run only after a query found nothing:
+    // for each word of $2 that no document has ($1 configuration, $3
+    // language) and that is no stop word, the published words that share
+    // the word itself or all but one letter, at most $4.
+    NEAR = "SELECT t.n, c.word, c.docs
+            FROM unnest($2::text[]) WITH ORDINALITY t(word, n)
+            CROSS JOIN LATERAL (
+                SELECT websearch_to_tsquery($1::regconfig, t.word) AS q OFFSET 0) q
+            CROSS JOIN LATERAL (
+                SELECT w.word, sum(w.docs)::bigint AS docs FROM engine_search_words w
+                WHERE engine_search_near(w.word) && engine_search_near(t.word)
+                  AND ($3::text IS NULL OR w.locale IN ($3, ''))
+                GROUP BY w.word ORDER BY docs DESC, w.word LIMIT $4) c
+            WHERE numnode(q.q) > 0 AND NOT EXISTS (
+                SELECT 1 FROM engine_search s WHERE s.tsv @@ q.q
+                  AND ($3::text IS NULL OR s.locale = $3 OR s.locale IS NULL))";
+    // `engine doctor`: the words, and the documents whose words are not
+    // counted (indexed before migration 0006, or with `typos` off).
+    WORDS = "SELECT (SELECT count(*) FROM engine_search_words),
+                (SELECT count(*) FROM engine_search WHERE NOT typos)";
+    // One document's write holds the lock with others of its kind; a whole
+    // reindex alone, as its two statements take words in two rounds and
+    // could otherwise wait for a save that waits for them.
+    LOCK_ONE = "SELECT pg_advisory_xact_lock_shared(hashtextextended('engine_search', 0))";
+    LOCK_ALL = "SELECT pg_advisory_xact_lock(hashtextextended('engine_search', 0))";
     TS_CONFIGS = "SELECT cfgname::text FROM pg_ts_config";
 }

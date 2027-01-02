@@ -1005,8 +1005,8 @@ pub enum SearchCmd {
         #[command(flatten)]
         site: SiteArg,
     },
-    /// Run a query and print the results, why each ranks where it does,
-    /// and the facets.
+    /// Run a query and print the results, the correction when a typo was
+    /// corrected, why each result ranks where it does, and the facets.
     Query {
         #[command(flatten)]
         site: SiteArg,
@@ -1070,9 +1070,18 @@ pub fn search_cmd(cmd: SearchCmd) -> Result<()> {
                 page: 1,
                 locale: locale.as_deref(),
                 filters: &filters,
+                exact: false,
             };
             let r = conn.rt.block_on(idx.find(&req))?;
-            let why = conn.rt.block_on(idx.why(&req, &r.hits))?;
+            // Why the hits of the query that found them rank as they do.
+            let ran = engine_search::Request {
+                q: &r.query,
+                ..req.clone()
+            };
+            let why = conn.rt.block_on(idx.why(&ran, &r.hits))?;
+            if let Some(typed) = &r.typed {
+                println!("nothing for {typed:?}; corrected to {:?}", r.query);
+            }
             println!("{} result(s) for {:?}", r.total, r.query);
             if let Some(w) = why.first() {
                 println!("searched for: {}", w.query);

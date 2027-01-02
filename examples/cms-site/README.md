@@ -55,7 +55,7 @@ What's in it:
 | `/authors/{slug}/` | one page per published author | that author or any article changes |
 | `/topics/`, `/topics/{term}/` | taxonomy | articles or topics change |
 | `/about/` | Markdown, publish mode | never by content edits |
-| `/search/` | `request` mode: `search_box` and `search_results` | rendered per request (`?q=`), never stored |
+| `/search/` | `request` mode: `search_box` and `search_results`, with links to filter by topic and typos corrected (`?q=wruoght`) | rendered per request (`?q=`), never stored |
 | `/account/` | `request` mode, `requires = "auth"` | rendered per request, never stored |
 | `/media/...` | uploaded files and their copies (`data/media/`, not in git) | never: files do not change |
 | `/admin/` | the admin (engine) | — |

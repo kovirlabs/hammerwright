@@ -303,6 +303,10 @@ fn database(site: &Path) -> String {
                     let lead = engine_db::leader::holder(&db, engine_db::leader::PUBLISH_KEY).await;
                     let primary = db.target().current_host();
                     let replicas = db.replicas().status();
+                    #[cfg(feature = "search")]
+                    let typos = typos_report(site, &db).await;
+                    #[cfg(not(feature = "search"))]
+                    let typos = String::new();
                     db.close().await;
                     let pgbouncer = match cfg.pooler {
                         engine_db::config::Pooler::Transaction => {
@@ -310,11 +314,11 @@ fn database(site: &Path) -> String {
                         }
                         engine_db::config::Pooler::Session => None,
                     };
-                    anyhow::Ok((ms, rights, lead, primary, (replicas, pgbouncer)))
+                    anyhow::Ok((ms, rights, lead, primary, (replicas, pgbouncer, typos)))
                 })
             });
             match r {
-                Ok((ms, rights, lead, primary, (replicas, pgbouncer))) => {
+                Ok((ms, rights, lead, primary, (replicas, pgbouncer, typos))) => {
                     out.push_str(&format!(
                         "  {}  reachable (connected in {ms} ms)\n",
                         cfg.redacted_url(),
@@ -327,6 +331,7 @@ fn database(site: &Path) -> String {
                     ));
                     out.push_str(&roles_report(&rights, owner_url_set(site)));
                     out.push_str(&nodes_report(&lead));
+                    out.push_str(&typos);
                 }
                 Err(e) => out.push_str(&format!(
                     "  {}  UNREACHABLE: {e:#}\n  published pages are still served; pages \
@@ -390,6 +395,27 @@ fn owner_url_set(site: &Path) -> bool {
             .ok()
             .and_then(|(c, _)| c.database)
             .is_some_and(|d| d.contains_key("owner_url"))
+}
+
+/// Whether searches correct typos (docs: "Search"): the setting, and the
+/// words kept for it. It needs no PostgreSQL extension.
+#[cfg(feature = "search")]
+async fn typos_report(site: &Path, db: &engine_db::Db) -> String {
+    let cfg = engine_core::builder::load_config(site)
+        .and_then(|(c, _)| engine_search::SearchConfig::from_site(c.search.as_ref()));
+    let state = match cfg {
+        Err(e) => format!("cannot tell: {e:#}"),
+        Ok(c) if !c.typos => "off ([search] typos = false)".into(),
+        Ok(_) => match engine_search::words(db).await {
+            Ok((words, 0)) => format!("on, {words} word(s) known"),
+            Ok((words, missing)) => format!(
+                "on, {words} word(s) known; {missing} document(s) not read for it yet: run \
+                 `engine search reindex`"
+            ),
+            Err(_) => "no word list: run `engine migrate`".into(),
+        },
+    };
+    format!("  search typos: {state}\n")
 }
 
 /// Several engine processes on this database (DECISIONS.md, "Several

@@ -86,7 +86,7 @@ fn add_sample_functions(env: &mut minijinja::Environment<'static>) {
             ],
         }];
         context! {
-            query => q, total => 1, page => 1, pages => 1, hits => hits, facets => facets,
+            query_label => q.clone(), query => q, total => 1, page => 1, pages => 1, hits => hits, facets => facets,
             href => "?q=iron",
         }
     });

@@ -50,7 +50,6 @@ fn site(dir: &Path) -> PathBuf {
     copy_dir(&example(), &site);
     let toml = std::fs::read_to_string(site.join("site.toml")).unwrap();
     let toml = toml.replace("max_mb = 10", "max_mb = 1");
-    let toml = toml.replace("[search]\n", "[search]\nfacets = [\"topics\"]\n");
     let toml = format!(
         "{toml}\n[api]\nrequests_per_minute = 40\n\n[[routes]]\npath = \"/apply/\"\n\
          template = \"apply.html\"\nmode = \"request\"\ntitle = \"Apply\"\n"

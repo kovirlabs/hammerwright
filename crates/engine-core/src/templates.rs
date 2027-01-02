@@ -586,6 +586,8 @@ fn component(
     for key in [
         "site",
         "page",
+        // The page's language: `t()`, dates and `search()` follow it.
+        "locale",
         "ui",
         "engine",
         "route",

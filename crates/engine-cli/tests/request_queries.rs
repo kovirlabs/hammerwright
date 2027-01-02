@@ -101,9 +101,8 @@ async fn pages_rendered_per_request_keep_their_statement_count() {
     );
     page.assert_no_repeated_queries(2);
 
-    // The test app keeps no search index (that is `serve`'s listener), so
-    // no hits: their rows come back with the search statement itself, so
-    // the count is the same with them.
+    // The test app keeps no search index (that is `serve`'s listener).
+    index_document(&app, None, "Sharpening a plane").await;
     visitor.get("/search/?q=plane").await.assert_status(200);
     let search = visitor.get("/search/?q=sharpening").await;
     search
@@ -117,9 +116,38 @@ async fn pages_rendered_per_request_keep_their_statement_count() {
         "the search page:\n{}",
         listing(&search)
     );
+    // Only a search that finds nothing looks for a typo: the search, the
+    // near words, and the corrected search when there is one.
+    for (q, statements) in [("zzzzzz", 2), ("sharpenign", 3)] {
+        let search = visitor.get(&format!("/search/?q={q}")).await;
+        assert_eq!(
+            search.queries().len(),
+            statements,
+            "the search page for {q}:\n{}",
+            listing(&search)
+        );
+    }
 
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document in the search index, as `serve` would keep it.
+async fn index_document(app: &TestApp, locale: Option<&str>, title: &str) {
+    engine_db::query(
+        "INSERT INTO engine_search (content_type, item_id, title, lang, locale)
+         VALUES ('article', 1, $1, $2::regconfig, $3)",
+    )
+    .bind(title)
+    .bind(if locale.is_some() {
+        "simple"
+    } else {
+        "english"
+    })
+    .bind(locale)
+    .execute(app.db())
+    .await
+    .unwrap();
 }
 
 /// The same site in two languages, articles translatable (`engine types
@@ -203,6 +231,7 @@ async fn a_multilingual_sites_pages_keep_their_statement_count() {
     );
     page.assert_no_repeated_queries(2);
 
+    index_document(&app, Some("pl"), "Wyrównywanie stopy strugu").await;
     visitor.get("/pl/search/?q=plane").await.assert_status(200);
     let search = visitor.get("/pl/search/?q=stopy").await;
     search.assert_status(200);

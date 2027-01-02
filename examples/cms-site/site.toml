@@ -120,6 +120,10 @@ thumb = { ratio = "1:1", width = 320 }
 
 [search]
 language = "english"
+# Links to filter the results by topic (after changing this list: `engine
+# search reindex`). A misspelt word is corrected when nothing matches it:
+# try /search/?q=wruoght (`typos = false` turns that off).
+facets = ["topics"]
 
 # Accounts (all optional; these are the defaults).
 [auth]

@@ -20,10 +20,27 @@ change are in [DECISIONS.md](DECISIONS.md).
   does, and takes `--filter` and `--locale`. Migration `search/0005_facets`
   (adds a column and a partial index; has a down step). After setting
   `facets`, run `engine search reindex`.
+- **Typo tolerance** (docs: "Search"). A query that finds nothing is tried
+  once more with its misspelt words replaced by the nearest published ones;
+  `search_results` says so and links to a search for exactly what was
+  typed. Quoted words, `-word`, numbers and short words are never changed,
+  and a query with hits runs the same statements as before. On by default;
+  `[search] typos = false` turns it off. `engine search query` shows the
+  correction and `engine doctor` the state of the word list. Migration
+  `search/0006_words` (a table, triggers and a column; has a down step)
+  needs no PostgreSQL extension. Existing sites: run `engine search reindex`
+  (or `engine build`) once.
 
 ### Changed
 - `engine_search::SearchIndex::new` returns a `Result`: it refuses settings
   that name a type, facet or language the site does not have.
+- `engine_search::Request` has a field `exact` and `Results` a field `typed`;
+  `exact` can no longer be the name of a facet.
+
+### Fixed
+- On a multilingual site, components get the page's `locale`:
+  `search_results` searched every language, with the default language's
+  configuration, instead of the page's.
 
 ## [Unreleased] - v0.1.2 editorial at scale
 

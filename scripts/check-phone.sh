@@ -101,7 +101,15 @@ until curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; do
   [ "$i" -le 100 ] || { tail -n 20 "$site/serve.log"; exit 1; }
   sleep 0.2
 done
-echo /account/login/ > "$WORK/public-paths.txt"
+# Search: facet links with one chosen, a corrected typo, and a word too long
+# for the screen.
+printf '%s\n' /account/login/ '/search/?q=iron&topics=materials' '/search/?q=wruoght' \
+  "/search/?q=$(printf 'wrought%.0s' 1 2 3 4 5 6 7 8 9 10)" > "$WORK/public-paths.txt"
+# The pages show what they are here for, not "no results".
+curl -fs "http://127.0.0.1:$PORT/search/?q=iron&topics=materials" | grep -q 'aria-current="true">Materials' ||
+  { echo "check-phone: no chosen facet on the results page" >&2; exit 1; }
+curl -fs "http://127.0.0.1:$PORT/search/?q=wruoght" | grep -q 'q=wruoght&amp;exact=1' ||
+  { echo "check-phone: the typo was not corrected" >&2; exit 1; }
 # The confirmation page "Delete all but running" shows first (it changes nothing).
 # The Site maintenance page (D039) lists the dead mail jobs by kind; its
 # confirmation pages: a heavy action and "retry all dead jobs of a kind".

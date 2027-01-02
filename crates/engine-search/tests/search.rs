@@ -686,6 +686,16 @@ impl Shop {
     }
 }
 
+impl Shop {
+    /// Change a post as it stands now (a concurrent change may win).
+    async fn change(&self, id: i64, c: Changes) {
+        let key = engine_content::Key::Id(id);
+        let now = self.store.get("post", &key, None).await.unwrap().unwrap();
+        let by = Actor::system("test");
+        let _ = self.store.update("post", id, now.version, &c, &by).await;
+    }
+}
+
 const HARD: &str = "for experts: 100% \"hard\"";
 
 fn pairs(f: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -1235,5 +1245,398 @@ async fn the_results_component_links_to_the_facets() {
         assert!(html.contains(&want), "{want}\n{html}");
     }
     assert!(!html.contains("script") && !html.contains("kept"), "{html}");
+    s.t.cleanup().await;
+}
+
+/// The word list as `locale/word=documents`, sorted.
+async fn words(db: &engine_db::Db) -> Vec<String> {
+    engine_db::query(
+        "SELECT locale || '/' || word || '=' || docs FROM engine_search_words ORDER BY 1",
+    )
+    .scalars(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typos_are_corrected_only_when_nothing_is_found() {
+    let Some(s) = Shop::new("search_typos", "").await else {
+        return;
+    };
+    let index = s.index("facets = ['topics']\n[synonyms]\nen = ['couch, sofa']");
+    for (title, body) in [
+        ("Wrought iron gates", "Forged by hand in the smithy, 1851."),
+        ("Garden railings", "The blacksmith forged iron railings."),
+        ("A coach house", "Well-known doors."),
+    ] {
+        s.add("post", title, body, &["Forging"], "", Status::Published)
+            .await;
+    }
+    index.reindex_all().await.unwrap();
+    for (typed, query, total) in [
+        ("wruoght", "wrought", 1),
+        ("Irno  gaets", "iron  gates", 1),
+        ("raillings -wrought", "railings -wrought", 1),
+        (
+            "blaksmithe or nothingatall",
+            "blacksmith or nothingatall",
+            1,
+        ),
+        ("well-knwon", "well-known", 1),
+        // The stem is known: only the other word is looked up.
+        ("gate wrougt", "gate wrought", 1),
+    ] {
+        let r = find(&index, typed, &[], None).await;
+        assert_eq!(
+            (r.query.as_str(), r.typed.as_deref(), r.total),
+            (query, Some(typed), total)
+        );
+        assert_eq!(r.hits.len() as i64, total, "{typed}");
+    }
+    for typed in [
+        "iron",                  // has hits
+        "\"wruoght\"",           // quoted
+        "iron -iron",            // nothing misspelt
+        "smithy -wruoght coach", // the exclusion is no reason either
+        "1815",                  // a number
+        "irn",                   // too short
+        "qwertzuiop",            // near nothing
+        "couch",                 // near `coach`, but it has a synonym
+        "wruoght coach",         // corrected, still nothing
+    ] {
+        let r = find(&index, typed, &[], None).await;
+        assert_eq!((r.query.as_str(), r.typed), (typed, None));
+    }
+    // Filters hold for the corrected query too, and so does the page.
+    let r = find(&index, "wruoght", &[("topics", "forging")], None).await;
+    assert_eq!(
+        (r.total, r.facets[0].selected.as_deref()),
+        (1, Some("forging"))
+    );
+    let asked = engine_search::Request {
+        q: "wruoght",
+        limit: 10,
+        page: 2,
+        ..Default::default()
+    };
+    let r = index.find(&asked).await.unwrap();
+    assert_eq!((r.total, r.hits.len()), (1, 0));
+    let exact = engine_search::Request {
+        exact: true,
+        ..asked
+    };
+    assert_eq!(index.find(&exact).await.unwrap().total, 0);
+
+    // Off: nothing is corrected, and a reindex drops the words.
+    let off = s.index("typos = false");
+    assert_eq!(find(&off, "wruoght", &[], None).await.total, 0);
+    off.reindex_all().await.unwrap();
+    assert_eq!(words(&s.t.db).await, [""; 0]);
+    assert_eq!(engine_search::words(&s.t.db).await.unwrap(), (0, 3));
+    index.reindex_all().await.unwrap();
+    assert_eq!(find(&index, "wruoght", &[], None).await.total, 1);
+
+    // A search with hits never reads the word list: it works without one.
+    engine_db::query("DROP TABLE engine_search_words")
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    for index in [&index, &s.index("")] {
+        assert_eq!(find(index, "iron", &[], None).await.total, 2);
+        let miss = engine_search::Request {
+            q: "wruoght",
+            limit: 10,
+            page: 1,
+            ..Default::default()
+        };
+        assert!(index.find(&miss).await.is_err());
+    }
+    s.t.cleanup().await;
+}
+
+/// The list holds the words of what is published now and nothing else, so
+/// no suggestion can show a draft's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_word_list_follows_what_is_published() {
+    let Some(s) = Shop::new("search_words", "").await else {
+        return;
+    };
+    let index = s.index("");
+    let a = s
+        .add("post", "Secret merger", "", &[], "", Status::Draft)
+        .await;
+    let b = s
+        .add(
+            "post",
+            "Open merger",
+            "merger mail a@b.example",
+            &[],
+            "",
+            Status::Published,
+        )
+        .await;
+    index.reindex_all().await.unwrap();
+    index.reindex_item("post", a.id).await.unwrap();
+    let only_b = ["/mail=1", "/merger=1", "/open=1"];
+    assert_eq!(words(&s.t.db).await, only_b);
+    assert_eq!(find(&index, "sercet", &[], None).await.typed, None);
+
+    let publish = |id: i64, st: Status| s.change(id, Changes::default().status(st));
+    publish(a.id, Status::Published).await;
+    index.reindex_item("post", a.id).await.unwrap();
+    assert_eq!(
+        words(&s.t.db).await,
+        ["/mail=1", "/merger=2", "/open=1", "/secret=1"]
+    );
+    assert_eq!(find(&index, "sercet", &[], None).await.query, "secret");
+    // Writing it again, whole or alone, counts nothing twice.
+    index.reindex_item("post", a.id).await.unwrap();
+    index.reindex_all().await.unwrap();
+    assert_eq!(words(&s.t.db).await.len(), 4);
+
+    publish(a.id, Status::Draft).await;
+    index.reindex_item("post", a.id).await.unwrap();
+    assert_eq!(words(&s.t.db).await, only_b);
+    assert_eq!(find(&index, "sercet", &[], None).await.typed, None);
+
+    // An edit changes the words that differ.
+    s.change(b.id, Changes::default().set("body", "merger post"))
+        .await;
+    index.reindex_item("post", b.id).await.unwrap();
+    assert_eq!(words(&s.t.db).await, ["/merger=1", "/open=1", "/post=1"]);
+
+    // Unpublished while nobody indexed: the next whole reindex prunes it.
+    publish(b.id, Status::Draft).await;
+    index.reindex_all().await.unwrap();
+    assert_eq!(words(&s.t.db).await, [""; 0]);
+
+    // Saves and whole reindexes at once: no deadlock, and the sums are right.
+    let mut ids = Vec::new();
+    for i in 0..8 {
+        let item = s
+            .add(
+                "post",
+                "Shared words here",
+                &format!("zebra apple {}", "abcdefgh".repeat(i + 1)),
+                &[],
+                "",
+                Status::Published,
+            )
+            .await;
+        ids.push(item.id);
+    }
+    let s = Arc::new(s);
+    let mut tasks = tokio::task::JoinSet::new();
+    for round in 0..40 {
+        let (index, id) = (index.clone(), ids[round % ids.len()]);
+        let s = s.clone();
+        tasks.spawn(async move {
+            if round % 10 == 9 {
+                return index.reindex_all().await.map(drop);
+            }
+            let st = if round % 3 == 0 {
+                Status::Draft
+            } else {
+                Status::Published
+            };
+            s.change(id, Changes::default().status(st)).await;
+            index.reindex_item("post", id).await
+        });
+    }
+    while let Some(r) = tasks.join_next().await {
+        r.unwrap().unwrap();
+    }
+    let kept = words(&s.t.db).await;
+    engine_db::query("TRUNCATE engine_search_words")
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    let docs: i64 = index.len().await.unwrap();
+    engine_db::query("UPDATE engine_search SET typos = false")
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    engine_db::query("DELETE FROM engine_search_words")
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    engine_db::query("UPDATE engine_search SET typos = true")
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    assert_eq!(words(&s.t.db).await, kept, "{docs} documents");
+    Arc::into_inner(s).unwrap().t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typo_is_corrected_in_the_pages_language() {
+    let Some(s) = Shop::new("search_typos_locale", "[i18n]\nlocales=['en','pl']").await else {
+        return;
+    };
+    let index = s.index("");
+    for (title, locale) in [("Garden gates", "en"), ("Żelazne bramy", "pl")] {
+        let c = Changes {
+            locale: Some(locale.into()),
+            ..Changes::default()
+                .set("title", title)
+                .set("body", "x")
+                .status(Status::Published)
+        };
+        s.store
+            .create("post", &c, &Actor::system("test"))
+            .await
+            .unwrap();
+    }
+    index.reindex_all().await.unwrap();
+    assert_eq!(
+        words(&s.t.db).await,
+        ["en/garden=1", "en/gates=1", "pl/bramy=1", "pl/żelazne=1"]
+    );
+    assert_eq!(
+        find(&index, "żelzane", &[], Some("pl")).await.query,
+        "żelazne"
+    );
+    assert_eq!(find(&index, "żelzane", &[], Some("en")).await.typed, None);
+    assert_eq!(
+        find(&index, "gardne", &[], Some("en")).await.query,
+        "garden"
+    );
+    assert_eq!(find(&index, "gardne", &[], Some("pl")).await.typed, None);
+    s.t.cleanup().await;
+}
+
+/// The migration as a site's owner role (no superuser, no extension), its
+/// down step, and every write and search as the request role; documents
+/// indexed before it get their words from the next reindex.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_word_list_needs_no_superuser() {
+    let Some(mut s) = Shop::new("search_words_roles", "").await else {
+        return;
+    };
+    s.add("post", "Wrought iron", "x", &[], "", Status::Published)
+        .await;
+    s.index("").reindex_all().await.unwrap();
+    let m = engine_search::migrations()
+        .into_iter()
+        .find(|m| m.id == "search/0006_words")
+        .unwrap();
+    let Some(migrate::Step::Sql(down)) = m.down.clone() else {
+        panic!("no down step");
+    };
+    let up = m.sql.split("-- migrate:down").next().unwrap();
+    let owner = format!("search_words_owner_{}", std::process::id());
+    for st in [
+        format!("CREATE ROLE {owner} NOSUPERUSER NOCREATEDB NOCREATEROLE"),
+        format!("GRANT CREATE, USAGE ON SCHEMA public TO {owner}"),
+        format!("ALTER TABLE engine_search OWNER TO {owner}"),
+        format!("ALTER TABLE engine_search_words OWNER TO {owner}"),
+        format!("ALTER FUNCTION engine_search_count_words() OWNER TO {owner}"),
+        format!("ALTER FUNCTION engine_search_words_of(text) OWNER TO {owner}"),
+        format!("ALTER FUNCTION engine_search_near(text) OWNER TO {owner}"),
+    ] {
+        engine_db::query(st).execute(&s.t.db).await.unwrap();
+    }
+    for part in [&*down, up] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "BEGIN; SET LOCAL ROLE {owner}; {part}; COMMIT"
+        )))
+        .execute(s.t.db.pool())
+        .await
+        .unwrap();
+    }
+    // The document is still there, and its words are not counted yet.
+    assert_eq!(engine_search::words(&s.t.db).await.unwrap(), (0, 1));
+    assert_eq!(find(&s.index(""), "wruoght", &[], None).await.total, 0);
+
+    let app = s.t.request_role().await.unwrap();
+    let cfg = SearchConfig::from_site(None).unwrap();
+    let index = SearchIndex::new(app.clone(), s.site.clone(), cfg).unwrap();
+    index.reindex_all().await.unwrap();
+    assert_eq!(engine_search::words(&app).await.unwrap(), (2, 0));
+    assert_eq!(find(&index, "wruoght", &[], None).await.query, "wrought");
+    app.close().await;
+    engine_db::query(format!("REASSIGN OWNED BY {owner} TO CURRENT_USER"))
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    engine_db::query(format!("DROP OWNED BY {owner}"))
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    engine_db::query(format!("DROP ROLE {owner}"))
+        .execute(&s.t.db)
+        .await
+        .unwrap();
+    s.t.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_results_component_offers_what_was_typed() {
+    use engine_core::builder::SiteExtension;
+    let Some(s) = Shop::new("search_typos_page", "").await else {
+        return;
+    };
+    for i in 0..12 {
+        s.add(
+            "post",
+            &format!("Iron {i}"),
+            "x",
+            &["Forging"],
+            "",
+            Status::Published,
+        )
+        .await;
+    }
+    let index = s.index("facets = ['topics']");
+    index.reindex_all().await.unwrap();
+    let ext = engine_search::SearchExtension::new(index, tokio::runtime::Handle::current());
+    let render = move |exact: &'static str| {
+        let ext = ext.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut env = minijinja::Environment::new();
+            ext.extend_env(&mut env);
+            env.add_function("t", |k: String, kw: minijinja::value::Kwargs| {
+                let v: Option<minijinja::Value> = kw.get("query").unwrap_or_default();
+                kw.args().for_each(|a| drop(kw.get::<minijinja::Value>(a)));
+                // As the engine's `t`: markup stays, text is escaped.
+                v.filter(|v| v.is_safe())
+                    .map(|v| minijinja::Value::from_safe_string(format!("{k} [{v}]")))
+                    .unwrap_or(k.into())
+            });
+            env.add_filter("date", |v: String| v);
+            let src = engine_search::ext::COMPONENTS
+                .get_file("components/search_results.html")
+                .unwrap();
+            env.add_template("r.html", src.contents_utf8().unwrap())
+                .unwrap();
+            env.get_template("r.html")
+                .unwrap()
+                .render(minijinja::context! {
+                    request => minijinja::context! {
+                        args => minijinja::context! {
+                            q => "irno -\"<b>&\"", topics => "forging", exact => exact,
+                        }
+                    }
+                })
+                .unwrap()
+        })
+    };
+    let html = render("").await.unwrap();
+    let typed = "?q=irno%20%2D%22%3Cb%3E%26%22";
+    let fixed = "?q=iron%20%2D%22%3Cb%3E%26%22";
+    for want in [
+        "search-corrected [iron -&quot;&lt;b&gt;&amp;&quot;]".to_string(),
+        format!("href=\"{typed}&amp;exact=1&amp;topics=forging\">search-exactly [irno -&quot;"),
+        // The next page is the corrected search's own.
+        format!("href=\"{fixed}&amp;topics=forging&amp;page=2\""),
+    ] {
+        assert!(html.contains(&want), "{want}\n{html}");
+    }
+    assert!(!html.contains("<b>"), "{html}");
+    let html = render("1").await.unwrap();
+    assert!(
+        !html.contains("search-corrected") && html.contains("search-try-other"),
+        "{html}"
+    );
     s.t.cleanup().await;
 }

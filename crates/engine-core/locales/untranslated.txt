@@ -2,7 +2,7 @@
 # English). Kept by `cargo test -p engine-core --lib i18n` with
 # HAMMERWRIGHT_BLESS=1; see docs "Adding a language".
 
-[ar] 1570
+[ar] 1572
 account-profile
 add-passkey
 add-to-cart
@@ -1502,6 +1502,8 @@ reset-link-invalid
 reset-sent
 reset-your-password
 save-name
+search-corrected
+search-exactly
 search-more
 search-needs-js
 search-pages

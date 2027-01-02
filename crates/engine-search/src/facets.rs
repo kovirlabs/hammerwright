@@ -17,7 +17,7 @@ pub const MAX_VALUES: i64 = 30;
 /// Characters of a filter's value; a longer one is no value of any facet.
 pub const MAX_VALUE_CHARS: usize = 200;
 /// The search page's own arguments.
-const RESERVED: &[&str] = &["q", "page"];
+const RESERVED: &[&str] = &["q", "page", "exact"];
 /// Between a document's values on their way to PostgreSQL.
 const SEP: char = '\u{1f}';
 

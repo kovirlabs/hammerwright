@@ -49,9 +49,11 @@ mode = "request"
 
 `search_results` shows the hits with extracts around the matching words
 (escaped, with `<mark>`), and page links. For your own markup,
-`search(q, type=none, limit=10, page=1, filters=none)` returns `query`,
-`total`, `page`, `pages`, `hits` (`title`, `url`, `snippet`, `type`, `id`,
-`published_at`) and `facets` (below).
+`search(q, type=none, limit=10, page=1, filters=none, exact=none)` returns
+`query`, `total`, `page`, `pages`, `hits` (`title`, `url`, `snippet`, `type`,
+`id`, `published_at`), `facets`, and `typed` and `exact_href` when a typo was
+corrected (both below). `query_label` and `typed_label` are the same words
+escaped, with places to break a long one on a phone.
 
 ### Facets: filtering the results
 
@@ -63,7 +65,8 @@ facets = ["topics", "level"]   # vocabularies and choice (select) fields, at mos
 Then run `engine search reindex` once: the index keeps each document's
 values, so it has to be written again whenever this list changes. A name
 that is neither a vocabulary nor a `select` field of an indexed type stops
-the site with a message, and so do `q` and `page`, which the page uses itself.
+the site with a message, and so do `q`, `page` and
+`exact`, which the page uses itself.
 
 `search_results` then shows, per facet, links with the number of results each
 value has. They are plain links (`/search/?q=iron&topics=forging`), so they
@@ -104,6 +107,42 @@ widened. Limits: 1000 entries per language, 20 terms per entry, 4 words or 60
 characters per term, and 32 synonyms added to one query (the words after that
 are searched for as typed).
 
+### Typos
+
+A query that finds nothing is tried once more with its misspelt words
+corrected: `/search/?q=wruoght` shows the results for "wrought", says
+"Showing results for “wrought”" and links to a search for exactly what was
+typed (`&exact=1`). It works without JavaScript, and chosen filters stay.
+
+```toml
+[search]
+typos = false    # never correct; the default is true
+```
+
+- A query that finds something is never changed, and runs the same
+  statements as with `typos` off.
+- Never changed: words in quotes, `-word`, numbers and words with digits,
+  words shorter than four letters, words in Chinese characters or kana, words
+  with a synonym, and words some published item has.
+- A word is replaced by a published word one slip away: a letter missing,
+  added or wrong, or two neighbours swapped. In words of eight letters or
+  more, one letter missing and another one too many are corrected too. Of several, the one with the
+  fewest slips, then the same first letter, then in the most items is taken.
+- At most five words of a query are looked up, and 50 near words for each.
+  When the corrected query finds nothing either, the page says that nothing
+  was found for what was typed.
+
+The suggestions come from a list of the words of the *published* items, per
+language, kept in PostgreSQL. It changes in the same transaction as the
+index, so a draft's words are never in it and an unpublished item's words
+leave with it. It needs no PostgreSQL extension and no special rights.
+
+**Upgrading:** a site that was indexed before this version gets its words
+from the next `engine search reindex` or `engine build`; until then, only
+items saved for the first time since are in the list. The same holds after
+turning `typos` on again, because no words are kept while it is off. `engine
+doctor` shows how many words are known and whether a reindex is due.
+
 ### What ranks higher
 
 ```toml
@@ -130,7 +169,9 @@ Topics (topics):
        1  materials  Materials  (chosen)
 ```
 
-`--locale pl` searches as a page in that language does.
+`--locale pl` searches as a page in that language does. When a typo was
+corrected, the first line says so: `nothing for "wruoght"; corrected to
+"wrought"`.
 
 **What a search costs (PostgreSQL).** One statement per page of results:
 PostgreSQL finds the matches (through the GIN index when the words are
@@ -168,6 +209,16 @@ machine:
 | two facets, one chosen | 2.3 ms | 135 ms |
 
 Nearly all the time of a search that matches every document is the ranking.
+
+**What typo tolerance costs.** A search with hits: nothing. One without
+hits looks up its unknown words, then runs the search again if one was
+corrected: with 50,000 words known, 0.1 ms for the search that found nothing
+and 0.4 ms for the look-up, of one word or of five (the same script and
+machine). Saving a document also counts its words: writing 2,000 new
+documents of 200 words, which together brought in all 50,000, took 6.5 s
+instead of 2.4 s, so about 2 ms per document at worst. Later saves write only
+the words that changed. The index for near words takes about 450 bytes per
+word.
 
 ## Listings components
 

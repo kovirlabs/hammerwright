@@ -1,15 +1,19 @@
 {#- Search results (Listings): the results for `?q=` on a `request` route,
     with highlighted extracts, links to filter by the site's facets
-    (`[search] facets`) and page links (no JavaScript).
+    (`[search] facets`), a link to search for exactly what was typed when a
+    typo was corrected, and page links (no JavaScript).
     Args: q (default: the request's `q`), type (only this content type),
     per_page (10), level (heading level of the results, 2). -#}
 {% set args = request.args if request is defined and request else {} %}
 {% set query = q or args.q or "" %}
 {% set h = level or 2 %}
 {% if query %}
-{% set r = search(query, type=type, limit=per_page or 10, page=args.page or 1, filters=args) %}
+{% set r = search(query, type=type, limit=per_page or 10, page=args.page or 1, filters=args, exact=args.exact) %}
 <section aria-labelledby="search-results-title">
-<h{{ h }} id="search-results-title">{{ t("search-results", count=r.total, query=r.query) }}</h{{ h }}>
+<h{{ h }} id="search-results-title">{{ t("search-results", count=r.total, query=r.query_label) }}</h{{ h }}>
+{% if r.typed %}
+<p>{{ t("search-corrected", query=r.query_label) }} <a href="{{ r.exact_href }}">{{ t("search-exactly", query=r.typed_label) }}</a></p>
+{% endif %}
 {% for f in r.facets %}
 <nav aria-label="{{ t('filter-by', vocabulary=f.label) }}">
 <p><strong>{{ f.label }}</strong></p>

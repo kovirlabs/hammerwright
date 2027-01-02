@@ -126,6 +126,11 @@ impl Synonyms {
         }
     }
 
+    /// Whether a word alone has synonyms.
+    pub(crate) fn knows(&self, word: &str) -> bool {
+        self.map.contains_key(&key(self.stemmer().as_ref(), word))
+    }
+
     /// The query with its synonyms, as `to_tsquery` text; `None` when none
     /// applies.
     pub fn expand(&self, query: &str) -> Option<String> {
@@ -206,6 +211,8 @@ fn quoted(s: &str) -> String {
 /// A word or a quoted phrase of a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Atom {
+    /// Where its text starts in the query.
+    at: usize,
     text: String,
     phrase: bool,
     not: bool,
@@ -272,6 +279,7 @@ fn read(query: &str) -> Vec<Vec<Atom>> {
         };
         if !text.trim().is_empty() {
             last.push(Atom {
+                at: text.as_ptr() as usize - query.as_ptr() as usize,
                 text: text.to_string(),
                 phrase,
                 not,
@@ -282,6 +290,16 @@ fn read(query: &str) -> Vec<Vec<Atom>> {
     }
     groups.retain(|g| !g.is_empty());
     groups
+}
+
+/// Where the words of a query stand that are neither quoted nor excluded.
+pub(crate) fn plain_words(query: &str) -> Vec<std::ops::Range<usize>> {
+    read(query)
+        .iter()
+        .flatten()
+        .filter(|a| a.plain())
+        .map(|a| a.at..a.at + a.text.len())
+        .collect()
 }
 
 /// A query rewritten without any synonym, for comparing the reading above

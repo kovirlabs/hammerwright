@@ -9933,3 +9933,46 @@ The record is `docs/security-reviews/2026-12-28-v0.1.2-editorial.md`.
 - **Rejected:** a PostgreSQL synonym dictionary (files on the database
   server, and a reindex per change); `ts_rewrite` (it also widens phrases
   and exclusions).
+
+### Typos: a deletion index in plain PostgreSQL, not `pg_trgm` (2027-01-02)
+
+- **Decision:** near words are found through a GIN index over
+  `engine_search_near(word)`: the hashes of the word and of the word without
+  each one of its letters. Two words one slip apart always share one. The
+  engine then counts the slips itself and takes the best.
+- **Measured** on 73,000 English words, 250 random misspellings of each kind,
+  the methods side by side (found = the right word is among the candidates):
+
+  | | 4-5 letters, 1 slip | 6-7, 1 slip | 8-14, 1 slip | 8-14, 2 slips | per look-up | index | built in |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `pg_trgm`, GIN, `%` | 70% | 91% | 100% | 74% | 0.6-1.0 ms | 2 MB | 0.2 s |
+  | `pg_trgm`, GiST, nearest 20 | 77% | 98% | 100% | 90% | 14-17 ms | 5 MB | 0.8 s |
+  | one deletion, hashed (chosen) | 100% | 100% | 100% | 17% | 0.04 ms | 32 MB | 2.3 s |
+  | two deletions of the first 7 letters | 100% | 100% | 100% | 100% | 0.5-0.6 ms, up to 996 candidates | 36 MB | not timed |
+
+- **Why:** one slip in a short word is the common case and the one trigrams
+  are worst at ("iorn" and "iron" share one trigram of nine). It needs no
+  extension, so nothing differs between servers or for a least-privilege
+  owner, and there is no fallback to keep. The price is the larger index, and about
+  2 ms per new document at worst (docs, "Search") to keep the words.
+- **Accepted:** two slips in a long word are mostly not corrected. Indexing
+  two deletions finds them all, but returns up to twenty times more
+  candidates per word.
+- **Decision:** triggers on `engine_search` count each word's documents, in
+  the transaction that writes the document. So an engine of the version
+  before, running beside this one during an upgrade, cannot leave an
+  unpublished document's words behind, and a save writes only the words that
+  differ. **Rejected:** rebuilding the list per save; words without counts
+  (whether another document still has a word would need a scan).
+- **Decision:** `engine_search.typos` says whether a document's words are
+  counted. Documents from before the migration are not, so the next whole
+  reindex writes exactly those again, and a site with `typos` off pays
+  nothing. **Rejected:** filling the list in the migration, which would hold
+  the index locked while every document is parsed.
+- **Decision:** a whole reindex takes an advisory lock alone and single
+  saves share it: the reindex's two statements lock words in two rounds and
+  could otherwise deadlock with a save.
+- **Decision:** the corrected query is run only when the query as typed has
+  no hits, and is shown only when it has some. A word some document has (by
+  its stem) is never replaced: then the other words or the filters are why
+  nothing was found.
