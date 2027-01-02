@@ -388,25 +388,36 @@ if [ -n "$SECOND" ]; then
 # bootstrap reads it: until it is there, then without errors in it.
 import base64, json, socket, sys, time
 path, limit = sys.argv[1], int(sys.argv[2])
-s = socket.socket(socket.AF_UNIX)
-s.connect(path)
-s.settimeout(10)
-f = s.makefile("rw")
 def call(name, **arguments):
     f.write(json.dumps({"execute": name, "arguments": arguments}) + "\n")
     f.flush()
-    answer = json.loads(f.readline())
-    if "error" in answer:
-        raise OSError(answer["error"]["desc"])
-    return answer["return"]
+    return answer(f.readline())
+def answer(line):
+    reply = json.loads(line)
+    if "error" in reply:
+        raise OSError(reply["error"]["desc"])
+    return reply["return"]
+# A new connection for each try: until the agent runs nothing answers, and
+# what was asked meanwhile is answered later. guest-sync's number tells our
+# answer from those.
 end = time.time() + limit
 while True:
     try:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(5)
+        s.connect(path)
+        f = s.makefile("rw")
+        number = time.time_ns() % 2**31
+        f.write(json.dumps({"execute": "guest-sync", "arguments": {"id": number}}) + "\n")
+        f.flush()
+        while json.loads(f.readline()).get("return") != number:
+            pass
         handle = call("guest-file-open", path="/run/cloud-init/result.json")
         break
-    except OSError as e:
+    except (OSError, ValueError) as e:
         if time.time() > end:
             sys.exit(f"the guest agent: {e}")
+        s.close()
         time.sleep(2)
 text = base64.b64decode(call("guest-file-read", handle=handle)["buf-b64"])
 call("guest-file-close", handle=handle)
