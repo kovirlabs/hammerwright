@@ -10026,3 +10026,7 @@ Code: `scripts/check-ingotyard-vm.sh`, `deploy/ingotyard/tofu/proxmox/`.
   `INGOTYARD_REF` and the example archive stay at v0.1.0 (D046).
 - **Not in host.yml:** it needs `/dev/kvm` to finish in minutes, and whether
   the runner has it isn't known. It is a manual check, and the README says so.
+- **One guest at a time in each check.** On a host that is itself a virtual
+  machine, two guests ran at full speed and four came to a standstill, so the
+  second guest starts when the first is off, and both systems can be checked
+  side by side.
